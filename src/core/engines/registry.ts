@@ -28,6 +28,7 @@ import {
   execReadiness,
   mergeModels,
 } from "./catalog";
+import { CLAUDE_CODE_CLIENT_APP, claudeCodeLaunch, claudeCodeStatus } from "./claude-code";
 import { detectEngine } from "./detect";
 import { EXEC_ADAPTERS } from "./exec/adapters";
 import type { EngineRegistry } from "./types";
@@ -69,7 +70,7 @@ function packageBin(name: string): string {
 
 /**
  * The launch lines below were each checked on the build machine with `initialize` and
- * `session/new` (gemini 0.64.0, agy 1.5.28, claude-agent-acp 0.23.1, codex-acp 0.16.0).
+ * `session/new` (gemini 0.64.0, agy 1.5.28, claude-agent-acp 0.117.0, codex-acp 0.16.0).
  * Grok Build is taken from its documentation and marked experimental.
  */
 export function builtinEngines(
@@ -83,11 +84,14 @@ export function builtinEngines(
         label: "Claude Code",
         // The adapter is a Node script; the Bun running the core runs it, so Node is not
         // required. It drives the user's own `claude` (their version and login) rather than
-        // the CLI bundled in its SDK.
+        // the CLI bundled in its SDK, when that one is new enough (claude-code.ts).
         launch: {
           command: process.execPath,
-          args: [packageBin("@zed-industries/claude-agent-acp")],
-          ...(claude ? { env: { CLAUDE_CODE_EXECUTABLE: claude } } : {}),
+          args: [packageBin("@agentclientprotocol/claude-agent-acp")],
+          env: {
+            CLAUDE_AGENT_SDK_CLIENT_APP: CLAUDE_CODE_CLIENT_APP,
+            ...(claude ? { CLAUDE_CODE_EXECUTABLE: claude } : {}),
+          },
         },
         exec: null,
         drivers: ["acp"],
@@ -346,6 +350,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     }
     return {
       ...base,
+      launch: claudeCodeLaunch(base.launch, base.status?.version ?? null),
       driver: "acp",
       models: choices[id]?.models ?? [],
       modes: choices[id]?.modes ?? [],
@@ -362,7 +367,9 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     const driver = driverOf(entry.definition);
     const run = detect(detectedDefinition(entry.definition, driver), entry.versionArgs, { now })
       .then((status) =>
-        driver === "exec" ? readiness(entry.definition, status) : { status, discovered: [] },
+        driver === "exec"
+          ? readiness(entry.definition, status)
+          : { status: claudeCodeStatus(entry.definition, status), discovered: [] },
       )
       .then(({ status, discovered: models }) => {
         // The driver changed while detection ran; the newer run reports.
