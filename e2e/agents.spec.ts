@@ -124,15 +124,21 @@ test.describe("agents, injected states", () => {
   });
 
   test("delete asks first and says what happens to the agent's tasks", async ({ page }) => {
-    await openCrew(page, "/agents", { state: crewState() });
+    const state = crewState();
+    const chen = state.agents.find((agent) => agent.name === "Chen");
+    if (!chen) throw new Error("no Chen");
+    await page.route("**/api/settings", (route) =>
+      route.fulfill({ json: { defaultAgentId: chen.id } }),
+    );
+    await openCrew(page, "/agents", { state });
     await card(page, "Chen").getByRole("button", { name: "More for Chen" }).click();
     await page.getByRole("menuitem", { name: "Delete…" }).click();
     const confirm = page.getByRole("alertdialog", { name: "Delete Chen?" });
     await expect(confirm).toContainText(
-      "3 tasks use Chen. They keep their history and will show no agent.",
+      "3 tasks use Chen. Its tasks keep their history. To start one again, choose another agent on the task's page.",
     );
     await expect(confirm).toContainText(
-      "One of them hasn't started yet. It will need another agent before it can start.",
+      "It is the default agent; new tasks will need another one.",
     );
     await shoot(page, "agent-delete");
     await confirm.getByRole("button", { name: "Cancel" }).click();
@@ -222,6 +228,7 @@ test.describe("agents, the real core with the fake engine", () => {
     await page.getByRole("menuitem", { name: "Delete…" }).click();
     const confirm = page.getByRole("alertdialog", { name: `Delete ${name} Two?` });
     await expect(confirm).toContainText(`No tasks use ${name} Two.`);
+    await expect(confirm).not.toContainText("default agent");
     await confirm.getByRole("button", { name: "Delete agent" }).click();
     await expect(confirm).toBeHidden();
     await expect(card(page, `${name} Two`)).toHaveCount(0);

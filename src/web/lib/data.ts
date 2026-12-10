@@ -95,6 +95,11 @@ export const useEngines = () => useAppState((s) => s.engines);
 export const useInboxCount = () =>
   useAppState((s) => s.tasks.filter((task) => isOpen(task) && task.status === "needs_you").length);
 
+/** `GET /api/settings`: the user-editable keys only. `api.settings.set` answers all of them. */
+export const SETTINGS_KEY = ["settings"] as const;
+export const useSettings = () =>
+  useQuery({ queryKey: SETTINGS_KEY, queryFn: ({ signal }) => api.settings.get(signal) });
+
 /** A flow run with its events; kept current by `flow_run.updated` frames. */
 export const useFlowRun = (id: string | undefined) =>
   useQuery({

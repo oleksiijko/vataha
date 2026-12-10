@@ -3,7 +3,14 @@ import { Bot, MoreHorizontal, Pencil, Plus, Trash2, TriangleAlert } from "lucide
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { api } from "@/lib/api";
-import { applyLocally, useAgents, useAllTasks, useEngines, useStateQuery } from "@/lib/data";
+import {
+  applyLocally,
+  useAgents,
+  useAllTasks,
+  useEngines,
+  useSettings,
+  useStateQuery,
+} from "@/lib/data";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -225,9 +232,8 @@ function AgentCard({
 }
 
 /**
- * Asks before deleting and says what happens to the agent's tasks, as the core does it:
- * they keep their history and lose their agent; one that hasn't started needs another
- * agent before it can start.
+ * Asks before deleting and says what happens, as the core does it: the agent's tasks keep
+ * their history and lose their agent, and the default agent setting is cleared.
  */
 function DeleteAgentDialog({
   agent,
@@ -247,11 +253,16 @@ function DeleteAgentDialog({
   if (agent) last.current = agent;
   const shown = last.current;
   const own = shown ? tasks.filter((task) => task.agentId === shown.id) : [];
-  const notStarted = own.filter((task) => task.status === "todo").length;
+  const settings = useSettings();
+  const isDefault = shown !== null && settings.data?.defaultAgentId === shown.id;
+  const refetchSettings = settings.refetch;
 
   useEffect(() => {
-    if (agent) setFailure(null);
-  }, [agent]);
+    if (!agent) return;
+    setFailure(null);
+    // Settings has no live frame; read the default agent again each time the dialog opens.
+    void refetchSettings();
+  }, [agent, refetchSettings]);
 
   const remove = async () => {
     if (!shown) return;
@@ -272,24 +283,26 @@ function DeleteAgentDialog({
     <Dialog open={agent !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent role="alertdialog">
         <DialogHeader>
-          <DialogTitle>Delete {shown?.name}?</DialogTitle>
+          <DialogTitle>
+            Delete <bdi>{shown?.name}</bdi>?
+          </DialogTitle>
           <DialogDescription>
-            {own.length === 0
-              ? `No tasks use ${shown?.name}.`
-              : `${own.length} task${own.length === 1 ? " uses" : "s use"} ${shown?.name}. ${
-                  own.length === 1 ? "It keeps its" : "They keep their"
-                } history and will show no agent.`}{" "}
+            {own.length === 0 ? (
+              <>
+                No tasks use <bdi>{shown?.name}</bdi>.
+              </>
+            ) : (
+              <>
+                {own.length} task{own.length === 1 ? " uses" : "s use"} <bdi>{shown?.name}</bdi>.
+                Its tasks keep their history. To start one again, choose another agent on the task's
+                page.
+              </>
+            )}{" "}
             This can't be undone.
           </DialogDescription>
         </DialogHeader>
-        {notStarted > 0 && (
-          <p className="text-ui">
-            {own.length === 1
-              ? "It hasn't started yet, so it will need another agent before it can start."
-              : notStarted === 1
-                ? "One of them hasn't started yet. It will need another agent before it can start."
-                : `${notStarted} of them haven't started yet. They will need another agent before they can start.`}
-          </p>
+        {isDefault && (
+          <p className="text-ui">It is the default agent; new tasks will need another one.</p>
         )}
         {failure && (
           <p role="alert" className="text-ui text-danger-foreground">
