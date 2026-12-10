@@ -18,20 +18,17 @@ type ConfirmDialogProps = {
   children: React.ReactNode;
   /** The button's words, e.g. "Remove project". */
   confirmLabel: string;
-  /** Why it can't be done right now: shown in the dialog, and the confirm button is off. */
-  blockedReason?: string | null;
   /** Does the thing; the dialog closes when it resolves and shows the error when it throws. */
   onConfirm: () => Promise<void>;
 };
 
-/** Asks before a destructive action; a refusal is shown inside, not lost in a toast. */
+/** Asks before a destructive action; the core's refusal is shown under the button, not in a toast. */
 export function ConfirmDialog({
   open,
   onOpenChange,
   title,
   children,
   confirmLabel,
-  blockedReason,
   onConfirm,
 }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false);
@@ -65,14 +62,15 @@ export function ConfirmDialog({
             <div className="grid gap-2">{children}</div>
           </DialogDescription>
         </DialogHeader>
-        {blockedReason && (
-          <p
-            id="confirm-blocked"
-            className="rounded-md bg-warning-tint px-3 py-2 text-ui text-warning-foreground"
-          >
-            {blockedReason}
-          </p>
-        )}
+        <DialogFooter>
+          <Button variant="outline" size="lg" disabled={busy} onClick={() => change(false)}>
+            Cancel
+          </Button>
+          <Button variant="destructive" size="lg" disabled={busy} onClick={() => void confirm()}>
+            {busy ? "Working…" : confirmLabel}
+          </Button>
+        </DialogFooter>
+        {/* The core's refusal, under the button that asked. */}
         {error && (
           <p
             role="alert"
@@ -81,20 +79,6 @@ export function ConfirmDialog({
             {error}
           </p>
         )}
-        <DialogFooter>
-          <Button variant="outline" size="lg" disabled={busy} onClick={() => change(false)}>
-            Cancel
-          </Button>
-          <Button
-            variant="destructive"
-            size="lg"
-            disabled={busy || Boolean(blockedReason)}
-            aria-describedby={blockedReason ? "confirm-blocked" : undefined}
-            onClick={() => void confirm()}
-          >
-            {busy ? "Working…" : confirmLabel}
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
