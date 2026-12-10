@@ -64,7 +64,7 @@ import {
   deriveTitle,
   oneLine,
 } from "./text";
-import type { CreateTaskInput, TaskRuntime, WakeDigest } from "./types";
+import type { CreateTaskInput, SetupRun, TaskRuntime, WakeDigest } from "./types";
 
 export interface TaskServiceDeps {
   db: Db;
@@ -85,6 +85,8 @@ interface Live {
   run: AbortController | null;
   /** The running check command. */
   check: AbortController | null;
+  /** A flow card's setup command, run for its flow outside the flow's queue. */
+  setup: AbortController | null;
   /** Fix rounds sent since the last turn that was not a check turn. */
   checkRounds: number;
   /** Start steps and check runs still in flight; halting waits for them to finish. */
@@ -231,6 +233,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       live = {
         run: null,
         check: null,
+        setup: null,
         checkRounds: 0,
         work: new Set(),
         pending: new Map(),
@@ -374,17 +377,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     return join(task.worktreePath, (await repoOf(project.path))?.prefix ?? "");
   }
 
-  /**
-   * Returns false when the user stopped it; throws when it failed. Without a session (a flow
-   * card) the outcome goes into the error instead of a notice.
-   */
+  /** Runs the setup command and posts its report as a notice on the session. */
   async function runSetup(
     taskId: string,
-    sessionId: string | null,
+    sessionId: string,
     command: string,
     workspace: Workspace,
     signal: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<SetupRun> {
     write(taskId, { activity: "Running setup" });
     const outcome = await runShellCommand(command, {
       cwd: workspace.cwd,
@@ -395,22 +395,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
       signal,
     });
-    if (outcome.aborted) return false;
+    if (outcome.aborted) return { status: "stopped" };
     const ok = outcome.exitCode === 0;
     const report = commandNotice("setup", command, outcome, setupTimeoutMs);
-    if (sessionId !== null) notice(sessionId, ok ? "info" : "error", report);
+    notice(sessionId, ok ? "info" : "error", report);
     if (!ok) {
-      throw new Error(
-        sessionId === null
-          ? report
-          : outcome.timedOut
-            ? "The setup command ran out of time."
-            : `The setup command failed with exit code ${outcome.exitCode ?? "unknown"}.`,
-      );
+      const reason = outcome.timedOut
+        ? "The setup command ran out of time."
+        : `The setup command failed with exit code ${outcome.exitCode ?? "unknown"}.`;
+      return { status: "failed", reason, report };
     }
     setSetupDone(workspace.ownerId, true);
     write(taskId, { activity: null });
-    return true;
+    return { status: "done" };
   }
 
   function preambleFor(task: Task, instructions: string): string {
@@ -466,8 +463,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         sessionTasks.set(session.id, taskId);
       }
       if (workspace.setupNeeded && project.setupCommand !== null) {
-        const ran = await runSetup(taskId, session.id, project.setupCommand, workspace, signal);
-        if (!ran) return null;
+        const setup = await runSetup(taskId, session.id, project.setupCommand, workspace, signal);
+        if (setup.status === "stopped") return null;
+        if (setup.status === "failed") throw new Error(setup.reason);
       }
       return session.id;
     });
@@ -922,6 +920,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     abortStart(taskId, live);
     live.check?.abort();
     live.check = null;
+    live.setup?.abort();
     // Aborted work ends within a command's kill grace; a step stuck past that (an engine
     // that never answers a prompt) must not hold delete or archive forever.
     await Promise.race([Promise.all(live.work), Bun.sleep(haltWaitMs)]);
@@ -1246,20 +1245,52 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       refuseIfRemoving(taskId);
       const task = mustTask(taskId);
       const project = mustProject(task);
-      return withWorkspaceLock(workspaceKey(task), async () => {
+      const workspace = await withWorkspaceLock(workspaceKey(task), () =>
+        prepareWorkspace(task, project),
+      );
+      return {
+        cwd: workspace.cwd,
+        setupNeeded: workspace.setupNeeded && project.setupCommand !== null,
+      };
+    },
+
+    async setUpWorkspace(taskId, signal) {
+      refuseIfRemoving(taskId);
+      const task = mustTask(taskId);
+      if (task.kind !== "flow") throw badRequest("Only a flow card's setup runs for its flow.");
+      const project = mustProject(task);
+      const live = liveOf(taskId);
+      const own = new AbortController();
+      live.setup = own;
+      const stop = AbortSignal.any([signal, own.signal]);
+      // The same setup a task's first prompt runs, once per worktree, holding the same lock.
+      const work = withWorkspaceLock(workspaceKey(task), async (): Promise<SetupRun> => {
         const workspace = await prepareWorkspace(task, project);
-        // The same setup a task's first prompt runs, once per worktree.
-        if (workspace.setupNeeded && project.setupCommand !== null) {
-          await runSetup(
+        if (!workspace.setupNeeded || project.setupCommand === null) return { status: "done" };
+        if (stop.aborted) return { status: "stopped" };
+        // A flow card never prompts an engine: its session only holds notices like this one.
+        const session =
+          getTaskSession(db, taskId) ??
+          sessions.create({
+            kind: "task",
             taskId,
-            null,
-            project.setupCommand,
-            workspace,
-            new AbortController().signal,
-          );
-        }
-        return workspace.cwd;
+            engineId: "",
+            cwd: workspace.cwd,
+            model: null,
+            engineMode: null,
+            autonomy: "ask",
+            role: "crew",
+            preamble: null,
+            agentId: null,
+          });
+        return runSetup(taskId, session.id, project.setupCommand, workspace, stop);
       });
+      track(live, work);
+      try {
+        return await work;
+      } finally {
+        if (live.setup === own) live.setup = null;
+      }
     },
 
     setFlowCard(taskId, change) {
@@ -1283,6 +1314,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       for (const live of lives.values()) {
         live.run?.abort();
         live.check?.abort();
+        live.setup?.abort();
       }
       // A killed command still runs in its folder until it exits, and Windows refuses to
       // remove a folder in use; as in `halt`, a step stuck past the wait does not hold the stop.

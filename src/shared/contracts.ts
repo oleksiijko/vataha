@@ -798,6 +798,8 @@ export const flowActiveSchema = z.object({
     .optional(),
   /** A command block: the command line while it runs. */
   command: z.string().optional(),
+  /** The project's setup command runs in the flow's workspace; the block starts after it. */
+  preparing: z.boolean().optional(),
 });
 export type FlowActive = z.infer<typeof flowActiveSchema>;
 
@@ -886,6 +888,11 @@ export const flowEventSchema = z.discriminatedUnion("kind", [
       summary: z.string(),
       next: z.string().nullable(),
     }),
+  }),
+  /** The project's setup command ran in the flow's workspace before a block. */
+  flowEventBase.extend({
+    kind: z.literal("setup"),
+    data: z.object({ blockId: z.string(), outcome: z.enum(["done", "failed", "stopped"]) }),
   }),
   /** A control block decided (or an agent's `next` chose) the way on. */
   flowEventBase.extend({

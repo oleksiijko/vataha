@@ -50,7 +50,7 @@ import { runShellCommand, type ShellResult } from "../platform/shell";
 import type { Rooms } from "../rooms/rooms";
 import type { SessionManager } from "../sessions/types";
 import { oneLine } from "../tasks/text";
-import type { FlowCardChange, TaskRuntime } from "../tasks/types";
+import type { FlowCardChange, SetupRun, TaskRuntime } from "../tasks/types";
 import {
   gitOk,
   headOf,
@@ -132,6 +132,8 @@ const LETTERS = ["A", "B", "C", "D", "E"];
 const MIRRORED: ReadonlySet<Attention["kind"]> = new Set(["permission", "question", "room_paused"]);
 const DETAIL_MAX = 300;
 const LIVE: ReadonlySet<FlowRun["status"]> = new Set(["running", "waiting", "blocked"]);
+/** Blocks that work in the flow card's folder, so the project's setup command runs first. */
+const IN_CARD_FOLDER: ReadonlySet<Block["type"]> = new Set(["agent", "team", "debate", "command"]);
 
 const badRequest = (message: string) => new HttpError(400, message);
 const conflict = (message: string) => new HttpError(409, message);
@@ -143,6 +145,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
   /** The tail of every run's queue. */
   const queues = new Map<string, Promise<void>>();
   /** Running command blocks, by run id. */
+  /** The process a run waits for outside its queue: a command block's, or the setup command. */
   const commands = new Map<string, { controller: AbortController; cardId: string }>();
   /** The last turn of each block task whose end was already handled (events repeat). */
   const evaluated = new Map<string, string>();
@@ -416,7 +419,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
             };
           }
         }
-        const what = active.command ?? name(active.blockId);
+        const what = active.preparing ? "setup" : (active.command ?? name(active.blockId));
         return {
           status: "working",
           attention: null,
@@ -898,7 +901,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         return followPort(ctx, block, done ? "done" : "again");
       }
       case "command": {
-        const cwd = await tasks.ensureWorkspace(mustCard(ctx.run).id);
+        const { cwd } = await tasks.ensureWorkspace(mustCard(ctx.run).id);
         startActive(ctx, {
           blockId: block.id,
           taskIds: [],
@@ -939,15 +942,64 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     run.status = "running";
     run.state.waiting = null;
     run.state.blocked = null;
+    await startOrBlock(ctx, block);
+  }
+
+  /** Starts `block`, after the project's setup command when its folder still needs it. */
+  async function startOrBlock(ctx: Job, block: Block): Promise<void> {
     try {
+      const card = mustCard(ctx.run);
+      if (IN_CARD_FOLDER.has(block.type) && (await tasks.ensureWorkspace(card.id)).setupNeeded) {
+        return prepare(ctx, block);
+      }
       await startBlock(ctx, block);
     } catch (error) {
       setBlocked(ctx, {
-        blockId,
+        blockId: block.id,
         taskId: null,
         reason: `"${block.name}" could not start: ${messageOf(error)}`,
       });
     }
+  }
+
+  // ─── Setup ──────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Runs the setup command outside the run's queue, so the run route answers and Stop acts at
+   * once; its end comes back as an event, like a command block's.
+   */
+  function prepare(ctx: Job, block: Block): void {
+    const { run } = ctx;
+    run.state.active = [{ blockId: block.id, taskIds: [], startedAt: Date.now(), preparing: true }];
+    ctx.dirty = true;
+    const controller = new AbortController();
+    commands.set(run.id, { controller, cardId: run.taskId });
+    const ended = (setup: SetupRun) =>
+      background(run.id, (later) => setupEnded(later, block, controller, setup));
+    tasks.setUpWorkspace(run.taskId, controller.signal).then(ended, (error: unknown) => {
+      const reason = `The setup command could not run: ${messageOf(error)}`;
+      ended({ status: "failed", reason, report: reason });
+    });
+  }
+
+  async function setupEnded(
+    ctx: Job,
+    block: Block,
+    controller: AbortController,
+    setup: SetupRun,
+  ): Promise<void> {
+    event(ctx, { kind: "setup", data: { blockId: block.id, outcome: setup.status } });
+    if (commands.get(ctx.run.id)?.controller !== controller) return; // stopped, retried or skipped
+    commands.delete(ctx.run.id);
+    if (ctx.run.status !== "running" || activeOf(ctx.run)?.blockId !== block.id) return;
+    ctx.run.state.active = [];
+    if (setup.status === "done") return startOrBlock(ctx, block);
+    setBlocked(ctx, {
+      blockId: block.id,
+      taskId: null,
+      // The card was archived or deleted meanwhile; its own handling ends the run.
+      reason: setup.status === "failed" ? setup.report : "The setup command was stopped.",
+    });
   }
 
   // ─── Command blocks ─────────────────────────────────────────────────────────────────────
@@ -1443,12 +1495,12 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
           reason: "Vataha stopped while the run moved on. Retry to run the block again.",
         });
       }
-      if (active.command !== undefined) {
+      if (active.command !== undefined || active.preparing) {
+        const what = active.preparing ? "the setup command" : "the command";
         return setBlocked(ctx, {
           blockId: active.blockId,
           taskId: null,
-          reason:
-            "Vataha stopped while the command ran. If Vataha was stopped abruptly, the command may still be running; Retry runs it again even so.",
+          reason: `Vataha stopped while ${what} ran. If Vataha was stopped abruptly, ${what} may still be running; Retry runs it again even so.`,
         });
       }
       for (const taskId of [...active.taskIds]) await settle(ctx, taskId, true);
@@ -1536,7 +1588,8 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         );
       });
       bus.emit("flow_run.updated", { run: mustRun(run.id) });
-      return action(run.id, async (ctx) => {
+      // The run is recorded: the request ends here; the first block starts in the run's queue.
+      background(run.id, async (ctx) => {
         try {
           await tasks.ensureWorkspace(card.id);
         } catch (error) {
@@ -1548,6 +1601,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         }
         await enterBlock(ctx, ctx.run.snapshot.startBlockId);
       });
+      return mustRun(run.id);
     },
 
     view(runId) {

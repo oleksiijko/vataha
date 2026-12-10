@@ -3,7 +3,8 @@
 // block task report its result through the `finish` tool.
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import type {
   Agent,
   Block,
@@ -24,6 +25,7 @@ import {
   raceTwoModels,
   researchInParallel,
 } from "@shared/flow-templates";
+import { HALT_WAIT_MS } from "@shared/limits";
 import { getFlowRun, getTask, getTaskSession, listTurns } from "../db/rows";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { git, gitOk } from "../workspaces/git";
@@ -875,6 +877,87 @@ describe("the flow runner", () => {
     expect(done.run.state.handoffs[0]?.exitCode).toBe(0);
   });
 
+  describe("a setup command runs outside the run's queue", () => {
+    /** Writes its process id into the workspace, then waits half a minute. */
+    const slowSetup = bunLine(
+      "require('fs').writeFileSync('setup.pid', String(process.pid)); setTimeout(() => {}, 30000)",
+    );
+    const check: Block = {
+      id: "Check",
+      name: "Check",
+      position: { x: 0, y: 0 },
+      type: "command",
+      command: bunLine("process.exit(0)"),
+      timeoutMs: 60_000,
+    };
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    /** Starts a run of one command block on a project whose setup command is `setup`. */
+    const startWithSetup = async (setup: string) => {
+      const project = await f.newProject(await makeRepo());
+      await api.request("PATCH", `/api/projects/${project.id}`, { setupCommand: setup });
+      const flow = await f.save(graphOf([check]));
+      const started = performance.now();
+      const run = await api.post<FlowRun>(
+        `/api/flows/${flow.id}/run`,
+        { projectId: project.id, goal: "Check it." },
+        201,
+      );
+      return { run, answeredMs: performance.now() - started };
+    };
+    /** Waits for the slow setup to write its process id. */
+    const setupPid = async (run: FlowRun) => {
+      await f.until(run.id, (v) => v.run.state.active[0]?.preparing === true);
+      const file = join(f.task(run.taskId).worktreePath ?? "", "setup.pid");
+      for (let i = 0; i < 400 && !existsSync(file); i++) await Bun.sleep(25);
+      return Number(readFileSync(file, "utf8"));
+    };
+    const setupEvents = async (run: FlowRun) =>
+      (await api.get<FlowReplayPage>(`/api/flow-runs/${run.id}/replay`)).entries.flatMap((e) =>
+        e.source === "flow" && e.event.kind === "setup" ? [e.event.data] : [],
+      );
+
+    test("the run route answers within 1 s while a slow setup runs", async () => {
+      const { run, answeredMs } = await startWithSetup(slowSetup);
+      expect(answeredMs).toBeLessThan(1000);
+      await setupPid(run);
+      expect(f.task(run.taskId)).toMatchObject({ status: "working", activity: "Running setup" });
+      expect((await f.act(run.id, "stop")).status).toBe("stopped");
+    });
+
+    test("Stop during setup ends the run at once, and the setup process is gone", async () => {
+      const { run } = await startWithSetup(slowSetup);
+      const pid = await setupPid(run);
+      expect(alive(pid)).toBe(true);
+      const asked = performance.now();
+      expect((await f.act(run.id, "stop")).status).toBe("stopped");
+      expect(performance.now() - asked).toBeLessThan(HALT_WAIT_MS);
+      for (let i = 0; i < 200 && alive(pid); i++) await Bun.sleep(50);
+      expect(alive(pid)).toBe(false);
+      await f.until(run.id, (v) => kinds(v).includes("setup"));
+      expect(await setupEvents(run)).toEqual([{ blockId: "Check", outcome: "stopped" }]);
+    });
+
+    test("a failing setup blocks the run with its report, also posted on the card's chat", async () => {
+      const { run } = await startWithSetup(bunLine("console.log('setup broke'); process.exit(3)"));
+      const blocked = await f.status(run.id, "blocked");
+      const reason = blocked.run.state.blocked?.reason ?? "";
+      expect(reason).toContain("failed with exit code 3");
+      expect(reason).toContain("setup broke");
+      const items = await api.get<ItemsPage>(`/api/tasks/${run.taskId}/items`);
+      expect(items.items.filter((i) => i.kind === "notice")).toMatchObject([
+        { kind: "notice", level: "error", text: reason },
+      ]);
+      expect(await setupEvents(run)).toEqual([{ blockId: "Check", outcome: "failed" }]);
+    });
+  });
+
   test("a team whose agent is gone creates no task, however often it is retried", async () => {
     const gone = await f.newAgent();
     const run = await f.start(
@@ -990,6 +1073,7 @@ describe("the flow runner", () => {
       run.state.active.some(
         (a) =>
           a.command !== undefined ||
+          a.preparing === true ||
           a.taskIds.some((id) => {
             const task = getTask(core.db, id);
             return (
