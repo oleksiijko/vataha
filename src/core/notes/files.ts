@@ -7,12 +7,8 @@
 import { type BigIntStats, constants, realpathSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import {
-  isVisibleText,
-  type NoteFreshness,
-  type NoteRef,
-  type NoteRefInput,
-} from "@shared/contracts";
+import type { NoteFreshness, NoteRef, NoteRefInput } from "@shared/contracts";
+import { findHiddenChar } from "@shared/hidden-chars";
 import { NOTE_REF_MAX_BYTES, NOTE_REFS_MAX, NOTES_PER_PROJECT_MAX } from "@shared/limits";
 import { HttpError } from "../http/server";
 import { isInside } from "../platform/paths";
@@ -82,7 +78,7 @@ function locate(root: string, refPath: string): Located {
       unreadable: false,
     };
   }
-  if (!isVisibleText(path)) {
+  if (findHiddenChar(path, "line") !== null) {
     return {
       problem: `${refPath} leads to a file whose name has control or invisible characters.`,
       unreadable: false,

@@ -996,9 +996,13 @@ no send, wake or continue starts an engine; it has no turns, so the Advisor,
 usage and the restart sweep never count it). Stop, delete and archive stop the setup
 command's process tree at once. The replay shows each setup run as one `setup`
 event with its outcome (`done`, `failed`, `stopped`). A graph has at most
-50 blocks and 200 edges (`limits.ts`, enforced by its zod schema); block names
-and edge labels refuse control and format characters (`\p{Cc}`, `\p{Cf}`,
-`hasControlOrFormatChars` in `src/shared/contracts.ts`).
+50 blocks and 200 edges (`limits.ts`, enforced by its zod schema). Every text
+of a graph is checked for hidden characters by its kind (section 12):
+block and edge ids, a command block's command and a predicate's field as
+`command`; names, edge labels, team roles and a predicate's text value as
+`line`; instructions and a gate's prompt as `text`. `graphProblems` runs the
+check, so saving, export and import and the setup chat all refuse the same
+graphs.
 
 A run never waits on something that cannot happen. A job started by an event
 (a turn settling, a timer, a restart) that is refused — the critic archived,
@@ -1203,7 +1207,15 @@ Global frames go to every client. Item frames go only to clients that sent
   (prompts, instructions) allow only what real text needs, in context: emoji
   joiners and presentation selectors, keycaps, the England/Scotland/Wales
   flags, and the joiners of Arabic-family and Indic words. The error names the
-  code point and its position.
+  code point and its position. It is the only check: agents, tasks, projects,
+  notes (titles and ref paths `line`, bodies `text`, and the resolved file
+  name of a ref), flows (section 10), the project file (`instructions` as
+  `text`, globs `line`, branch templates, rule commands and agent launch
+  arguments `command`), imports and the `set_status` tool (`line`, after line
+  breaks fold to a space). Text shown to an engine inside a fence is also
+  stripped of format characters (`neutralizeFencedText`); that strips, it does
+  not refuse. Besides the default-ignorables, the blank Braille pattern
+  (U+2800) is refused: it renders as a space.
 
 ## 13. Interface
 
@@ -1736,8 +1748,9 @@ until the user turns it on (`notifications` in `/api/settings`).
 `POST /api/import` with `{ document, dryRun }`. A dry run returns the plan
 (create, rename on a name clash, skip for an identical item, problems) and
 writes nothing; without it the plan is made again and applied in one
-transaction. An item with a problem (invalid, hidden characters, a flow using
-an agent that is not imported) is left out and named. Each agent row shows its
+transaction. An item with a problem (invalid, hidden characters by the same
+checks as `POST /api/agents` and `graphProblems`, a flow using an agent that is
+not imported) is left out and named. Each agent row shows its
 autonomy, engine mode, model, extra arguments and the first lines of its
 instructions; an agent that works freely, or whose mode or arguments look like
 they skip the engine's own prompts, adds a sentence to `plan.warnings`. Agent
@@ -1759,10 +1772,9 @@ the API and the two crew tools).
 - **Writing.** An agent calls `note_add({ kind, title, body, refs })`; the user
   writes notes over the API (`POST /api/projects/:id/notes`, answered 201, or
   200 when it replaced a note). `body` is at most 2 KB (UTF-8), `refs` at most
-  20, the title one line. Text may hold tabs and line breaks but no control,
-  format, private-use or invisible character, nor a blank filler (U+2800, the
-  Hangul fillers); a ref path holds no tab or line break at all. One check
-  (`isVisibleText` in the contracts) serves titles, text and paths. Every ref
+  20, the title one line. The shared check of section 12 serves titles and
+  paths (`line`) and text (`text`, so tabs and line breaks are allowed); a ref
+  path holds no tab or line break at all. Every ref
   must resolve to a regular file of at most 16 MB inside the project: an
   agent's refs are checked in its task's workspace, the user's in the project
   folder. The path is resolved first and refused when it leaves the folder,

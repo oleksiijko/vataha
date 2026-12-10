@@ -18,14 +18,12 @@ import {
 } from "@shared/config";
 import {
   type Agent,
-  agentColorSchema,
-  autonomySchema,
-  type Block,
-  engineIdSchema,
+  agentFields,
   type Flow,
   type FlowGraph,
   flowGraphInputSchema,
   nameInput,
+  visibleAs,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
@@ -44,21 +42,6 @@ export interface FlowBundleStore {
   insert(input: { name: string; graph: FlowGraph }): Flow;
 }
 
-// ─── Text a preview cannot show ──────────────────────────────────────────────────────────
-
-/** Control, format and bidi characters, lone surrogates, tag characters. */
-const HIDDEN =
-  /(?![\t\n\r])\p{Cc}|[\u00ad\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}]|\p{Cs}/u;
-/** In one-line text also line breaks, tabs and the joiners. */
-const HIDDEN_IN_LINE = /[\t\n\r\u2028\u2029]|\u200c|\u200d/;
-
-function hiddenCharacter(text: string, multiline: boolean): string | null {
-  const found = HIDDEN.exec(text) ?? (multiline ? null : HIDDEN_IN_LINE.exec(text));
-  if (!found) return null;
-  const code = found[0].codePointAt(0) ?? 0;
-  return `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
-}
-
 // ─── Export ──────────────────────────────────────────────────────────────────────────────
 
 const slug = (name: string) =>
@@ -71,35 +54,6 @@ const slug = (name: string) =>
     .slice(0, 40) || "agent";
 
 const agentRefs = (graph: FlowGraph): string[] => graph.blocks.flatMap(blockAgentIds);
-
-/**
- * The text of a block that reaches an agent's prompt or a shell, and whether it may span
- * lines. Exhaustive for the same reason as `mapAgents`.
- */
-function blockTexts(block: Block): [text: string, multiline: boolean][] {
-  switch (block.type) {
-    case "agent":
-    case "race":
-    case "debate":
-      return [[block.instructions, true]];
-    case "team":
-      return [
-        [block.instructions, true],
-        ...block.members.map((m): [string, boolean] => [m.role, false]),
-      ];
-    case "gate":
-      return [[block.prompt, true]];
-    case "command":
-      return [[block.command, false]];
-    case "condition":
-    case "loop":
-      return [];
-    default: {
-      const unknown: never = block;
-      return unknown;
-    }
-  }
-}
 
 export function exportDocument(deps: {
   db: Db;
@@ -148,16 +102,11 @@ const envelopeSchema = z.object({
   flows: z.array(z.unknown()).max(L.IMPORT_FLOWS_MAX),
 });
 
-const lineInput = z.string().trim().min(1).max(200);
+// An agent's fields with the checks POST /api/agents runs (hidden characters included);
+// its arguments are checked by the launch schema below.
 const importedAgentSchema = z.object({
-  key: z.string().min(1).max(64),
-  name: nameInput,
-  engineId: engineIdSchema,
-  model: lineInput.nullable(),
-  engineMode: lineInput.nullable(),
-  autonomy: autonomySchema,
-  instructions: z.string().trim().max(L.INSTRUCTIONS_MAX),
-  color: agentColorSchema,
+  key: z.string().min(1).max(64).superRefine(visibleAs("command")),
+  ...agentFields,
   args: z.array(z.string()).max(L.AGENT_ARGS_MAX),
 });
 const importedFlowSchema = z.object({ name: nameInput, graph: flowGraphInputSchema });
@@ -189,7 +138,9 @@ function importedName(name: string, taken: Set<string>): string {
 
 const firstIssue = (error: z.ZodError) => {
   const issue = error.issues[0];
-  return issue ? `${issue.path.join(".") || "value"}: ${issue.message}` : "invalid";
+  if (!issue) return "invalid.";
+  const text = `${issue.path.join(".") || "value"}: ${issue.message}`;
+  return /[.!?]$/.test(text) ? text : `${text}.`;
 };
 
 const sameAgent = (a: Agent, args: string[], b: ImportedAgent) =>
@@ -269,27 +220,13 @@ function prepare(
     const parsed = importedAgentSchema.safeParse(item);
     const label = `Agent ${i + 1}`;
     if (!parsed.success) {
-      problems.push(`${label} was left out: ${firstIssue(parsed.error)}.`);
+      problems.push(`${label} was left out: ${firstIssue(parsed.error)}`);
       continue;
     }
     const agent = parsed.data;
-    const hidden =
-      hiddenCharacter(agent.key, false) ??
-      hiddenCharacter(agent.name, false) ??
-      hiddenCharacter(agent.model ?? "", false) ??
-      hiddenCharacter(agent.engineMode ?? "", false) ??
-      hiddenCharacter(agent.instructions, true) ??
-      agent.args.map((a) => hiddenCharacter(a, false)).find((h) => h !== null) ??
-      null;
-    if (hidden) {
-      problems.push(
-        `${label} ("${agent.key}") was left out: it contains the hidden character ${hidden}.`,
-      );
-      continue;
-    }
     const args = agentLaunchPatchSchema.safeParse({ args: agent.args });
     if (!args.success) {
-      problems.push(`${label} ("${agent.name}") was left out: ${firstIssue(args.error)}.`);
+      problems.push(`${label} ("${agent.name}") was left out: ${firstIssue(args.error)}`);
       continue;
     }
     if (prepared.agentIds.has(agent.key)) {
@@ -332,26 +269,12 @@ function prepare(
     const parsed = importedFlowSchema.safeParse(item);
     const label = `Flow ${i + 1}`;
     if (!parsed.success) {
-      problems.push(`${label} was left out: ${firstIssue(parsed.error)}.`);
+      problems.push(`${label} was left out: ${firstIssue(parsed.error)}`);
       continue;
     }
     const { name, graph } = parsed.data;
-    const hidden = [
-      hiddenCharacter(name, false),
-      ...graph.edges.map((e) => hiddenCharacter(e.label ?? "", false)),
-      ...graph.blocks.flatMap((b) => [
-        hiddenCharacter(b.name, false),
-        // Instructions, prompts, roles and commands reach agents or a shell: no hidden text.
-        ...blockTexts(b).map(([text, multiline]) => hiddenCharacter(text, multiline)),
-      ]),
-    ].find((h) => h !== null);
-    if (hidden) {
-      problems.push(
-        `${label} ("${name}") was left out: it contains the hidden character ${hidden}.`,
-      );
-      continue;
-    }
-    // The checks the flows service runs on a saved graph (ids, names, edges, ports, caps).
+    // The checks the flows service runs on a saved graph (ids, names, edges, ports, caps,
+    // and every text by its kind: no character a preview cannot show).
     const graphProblem = graphProblems(graph)[0];
     if (graphProblem) {
       problems.push(`${label} ("${name}") was left out: ${graphProblem}`);

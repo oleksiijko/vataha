@@ -159,17 +159,61 @@ describe("graphProblems", () => {
     );
   });
 
-  test("control and format characters are refused in block names and edge labels", () => {
+  test("hidden characters are refused in every text of a graph, by kind", () => {
+    const invisible = (at: number, cp = "200B", name = "zero width space") =>
+      `Remove the invisible character U+${cp} (${name}) at position ${at}.`;
+    const labelled = (from: string, to: string, label: string) => ({
+      ...edge(from, to),
+      id: `${from}-${to}`,
+      label,
+    });
     const text = graphProblems(
       graph(
         [agent("a", { name: "A\u001b[31m" }), agent("b"), agent("c")],
-        [edge("a", "b", "x\u0000"), edge("a", "c", "y\u200b")],
+        [labelled("a", "b", "x\u0000"), labelled("a", "c", "y\u200b")],
       ),
     ).join(" ");
-    expect(text).toContain('The name of block "a" holds a control or format character.');
-    expect(text).toContain('The label of edge "a-b-x\u0000" holds a control or format character.');
-    expect(text).toContain("holds a control or format character.");
-    expect(graphProblems(graph([agent("a", { name: "Plan — 🎉 Ünïcode" })]))).toEqual([]);
+    expect(text).toContain(`The name of block "a": ${invisible(2, "001B", "control character")}`);
+    expect(text).toContain(`The label of edge "a-b": ${invisible(2, "0000", "control character")}`);
+    expect(text).toContain(`The label of edge "a-c": ${invisible(2)}`);
+
+    // Block texts: instructions and a gate's prompt are text, a role a line, a command and a
+    // predicate's field a command, a predicate's value a line.
+    const blocks: Block[] = [
+      agent("i", { instructions: "Do it.\u202e" }),
+      { id: "g", name: "G", position: at, type: "gate", prompt: "Ship?\u200b" },
+      {
+        id: "x",
+        name: "X",
+        position: at,
+        type: "command",
+        command: "bun test\u200d",
+        timeoutMs: 60_000,
+      },
+      {
+        id: "w",
+        name: "W",
+        position: at,
+        type: "condition",
+        when: { all: [{ field: "data.ok", op: "==", value: "yes\u2060" }] },
+      },
+    ];
+    expect(graphProblems(graph(blocks)).filter((p) => p.includes("invisible"))).toEqual([
+      `The instructions of "I": ${invisible(7, "202E", "right-to-left override")}`,
+      `The prompt of "G": ${invisible(6)}`,
+      `The command of "X": ${invisible(9, "200D", "zero width joiner")}`,
+      `The condition value of "W": ${invisible(4, "2060", "word joiner")}`,
+    ]);
+
+    // Real text in any language passes: an emoji, accents, a Persian word with its ZWNJ.
+    const persian = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645";
+    expect(
+      graphProblems(
+        graph([
+          agent("a", { name: `Plan — 🎉 Ünïcode ${persian}`, instructions: `${persian} 👩‍💻` }),
+        ]),
+      ),
+    ).toEqual([]);
   });
 
   test("a cycle of control blocks only is refused; one through an agent is fine", () => {

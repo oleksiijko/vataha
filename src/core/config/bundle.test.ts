@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { ExportDocument, ImportResult } from "@shared/config";
-import type { Agent, Flow, FlowGraph } from "@shared/contracts";
+import type { Agent, Block, Flow, FlowGraph } from "@shared/contracts";
 import { listFlows } from "../db/rows";
 import { startTestCore, type TestCore } from "../testing";
 import { databaseFlowBundleStore } from "./bundle";
@@ -195,7 +195,10 @@ describe("export and import", () => {
     // The agent's name is refused by its schema, which uses the shared hidden-character check.
     expect(dry.plan.problems[0]).toContain("invisible character U+202E");
     expect(dry.plan.problems[1]).toContain('"nobody"');
-    expect(dry.plan.problems[2]).toContain("hidden character");
+    // The flows service's own graph check, by the text's kind (hidden-chars.ts).
+    expect(dry.plan.problems[2]).toContain(
+      'The prompt of "Approve": Remove the invisible character U+200B (zero width space)',
+    );
 
     const newer = await to.refused(
       "POST",
@@ -267,6 +270,45 @@ describe("the import preview (review items 6 and 11)", () => {
       '"Helpful reviewer" works freely: it runs commands and changes files without asking.',
       '"Bypass" uses the engine mode "bypassPermissions", which may skip the engine\'s own permission prompts.',
       '"Yolo" passes "--dangerously-skip-permissions" to the engine, which may skip its own permission prompts.',
+    ]);
+  });
+
+  test("a condition or loop whose predicate hides a character is left out", async () => {
+    const base = { id: "c", name: "Check", position: { x: 0, y: 0 } };
+    const control = (block: Block): FlowGraph => ({
+      blocks: [block],
+      edges: [],
+      startBlockId: "c",
+      maxSteps: 5,
+    });
+    const result = await api.post<ImportResult>("/api/import", {
+      document: doc(
+        [],
+        [
+          {
+            name: "Loop",
+            graph: control({
+              ...base,
+              type: "loop",
+              until: { field: "data.done\u200b", op: "==", value: true },
+              maxRounds: 3,
+            }),
+          },
+          {
+            name: "Condition",
+            graph: control({
+              ...base,
+              type: "condition",
+              when: { any: [{ field: "outcome", op: "==", value: "pass\u202e" }] },
+            }),
+          },
+        ],
+      ),
+      dryRun: true,
+    });
+    expect(result.plan.problems).toEqual([
+      'Flow 1 ("Loop") was left out: The condition field of "Check": Remove the invisible character U+200B (zero width space) at position 10.',
+      'Flow 2 ("Condition") was left out: The condition value of "Check": Remove the invisible character U+202E (right-to-left override) at position 5.',
     ]);
   });
 

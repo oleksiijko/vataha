@@ -14,7 +14,7 @@
 //   return, the line and paragraph separators and the combining grapheme joiner are allowed.
 //
 // The invisible characters are every Default_Ignorable_Code_Point plus the interlinear
-// annotations. A few are allowed back, each only right after the visible character it
+// annotations and the blank Braille pattern. A few are allowed back, each only right after the visible character it
 // belongs to (so never two in a row), which leaves no free position to hide bits in:
 // - U+FE0E/FE0F after an emoji, or after 0-9, # or * that a keycap U+20E3 follows;
 // - a Mongolian free variation selector after a Mongolian letter;
@@ -35,9 +35,11 @@ export interface HiddenChar {
   index: number;
 }
 
-const COMMAND_REFUSED_RE = /^[\p{Cc}\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\u2028\u2029]$/u;
+const COMMAND_REFUSED_RE =
+  /^[\p{Cc}\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]$/u;
 const CONTROL_RE = /^\p{Cc}$/u;
-const INVISIBLE_RE = /^[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb\u2028\u2029]$/u;
+// The blank Braille pattern is a symbol, not a default-ignorable, but renders as a space.
+const INVISIBLE_RE = /^[\p{Default_Ignorable_Code_Point}\ufff9-\ufffb\u2028\u2029\u2800]$/u;
 const PRIVATE_USE_RE = /^\p{Co}$/u;
 const ZWJ = 0x200d;
 const ZWNJ = 0x200c;
@@ -176,6 +178,7 @@ const NAMES = new Map<number, string>([
   [0x2067, "right-to-left isolate"],
   [0x2068, "first strong isolate"],
   [0x2069, "pop directional isolate"],
+  [0x2800, "blank braille pattern"],
   [0x3164, "hangul filler"],
   [0xfeff, "zero width no-break space"],
   [0xffa0, "hangul filler"],

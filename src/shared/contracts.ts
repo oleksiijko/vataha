@@ -22,7 +22,7 @@ export const engineIdSchema = z
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "Use lowercase letters, digits and dashes");
 
 /** Refuses characters that make the field read differently from what it is (hidden-chars.ts). */
-const visibleAs = (kind: HiddenCharKind) => (text: string, ctx: z.RefinementCtx) => {
+export const visibleAs = (kind: HiddenCharKind) => (text: string, ctx: z.RefinementCtx) => {
   const hit = findHiddenChar(text, kind);
   if (hit) ctx.addIssue({ code: "custom", message: hiddenCharMessage(hit) });
 };
@@ -46,11 +46,6 @@ const promptInput = z
   .max(L.PROMPT_MAX)
   .superRefine(visibleAs("text"));
 
-/**
- * Whether text holds a control or format character (`\p{Cc}`, `\p{Cf}`): refused where a
- * name or label goes unfenced into a prompt. The one shared check for that.
- */
-export const hasControlOrFormatChars = (text: string): boolean => /[\p{Cc}\p{Cf}]/u.test(text);
 /** One line on every platform: `cmd /c` runs only the first line of a longer one. */
 export const commandInput = z
   .string()
@@ -370,7 +365,7 @@ export const setupRefSchema = z
  */
 const refOrId = z.string().min(1).max(64).superRefine(visibleAs("command"));
 
-const agentFields = {
+export const agentFields = {
   name: nameInput,
   engineId: engineIdSchema,
   model: z.string().trim().min(1).max(200).superRefine(visibleAs("command")).nullable(),
@@ -1736,17 +1731,6 @@ export type NoteView = z.infer<typeof noteViewSchema>;
 export const noteTitleKey = (title: string) =>
   title.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase().toLowerCase();
 
-// Control characters (tab and line breaks included), line and paragraph separators, format
-// and private-use characters, lone surrogates, every character that renders as nothing and
-// the blank Braille pattern (the Hangul fillers are default-ignorable already): in text an
-// engine reads, any of them could hide instructions from the user.
-const HIDDEN_CHARACTER =
-  /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\u{2028}\u{2029}\u{2800}\u{fff9}-\u{fffb}]/u;
-const HIDDEN_MESSAGE = "Remove control and invisible characters";
-/** Whether `text` has none of the characters above; the one check for note text and paths. */
-export const isVisibleText = (text: string) => !HIDDEN_CHARACTER.test(text);
-/** Text that may span lines: tab and line feed are allowed. */
-const visibleMultiline = (text: string) => isVisibleText(text.replace(/[\t\n]/g, ""));
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
 
 const noteTitleInput = z
@@ -1755,7 +1739,7 @@ const noteTitleInput = z
   .min(1, "Write a title")
   .max(L.TITLE_MAX)
   .refine((t) => !/[\r\n\t]/.test(t), "Write the title on one line")
-  .refine(isVisibleText, HIDDEN_MESSAGE)
+  .superRefine(visibleAs("line"))
   .describe("One line that states the point, e.g. 'Task status is derived only in tasks.ts'.");
 
 const noteBodyInput = z
@@ -1763,7 +1747,7 @@ const noteBodyInput = z
   .overwrite((t) => t.replace(/\r\n?/g, "\n"))
   .trim()
   .refine((t) => utf8Bytes(t) <= L.NOTE_BODY_MAX_BYTES, `Keep the text within 2 KB`)
-  .refine(visibleMultiline, HIDDEN_MESSAGE)
+  .superRefine(visibleAs("text"))
   .describe("The details the next agent needs, at most 2 KB.");
 
 /** A ref as the user or an agent writes it; the core adds the hash. */
@@ -1771,7 +1755,7 @@ const noteRefInput = z.object({
   path: z
     .string()
     // Before trimming, so a tab or a line break anywhere is refused.
-    .refine(isVisibleText, HIDDEN_MESSAGE)
+    .superRefine(visibleAs("line"))
     .trim()
     .min(1)
     .max(L.PATH_MAX)

@@ -212,6 +212,14 @@ describe("worktree settings in a real repository", () => {
     } catch {
       linked = false; // Windows without the right to create symlinks.
     }
+    // The instructions reach every task's engine: no character a preview cannot show.
+    const hidden = await api.refused(
+      "PUT",
+      `/api/projects/${project.id}/config`,
+      { instructions: "Answer in French.\u202e" },
+      400,
+    );
+    expect(hidden).toContain("Remove the invisible character U+202E (right-to-left override)");
     await api.put(`/api/projects/${project.id}/config`, {
       copyFiles: [".env*", "secrets/**", "missing.txt"],
       branchTemplate: "feature/{slug}-{id}",

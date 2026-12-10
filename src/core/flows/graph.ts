@@ -3,12 +3,8 @@
 // The structure of a flow graph (docs/ARCHITECTURE.md, section 10): what zod cannot check
 // on its own, and the ways out of a block.
 
-import {
-  type Block,
-  type FlowEdge,
-  type FlowGraph,
-  hasControlOrFormatChars,
-} from "@shared/contracts";
+import type { Block, FlowEdge, FlowGraph, Predicate } from "@shared/contracts";
+import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "@shared/hidden-chars";
 import * as L from "@shared/limits";
 
 /** The labelled ways out of a control block; a port without an edge ends the path there. */
@@ -155,9 +151,71 @@ function controlCycle(graph: FlowGraph): Block | null {
   return null;
 }
 
+/** `what`: "<field> holds …" as a sentence for the user, or null when `text` is clean. */
+function hiddenProblem(what: string, text: string, kind: HiddenCharKind): string | null {
+  const hit = findHiddenChar(text, kind);
+  return hit ? `${what}: ${hiddenCharMessage(hit)}` : null;
+}
+
+/** A predicate's field names and text values, which the run compares and the UI shows. */
+function predicateTexts(p: Predicate): [string, string, HiddenCharKind][] {
+  if ("all" in p) return p.all.flatMap(predicateTexts);
+  if ("any" in p) return p.any.flatMap(predicateTexts);
+  return [
+    ["field", p.field, "command"],
+    ...(typeof p.value === "string"
+      ? [["value", p.value, "line"] as [string, string, HiddenCharKind]]
+      : []),
+  ];
+}
+
+/**
+ * Every text of a block that reaches an agent, a shell, the run's comparisons or the user,
+ * with its kind (shared/hidden-chars.ts). Exhaustive, so a new block type says what it holds.
+ */
+function blockTexts(block: Block): [string, string, HiddenCharKind][] {
+  switch (block.type) {
+    case "agent":
+    case "race":
+    case "debate":
+      return [["instructions", block.instructions, "text"]];
+    case "team":
+      return [
+        ["instructions", block.instructions, "text"],
+        ...block.members.map((m): [string, string, HiddenCharKind] => ["a role", m.role, "line"]),
+      ];
+    case "gate":
+      return [["prompt", block.prompt, "text"]];
+    case "command":
+      return [["command", block.command, "command"]];
+    case "condition":
+      return predicateTexts(block.when).map(([what, text, kind]) => [
+        `condition ${what}`,
+        text,
+        kind,
+      ]);
+    case "loop":
+      return predicateTexts(block.until).map(([what, text, kind]) => [
+        `condition ${what}`,
+        text,
+        kind,
+      ]);
+    default: {
+      const unknown: never = block;
+      return unknown;
+    }
+  }
+}
+
 function blockProblems(block: Block, out: FlowEdge[]): string[] {
   const name = `"${block.name}"`;
   const problems: string[] = [];
+  const hidden =
+    hiddenProblem(`The id of ${name}`, block.id, "command") ??
+    blockTexts(block)
+      .map(([what, text, kind]) => hiddenProblem(`The ${what} of ${name}`, text, kind))
+      .find((problem) => problem !== null);
+  if (hidden) problems.push(hidden);
   const instructions = "instructions" in block ? block.instructions : "";
   if (instructions.length > L.INSTRUCTIONS_MAX) {
     problems.push(`The instructions of ${name} are longer than ${L.INSTRUCTIONS_MAX} characters.`);
@@ -276,10 +334,11 @@ export function graphProblems(graph: FlowGraph): string[] {
     if (ids.has(block.id)) problems.push(`Two blocks have the id "${block.id}".`);
     ids.add(block.id);
     const key = labelKey(block.name);
+    const hiddenName = hiddenProblem(`The name of block "${block.id}"`, block.name, "line");
     if (key === "" || block.name.length > L.NAME_MAX) {
       problems.push(`Block "${block.id}" needs a name of at most ${L.NAME_MAX} characters.`);
-    } else if (hasControlOrFormatChars(block.name)) {
-      problems.push(`The name of block "${block.id}" holds a control or format character.`);
+    } else if (hiddenName) {
+      problems.push(hiddenName);
     } else if (names.has(key)) {
       problems.push(`Two blocks are named "${block.name.trim()}".`);
     }
@@ -300,9 +359,10 @@ export function graphProblems(graph: FlowGraph): string[] {
     if ((edge.label ?? "").trim().length > L.EDGE_LABEL_MAX) {
       problems.push(`Edge "${edge.id}" has a label longer than ${L.EDGE_LABEL_MAX} characters.`);
     }
-    if (hasControlOrFormatChars(edge.label ?? "")) {
-      problems.push(`The label of edge "${edge.id}" holds a control or format character.`);
-    }
+    const edgeHidden =
+      hiddenProblem(`The id of edge "${edge.id}"`, edge.id, "command") ??
+      hiddenProblem(`The label of edge "${edge.id}"`, edge.label ?? "", "line");
+    if (edgeHidden) problems.push(edgeHidden);
   }
   for (const block of graph.blocks)
     problems.push(...blockProblems(block, outgoing(graph, block.id)));

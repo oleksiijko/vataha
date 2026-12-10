@@ -20,6 +20,15 @@ const ACCEPTED_PROMPTS: Record<string, string> = {
 };
 
 describe("findHiddenChar", () => {
+  test("refuses the blank Braille pattern, which renders as a space, in every kind", () => {
+    for (const kind of ["command", "line", "text"] as const) {
+      expect(message("a\u2800b", kind)).toBe(
+        "Remove the invisible character U+2800 (blank braille pattern) at position 2.",
+      );
+    }
+    expect(findHiddenChar("\u2801\u2803 braille", "line")).toBeNull();
+  });
+
   test("accepts the joiners and selectors real text needs, in a prompt", () => {
     for (const [what, text] of Object.entries(ACCEPTED_PROMPTS)) {
       expect({ what, hit: findHiddenChar(text, "text") }).toEqual({ what, hit: null });

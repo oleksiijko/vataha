@@ -339,11 +339,21 @@ describe("ask_user and set_status", () => {
   test("set_status sets one clean line", async () => {
     const solo = kit.task("Solo");
     const client = await connect(keyOf(solo.id));
-    expect(await call(client, "set_status", { text: "  Reading\nthe parser\u200b " })).toEqual({
+    expect(await call(client, "set_status", { text: "  Reading\nthe parser " })).toEqual({
       text: "Status updated.",
       isError: false,
     });
-    expect(tasks.statuses).toEqual([{ taskId: solo.id, text: "Reading the parser" }]);
+    // A character the card cannot show is refused; a Persian word keeps its ZWNJ.
+    expect(await call(client, "set_status", { text: "Reading\u200b" })).toEqual({
+      text: "Remove the invisible character U+200B (zero width space) at position 8.",
+      isError: true,
+    });
+    const persian = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645";
+    await call(client, "set_status", { text: persian });
+    expect(tasks.statuses).toEqual([
+      { taskId: solo.id, text: "Reading the parser" },
+      { taskId: solo.id, text: persian },
+    ]);
     const long = await call(client, "set_status", { text: "x".repeat(121) });
     expect(long.isError).toBe(true);
     expect((await call(client, "set_status", { text: "\u200b\u200b" })).isError).toBe(true);

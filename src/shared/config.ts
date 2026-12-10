@@ -11,7 +11,9 @@ import {
   idSchema,
   nameInput,
   timestampSchema,
+  visibleAs,
 } from "./contracts";
+import { findHiddenChar } from "./hidden-chars";
 import * as L from "./limits";
 
 // ─── Limits ──────────────────────────────────────────────────────────────────────────────
@@ -67,20 +69,22 @@ export const projectGlobInput = z
   .trim()
   .min(1)
   .max(L.PATH_MAX)
-  .refine((g) => !/[\p{Cc}\\]/u.test(g), "Use / as the separator, on one line")
+  .refine((g) => !g.includes("\\"), "Use / as the separator")
+  .superRefine(visibleAs("line"))
   .refine((g) => !/^\/|^[A-Za-z]:/.test(g), "Use a path relative to the project")
   .refine((g) => !g.split("/").includes(".."), "Stay inside the project: no ..");
 
 /**
  * git check-ref-format's rules for a branch name, checked without git: no "..", "@{", "//",
- * control characters, spaces or ~^:?*[\; no part starting with "." or ending with ".lock".
+ * spaces or ~^:?*[\; no part starting with "." or ending with ".lock". Stricter than git: no
+ * character a branch list would not show (hidden-chars.ts, kind `command`).
  */
 export function isSafeBranchName(name: string): boolean {
   if (name === "" || name.length > 200 || name === "@") return false;
   if (name.startsWith("-") || name.startsWith("/") || name.endsWith("/") || name.endsWith(".")) {
     return false;
   }
-  if (/[\p{Cc} ~^:?*[\\]|\.\.|@\{|\/\//u.test(name)) return false;
+  if (/[ ~^:?*[\\]|\.\.|@\{|\/\//.test(name) || findHiddenChar(name, "command")) return false;
   return name.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
 }
 
@@ -128,7 +132,7 @@ export const permissionRuleSchema = z
       .object({
         kind: ruleKindSchema.optional(),
         command: z
-          .array(z.string().min(1).max(L.COMMAND_MAX))
+          .array(z.string().min(1).max(L.COMMAND_MAX).superRefine(visibleAs("command")))
           .min(1)
           .max(L.RULE_ARGV_MAX)
           .optional(),
@@ -156,7 +160,12 @@ export const projectFileSchema = z
     /** An agent's name: the agent a new task in this project gets when none was chosen. */
     defaultAgent: nameInput.optional(),
     /** Added to the prompt of every task in the project. */
-    instructions: z.string().trim().max(L.INSTRUCTIONS_MAX).optional(),
+    instructions: z
+      .string()
+      .trim()
+      .max(L.INSTRUCTIONS_MAX)
+      .superRefine(visibleAs("text"))
+      .optional(),
     limits: limitsInputSchema.optional(),
     rules: z.array(permissionRuleSchema).max(L.RULES_MAX).optional(),
   })
@@ -282,11 +291,7 @@ const envKeyInput = z
   .string()
   .regex(ENV_KEY, "Use letters, digits and underscores, not starting with a digit")
   .refine((k) => !k.toUpperCase().startsWith(RESERVED_ENV_PREFIX), "VATAHA_ names are reserved");
-const launchArgInput = z
-  .string()
-  .min(1)
-  .max(L.COMMAND_MAX)
-  .refine((a) => !/\p{Cc}/u.test(a), "Use one line without control characters");
+const launchArgInput = z.string().min(1).max(L.COMMAND_MAX).superRefine(visibleAs("command"));
 
 /** `GET /api/agents/:id/launch`. Variable values never leave the core once saved. */
 export const agentLaunchSchema = z.object({
