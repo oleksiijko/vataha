@@ -25,7 +25,8 @@ export function cursorArgs(input: TurnInput): string[] {
   // Tool calls are off in -p mode unless forced; without --force Cursor only proposes.
   if (input.autonomy === "free") args.push("--force", "--sandbox", "disabled");
   if (input.resume && input.sessionId) args.push("--resume", input.sessionId);
-  args.push(input.prompt); // cursor-agent takes no prompt on stdin
+  // cursor-agent takes no prompt on stdin; after `--` a prompt starting with "-" is no flag.
+  args.push("--", input.prompt);
   return args;
 }
 

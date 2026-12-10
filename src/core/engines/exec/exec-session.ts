@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Autonomy, ExecAdapterId, Usage } from "@shared/contracts";
+import { keyInHeader } from "../../mcp/builtin";
 import {
+  exitThenDrain,
   OWN_PROCESS_GROUP,
   resolveExecutable,
   stopOnCoreExit,
@@ -20,8 +22,9 @@ import type {
   OpenedEngineSession,
   TurnResult,
 } from "../engine-session";
+import { SessionLostError, TurnFailedError } from "../turn-failure";
 import { EXEC_ADAPTERS } from "./adapters";
-import { commandLineProblem } from "./common";
+import { commandLineProblem, isCmdShim } from "./common";
 import type { ExecAdapter, ExecEvent, McpForTurn } from "./types";
 
 const TAIL_CHARS = 4_000;
@@ -114,10 +117,13 @@ export class ExecSession implements EngineSession {
 
     let mcp: McpForTurn = { args: [], env: {}, files: [] };
     let mcpDir: string | null = null;
-    if (options.mcpServers.length > 0) {
+    // A CLI's arguments are visible to every user (`ps`): the key goes in a header.
+    const specs = options.mcpServers.map(keyInHeader);
+    if (specs.length > 0) {
       if (adapter.prepareMcp) {
         mcpDir = mkdtempSync(join(tmpdir(), "vataha-exec-"));
-        mcp = adapter.prepareMcp(options.mcpServers, mcpDir);
+        const cmdShim = process.platform === "win32" && isCmdShim(binary);
+        mcp = adapter.prepareMcp(specs, mcpDir, options.autonomy, cmdShim);
         if (mcp.problem) notices.push(mcp.problem);
       } else {
         notices.push(
@@ -130,7 +136,7 @@ export class ExecSession implements EngineSession {
       ? (options.resumeId ?? randomUUID())
       : options.resumeId;
     const secrets = [
-      ...options.mcpServers.flatMap((spec) =>
+      ...[...options.mcpServers, ...specs].flatMap((spec) =>
         spec.transport === "http"
           ? [spec.url, ...Object.values(spec.headers ?? {})]
           : Object.values(spec.env ?? {}),
@@ -166,6 +172,7 @@ export class ExecSession implements EngineSession {
     if (this.closed) throw new Error("The engine session is closed");
     if (this.proc) throw new Error("A turn is already running");
     this.cancelled = false;
+    const resumed = this.resumable;
     const prompt = texts.join("\n\n");
     const turn = this.adapter.buildTurn({
       prompt,
@@ -193,12 +200,14 @@ export class ExecSession implements EngineSession {
         detached: OWN_PROCESS_GROUP,
       });
     } catch (error) {
-      throw new Error(`Could not start ${this.options.launch.command}: ${messageOf(error)}`);
+      // Bun's reason can quote the arguments: never the message or a secret.
+      const reason = messageOf(error).split(prompt).join("<the message>");
+      throw new Error(this.scrub(`Could not start ${this.options.launch.command}: ${reason}`));
     }
     this.proc = proc;
     const forget = stopOnCoreExit(proc.pid);
     try {
-      return await this.runTurn(proc, argv, prompt, turn.stdin);
+      return await this.runTurn(proc, argv, prompt, turn.stdin, resumed);
     } finally {
       forget();
       this.proc = null;
@@ -210,6 +219,7 @@ export class ExecSession implements EngineSession {
     argv: string[],
     prompt: string,
     stdin: string | null,
+    resumed: boolean,
   ): Promise<TurnResult> {
     // How the message went, for the error of a turn that ends without output.
     let delivery =
@@ -225,7 +235,9 @@ export class ExecSession implements EngineSession {
       delivery += `, writing it failed (${messageOf(error)})`;
       console.error("[engines] writing the prompt failed:", messageOf(error));
     }
-    const stderr = readStderr(proc.stderr);
+    const outReader = proc.stdout.getReader();
+    const errReader = proc.stderr.getReader();
+    const stderr = readStderr(errReader);
     let events = 0;
     let usage: Usage | null = null;
     // Assigned in `apply`; the cast keeps TypeScript from narrowing it to null.
@@ -236,6 +248,8 @@ export class ExecSession implements EngineSession {
     let line = 0;
 
     const apply = (event: ExecEvent) => {
+      // What a CLI prints after its terminal event is not part of the turn.
+      if (done) return;
       events++;
       switch (event.type) {
         case "text":
@@ -294,28 +308,42 @@ export class ExecSession implements EngineSession {
       }
       for (const event of this.adapter.mapEvent(parsed, { textSeen, line: line++ })) apply(event);
     };
-    try {
-      for await (const chunk of proc.stdout) {
-        buffer += decoder.decode(chunk, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const l of lines) handleLine(l);
-        this.flush();
+    const stdout = (async () => {
+      try {
+        for (;;) {
+          const { done: ended, value } = await outReader.read();
+          if (ended) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const l of lines) handleLine(l);
+          this.flush();
+        }
+        handleLine(buffer + decoder.decode());
+      } catch (error) {
+        // The pipe breaks only when the CLI is gone, which its exit reports.
+        console.error("[engines] reading engine output failed:", messageOf(error));
       }
-      handleLine(buffer + decoder.decode());
-    } catch (error) {
-      // The pipe breaks only when the CLI is gone, which its exit reports.
-      console.error("[engines] reading engine output failed:", messageOf(error));
-    }
+    })();
+    // The turn ends with the CLI's exit: a helper it left holding its output is stopped.
+    const code = await exitThenDrain(
+      proc,
+      [outReader, errReader],
+      Promise.all([stdout, stderr]),
+      () => this.cancelled,
+    );
+    await stdout;
     this.flush();
-    const code = await proc.exited;
     const finished = done;
 
     if (this.cancelled) return { stopReason: "cancelled", usage };
     if (finished?.ok) return { stopReason: "end_turn", usage };
+    // What a failed turn spent is still spent.
+    const failed = (message: string) =>
+      usage ? new TurnFailedError(message, usage) : new Error(message);
     if (finished && !finished.ok) {
       // A session the CLI never created cannot be resumed.
-      throw new Error(this.scrub(finished.message));
+      throw failed(this.scrub(finished.message));
     }
     // A CLI that printed nothing it understood did no work, even if it exited 0.
     if (code === 0 && events > 0) return { stopReason: "end_turn", usage };
@@ -333,10 +361,19 @@ export class ExecSession implements EngineSession {
       ];
       const plain = firstLines(plainTail);
       if (plain) facts.push(`Its other output: ${plain}`);
-      throw new Error(this.scrub(facts.join("\n")));
+      const message = this.scrub(facts.join("\n"));
+      if (resumed) {
+        // A CLI that cannot continue its session (its record is gone) fails every resume:
+        // the next turn starts a new one.
+        this.sessionId = this.adapter.issuesSessionId ? randomUUID() : null;
+        this.resumable = false;
+        this.announced = false;
+        throw new SessionLostError(message);
+      }
+      throw new Error(message);
     }
     const detail = lastError ?? lastLines(tail) ?? lastLines(plainTail);
-    throw new Error(this.scrub(`${this.options.label} ${how}${detail ? `: ${detail}` : ""}`));
+    throw failed(this.scrub(`${this.options.label} ${how}${detail ? `: ${detail}` : ""}`));
   }
 
   /** Hands the joined text on. */
@@ -374,13 +411,15 @@ export class ExecSession implements EngineSession {
 
 /** The start and the end of a CLI's error output. */
 async function readStderr(
-  stream: ReadableStream<Uint8Array>,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
 ): Promise<{ head: string; tail: string }> {
   const decoder = new TextDecoder();
   let head = "";
   let tail = "";
   try {
-    for await (const chunk of stream) {
+    for (;;) {
+      const { done, value: chunk } = await reader.read();
+      if (done) break;
       const text = decoder.decode(chunk, { stream: true });
       if (head.length < TAIL_CHARS) head = (head + text).slice(0, TAIL_CHARS);
       tail = (tail + text).slice(-TAIL_CHARS);

@@ -20,6 +20,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type {
   Agent,
   BreakDownLink,
+  Engine,
   FlowGraph,
   Item,
   Project,
@@ -1170,6 +1171,54 @@ describe("without flows or engines", () => {
       expect(reset.items).toEqual([]);
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an older claude still runs the setup chat with its own tools off", async () => {
+    // Claude Code with a `claude` older than the adapter needs: the status carries a notice
+    // and sessions run the adapter's own Claude Code.
+    const dir = makeTempDir("vataha-setup-claude-");
+    const script = join(dir, "version.ts");
+    writeFileSync(script, 'console.log("2.1.302 (Claude Code)");\n');
+    const fake = fakeEngine();
+    const core = await startTestCore(
+      {},
+      {
+        engines: [
+          {
+            ...fake,
+            definition: {
+              ...fake.definition,
+              id: "claude-code",
+              label: "Claude Code",
+              launch: {
+                ...fake.definition.launch,
+                env: { ...fake.definition.launch.env, CLAUDE_CODE_EXECUTABLE: "/old/claude" },
+              },
+            },
+            versionArgs: [script],
+          },
+        ],
+      },
+    );
+    cores.push(core);
+    try {
+      const call = clientOf(core);
+      await call("POST", "/api/setup/send", { text: "echo-session" });
+      const echoed = await eventually(async () => {
+        const found = (await call<SetupView>("GET", "/api/setup")).items.find(
+          (i) => i.kind === "agent_message" && i.text.startsWith("{"),
+        );
+        return found?.kind === "agent_message" ? found.text : undefined;
+      });
+      expect((JSON.parse(echoed) as { toolsOff: boolean }).toolsOff).toBe(true);
+      const engine = (await call<Engine[]>("GET", "/api/engines")).find(
+        (e) => e.id === "claude-code",
+      );
+      expect(engine?.status?.notice).toContain("older than");
+      expect(engine?.launch.env).not.toHaveProperty("CLAUDE_CODE_EXECUTABLE");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

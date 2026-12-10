@@ -8,7 +8,8 @@ import type { CustomEngineInput, Engine, EngineChoice, EngineDriver } from "@sha
  */
 export interface EngineRegistry {
   list(): Engine[];
-  get(engineId: string): Engine | null;
+  /** The engine with its driver in use, or with `driver` when it has that one. */
+  get(engineId: string, driver?: EngineDriver): Engine | null;
   /** Runs detection now for one engine, or for all. */
   refresh(engineId?: string): Promise<Engine[]>;
   /** Stores a custom engine (in settings); throws when the id is taken. */

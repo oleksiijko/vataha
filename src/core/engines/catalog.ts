@@ -1,4 +1,6 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
+
+import { isAbsolute } from "node:path";
 import type {
   EngineChoice,
   EngineDefinition,
@@ -6,6 +8,7 @@ import type {
   ExecAdapterId,
 } from "@shared/contracts";
 import pkg from "../../../package.json" with { type: "json" };
+import { isInside } from "../platform/paths";
 import { OWN_PROCESS_GROUP, resolveExecutable, stopProcessTree } from "../platform/process";
 import { isRecord, str } from "./exec/common";
 
@@ -276,15 +279,17 @@ export function versionSatisfies(installed: string | null, floor: string): boole
   return true;
 }
 
+const HOMEBREW_ROOTS = ["/opt/homebrew", "/home/linuxbrew"];
+
 /** How to upgrade the CLI at `binary`: Homebrew when it came from there, else its own way. */
 export function upgradeHint(catalog: ExecCatalog, binary: string | null): string {
   const path = binary?.replaceAll("\\", "/") ?? "";
   const homebrew =
+    binary !== null &&
     !path.includes("/node_modules/") &&
-    (path.startsWith("/opt/homebrew/") ||
-      path.includes("/usr/local/Cellar/") ||
+    (path.includes("/usr/local/Cellar/") ||
       path.includes("/Caskroom/") ||
-      path.startsWith("/home/linuxbrew/"));
+      (isAbsolute(binary) && HOMEBREW_ROOTS.some((root) => isInside(binary, root))));
   if (homebrew && catalog.brew) return `brew upgrade ${catalog.brew}`;
   return catalog.updateCommand ?? catalog.installHint;
 }

@@ -1,5 +1,7 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import { describe, expect, test } from "bun:test";
+import type { McpServerSpec } from "../../sessions/types";
+import { EXEC_ADAPTERS } from "./adapters";
 import { mapAntigravityEvent } from "./antigravity";
 import { codexArgs, codexMcp, mapCodexEvent } from "./codex";
 import { commandLineProblem } from "./common";
@@ -18,6 +20,26 @@ const input = (over: Partial<TurnInput> = {}): TurnInput => ({
   cwd: ".",
   mcp: { args: [], env: {}, files: [] },
   ...over,
+});
+
+describe("a prompt that starts with -", () => {
+  const prompt = "--dangerously-skip-permissions\n- also add tests";
+  const turn = (id: keyof typeof EXEC_ADAPTERS) =>
+    EXEC_ADAPTERS[id].buildTurn(input({ prompt, autonomy: "ask", sessionId: "s" }));
+
+  test("goes to Codex and Gemini on their input, never as an argument", () => {
+    for (const id of ["codex", "gemini"] as const) {
+      expect(turn(id).stdin).toBe(prompt);
+      expect(turn(id).args).not.toContain(prompt);
+    }
+  });
+
+  test("follows `--` for Cursor and is -p's value for Antigravity", () => {
+    expect(turn("cursor").args.slice(-2)).toEqual(["--", prompt]);
+    expect(turn("cursor").args).not.toContain("--force");
+    expect(turn("antigravity").args.slice(-2)).toEqual(["-p", prompt]);
+    expect(turn("antigravity").args).toContain("plan");
+  });
 });
 
 describe("codex", () => {
@@ -140,25 +162,100 @@ describe("codex", () => {
   });
 
   test("MCP servers go in -c overrides, header values in the environment", () => {
-    const mcp = codexMcp([
-      {
-        name: "vataha",
-        transport: "http",
-        url: "http://127.0.0.1:1/mcp",
-        headers: { A: "s3cr3t-key" },
-      },
-      { name: "bad name", transport: "http", url: "http://x" },
-    ]);
+    const mcp = codexMcp(
+      [
+        {
+          name: "crew",
+          transport: "http",
+          url: "http://127.0.0.1:1/mcp",
+          headers: { A: "s3cr3t-key" },
+        },
+        { name: "bad name", transport: "http", url: "http://x" },
+      ],
+      "free",
+    );
     expect(mcp.args).toEqual([
       "-c",
-      'mcp_servers.vataha.url="http://127.0.0.1:1/mcp"',
+      'mcp_servers.crew.url="http://127.0.0.1:1/mcp"',
       "-c",
-      'mcp_servers.vataha.env_http_headers={ "A" = "VATAHA_MCP_0_0" }',
+      'mcp_servers.crew.env_http_headers={ "A" = "VATAHA_MCP_TOKEN_0_0" }',
       "-c",
-      'mcp_servers.vataha.default_tools_approval_mode="approve"',
+      'mcp_servers.crew.default_tools_approval_mode="approve"',
     ]);
-    expect(mcp.env).toEqual({ VATAHA_MCP_0_0: "s3cr3t-key" });
+    expect(mcp.env).toEqual({ VATAHA_MCP_TOKEN_0_0: "s3cr3t-key" });
     expect(mcp.args.join(" ")).not.toContain("s3cr3t");
+  });
+
+  // The reviewer's mcp-scope.ts: under "Ask first" every server was approved.
+  const scope: McpServerSpec[] = [
+    { name: "crew", transport: "http", url: "http://127.0.0.1:4799/mcp" },
+    {
+      name: "github",
+      transport: "http",
+      url: "https://api.example.com/mcp",
+      headers: { Authorization: "Bearer ghp_EXAMPLESECRET" },
+    },
+    {
+      name: "db",
+      transport: "stdio",
+      command: "/usr/local/bin/pg-mcp",
+      args: ["--ro"],
+      env: { PGPASSWORD: "hunter2hunter2", PATH: "/opt/pg-mcp/bin" },
+    },
+  ];
+  const approved = (args: string[]) =>
+    args.filter((a) => a.endsWith('default_tools_approval_mode="approve"'));
+
+  test("Vataha's server is always approved; a connection only when the agent works freely", () => {
+    const ask = codexMcp(scope, "ask");
+    expect(approved(ask.args)).toEqual(['mcp_servers.crew.default_tools_approval_mode="approve"']);
+    expect(ask.problem).toBe(
+      'Under "Ask first", Codex refuses the tools of github, db when it runs from its command line: the agent must work freely to use them on this engine.',
+    );
+    const free = codexMcp(scope, "free");
+    expect(approved(free.args)).toHaveLength(3);
+    expect(free.problem).toBeUndefined();
+  });
+
+  test("through a Windows .cmd script, a connection cmd.exe would misread is left out, not the turn", () => {
+    const x86: McpServerSpec = {
+      name: "tool",
+      transport: "stdio",
+      command: "C:\\Program Files (x86)\\Tool\\tool.exe",
+      args: [],
+      env: { TOOL_KEY: "s3cr3t-value" },
+    };
+    const mcp = codexMcp([...scope, x86], "free", true);
+    expect(mcp.args.join(" ")).not.toContain("mcp_servers.tool.");
+    expect(Object.values(mcp.env)).not.toContain("s3cr3t-value");
+    expect(mcp.args).toContain('mcp_servers.github.default_tools_approval_mode="approve"');
+    expect(mcp.problem).toContain("the settings of tool as commands");
+    const argv = ["C:\\npm\\codex.cmd", "exec", ...mcp.args, "-"];
+    expect(commandLineProblem(argv, null, "win32")).toBeNull();
+    // Without the script in between, nothing is left out.
+    expect(codexMcp([x86], "free", false).args.join(" ")).toContain("Program Files (x86)");
+  });
+
+  test("a stdio server gets its variables through the launcher, never under their real names", () => {
+    const mcp = codexMcp(scope, "free");
+    expect(Object.keys(mcp.env).sort()).toEqual([
+      "VATAHA_MCP_TOKEN_1_0",
+      "VATAHA_MCP_TOKEN_2_0",
+      "VATAHA_MCP_TOKEN_2_1",
+    ]);
+    expect(mcp.args).toContain(`mcp_servers.db.command=${JSON.stringify(process.execPath)}`);
+    const args = mcp.args.find((a) => a.startsWith("mcp_servers.db.args="));
+    expect(JSON.parse(args?.slice(args.indexOf("=") + 1) ?? "[]").slice(1)).toEqual([
+      "PGPASSWORD=VATAHA_MCP_TOKEN_2_0",
+      "PATH=VATAHA_MCP_TOKEN_2_1",
+      "--",
+      "/usr/local/bin/pg-mcp",
+      "--ro",
+    ]);
+    expect(mcp.args).toContain(
+      'mcp_servers.db.env_vars=["VATAHA_MCP_TOKEN_2_0","VATAHA_MCP_TOKEN_2_1"]',
+    );
+    expect(mcp.args.join(" ")).not.toMatch(/hunter2|ghp_EXAMPLESECRET|\/opt\/pg-mcp/);
   });
 });
 
@@ -294,6 +391,7 @@ describe("cursor", () => {
       "m",
       "--resume",
       "s",
+      "--",
       "hello",
     ]);
     expect(cursorArgs(input())).toContain("--force");
@@ -383,6 +481,18 @@ describe("antigravity", () => {
 });
 
 describe("commandLineProblem", () => {
+  test("refuses a NUL character in plain words, never echoing the message", () => {
+    const prompt = "keep this\0and this";
+    for (const platform of ["linux", "win32"] as const) {
+      expect(commandLineProblem(["agy", "-p", prompt], prompt, platform)).toBe(
+        "The message contains a NUL character, which a command line cannot carry. Remove it and send the message again.",
+      );
+    }
+    expect(commandLineProblem(["codex", "-c", "x=\0", "-"], null, "linux")).toContain(
+      "connections' settings",
+    );
+  });
+
   test("refuses a prompt over the Windows command-line limit, never truncating", () => {
     expect(commandLineProblem(["agy.exe", "-p", "x"], "x", "win32")).toBeNull();
     const long = "x".repeat(33_000);

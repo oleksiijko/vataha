@@ -15,10 +15,15 @@
  *   fail: <message>   ends the turn with the CLI's failure event
  *   crash             exits 3 with a message on stderr and no terminal event
  *   silent            exits 0 having printed nothing
+ *   leave-child: <ms> leaves a helper holding its output for <ms>; replies "left <pid>"
+ *   after-done: <text> prints <text> as an answer after its terminal event
  *   refuse: <message> exits 1 before the session starts, the message and a stack on stderr
+ *   lost-session      when resuming, exits 1 saying it has no record of the session
  *   echo-session      replies "session <id> resumed=<true|false>"
  *   echo-prompt       replies with the whole prompt it was given
  *   echo-argv         replies with the arguments as JSON
+ *   echo-env          replies with the environment of a command it runs, as JSON (Codex drops
+ *                     names containing KEY, SECRET or TOKEN from it, as its default policy does)
  *   mcp: <tool> <json>  calls the tool on the MCP server handed over the CLI's own way
  *
  * Outside a turn: `--version` prints a version; `login status` exits 0.
@@ -170,7 +175,13 @@ const DIALECTS: Record<string, Dialect> = {
         status: "success",
         stats: { total_tokens: 15, input_tokens: 10, output_tokens: 5 },
       }),
-    fail: (_, message) => out({ type: "result", status: "error", error: { message } }),
+    fail: (_, message) =>
+      out({
+        type: "result",
+        status: "error",
+        error: { message },
+        stats: { total_tokens: 15, input_tokens: 10, output_tokens: 5 },
+      }),
   },
   cursor: {
     start: (id) => out({ type: "system", subtype: "init", session_id: id }),
@@ -239,7 +250,15 @@ const DIALECTS: Record<string, Dialect> = {
         },
       }),
     fail: (id, message) =>
-      out({ event: "result", result: { conversation_id: id, status: "ERROR", error: message } }),
+      out({
+        event: "result",
+        result: {
+          conversation_id: id,
+          status: "ERROR",
+          error: message,
+          usage: { input_tokens: 10, output_tokens: 4, thinking_tokens: 1 },
+        },
+      }),
   },
 };
 
@@ -255,6 +274,10 @@ const MARKERS = new Set([
   "echo-session",
   "echo-prompt",
   "echo-argv",
+  "echo-env",
+  "leave-child",
+  "after-done",
+  "lost-session",
   "mcp",
 ]);
 
@@ -310,10 +333,16 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
+  // A real CLI whose session record is gone refuses every resume.
+  if (resumed && /^lost-session$/m.test(prompt)) {
+    console.error(`Error: thread/resume failed: no rollout found for thread id ${resumeId}`);
+    process.exit(1);
+  }
   dialect.start(sessionId);
   const replies: string[] = [];
   let n = 0;
   let marked = false;
+  const afterDone: string[] = [];
   for (const raw of prompt.split(/\r?\n/)) {
     const line = raw.trim();
     const [, marker, rest = ""] = line.match(/^([a-z-]+):\s*(.*)$/) ?? [null, line, ""];
@@ -349,6 +378,28 @@ async function main(): Promise<void> {
       case "echo-prompt":
         replies.push(prompt.trim());
         break;
+      case "echo-env": {
+        const env = Object.fromEntries(
+          Object.entries(process.env).filter(
+            ([name]) => format !== "codex" || !/KEY|SECRET|TOKEN/i.test(name),
+          ),
+        );
+        const command = [process.execPath, "-e", "console.log(JSON.stringify(process.env))"];
+        replies.push(Bun.spawnSync(command, { env, stdout: "pipe" }).stdout.toString().trim());
+        break;
+      }
+      case "leave-child": {
+        const helper = Bun.spawn([process.execPath, "-e", `Bun.sleepSync(${Number(rest)})`], {
+          stdin: "ignore",
+          stdout: "inherit",
+          stderr: "inherit",
+        });
+        replies.push(`left ${helper.pid}`);
+        break;
+      }
+      case "after-done":
+        afterDone.push(rest);
+        break;
       case "echo-argv":
         replies.push(JSON.stringify(argv.slice(0, fromStdin ? undefined : -1)));
         break;
@@ -368,6 +419,9 @@ async function main(): Promise<void> {
   const reply = replies.length > 0 ? replies.join("\n") : `OK (no marker in ${received})`;
   dialect.text(reply);
   dialect.finish(sessionId, reply);
+  for (const text of afterDone) dialect.text(text);
+  // A helper left behind must not keep the fake itself alive.
+  process.exit(0);
 }
 
 main().catch((error: unknown) => {

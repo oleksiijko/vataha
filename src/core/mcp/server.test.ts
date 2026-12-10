@@ -143,6 +143,27 @@ describe("keys", () => {
     await expect(connect("0".repeat(64))).rejects.toThrow();
   });
 
+  test("the key also works as a Bearer token on /mcp, and only there", async () => {
+    const solo = kit.task("Solo");
+    const client = new Client({ name: "test-engine", version: "1.0.0" });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${served.url}/mcp`), {
+        requestInit: { headers: { Authorization: `Bearer ${keyOf(solo.id)}` } },
+      }),
+    );
+    clients.push(client);
+    expect((await client.listTools()).tools.map((t) => t.name)).toContain("set_status");
+    const bare = await fetch(`${served.url}/mcp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(bare.status).toBe(404);
+  });
+
   test("GET and DELETE answer 405", async () => {
     const solo = kit.task("Solo");
     for (const method of ["GET", "DELETE"]) {
