@@ -59,18 +59,23 @@ function LatestLine({ room, directory }: { room: RoomWithMembers; directory: Dir
   );
 }
 
+/** Up to three avatars and "+N", as wide as that and never wider than 7 rem. */
 function MemberStack({ directory }: { directory: Directory }) {
   const shown = directory.members.slice(0, 3);
   const more = directory.members.length - shown.length;
-  if (directory.members.length === 0) {
-    return <span className="w-19 shrink-0 text-meta text-muted-foreground">No members</span>;
-  }
+  if (directory.members.length === 0) return null;
   return (
-    <span className="flex w-19 shrink-0 items-center gap-0.5" aria-hidden>
+    <span
+      data-part="members"
+      className="flex max-w-28 shrink-0 items-center gap-0.5 overflow-hidden"
+      aria-hidden
+    >
       {shown.map((member) => (
         <MemberAvatar key={member.taskId} member={member} size="sm" />
       ))}
-      {more > 0 && <span className="ml-1 text-meta text-muted-foreground">+{more}</span>}
+      {more > 0 && (
+        <span className="ml-1 truncate text-meta text-muted-foreground tabular-nums">+{more}</span>
+      )}
     </span>
   );
 }
@@ -92,7 +97,9 @@ export function RoomRow({ room }: { room: RoomWithMembers }) {
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-medium text-body">{room.name}</span>
+            <span data-part="room-name" className="truncate font-medium text-body">
+              {room.name}
+            </span>
             {room.paused ? (
               <Badge variant="warning">
                 <PauseIcon aria-hidden />

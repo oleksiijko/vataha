@@ -274,6 +274,41 @@ test.describe("rooms, injected states", () => {
     expect(sizes.handleRight).toBeLessThanOrEqual(sizes.lineRight + 1);
   });
 
+  test("the member stack never runs into the room name", async ({ page }) => {
+    const state = crewState();
+    const live = state.rooms.find((r) => r.name === "API change");
+    if (!live) throw new Error("no live room");
+    const free = state.tasks.filter((task) => task.roomId === null).slice(0, 3);
+    for (const [n, task] of free.entries()) {
+      task.roomId = live.id;
+      live.members.push({
+        roomId: live.id,
+        taskId: task.id,
+        handle: `extra${n}`,
+        joinedAt: NOW,
+        lastReadMessageId: 0,
+      });
+    }
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms", { state });
+    const row = page.getByRole("list", { name: "Rooms" }).getByRole("link", { name: /API change/ });
+    await expect(row).toContainText("+3");
+    const edges = await row.evaluate((el) => {
+      const stack = el.querySelector("[data-part=members]");
+      const name = el.querySelector("[data-part=room-name]");
+      if (!stack || !name) throw new Error("no stack or name");
+      return {
+        stack: stack.getBoundingClientRect().right,
+        content: Math.max(
+          ...[...stack.children].map((child) => child.getBoundingClientRect().right),
+        ),
+        name: name.getBoundingClientRect().left,
+      };
+    });
+    expect(edges.content).toBeLessThanOrEqual(edges.stack + 0.5);
+    expect(edges.stack).toBeLessThan(edges.name);
+  });
+
   test("older messages load as the user scrolls up", async ({ page }) => {
     const state = crewState();
     await serveMessages(page, crewMessages(state));
