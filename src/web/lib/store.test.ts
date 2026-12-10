@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { BusEventFrame, Item, State } from "@shared/contracts";
+import type { BusEventFrame, Engine, Item, State } from "@shared/contracts";
 import { sampleState } from "@/app/preview/sample-data";
 import {
   foldItemFrame,
@@ -55,10 +55,12 @@ describe("applyFrame", () => {
     const project = { ...(state.projects[0] ?? never()), name: "Renamed project" };
     const room = { ...(state.rooms[0] ?? never()), paused: true };
     const flow = { ...(state.flows[0] ?? never()), name: "Renamed flow", updatedAt: NOW + 5 };
-    const engine = {
+    const engine: Engine = {
       id: "codex",
       label: "Codex",
       launch: { command: "codex-acp", args: [] },
+      exec: null,
+      drivers: ["acp"],
       requires: "codex",
       installHint: "npm i -g @openai/codex",
       builtin: true,
@@ -66,6 +68,10 @@ describe("applyFrame", () => {
       status: null,
       models: [],
       modes: [],
+      driver: "acp",
+      asksPermission: true,
+      mcp: true,
+      modeSupport: {},
     };
     const frames: BusEventFrame[] = [
       { t: "agent.updated", agent },

@@ -1,0 +1,96 @@
+import type { Autonomy, Engine, StopReason, Usage } from "@shared/contracts";
+import type { McpServerSpec } from "../sessions/types";
+import { AcpSession, type AcpSessionHandlers, type EngineChoices } from "./acp-session";
+import { EXEC_CATALOGS } from "./catalog";
+import { ExecSession } from "./exec/exec-session";
+
+export interface TurnResult {
+  stopReason: StopReason;
+  usage: Usage | null;
+}
+
+/** One engine session as the session manager drives it, whichever driver runs it. */
+export interface EngineSession {
+  /** Runs one turn; resolves when the engine ends it, rejects with the engine's reason. */
+  prompt(texts: string[]): Promise<TurnResult>;
+  /** Ends the running turn; `prompt` then resolves `cancelled`. */
+  cancel(): Promise<void>;
+  /** False once the session can take no more turns (its process is gone, or it was closed). */
+  readonly alive: boolean;
+  /** Stops everything the session started. Safe to call more than once. */
+  close(): Promise<void>;
+}
+
+export interface EngineSessionHandlers extends AcpSessionHandlers {
+  /** The engine named its session after it opened (an exec engine does on its first turn). */
+  onSessionId(engineSessionId: string): void;
+}
+
+export interface OpenEngineOptions {
+  cwd: string;
+  mcpServers: McpServerSpec[];
+  /** The engine session to continue, or null for a new one. */
+  resumeId: string | null;
+  model: string | null;
+  /** An ACP mode id, or for an exec engine a reasoning effort. */
+  mode: string | null;
+  /** An exec engine cannot ask, so "ask" runs it in its read-only mode. */
+  autonomy: Autonomy;
+  handlers: EngineSessionHandlers;
+  /** Aborting stops what is still starting. */
+  signal?: AbortSignal;
+}
+
+export interface OpenedEngineSession {
+  session: EngineSession;
+  /** null until the engine names its session. */
+  engineSessionId: string | null;
+  /** True when nothing was continued (the preamble goes first). */
+  fresh: boolean;
+  notices: string[];
+  /** Models and modes the engine reported, for the pickers; null when the catalog has them. */
+  choices: EngineChoices | null;
+}
+
+/** Gemini CLI turning away an account Google no longer serves through it, with either driver. */
+const GEMINI_ACCOUNT_REFUSED = /IneligibleTierError|no longer supported for Gemini Code Assist/i;
+
+/**
+ * One plain sentence, with the way out, for an engine failure whose own text (often a stack)
+ * says nothing the user can act on; null for any other failure.
+ */
+export function plainFailure(message: string): string | null {
+  if (GEMINI_ACCOUNT_REFUSED.test(message)) {
+    return "Google no longer serves this account type through Gemini CLI, so switch this agent to the Antigravity engine.";
+  }
+  return null;
+}
+
+/** Opens a session with the driver the engine is set to. */
+export async function openEngineSession(
+  engine: Engine,
+  options: OpenEngineOptions,
+): Promise<OpenedEngineSession> {
+  const { autonomy: _autonomy, ...acpOptions } = options;
+  if (engine.driver === "acp") {
+    return AcpSession.open({ ...acpOptions, launch: engine.launch });
+  }
+  const exec = engine.exec;
+  if (!exec) throw new Error(`${engine.label} has no command-line driver`);
+  const curated = new Map(EXEC_CATALOGS[exec.adapter].models.map((m) => [m.id, m]));
+  return ExecSession.open({
+    ...options,
+    label: engine.label,
+    launch: exec,
+    version: engine.status?.version ?? null,
+    // The engine lists what the account offers; the catalog adds version floors.
+    models: engine.models.map((choice) => {
+      const minVersion = curated.get(choice.id)?.minVersion;
+      return {
+        ...choice,
+        efforts: engine.modeSupport[choice.id] ?? [],
+        ...(minVersion ? { minVersion } : {}),
+      };
+    }),
+  });
+}

@@ -34,6 +34,14 @@ test("passes the environment it is given", async () => {
   expect(result.outputTail).toContain("from-env");
 });
 
+test("no shell on the command's PATH is an error that says so", async () => {
+  // A PATH holding only an empty folder (and on Windows no ComSpec): no shell is guessed.
+  const env = { PATH: cwd };
+  expect(
+    runShellCommand("echo hi", { cwd, timeoutMs: 10_000, tailBytes: 1024, env }),
+  ).rejects.toThrow("No shell to run the command");
+});
+
 test("keeps only the tail of long output", async () => {
   const result = await run(bunLine("for (let i = 1; i <= 2000; i++) console.log('line-' + i)"), {
     tailBytes: 64,

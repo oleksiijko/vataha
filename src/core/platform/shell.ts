@@ -31,17 +31,21 @@ export interface ShellOptions {
 }
 
 /**
- * `sh -c <line>` on macOS and Linux, `cmd.exe /d /s /c "<line>"` on Windows. The line is one
- * argument the user wrote in the project settings: callers must never build it from agent or
- * room text.
+ * `sh -c <line>` on macOS and Linux, `cmd.exe /d /s /c "<line>"` on Windows, the shell found
+ * on the command's own PATH. The line is one argument the user wrote in the project settings:
+ * callers must never build it from agent or room text.
  */
-function shellArgv(commandLine: string): string[] {
-  if (IS_WINDOWS) {
-    const cmd = process.env.ComSpec || resolveExecutable("cmd.exe") || "cmd.exe";
-    // With verbatim arguments, /s strips exactly the outer quotes and cmd runs the rest as typed.
-    return [cmd, "/d", "/s", "/c", `"${commandLine}"`];
+function shellArgv(commandLine: string, env: Record<string, string | undefined>): string[] {
+  const shell = IS_WINDOWS
+    ? env.ComSpec || env.COMSPEC || resolveExecutable("cmd.exe", env)
+    : resolveExecutable("sh", env);
+  if (!shell) {
+    throw new Error(
+      `No shell to run the command: ${IS_WINDOWS ? "cmd.exe" : "sh"} is not on the PATH Vataha was started with.`,
+    );
   }
-  return [resolveExecutable("sh") ?? "/bin/sh", "-c", commandLine];
+  // With verbatim arguments, /s strips exactly the outer quotes and cmd runs the rest as typed.
+  return IS_WINDOWS ? [shell, "/d", "/s", "/c", `"${commandLine}"`] : [shell, "-c", commandLine];
 }
 
 /**
@@ -53,9 +57,10 @@ export async function runShellCommand(
   commandLine: string,
   options: ShellOptions,
 ): Promise<ShellResult> {
-  const proc = Bun.spawn(shellArgv(commandLine), {
+  const env = options.env ?? process.env;
+  const proc = Bun.spawn(shellArgv(commandLine, env), {
     cwd: options.cwd,
-    env: options.env ?? process.env,
+    env,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
