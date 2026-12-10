@@ -139,7 +139,6 @@ function RoomView({ room }: { room: RoomWithMembers }) {
             <>
               <IconButton
                 label={room.paused ? "Resume the room" : "Pause the room"}
-                aria-pressed={room.paused}
                 disabledReason={busy ? (room.paused ? "Resuming…" : "Pausing…") : undefined}
                 onClick={() => void setPaused(!room.paused)}
               >

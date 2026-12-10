@@ -333,9 +333,9 @@ test.describe("rooms, injected states", () => {
     await expect(banner).toContainText(SELF_PAUSE_REASON);
     await expect(banner).toContainText("Resuming lets the agents wake each other again");
     await expect(banner.getByRole("button", { name: "Resume" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Resume the room" })).toHaveAttribute(
+    // The label says what the button does; it is not also a pressed toggle.
+    await expect(page.getByRole("button", { name: "Resume the room" })).not.toHaveAttribute(
       "aria-pressed",
-      "true",
     );
     await expect(composer(page)).toHaveAttribute("placeholder", /nobody is woken/);
     await shoot(page, "room-paused");
@@ -644,9 +644,8 @@ test.describe("rooms, the real core with the fake engine", () => {
 
     await banner.getByRole("button", { name: "Resume" }).click();
     await expect(banner).toBeHidden();
-    await expect(page.getByRole("button", { name: "Pause the room" })).toHaveAttribute(
+    await expect(page.getByRole("button", { name: "Pause the room" })).not.toHaveAttribute(
       "aria-pressed",
-      "false",
     );
     await expect(composer(page)).toHaveAttribute("placeholder", /Type @ to name a member/);
   });
