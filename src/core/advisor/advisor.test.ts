@@ -209,10 +209,11 @@ describe("the advisor service", () => {
     clock = NOW;
   });
 
-  test("answers are cached, and a task's status change drops its project's answer", async () => {
+  test("answers are cached until one of the project's tasks changes", async () => {
     const shop = seed.project();
     const agent = seed.agent();
-    const inReview = async () => (await advisor.view(shop.id, 7)).metrics.inReviewNow.value;
+    const view = () => advisor.view(shop.id, 7);
+    const inReview = async () => (await view()).metrics.inReviewNow.value;
     expect(await inReview()).toBe(0);
 
     const first = seed.task(shop, agent, { status: "review", createdAt: NOW - HOUR });
@@ -220,18 +221,57 @@ describe("the advisor service", () => {
     bus.emit("task.updated", { task: first });
     expect(await inReview()).toBe(1);
 
-    // An update that does not change the status keeps the cached answer.
-    seed.task(shop, agent, { status: "review", createdAt: NOW - HOUR });
+    // An update that changes only the activity line keeps the cached answer.
+    const second = seed.task(shop, agent, { status: "review", createdAt: NOW - HOUR });
     bus.emit("task.updated", { task: { ...first, activity: "Reading" } });
     expect(await inReview()).toBe(1);
-    // Another project's change leaves this one alone.
-    const elsewhere: Task = { ...first, id: "otherprojtask", projectId: project.id };
-    bus.emit("task.updated", { task: elsewhere });
-    expect(await inReview()).toBe(1);
-
     clock = NOW + L.ADVISOR_CACHE_MS;
     expect(await inReview()).toBe(2);
     clock = NOW;
+    bus.emit("task.updated", { task: second });
+
+    // Another project's archive leaves this one alone; this project's archive does not.
+    const elsewhere: Task = { ...first, id: "otherprojtask", projectId: project.id };
+    bus.emit("task.updated", { task: elsewhere });
+    expect(await inReview()).toBe(2);
+    seed.archive(first, NOW - MINUTE);
+    bus.emit("task.updated", { task: { ...elsewhere, archivedAt: NOW - MINUTE } });
+    expect(await inReview()).toBe(2);
+    bus.emit("task.updated", { task: { ...first, archivedAt: NOW - MINUTE } });
+    expect(await inReview()).toBe(1);
+
+    // A check result arrives without a status change.
+    expect((await view()).metrics.checksPassedFirstTime.value).toBeNull();
+    seed.check(second, NOW - MINUTE, false);
+    bus.emit("task.updated", {
+      task: { ...second, checks: { status: "failed", summary: "1 failed", rounds: 0 } },
+    });
+    expect((await view()).metrics.checksPassedFirstTime).toMatchObject({ value: 0, sample: 1 });
+  });
+
+  test("an agent's record changing in one project drops its tip from every project", async () => {
+    const a = seed.project();
+    const b = seed.project();
+    const ola = seed.agent({ name: "Ola" });
+    seedCleanRecord(seed, a, ola, NOW);
+    seed.path(seed.task(b, ola, { createdAt: NOW - DAY }), [
+      ["working", NOW - 2 * HOUR],
+      ["review", NOW - HOUR],
+    ]);
+    seeded(ola);
+    const tipId = `earned_autonomy:agent:${ola.id}`;
+    expect((await advisor.view(b.id, 7)).tips.map((t) => t.id)).toContain(tipId);
+    // In project A the user refuses a permission while the task waits.
+    const inA = seed.task(a, ola, { createdAt: NOW - HOUR });
+    const waiting = seed.path(inA, [
+      ["working", NOW - 30 * MINUTE],
+      ["needs_you", NOW - 20 * MINUTE, "permission"],
+    ]);
+    bus.emit("task.updated", { task: waiting });
+    seed.permission(inA, NOW - 20 * MINUTE, "reject");
+    bus.emit("task.updated", { task: seed.status(waiting, "working", NOW - 10 * MINUTE) });
+    expect(advisor.agentRecords().find((r) => r.agentId === ola.id)?.earnedAutonomy).toBe(false);
+    expect((await advisor.view(b.id, 7)).tips.map((t) => t.id)).not.toContain(tipId);
   });
 });
 

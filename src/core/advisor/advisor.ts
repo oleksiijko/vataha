@@ -136,7 +136,8 @@ export function createAdvisor(deps: { db: Db; bus: Bus; now?: () => number }): A
   const now = deps.now ?? Date.now;
   const projects = new Map<string, Cached<Promise<ProjectAnswer>>>();
   let records: Cached<Map<string, AgentRecordMetric>> | null = null;
-  const lastStatus = new Map<string, string>();
+  /** What each task looked like when last announced, to tell a real change from activity. */
+  const lastSeen = new Map<string, { status: string; checks: string; archivedAt: number | null }>();
 
   const fresh = <T>(entry: Cached<T> | null | undefined): entry is Cached<T> =>
     entry !== null && entry !== undefined && now() - entry.at < L.ADVISOR_CACHE_MS;
@@ -152,13 +153,22 @@ export function createAdvisor(deps: { db: Db; bus: Bus; now?: () => number }): A
 
   const unsubscribe = [
     bus.on("task.updated", ({ task }) => {
-      if (lastStatus.get(task.id) === task.status) return;
-      lastStatus.set(task.id, task.status);
-      dropProject(task.projectId);
-      records = null;
+      const seen = {
+        status: task.status,
+        checks: JSON.stringify(task.checks),
+        archivedAt: task.archivedAt,
+      };
+      const before = lastSeen.get(task.id);
+      lastSeen.set(task.id, seen);
+      // A status or a check result feeds the agents' records, which every project's tips read.
+      if (before === undefined || before.status !== seen.status || before.checks !== seen.checks) {
+        dropAll();
+      } else if (before.archivedAt !== seen.archivedAt) {
+        dropProject(task.projectId);
+      }
     }),
     bus.on("task.removed", ({ taskId }) => {
-      lastStatus.delete(taskId);
+      lastSeen.delete(taskId);
       dropAll();
     }),
     bus.on("agent.updated", dropAll),
