@@ -31,7 +31,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
-import { Field, fieldControlProps } from "@/ui/field";
+import { CommandField, Field, fieldControlProps } from "@/ui/field";
 import { Hint, Term } from "@/ui/help";
 import { IconButton } from "@/ui/icon-button";
 import { Input } from "@/ui/input";
@@ -280,38 +280,24 @@ function ProjectFormView({ project }: { project: Project }) {
             autoComplete="off"
           />
         </Field>
-        <Field
+        <CommandField
           id="project-setup"
           label="Setup command"
           labelNote="Optional"
           hint={SETUP_DESCRIPTION}
           error={errors.setupCommand}
-        >
-          <Input
-            {...fieldControlProps("project-setup", errors.setupCommand, true)}
-            value={form.setupCommand}
-            onChange={(event) => set("setupCommand", event.target.value)}
-            className="font-mono text-mono"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
-        <Field
+          value={form.setupCommand}
+          onChange={(value) => set("setupCommand", value)}
+        />
+        <CommandField
           id="project-check"
           label="Check command"
           labelNote="Optional"
           hint={CHECK_DESCRIPTION}
           error={errors.checkCommand}
-        >
-          <Input
-            {...fieldControlProps("project-check", errors.checkCommand, true)}
-            value={form.checkCommand}
-            onChange={(event) => set("checkCommand", event.target.value)}
-            className="font-mono text-mono"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
+          value={form.checkCommand}
+          onChange={(value) => set("checkCommand", value)}
+        />
       </fieldset>
       {changedElsewhere && patch && (
         <Callout tone="warning" className="flex flex-wrap items-center justify-between gap-2">

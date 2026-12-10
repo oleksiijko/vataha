@@ -423,6 +423,27 @@ test.describe("settings, from injected state", () => {
     await expect(page.getByRole("link", { name: /Acme web/ })).toBeVisible();
   });
 
+  test("a pasted command with a line break is refused in the project editor", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openWithSample(page, `/settings?section=projects&project=${SAMPLE_PROJECT_ID}`);
+    for (const label of ["Setup command", "Check command"]) {
+      const field = page.getByLabel(label);
+      const before = await field.inputValue();
+      await page.evaluate(() => navigator.clipboard.writeText("bun install\ncp ../.env ."));
+      await field.focus();
+      await page.keyboard.press("ControlOrMeta+v");
+      await expect(field).toHaveValue(before);
+      await expect(field).toHaveAccessibleDescription("Use one line — join the commands with &&");
+      await expect(page.getByRole("alert").filter({ hasText: "Use one line" })).toHaveCount(1);
+      await field.press("End");
+      await field.pressSequentially(" ");
+      await expect(field).not.toHaveAttribute("aria-invalid", "true");
+    }
+  });
+
   test("notifications explain a browser that can't or won't show them", async ({ page }) => {
     await page.addInitScript(() => {
       Reflect.deleteProperty(window, "Notification");
