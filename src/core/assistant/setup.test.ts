@@ -275,7 +275,7 @@ describe("the setup chat", () => {
     const told = await agentSaid((t) => t.includes("what they can do next"));
     expect(told).toStartWith("mcp:propose_setup -> The user applied the plan. Every item");
     expect(told).toContain('first (create_task "First review"): created, task');
-    expect(told).toContain(", started");
+    expect(told).toContain(", start requested");
 
     // A task that is not in To do cannot be broken down.
     await call("POST", `/api/tasks/${task.id}/break-down`, undefined, 409);
@@ -471,6 +471,41 @@ describe("the setup chat", () => {
         .get(`%${secret}%`);
       expect(stored?.n).toBe(0);
     }
+  });
+
+  test("a task cannot be planned to start on an engine that is not installed", async () => {
+    await call(
+      "POST",
+      "/api/engines/custom",
+      { id: "ghost-engine", label: "Ghost", command: "definitely-not-installed-xyz" },
+      201,
+    );
+    const ghost = await call<Agent>(
+      "POST",
+      "/api/agents",
+      { name: "Ghosty", engineId: "ghost-engine" },
+      201,
+    );
+    const before = await snapshot();
+    await say(
+      propose({
+        summary: "Start it.",
+        items: [
+          {
+            op: "create_task",
+            ref: "go",
+            project: project.id,
+            agent: ghost.id,
+            prompt: "reply: x",
+            start: true,
+          },
+        ],
+      }),
+    );
+    expect(await agentSaid((t) => t.includes("cannot start"))).toContain(
+      "Item 1 (go): the task cannot start, because its engine Ghost is not installed",
+    );
+    expect(await snapshot()).toEqual(before);
   });
 
   test("dismiss creates nothing and tells the agent", async () => {

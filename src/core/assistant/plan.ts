@@ -391,9 +391,28 @@ export function checkPlan(plan: Plan, deps: PlanDeps): string[] {
         agentNames.add(name);
         break;
       }
-      case "create_task":
+      case "create_task": {
         parse(newTaskSchema, taskBody(item, dry));
+        if (!item.start || item.agent === undefined) break;
+        // A start the engine cannot run would only fail after the task exists.
+        const at = refs.get(item.agent);
+        const made = at === undefined ? undefined : plan.items[at];
+        const engineId =
+          made?.op === "create_agent" ? made.engineId : getAgent(db, item.agent)?.engineId;
+        const engine = engineId ? deps.engines.get(engineId) : null;
+        const missing =
+          engine?.status?.installed === false
+            ? "is not installed"
+            : engine?.status?.loggedIn === false
+              ? "is not signed in"
+              : null;
+        if (engine && missing) {
+          say(
+            `the task cannot start, because its engine ${engine.label} ${missing}; leave out start, or choose another agent.`,
+          );
+        }
         break;
+      }
       case "create_flow": {
         const flows = deps.flows;
         if (!flows) {

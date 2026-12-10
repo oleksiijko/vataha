@@ -291,6 +291,8 @@ export function createSetupService(deps: SetupDeps): SetupService {
     if (!item.breakDown && answer.runInOrder !== undefined) {
       throw new HttpError(400, "runInOrder applies only to a plan that breaks a task down.");
     }
+    // A task to start is checked against its engine's state.
+    await checkedEngines();
     const resolved = resolveAgents(
       {
         items: answer.items ?? item.items,
@@ -439,6 +441,8 @@ export function createSetupService(deps: SetupDeps): SetupService {
 
     async propose(session, input, signal) {
       if (session.kind !== "setup") throw new ToolError("Only the setup chat proposes setups.");
+      // A task to start is checked against its engine's state.
+      await checkedEngines();
       if (resetting) throw new ToolError(RELEASED.reset);
       const resolved = resolveAgents(
         { items: input.items, breakDown: input.breakDown ?? null },

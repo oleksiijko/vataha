@@ -91,7 +91,7 @@ function resultLine(item: SetupOperation, result: SetupResult): string {
   const name = JSON.stringify(oneLine(label(item), 80) ?? "");
   const id = result.id ? `, ${result.target ?? "id"} ${result.id}` : "";
   const started = item.op === "create_task" && item.start && result.status === "created";
-  const state = `${result.status}${id}${started && !result.error ? ", started" : ""}`;
+  const state = `${result.status}${id}${started && !result.error ? ", start requested" : ""}`;
   return `- ${item.ref} (${item.op} ${name}): ${state}${result.error ? `. ${result.error}` : ""}`;
 }
 
