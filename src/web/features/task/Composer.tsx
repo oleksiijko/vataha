@@ -68,6 +68,7 @@ export function Composer({
   const request = requests[0] ?? null;
   const question = request?.kind === "question" ? request : null;
   const archived = task.archivedAt !== null;
+  const begun = items.some((item) => item.turnId !== null);
 
   if (archived) {
     return (
@@ -96,7 +97,8 @@ export function Composer({
           engine={engine}
           question={question}
           heldCount={heldCount}
-          starting={task.status === "working" && !items.some((item) => item.turnId !== null)}
+          begun={begun}
+          starting={task.status === "working" && !begun}
           actions={actions}
           onSent={onSent}
         />
@@ -280,10 +282,8 @@ function placeholderFor(task: Task, question: boolean, starting: boolean): strin
 }
 
 /** Why the message cannot be sent now, or null. */
-function sendBlockedReason(task: Task, text: string, starting: boolean): string | null {
+function sendBlockedReason(task: Task, text: string): string | null {
   if (task.status === "todo") return "Start the task first; this stays as a draft.";
-  // The core refuses messages until the first prompt reaches the agent.
-  if (starting) return "The agent is still starting; this stays as a draft until it runs.";
   if (task.kind === "flow") return "Messages go to the steps of a flow card, not the card.";
   if (text.trim() === "") return "Type a message first.";
   return null;
@@ -296,6 +296,7 @@ function MessageBox({
   engine,
   question,
   heldCount,
+  begun,
   starting,
   actions,
   onSent,
@@ -306,6 +307,8 @@ function MessageBox({
   engine: Engine | null;
   question: ItemOfKind<"question"> | null;
   heldCount: number;
+  /** A turn has begun at some point. */
+  begun: boolean;
   /** Working, but no turn has begun: the workspace and the agent are still being prepared. */
   starting: boolean;
   actions: TaskActions;
@@ -314,6 +317,8 @@ function MessageBox({
   const storage = browserStorage();
   const [text, setText] = useState(() => loadDraft(storage, task.id));
   const [sending, setSending] = useState(false);
+  // Sent while starting: goes out once the first turn begins (the core refuses it until then).
+  const [armed, setArmed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const latest = useRef(text);
   latest.current = text;
@@ -335,15 +340,15 @@ function MessageBox({
   const update = (value: string) => {
     setText(value);
     saveDraft(storage, taskId, value);
+    if (value.trim() === "") setArmed(false);
   };
 
-  const blocked = question && text.trim() !== "" ? null : sendBlockedReason(task, text, starting);
+  const blocked = question && text.trim() !== "" ? null : sendBlockedReason(task, text);
   const working = task.status === "working";
   const showStop = working && text.trim() === "";
 
-  const send = async () => {
-    if (blocked || sending) return;
-    const message = text.trim();
+  const deliver = async (draft: string) => {
+    const message = draft.trim();
     setSending(true);
     // Cleared at once so a slow core never invites a second send; restored on failure.
     update("");
@@ -354,7 +359,7 @@ function MessageBox({
     } catch (error) {
       // Put the message back above anything typed while it was in flight.
       const typed = latest.current;
-      update(typed.trim() === "" ? text : `${text}\n${typed}`);
+      update(typed.trim() === "" ? draft : `${draft}\n${typed}`);
       toast.error(question ? "Could not send the answer" : "Could not send the message", {
         description: errorText(error),
       });
@@ -362,6 +367,21 @@ function MessageBox({
       setSending(false);
     }
   };
+
+  const send = () => {
+    if (blocked || sending) return;
+    if (starting && !question) setArmed(true);
+    else void deliver(text);
+  };
+
+  // Once the first turn begins, the armed text goes out as it is then. A start that ends
+  // without a turn (failed, stopped) leaves the text in the box, unsent.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fires on the start ending; the text is read as it is then
+  useEffect(() => {
+    if (!armed || starting) return;
+    setArmed(false);
+    if (begun) void deliver(latest.current);
+  }, [armed, starting, begun]);
 
   const hint =
     heldCount > 0
@@ -378,6 +398,14 @@ function MessageBox({
         <p id={hintId} className="px-3 pt-2 text-meta text-warning-foreground">
           {hint}
         </p>
+      )}
+      {armed && (
+        <div className="flex items-center gap-2 px-3 pt-2 text-meta text-muted-foreground">
+          <span role="status">Sends when the task starts</span>
+          <Button variant="ghost" size="sm" onClick={() => setArmed(false)}>
+            Cancel
+          </Button>
+        </div>
       )}
       <label htmlFor={`${hintId}-input`} className="sr-only">
         {question ? "Your answer" : "Message"}
@@ -397,7 +425,7 @@ function MessageBox({
           }
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
           event.preventDefault();
-          void send();
+          send();
         }}
         className="field-sizing-content max-h-[calc(8lh+1rem)] min-h-[calc(1lh+1rem)] w-full resize-none bg-transparent px-3 py-2 text-body outline-none placeholder:text-muted-foreground"
       />
@@ -425,7 +453,7 @@ function MessageBox({
                 !blocked && "text-primary-foreground hover:text-primary-foreground",
               )}
               disabledReason={sending ? "Sending…" : (blocked ?? undefined)}
-              onClick={() => void send()}
+              onClick={send}
             >
               <ArrowUpIcon />
             </IconButton>

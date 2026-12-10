@@ -24,6 +24,7 @@ const agentText = (page: Page, text: string) =>
 
 let plain: Project;
 let checked: Project;
+let slow: Project;
 let agent: Agent;
 
 async function api<T>(
@@ -82,6 +83,12 @@ test.beforeAll(async ({ request }) => {
     name: "Live checked",
     // Fails the first time, passes after: one fix round.
     checkCommand: `test -f ${flag} || (touch ${flag} && echo '1 fail: pages' && exit 1)`,
+  });
+  // A setup command widens the window in which the task is starting.
+  slow = await api<Project>(request, "POST", "/api/projects", {
+    path: gitRepo(),
+    name: "Live slow setup",
+    setupCommand: "sleep 2",
   });
   agent = await api<Agent>(request, "POST", "/api/agents", {
     name: "Faye",
@@ -216,6 +223,39 @@ test("a message sent during a turn is queued, then goes out", async ({ page, req
   await expect(agentText(page, "Second turn done")).toBeVisible({ timeout: 20_000 });
   await expect(bubble.getByText("Queued")).toHaveCount(0);
   await expect(agentText(page, "First turn done")).toBeVisible();
+});
+
+test("a message sent while the task starts goes out when the first turn begins", async ({
+  page,
+  request,
+}) => {
+  const task = await newTask(
+    request,
+    slow,
+    "reply: First turn\ndelay: 1500\nreply: end",
+    "Send while starting",
+  );
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await header(page).getByRole("button", { name: "Start", exact: true }).click();
+  await expect(header(page).getByText("Working")).toBeVisible();
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("reply: typed while starting");
+  await box.press("Enter");
+  const pending = page.getByText("Sends when the task starts");
+  await expect(pending).toBeVisible();
+  await expect(box).toHaveValue("reply: typed while starting");
+  // Cancel keeps the text; Enter arms it again.
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(pending).toHaveCount(0);
+  await expect(box).toHaveValue("reply: typed while starting");
+  await box.press("Enter");
+  await expect(pending).toBeVisible();
+
+  await expect(agentText(page, "First turn")).toBeVisible({ timeout: 20_000 });
+  await expect(userBubble(page, "reply: typed while starting")).toBeVisible();
+  await expect(agentText(page, "typed while starting")).toBeVisible({ timeout: 20_000 });
+  await expect(box).toHaveValue("");
+  await expect(pending).toHaveCount(0);
 });
 
 test("Stop holds the queue; the next message sends it first", async ({ page, request }) => {
