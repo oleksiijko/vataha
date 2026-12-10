@@ -1612,8 +1612,9 @@ As built (`core/config/`, migration 060):
   worktree; at most 1,000 files and 100 MB, otherwise nothing is copied. Each
   file is opened without following a link and must still be the file found
   when planning (device and inode); the 100 MB cap also holds for the bytes
-  actually read. A notice in the task lists what was copied and what was left
-  out.
+  actually read. A notice in the task's chat (a flow card's for the card's
+  worktree) lists what was copied and what was left out; in a worktree made
+  before, "the worktree already has it" is an earlier copy and is not listed.
 - `branchTemplate` must contain `{id}` and no other placeholder than `{slug}`;
   the rendered name must be a safe git ref. A branch outside `vataha/` is not
   deleted with its task.
