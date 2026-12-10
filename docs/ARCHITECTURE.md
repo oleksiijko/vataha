@@ -576,7 +576,10 @@ Rules that keep the system predictable:
   the engine's message.
 - **Session manager extras.** `addNotice` adds a notice item outside a turn;
   `pageItems` pages a session's items including the text still streaming (the
-  database holds a streaming message's first chunk until it closes).
+  database holds a streaming message's first chunk until it closes). Item `seq`
+  numbers run across a task's sessions, and `GET /api/tasks/:id/items` pages
+  all of them: when a task's agent changes, the old session is stopped and the
+  next turn opens a fresh one for the new agent.
   `POST /api/permissions/:id/answer` and `POST /api/questions/:id/answer`
   answer `{ ok: true }`.
 - **Status is derived from session events in one place** (`tasks.ts`): turn

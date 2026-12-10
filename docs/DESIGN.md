@@ -307,9 +307,12 @@ December 2026):
   show the agent's values in the engine's own words, only when the engine
   reports models and modes. Before the first run the agent itself can be
   chosen, and so can a new one for a task whose agent was deleted, whenever no
-  turn runs (`PATCH /api/tasks/:id` with `agentId`; 409 while a turn runs). A
-  task that had already run keeps its session, with the launch settings it
-  started with.
+  turn runs (`PATCH /api/tasks/:id` with `agentId`; 409 while a turn or a
+  check runs). That closes the old agent's session; the next turn opens a fresh
+  one for the new agent, whose first prompt is the task's prompt, then
+  "Another agent worked on this task before you; its changes are in the
+  workspace.", then the message. The chat shows every session of the task in
+  order.
 - **A queued message cannot be removed.** The core has no route for it. A
   queued message says "Queued"; after a Stop it says "Held" and the composer
   says it goes out first with the next message.
