@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Autonomy, ExecAdapterId, Usage } from "@shared/contracts";
 import { keyInHeader } from "../../mcp/builtin";
 import {
+  exitThenDrain,
   OWN_PROCESS_GROUP,
   resolveExecutable,
   stopOnCoreExit,
@@ -228,7 +229,9 @@ export class ExecSession implements EngineSession {
       delivery += `, writing it failed (${messageOf(error)})`;
       console.error("[engines] writing the prompt failed:", messageOf(error));
     }
-    const stderr = readStderr(proc.stderr);
+    const outReader = proc.stdout.getReader();
+    const errReader = proc.stderr.getReader();
+    const stderr = readStderr(errReader);
     let events = 0;
     let usage: Usage | null = null;
     // Assigned in `apply`; the cast keeps TypeScript from narrowing it to null.
@@ -239,6 +242,8 @@ export class ExecSession implements EngineSession {
     let line = 0;
 
     const apply = (event: ExecEvent) => {
+      // What a CLI prints after its terminal event is not part of the turn.
+      if (done) return;
       events++;
       switch (event.type) {
         case "text":
@@ -297,21 +302,32 @@ export class ExecSession implements EngineSession {
       }
       for (const event of this.adapter.mapEvent(parsed, { textSeen, line: line++ })) apply(event);
     };
-    try {
-      for await (const chunk of proc.stdout) {
-        buffer += decoder.decode(chunk, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const l of lines) handleLine(l);
-        this.flush();
+    const stdout = (async () => {
+      try {
+        for (;;) {
+          const { done: ended, value } = await outReader.read();
+          if (ended) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const l of lines) handleLine(l);
+          this.flush();
+        }
+        handleLine(buffer + decoder.decode());
+      } catch (error) {
+        // The pipe breaks only when the CLI is gone, which its exit reports.
+        console.error("[engines] reading engine output failed:", messageOf(error));
       }
-      handleLine(buffer + decoder.decode());
-    } catch (error) {
-      // The pipe breaks only when the CLI is gone, which its exit reports.
-      console.error("[engines] reading engine output failed:", messageOf(error));
-    }
+    })();
+    // The turn ends with the CLI's exit: a helper it left holding its output is stopped.
+    const code = await exitThenDrain(
+      proc,
+      [outReader, errReader],
+      Promise.all([stdout, stderr]),
+      () => this.cancelled,
+    );
+    await stdout;
     this.flush();
-    const code = await proc.exited;
     const finished = done;
 
     if (this.cancelled) return { stopReason: "cancelled", usage };
@@ -377,13 +393,15 @@ export class ExecSession implements EngineSession {
 
 /** The start and the end of a CLI's error output. */
 async function readStderr(
-  stream: ReadableStream<Uint8Array>,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
 ): Promise<{ head: string; tail: string }> {
   const decoder = new TextDecoder();
   let head = "";
   let tail = "";
   try {
-    for await (const chunk of stream) {
+    for (;;) {
+      const { done, value: chunk } = await reader.read();
+      if (done) break;
       const text = decoder.decode(chunk, { stream: true });
       if (head.length < TAIL_CHARS) head = (head + text).slice(0, TAIL_CHARS);
       tail = (tail + text).slice(-TAIL_CHARS);

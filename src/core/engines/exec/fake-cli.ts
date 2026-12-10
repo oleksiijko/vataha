@@ -15,6 +15,8 @@
  *   fail: <message>   ends the turn with the CLI's failure event
  *   crash             exits 3 with a message on stderr and no terminal event
  *   silent            exits 0 having printed nothing
+ *   leave-child: <ms> leaves a helper holding its output for <ms>; replies "left <pid>"
+ *   after-done: <text> prints <text> as an answer after its terminal event
  *   refuse: <message> exits 1 before the session starts, the message and a stack on stderr
  *   echo-session      replies "session <id> resumed=<true|false>"
  *   echo-prompt       replies with the whole prompt it was given
@@ -258,6 +260,8 @@ const MARKERS = new Set([
   "echo-prompt",
   "echo-argv",
   "echo-env",
+  "leave-child",
+  "after-done",
   "mcp",
 ]);
 
@@ -317,6 +321,7 @@ async function main(): Promise<void> {
   const replies: string[] = [];
   let n = 0;
   let marked = false;
+  const afterDone: string[] = [];
   for (const raw of prompt.split(/\r?\n/)) {
     const line = raw.trim();
     const [, marker, rest = ""] = line.match(/^([a-z-]+):\s*(.*)$/) ?? [null, line, ""];
@@ -362,6 +367,18 @@ async function main(): Promise<void> {
         replies.push(Bun.spawnSync(command, { env, stdout: "pipe" }).stdout.toString().trim());
         break;
       }
+      case "leave-child": {
+        const helper = Bun.spawn([process.execPath, "-e", `Bun.sleepSync(${Number(rest)})`], {
+          stdin: "ignore",
+          stdout: "inherit",
+          stderr: "inherit",
+        });
+        replies.push(`left ${helper.pid}`);
+        break;
+      }
+      case "after-done":
+        afterDone.push(rest);
+        break;
       case "echo-argv":
         replies.push(JSON.stringify(argv.slice(0, fromStdin ? undefined : -1)));
         break;
@@ -381,6 +398,9 @@ async function main(): Promise<void> {
   const reply = replies.length > 0 ? replies.join("\n") : `OK (no marker in ${received})`;
   dialect.text(reply);
   dialect.finish(sessionId, reply);
+  for (const text of afterDone) dialect.text(text);
+  // A helper left behind must not keep the fake itself alive.
+  process.exit(0);
 }
 
 main().catch((error: unknown) => {

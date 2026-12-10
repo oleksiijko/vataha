@@ -10,6 +10,7 @@ import { createBus } from "../../bus";
 import { type Db, openDatabase } from "../../db/db";
 import { getSession, getTurn, insertRow, turnToRow } from "../../db/rows";
 import { builtinMcpSpec } from "../../mcp/builtin";
+import { isProcessRunning } from "../../platform/process";
 import {
   createSessionManager,
   markInterruptedTurns,
@@ -301,6 +302,20 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
     if (adapter === "cursor" || adapter === "antigravity") expect(text).toContain("<the message>");
     expect(text).toContain("Its error output began: (nothing)");
   }, 20_000);
+
+  test("the turn ends with the CLI's exit, not with a helper that holds its output", async () => {
+    const h = setup(adapter);
+    const session = h.create();
+    const started = Date.now();
+    const turn = await h.turn(session.id, "leave-child: 8000\nreply: done\nafter-done: AFTER");
+    expect(turn.status).toBe("completed");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    const said = answers(h.items(session.id)).join("\n");
+    expect(said).not.toContain("AFTER");
+    // Stopped with the CLI's group on macOS and Linux; on Windows it ends on its own.
+    const pid = Number(/left (\d+)/.exec(said)?.[1]);
+    await until(() => !isProcessRunning(pid), process.platform === "win32" ? 15_000 : 3_000);
+  }, 30_000);
 
   test("stop holds the queue; the held prompt continues the CLI's session after a restart", async () => {
     const h = setup(adapter);
