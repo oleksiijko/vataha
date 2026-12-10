@@ -187,7 +187,13 @@ export const api = {
   engines: {
     list: (signal?: AbortSignal) =>
       request("GET", "/api/engines", z.array(engineSchema), { signal }),
-    refresh: () => request("POST", "/api/engines/refresh", z.array(engineSchema)),
+    /** Runs detection again, for one engine or all; answers the whole engine list. */
+    refresh: (engineId?: string) =>
+      request(
+        "POST",
+        `/api/engines/refresh${engineId ? `?engineId=${id(engineId)}` : ""}`,
+        z.array(engineSchema),
+      ),
     addCustom: (body: CustomEngineInput) =>
       request("POST", "/api/engines/custom", engineSchema, { body }),
     removeCustom: (engineId: string) =>

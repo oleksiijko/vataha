@@ -438,6 +438,36 @@ place of its live line.
   repository" when it is not. A changed project file is reviewed in the Inbox
   as plain rows: what was, what will be.
 
+**As built** (`src/web/features/settings/`, `/settings?section=…&project=<id>`).
+Where the screen differs from the above, and why:
+
+- Sections are General, Engines, Connections and Projects. There is no About
+  section: the version is a row in General. Rules and limits are not built
+  yet; they join the section list (`SETTINGS_SECTIONS`) when they are.
+- General shows a **default agent**, not a default engine: the core keeps only
+  `defaultAgentId`, and a new task takes the agent of the last task first.
+  The data folder row reads "Not reported" with a `?`, because the core does
+  not say which folder it uses.
+- Notifications are off until turned on, and kept per browser like the theme,
+  since the browser's permission is per browser too. A blocked or missing
+  permission disables the switch and says how to fix it.
+- Engines are cards, not 56 px rows: one engine has several facts (status,
+  version, sign-in, models, notices, driver) and a row cannot hold them. The
+  driver choice shows one sentence per driver, built from the engine's flags;
+  for a driver not in use only what holds for every engine on it is said, so
+  connections are not claimed until the core reports them. Claude Code also
+  shows how it is billed, with any notice right under that line. A custom
+  engine takes a name, command and arguments; environment variables are not
+  offered because the engine list returns them in the clear.
+- Connections reach every agent: the core has no per-agent list, so the
+  dialog says "All agents" with a `?`. Engines whose agents don't all get
+  connections are named above the list.
+- A project's isolation is shown, not set: the core decides it from whether
+  the folder is a git repository. Remove is in the row menu as specified;
+  while the project still has tasks the dialog says so and the button is off.
+- At 390 px the shell's 1024 px minimum width applies, so the page scrolls
+  sideways; the dialogs fit.
+
 ## 6. Help system
 
 - `Hint`: a 14 px `?` button that opens a popover with at most three short

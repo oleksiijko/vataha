@@ -1,4 +1,13 @@
-import type { Agent, AgentColor, Attention, State, Task, TaskStatus } from "@shared/contracts";
+import type {
+  Agent,
+  AgentColor,
+  Attention,
+  Engine,
+  EngineStatus,
+  State,
+  Task,
+  TaskStatus,
+} from "@shared/contracts";
 
 /**
  * Fake but schema-valid data for the dev-only preview route and the Playwright specs.
@@ -152,5 +161,46 @@ export function sampleState(now = Date.now()): State {
       },
     ],
     engines: [],
+  };
+}
+
+/**
+ * An engine for specs: installed, signed in and on the agent protocol unless `overrides`
+ * say otherwise. `status` overrides merge into the installed status.
+ */
+export function sampleEngine(
+  id: string,
+  overrides: Omit<Partial<Engine>, "status"> & { status?: Partial<EngineStatus> | null } = {},
+): Engine {
+  const { status, ...rest } = overrides;
+  return {
+    id,
+    label: id,
+    launch: { command: id, args: [] },
+    exec: null,
+    drivers: ["acp"],
+    requires: id,
+    installHint: `Install ${id} with \`npm install -g ${id}\`.`,
+    builtin: true,
+    experimental: false,
+    models: [],
+    modes: [],
+    driver: "acp",
+    asksPermission: true,
+    mcp: true,
+    modeSupport: {},
+    ...rest,
+    status:
+      status === null
+        ? null
+        : {
+            installed: true,
+            version: "1.0.0",
+            problem: null,
+            loggedIn: true,
+            notice: null,
+            checkedAt: Date.now(),
+            ...status,
+          },
   };
 }

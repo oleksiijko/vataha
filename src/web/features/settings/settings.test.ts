@@ -1,0 +1,327 @@
+import { describe, expect, test } from "bun:test";
+import type { PublicConnection } from "@shared/contracts";
+import { sampleEngine } from "@/app/preview/sample-data";
+import {
+  commandError,
+  pathError,
+  toProjectPatch,
+  validateProjectForm,
+} from "@/features/projects/project-form";
+import { sortErrors } from "@/lib/form-errors";
+import {
+  connectionFieldOf,
+  emptyConnectionForm,
+  formFromConnection,
+  newSecretRow,
+  toConnectionPatch,
+  toNewConnection,
+  validateConnectionForm,
+} from "./connection-form";
+import { engineIdFromName, toCustomEngine, validateEngineForm } from "./engine-form";
+import {
+  connectionReach,
+  driverChoices,
+  engineHealth,
+  NO_MCP_SENTENCE,
+  splitCommands,
+  WORK_FREELY_SENTENCE,
+} from "./engine-status";
+import { readSettingsLocation, settingsHref } from "./sections";
+
+const NOW = 1_800_000_000_000;
+
+describe("engineHealth", () => {
+  test("says only what the core reported", () => {
+    expect(engineHealth(sampleEngine("a", { status: null })).label).toBe("Checking…");
+    expect(engineHealth(sampleEngine("a", { status: { installed: false } })).label).toBe(
+      "Not installed",
+    );
+    expect(
+      engineHealth(sampleEngine("a", { status: { problem: "timed out", loggedIn: false } })).label,
+    ).toBe("Not answering");
+    expect(engineHealth(sampleEngine("a", { status: { loggedIn: false } })).label).toBe(
+      "Not signed in",
+    );
+    expect(engineHealth(sampleEngine("a", { status: { notice: "Upgrade" } })).label).toBe(
+      "Needs attention",
+    );
+    expect(engineHealth(sampleEngine("a")).label).toBe("Signed in");
+    // An engine that can't say whether it is signed in is never called signed in.
+    expect(engineHealth(sampleEngine("a", { status: { loggedIn: null } })).label).toBe("Installed");
+  });
+});
+
+describe("driverChoices", () => {
+  const twoDrivers = { drivers: ["exec", "acp"] as const };
+
+  test("the driver in use is described by the engine's own flags", () => {
+    const engine = sampleEngine("a", {
+      drivers: [...twoDrivers.drivers],
+      driver: "exec",
+      asksPermission: false,
+      mcp: true,
+    });
+    const [exec, acp] = driverChoices(engine);
+    expect(exec?.label).toBe("Command line");
+    expect(exec?.sentence).toContain("never stops to ask");
+    expect(exec?.sentence).toContain("with “Ask first” it can read but not change files");
+    expect(exec?.sentence).toContain(WORK_FREELY_SENTENCE);
+    expect(acp?.label).toBe("Agent protocol");
+    expect(acp?.sentence).toContain("can stop to ask you");
+  });
+
+  test("an engine without MCP says so for the driver in use", () => {
+    const engine = sampleEngine("a", {
+      drivers: ["acp", "exec"],
+      driver: "exec",
+      asksPermission: false,
+      mcp: false,
+    });
+    const exec = driverChoices(engine).find((c) => c.driver === "exec");
+    expect(exec?.sentence).toContain(NO_MCP_SENTENCE);
+    expect(exec?.sentence).not.toContain(WORK_FREELY_SENTENCE);
+  });
+
+  test("connections are not claimed for a driver that is not in use", () => {
+    const engine = sampleEngine("a", { drivers: ["acp", "exec"], driver: "acp" });
+    const exec = driverChoices(engine).find((c) => c.driver === "exec");
+    expect(exec?.sentence).toContain("never stops to ask");
+    expect(exec?.sentence).not.toContain("connections");
+    const acp = driverChoices(engine).find((c) => c.driver === "acp");
+    expect(acp?.sentence).not.toContain("connections");
+  });
+
+  test("the flags decide, not the driver's name", () => {
+    // A hypothetical command-line engine that can ask: no read-only warning, every agent connects.
+    const engine = sampleEngine("a", {
+      drivers: ["exec", "acp"],
+      driver: "exec",
+      asksPermission: true,
+    });
+    const exec = driverChoices(engine).find((c) => c.driver === "exec");
+    expect(exec?.sentence).toContain("can stop to ask you");
+    expect(connectionReach(engine)).toBe("all");
+  });
+});
+
+describe("connectionReach", () => {
+  test("follows mcp and asksPermission", () => {
+    expect(connectionReach(sampleEngine("a"))).toBe("all");
+    expect(connectionReach(sampleEngine("a", { asksPermission: false }))).toBe("work-freely");
+    expect(connectionReach(sampleEngine("a", { mcp: false }))).toBe("none");
+  });
+});
+
+describe("splitCommands", () => {
+  test("marks the commands between backticks", () => {
+    expect(splitCommands("Sign in with `codex login`.")).toEqual([
+      { kind: "text", value: "Sign in with " },
+      { kind: "command", value: "codex login" },
+      { kind: "text", value: "." },
+    ]);
+  });
+
+  test("leaves a lone backtick and plain text alone", () => {
+    expect(splitCommands("it's `odd")).toEqual([{ kind: "text", value: "it's `odd" }]);
+    expect(splitCommands("")).toEqual([]);
+  });
+});
+
+describe("sortErrors", () => {
+  const fieldOf = (path: string) => (path === "name" ? "name" : null);
+
+  test("puts each core message next to its field", () => {
+    expect(sortErrors("name: Required; config.url: Invalid URL", fieldOf)).toEqual({
+      fields: { name: "Required." },
+      form: "config.url: Invalid URL",
+    });
+  });
+
+  test("a plain refusal belongs to the form", () => {
+    expect(sortErrors("There is no folder at /x.", fieldOf)).toEqual({
+      fields: {},
+      form: "There is no folder at /x.",
+    });
+  });
+});
+
+const stdioConnection: PublicConnection = {
+  id: "con000000001",
+  name: "GitHub",
+  transport: "stdio",
+  enabled: true,
+  createdAt: NOW,
+  config: { command: "npx", args: ["-y", "server"], envKeys: ["GITHUB_TOKEN", "OLD"] },
+};
+
+const httpConnection: PublicConnection = {
+  id: "con000000002",
+  name: "Linear",
+  transport: "http",
+  enabled: true,
+  createdAt: NOW,
+  config: { url: "https://mcp.linear.app/…", headerNames: ["Authorization"] },
+};
+
+describe("connection form", () => {
+  test("requires a name and a command, or a web address", () => {
+    const errors = validateConnectionForm(emptyConnectionForm(), false);
+    expect(errors.name).toBeDefined();
+    expect(errors.command).toBeDefined();
+    const web = validateConnectionForm({ ...emptyConnectionForm("http"), name: "x" }, false);
+    expect(web.url).toBeDefined();
+    expect(
+      validateConnectionForm({ ...emptyConnectionForm("http"), name: "x", url: "ftp://a" }, false)
+        .url,
+    ).toContain("https://");
+  });
+
+  test("an edit may leave the address empty to keep it", () => {
+    const form = formFromConnection(httpConnection);
+    expect(form.url).toBe("");
+    expect(validateConnectionForm(form, true)).toEqual({});
+  });
+
+  test("secret rows need a unique name and a value", () => {
+    const row = { ...newSecretRow("TOKEN") };
+    const dup = { ...newSecretRow("TOKEN"), value: "x" };
+    const form = { ...emptyConnectionForm(), name: "a", command: "npx", secrets: [row, dup] };
+    const errors = validateConnectionForm(form, false);
+    expect(errors.rows?.[row.rowId]?.value).toBe("Enter a value.");
+    expect(errors.rows?.[dup.rowId]?.name).toBe("This name is already in the list.");
+  });
+
+  test("a new connection sends its secrets once", () => {
+    const form = {
+      ...emptyConnectionForm(),
+      name: " GitHub ",
+      command: "npx",
+      args: "-y\n\n server ",
+      secrets: [{ ...newSecretRow("GITHUB_TOKEN"), value: "ghp_secret" }],
+    };
+    expect(toNewConnection(form)).toEqual({
+      name: "GitHub",
+      transport: "stdio",
+      enabled: true,
+      config: { command: "npx", args: ["-y", "server"], env: { GITHUB_TOKEN: "ghp_secret" } },
+    });
+  });
+
+  test("an edit sends only what changed: kept secrets are not named", () => {
+    const form = formFromConnection(stdioConnection);
+    expect(toConnectionPatch(form, stdioConnection)).toBeNull();
+
+    const [token, old] = form.secrets;
+    if (!token || !old) throw new Error("expected two stored secrets");
+    const edited = {
+      ...form,
+      args: "-y\nserver\n--verbose",
+      secrets: [
+        { ...token, action: "replace" as const, value: "new" },
+        { ...old, action: "remove" as const },
+        { ...newSecretRow("OLD"), value: "again" },
+      ],
+    };
+    expect(toConnectionPatch(edited, stdioConnection)).toEqual({
+      config: { args: ["-y", "server", "--verbose"], env: { GITHUB_TOKEN: "new", OLD: "again" } },
+    });
+  });
+
+  test("an edited web address replaces the saved one; an empty one keeps it", () => {
+    const form = formFromConnection(httpConnection);
+    expect(toConnectionPatch({ ...form, name: "Linear 2" }, httpConnection)).toEqual({
+      name: "Linear 2",
+    });
+    expect(
+      toConnectionPatch({ ...form, url: "https://new.example.com/mcp" }, httpConnection),
+    ).toEqual({ config: { url: "https://new.example.com/mcp" } });
+  });
+
+  test("core paths map to fields", () => {
+    expect(connectionFieldOf("config.url")).toBe("url");
+    expect(connectionFieldOf("config.env.TOKEN")).toBe("secrets");
+    expect(connectionFieldOf("config.args.3")).toBe("args");
+    expect(connectionFieldOf("transport")).toBeNull();
+  });
+});
+
+describe("engine form", () => {
+  test("the id comes from the name", () => {
+    expect(engineIdFromName("My Agent 2")).toBe("my-agent-2");
+    expect(engineIdFromName("  Café  Bot!")).toBe("cafe-bot");
+    expect(engineIdFromName("---")).toBe("");
+    expect(engineIdFromName("a".repeat(60))).toHaveLength(40);
+  });
+
+  test("validates and builds the request", () => {
+    expect(validateEngineForm({ name: "", command: "", args: "" })).toEqual({
+      name: "Give the engine a name.",
+      command: "Enter the program that starts the engine.",
+    });
+    expect(validateEngineForm({ name: "!!", command: "x", args: "" }).name).toBe(
+      "Use at least one letter or digit.",
+    );
+    expect(toCustomEngine({ name: "Local Agent", command: " agent ", args: "--acp\n" })).toEqual({
+      id: "local-agent",
+      label: "Local Agent",
+      command: "agent",
+      args: ["--acp"],
+      env: {},
+    });
+  });
+});
+
+describe("project form", () => {
+  test("a path must be absolute or under the home folder", () => {
+    expect(pathError("")).not.toBeNull();
+    expect(pathError("code/app")).toBe("Use the full path, starting with / or ~/.");
+    expect(pathError("~/code/app")).toBeNull();
+    expect(pathError("/srv/app")).toBeNull();
+    expect(pathError("C:\\code\\app")).toBeNull();
+  });
+
+  test("commands are one line", () => {
+    expect(commandError("bun install\nbun test")).toBe("Use one line.");
+    expect(commandError("bun test")).toBeNull();
+    expect(commandError("")).toBeNull();
+  });
+
+  test("an edit sends only what changed; an emptied command is removed", () => {
+    const project = {
+      id: "prj000000001",
+      name: "Acme",
+      path: "/srv/acme",
+      setupCommand: "bun install",
+      checkCommand: null,
+      createdAt: NOW,
+    };
+    const form = { name: "Acme", setupCommand: "bun install", checkCommand: "" };
+    expect(toProjectPatch(form, project)).toBeNull();
+    expect(
+      toProjectPatch({ ...form, setupCommand: "  ", checkCommand: "bun test" }, project),
+    ).toEqual({ setupCommand: null, checkCommand: "bun test" });
+    expect(validateProjectForm({ ...form, name: " " }).name).toBe("Give the project a name.");
+  });
+});
+
+describe("settings location", () => {
+  test("reads and writes the section and project", () => {
+    expect(readSettingsLocation(new URLSearchParams(""))).toEqual({
+      section: "general",
+      projectId: null,
+    });
+    expect(readSettingsLocation(new URLSearchParams("section=nope"))).toEqual({
+      section: "general",
+      projectId: null,
+    });
+    expect(readSettingsLocation(new URLSearchParams("section=projects&project=p1"))).toEqual({
+      section: "projects",
+      projectId: "p1",
+    });
+    expect(readSettingsLocation(new URLSearchParams("section=engines&project=p1")).projectId).toBe(
+      null,
+    );
+    expect(settingsHref("projects", "p1")).toBe("/settings?section=projects&project=p1");
+    expect(settingsHref("engines", "p1")).toBe("/settings?section=engines");
+  });
+});
