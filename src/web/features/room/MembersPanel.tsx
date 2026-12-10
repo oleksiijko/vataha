@@ -28,7 +28,7 @@ export function MembersPanel({ room, directory }: { room: RoomWithMembers; direc
   return (
     <aside
       aria-label="Members"
-      className="flex w-70 shrink-0 flex-col border-l border-border bg-surface"
+      className="flex w-70 shrink-0 flex-col border-l border-border bg-surface max-md:absolute max-md:top-14 max-md:right-0 max-md:bottom-0 max-md:z-10 max-md:max-w-[85%] max-md:shadow-dialog"
     >
       <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border pr-3 pl-4">
         <h2 className="text-title-sm">

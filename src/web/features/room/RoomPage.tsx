@@ -53,8 +53,13 @@ export function RoomPage() {
   const [creating, setCreating] = useNewRoomFlag();
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <nav aria-label="Rooms" className="flex w-60 shrink-0 flex-col border-r border-border">
+    // Below md (a phone) the room list gives its width to the conversation; the sidebar's
+    // Rooms link is one tap away. The members panel opens over the conversation there.
+    <div className="relative flex min-h-0 flex-1">
+      <nav
+        aria-label="Rooms"
+        className="flex w-60 shrink-0 flex-col border-r border-border max-md:hidden"
+      >
         <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border pr-3 pl-4">
           <Link to="/rooms" className="text-title-sm hover:underline underline-offset-4">
             Rooms

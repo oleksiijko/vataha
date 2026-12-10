@@ -96,6 +96,25 @@ test.describe("rooms, injected states", () => {
     expect(sent).toEqual({ name: "Roadmap", taskIds: ["tsk000000010"] });
   });
 
+  test("on a phone the conversation gets the width; members open over it", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const state = crewState();
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms/rom000000001", { state });
+    // The room list is one tap away in the sidebar; here it would squeeze the chat away.
+    await expect(page.getByRole("navigation", { name: "Rooms" })).toBeHidden();
+    const conversation = page.locator('section[aria-labelledby="room-title"]');
+    const wide = async () => conversation.evaluate((el) => el.getBoundingClientRect().width);
+    expect(await wide()).toBeGreaterThanOrEqual(300);
+    await page.getByRole("button", { name: "Show members" }).click();
+    const members = page.getByRole("complementary", { name: "Members" });
+    await expect(members.locator('[data-member="Ada"]')).toBeVisible();
+    // Over the conversation, not beside it.
+    expect(await wide()).toBeGreaterThanOrEqual(300);
+    await page.getByRole("button", { name: "Hide members" }).click();
+    await expect(members).toHaveCount(0);
+  });
+
   test("a room shows who said what, mentions, quiet system lines and who read it", async ({
     page,
   }) => {
