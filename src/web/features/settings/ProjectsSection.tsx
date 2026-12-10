@@ -108,8 +108,13 @@ export function ProjectsSection({ projectId }: { projectId: string | null }) {
               >
                 <FolderIcon className="size-4 shrink-0 stroke-[1.5] text-muted-foreground" />
                 <span className="grid min-w-0 flex-1 gap-0.5">
-                  <span className="truncate font-medium text-ui">{project.name}</span>
-                  <span className="truncate font-mono text-mono text-muted-foreground">
+                  <span title={project.name} className="truncate font-medium text-ui">
+                    {project.name}
+                  </span>
+                  <span
+                    title={project.path}
+                    className="truncate font-mono text-mono text-muted-foreground"
+                  >
                     {project.path}
                   </span>
                 </span>
@@ -149,7 +154,7 @@ function ProjectDetail({ project }: { project: Project }) {
       <div className="grid gap-3">
         <BackLink />
         <div className="flex items-center justify-between gap-3">
-          <h2 id="settings-project" className="min-w-0 truncate text-title-sm">
+          <h2 id="settings-project" title={project.name} className="min-w-0 truncate text-title-sm">
             {project.name}
           </h2>
           <DropdownMenu>
@@ -166,7 +171,10 @@ function ProjectDetail({ project }: { project: Project }) {
           </DropdownMenu>
         </div>
         <div className="flex min-w-0 items-center gap-1">
-          <code className="min-w-0 truncate font-mono text-mono text-muted-foreground">
+          <code
+            title={project.path}
+            className="min-w-0 truncate font-mono text-mono text-muted-foreground"
+          >
             {project.path}
           </code>
           <CopyButton text={project.path} label="Copy the folder's path" />

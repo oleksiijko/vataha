@@ -44,7 +44,9 @@ export function SecretsEditor({ label, noun, rows, onChange, errors, error }: Se
               <li key={row.rowId} className="grid gap-1" data-testid="secret-row">
                 <div className="flex items-center gap-2">
                   {row.stored ? (
-                    <code className="min-w-0 flex-1 truncate font-mono text-mono">{row.name}</code>
+                    <code title={row.name} className="min-w-0 flex-1 truncate font-mono text-mono">
+                      {row.name}
+                    </code>
                   ) : (
                     <Input
                       id={nameId}

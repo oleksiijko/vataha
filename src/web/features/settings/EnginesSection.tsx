@@ -108,7 +108,7 @@ function EngineCard({ engine }: { engine: Engine }) {
     >
       <div className="flex flex-wrap items-center gap-2">
         <EngineGlyph engineId={engine.id} />
-        <h3 id={titleId} className="font-medium text-ui">
+        <h3 id={titleId} className="min-w-0 break-words font-medium text-ui">
           {engine.label}
         </h3>
         {engine.experimental && (

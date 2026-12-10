@@ -197,10 +197,13 @@ function ConnectionRow({ connection, onEdit, onSaved, onRemovedElsewhere }: Conn
   return (
     <li className="flex items-center gap-3 border-b border-border py-3 last:border-b-0">
       <div className="grid min-w-0 flex-1 gap-0.5">
-        <label htmlFor={switchId} className="truncate font-medium text-ui">
+        <label htmlFor={switchId} title={connection.name} className="truncate font-medium text-ui">
           {connection.name}
         </label>
-        <p className="truncate text-meta text-muted-foreground">
+        <p
+          title={`${TRANSPORT_LABEL[connection.transport]}: ${summary(connection)}`}
+          className="truncate text-meta text-muted-foreground"
+        >
           {TRANSPORT_LABEL[connection.transport]}:{" "}
           <span className="font-mono text-mono">{summary(connection)}</span>
         </p>

@@ -110,9 +110,17 @@ const CONNECTIONS: PublicConnection[] = [
 async function openWithSample(
   page: Page,
   path: string,
-  options: { connections?: boolean; engines?: Engine[] } = {},
+  options: {
+    connections?: PublicConnection[] | boolean;
+    engines?: Engine[];
+    projects?: Project[];
+  } = {},
 ) {
-  const state = JSON.stringify({ ...SAMPLE, engines: options.engines ?? ENGINES });
+  const state = JSON.stringify({
+    ...SAMPLE,
+    engines: options.engines ?? ENGINES,
+    projects: options.projects ?? SAMPLE.projects,
+  });
   await page.route("**/api/state", (route) =>
     route.fulfill({ contentType: "application/json", body: state }),
   );
@@ -124,7 +132,7 @@ async function openWithSample(
     }),
   );
   if (options.connections) {
-    const body = JSON.stringify(CONNECTIONS);
+    const body = JSON.stringify(options.connections === true ? CONNECTIONS : options.connections);
     await page.route("**/api/connections", (route) =>
       route.request().method() === "GET"
         ? route.fulfill({ contentType: "application/json", body })
@@ -335,6 +343,69 @@ test.describe("settings, from injected state", () => {
     await page.getByLabel("Name", { exact: true }).fill("Acme web 2");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText("Not saved: The core broke");
+  });
+
+  test("at 1024 nothing scrolls sideways, and cut-off text shows in full on hover", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 800 });
+    const token = "very-long-unbroken-token-".repeat(8);
+    const long = sampleEngine("sample-long", {
+      label: "Long CLI with a name that goes on",
+      models: Array.from({ length: 30 }, (_, i) => ({
+        id: `m${i}`,
+        name: `Model with a long display name number ${i}`,
+        description: null,
+      })),
+      status: {
+        version: `long-cli 0.100.0-${"build.".repeat(10)}`,
+        notice: `Not signed in. See https://example.com/${token} Upgrade: \`npm install -g @acme/long-cli-with-a-really-long-package-name-that-does-not-break\`.`,
+      },
+    });
+    const name = "customer_portal_backend_service_monorepo_v2_staging_and_more";
+    const project = {
+      ...SAMPLE.projects[0],
+      name,
+      path: `/Users/sample/${"deeply/nested/".repeat(8)}${name}`,
+    } as Project;
+    const connection: PublicConnection = {
+      id: "con000000009",
+      name: "A connection with a very long name that keeps going and going",
+      transport: "stdio",
+      enabled: true,
+      createdAt: Date.now(),
+      config: { command: "npx", args: ["-y", `@acme/${token}`], envKeys: [] },
+    };
+    const options = { engines: [long], projects: [project], connections: [connection] };
+    const overflow = () =>
+      page.getByTestId("settings-scroll").evaluate((root) => ({
+        sideways: root.scrollWidth > root.clientWidth + 1,
+        // Anything reaching past the card, row, list, form or section it sits in.
+        spilling: [...root.querySelectorAll<HTMLElement>("*")]
+          .filter((e) => {
+            // Cut-off text is clipped on purpose; it carries a title (checked below).
+            if (e.closest(".truncate")) return false;
+            const box = e.parentElement?.closest("article, li, ul, form, section");
+            return box && e.getBoundingClientRect().right > box.getBoundingClientRect().right + 1;
+          })
+          .map((e) => `${e.tagName} ${e.textContent?.slice(0, 40)}`),
+        untitled: [...root.querySelectorAll<HTMLElement>(".truncate")]
+          .filter((e) => e.scrollWidth > e.clientWidth + 1 && !e.title)
+          .map((e) => e.textContent?.slice(0, 40)),
+      }));
+
+    for (const path of [
+      "/settings?section=engines",
+      "/settings?section=connections",
+      "/settings?section=projects",
+      `/settings?section=projects&project=${project.id}`,
+    ]) {
+      await openWithSample(page, path, options);
+      await expect(page.getByTestId("settings-scroll")).toContainText(
+        path.endsWith("engines") ? "Long CLI" : path.endsWith("connections") ? "very long" : name,
+      );
+      expect(await overflow(), path).toEqual({ sideways: false, spilling: [], untitled: [] });
+    }
   });
 
   test("an unknown section is General and an unknown project says so", async ({ page }) => {
