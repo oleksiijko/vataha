@@ -361,7 +361,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   // ─── Permissions and questions ─────────────────────────────────────────────────────────
 
-  function policyDecision(live: Live, tool: ToolItem | undefined): "allow" | "deny" | "ask" {
+  function policyDecision(
+    live: Live,
+    tool: ToolItem | undefined,
+    toolName: string | undefined,
+  ): "allow" | "deny" | "ask" {
+    const title = tool?.title ?? "Tool call";
     try {
       return permissionPolicy.decide({
         sessionId: live.session.id,
@@ -369,7 +374,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         agentId: live.launch.agentId,
         request: {
           kind: tool?.toolKind ?? "other",
-          title: tool?.title ?? "Tool call",
+          title,
+          name: toolName ?? title,
           command: commandInputSchema.safeParse(tool?.input).data?.command ?? null,
           paths: tool?.locations.map((l) => l.path) ?? [],
         },
@@ -392,7 +398,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const option = (...kinds: PermissionRequest["options"][number]["kind"][]) =>
       kinds.map((kind) => request.options.find((o) => o.kind === kind)).find((o) => o) ?? null;
 
-    const decision = policyDecision(live, tool);
+    const decision = policyDecision(live, tool, request.toolName);
     const allow = option("allow_once", "allow_always");
     // An "allow" the engine offers no allow option for goes to the user.
     if (decision === "deny" || (decision === "allow" && allow)) {

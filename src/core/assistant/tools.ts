@@ -256,9 +256,9 @@ export function setupPermissionPolicy(next: PermissionPolicy | null = null): Per
     decide(input) {
       // Only the setup chat runs without a task.
       if (input.taskId !== null) return next ? next.decide(input) : "ask";
-      const { kind, title, command, paths } = input.request;
+      const { kind, name, command, paths } = input.request;
       const ownTool = kind === "other" && command === null && paths.length === 0;
-      return ownTool && allowed.has(title) ? "allow" : "deny";
+      return ownTool && allowed.has(name) ? "allow" : "deny";
     },
   };
 }

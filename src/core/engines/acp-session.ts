@@ -64,7 +64,17 @@ export type EngineEvent =
 export interface PermissionRequest {
   tool: ToolEvent;
   options: PermissionOption[];
+  /**
+   * The tool's own name when the engine gives one apart from its display title: Claude Code
+   * (claude-agent-acp 0.117.0) titles an MCP call "crew: propose_setup" and names it
+   * `mcp__crew__propose_setup` in `_meta.claudeCode.toolName`.
+   */
+  toolName?: string;
 }
+
+const claudeToolMetaSchema = z.object({
+  claudeCode: z.object({ toolName: z.string().min(1).max(200) }),
+});
 
 export interface AcpSessionHandlers {
   onEvent(event: EngineEvent): void;
@@ -328,8 +338,10 @@ export class AcpSession implements EngineSession {
       })
       .onRequest("session/request_permission", async ({ params, signal }) => {
         const options = params.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind }));
+        const toolName = claudeToolMetaSchema.safeParse(params.toolCall._meta).data?.claudeCode
+          .toolName;
         const optionId = await this.handlers.onPermission(
-          { tool: toolEvent(params.toolCall), options },
+          { tool: toolEvent(params.toolCall), options, ...(toolName && { toolName }) },
           signal,
         );
         return {

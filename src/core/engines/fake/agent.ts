@@ -13,6 +13,11 @@
  *                        <cwd>/fake.txt) that asks permission, then replies
  *                        "permission: <optionId>" or "permission: cancelled"; the tool call
  *                        ends completed when allowed and failed otherwise
+ *   mcp-permission: <server> <tool>
+ *                        asks permission for an MCP tool the way Claude Code (claude-agent-acp
+ *                        0.117.0) does: titled "<server>: <tool>", named
+ *                        mcp__<server>__<tool> in _meta.claudeCode.toolName; then replies
+ *                        "permission: <optionId>" (kept with its own tools off)
  *   delay: <ms>          waits; a cancel ends the turn here with stop reason "cancelled"
  *   usage: <in> <out>    reports this token usage for the turn
  *   stop: <reason>       ends the turn with this stop reason (max_tokens, refusal, …)
@@ -326,6 +331,34 @@ async function runPrompt(
         case "notice":
           await update({ sessionUpdate: "notice", severity: "warning", title: arg });
           break;
+        case "mcp-permission": {
+          const [server = "", toolName = ""] = arg.split(/\s+/);
+          const toolCallId = nextId("tool");
+          const title = `${server}: ${toolName}`;
+          await update({ sessionUpdate: "tool_call", toolCallId, title, kind: "other" });
+          const answer = await client.request("session/request_permission", {
+            sessionId,
+            toolCall: {
+              toolCallId,
+              title,
+              _meta: { claudeCode: { toolName: `mcp__${server}__${toolName}` } },
+            },
+            options: [
+              { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject", name: "Reject", kind: "reject_once" },
+            ],
+          });
+          const chosen =
+            answer.outcome.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+          await update({
+            sessionUpdate: "tool_call_update",
+            toolCallId,
+            status: chosen.startsWith("allow") ? "completed" : "failed",
+          });
+          if (signal.aborted) throw new Cancelled();
+          await stream("agent_message_chunk", `permission: ${chosen}`);
+          break;
+        }
         case "permission": {
           const toolCallId = nextId("tool");
           await update({

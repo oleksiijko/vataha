@@ -47,6 +47,11 @@ export interface CreateSessionInput {
 export interface PermissionPolicyRequest {
   kind: ItemOfKind<"tool_call">["toolKind"];
   title: string;
+  /**
+   * The tool's name, for rules to match: the engine's own when it gives one (Claude Code's
+   * `mcp__crew__propose_setup`, from `_meta.claudeCode.toolName`), otherwise the title.
+   */
+  name: string;
   /** The command the tool runs, as the engine gave it (text or argv); null when it gave none. */
   command: string | string[] | null;
   /** Files the tool call touches. */

@@ -843,6 +843,19 @@ describe("the setup chat", () => {
     expect(after.session?.cwd).not.toBe(session.cwd);
   });
 
+  test("the setup chat allows its own tool when asked the way Claude Code 0.117.0 asks", async () => {
+    // Titled "crew: propose_setup", named mcp__crew__propose_setup in _meta.
+    await say("mcp-permission: crew propose_setup");
+    expect(await agentSaid((t) => t.startsWith("permission:"))).toBe("permission: allow-once");
+    const notices = (await view()).items.flatMap((i) => (i.kind === "notice" ? [i.text] : []));
+    expect(notices).toContain("Allowed by rule: crew: propose_setup");
+    // Another server's tool of the same name is not one of its own.
+    await say("mcp-permission: other propose_setup");
+    expect(
+      await agentSaid((t) => t.startsWith("permission:") && t !== "permission: allow-once"),
+    ).toBe("permission: reject");
+  });
+
   test("a message sent during a reset goes to the new chat", async () => {
     await say("reply: before");
     await agentSaid((t) => t === "before");
@@ -1379,12 +1392,15 @@ describe("the setup permission policy", () => {
     fields: Partial<{
       kind: "other" | "execute";
       title: string;
+      name: string;
       command: string | null;
       paths: string[];
     }>,
   ) => ({
     kind: "other" as const,
-    title: "mcp__crew__propose_setup",
+    // As Claude Code (claude-agent-acp 0.117.0) asks: a display title, the real name apart.
+    title: "crew: propose_setup",
+    name: "mcp__crew__propose_setup",
     command: null,
     paths: [],
     ...fields,
@@ -1399,19 +1415,22 @@ describe("the setup permission policy", () => {
 
   test("the setup chat may call its own tools, by their exact name, and nothing else", () => {
     expect(decide(null)).toBe("allow");
-    expect(decide(null, { title: "mcp__crew__list_projects" })).toBe("allow");
-    // Other spellings (Gemini CLI's among them) are refused, never asked.
-    for (const title of [
+    expect(decide(null, { name: "mcp__crew__list_projects" })).toBe("allow");
+    // Other spellings (Gemini CLI's among them, or a display title) are refused, never asked.
+    for (const name of [
       "list_projects",
+      "crew: list_projects",
       "crew__list_projects",
       "crew/list_projects",
       "list_projects (crew MCP Server)",
       " mcp__crew__list_projects",
     ]) {
-      expect(decide(null, { title })).toBe("deny");
+      expect(decide(null, { name })).toBe("deny");
     }
-    expect(decide(null, { title: "mcp__other__propose_setup" })).toBe("deny");
-    expect(decide(null, { kind: "execute", title: "Bash", command: "rm -rf ~" })).toBe("deny");
+    // It goes by the name: a title that spells a setup tool does not count.
+    expect(decide(null, { title: "mcp__crew__propose_setup", name: "Edit" })).toBe("deny");
+    expect(decide(null, { name: "mcp__other__propose_setup" })).toBe("deny");
+    expect(decide(null, { kind: "execute", name: "Bash", command: "rm -rf ~" })).toBe("deny");
     expect(decide(null, { command: "propose_setup" })).toBe("deny");
     expect(decide(null, { paths: ["/etc/hosts"] })).toBe("deny");
   });
@@ -1424,7 +1443,7 @@ describe("the setup permission policy", () => {
         sessionId: "s",
         taskId: "task0000000a",
         agentId: null,
-        request: request({ kind: "execute", title: "Bash", command: "ls" }),
+        request: request({ kind: "execute", name: "Bash", command: "ls" }),
       }),
     ).toBe("allow");
   });

@@ -629,6 +629,7 @@ describe("permission policy", () => {
         request: {
           kind: "edit",
           title: "Edit x",
+          name: "Edit x",
           command: ["edit", "Edit x"],
           paths: [join(session.cwd, "fake.txt")],
         },
@@ -640,6 +641,32 @@ describe("permission policy", () => {
       level: "info",
       text: "Allowed by rule: Edit x",
     });
+    expect(texts(items).at(-1)).toBe("permission: allow-once");
+  }, 20_000);
+
+  test("a rule on a tool's real name applies when the engine titles it for display", async () => {
+    const calls: Parameters<PermissionPolicy["decide"]>[0][] = [];
+    const h = setup({
+      permissionPolicy: {
+        decide(input) {
+          calls.push(input);
+          return input.request.name === "mcp__crew__propose_setup" ? "allow" : "ask";
+        },
+      },
+    });
+    const session = h.create();
+    expect((await promptTurn(h, session.id, "mcp-permission: crew propose_setup")).status).toBe(
+      "completed",
+    );
+    expect(calls[0]?.request).toEqual({
+      kind: "other",
+      title: "crew: propose_setup",
+      name: "mcp__crew__propose_setup",
+      command: null,
+      paths: [],
+    });
+    const items = h.items(session.id);
+    expect(ofKind(items, "notice")[0]?.text).toBe("Allowed by rule: crew: propose_setup");
     expect(texts(items).at(-1)).toBe("permission: allow-once");
   }, 20_000);
 
