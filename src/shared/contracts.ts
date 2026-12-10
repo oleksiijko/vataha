@@ -1534,7 +1534,7 @@ export type NoteFreshness = z.infer<typeof noteFreshnessSchema>;
 
 /**
  * A file a note is about: relative to the project folder, with `/` separators, and the
- * sha-256 (hex) of its bytes when the note was checked.
+ * sha-256 (hex) of its bytes when the note was checked, CRLF read as LF.
  */
 export const noteRefSchema = z.object({
   path: z.string(),

@@ -1675,7 +1675,9 @@ the API and the two crew tools).
   is refused (409) instead of undoing the other edit. Every change emits
   `notes.updated` with the project id.
 - **Freshness.** Each ref stores `hash`, the sha-256 of the file's bytes when
-  the note was checked, in the folder it was checked in. No git is involved,
+  the note was checked, in the folder it was checked in, with every CRLF read
+  as LF: a checkout that converts line endings (git's `core.autocrlf`, on by
+  default in Git for Windows) is not a change. No git is involved,
   so tracked, untracked, ignored files and folders outside git all behave the
   same, and reading notes never writes anything. A file is read through one
   descriptor, opened without waiting (a FIFO swapped in cannot block it): it

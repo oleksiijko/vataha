@@ -263,6 +263,27 @@ describe("checking refs safely", () => {
     ]);
   });
 
+  test("CRLF hashes as LF, also across a read chunk; a lone CR is kept", async () => {
+    const dir = temp();
+    const chunk = "x".repeat(1024 * 1024 - 1); // the CR is the last byte of the first read
+    writeFiles(dir, {
+      "crlf.txt": "one\r\ntwo\r\n",
+      "split.txt": `${chunk}\r\nend\r`,
+      "cr.txt": "a\rb",
+    });
+    const paths = ["crlf.txt", "split.txt", "cr.txt"];
+    expect(
+      await checkRefs(
+        dir,
+        paths.map((path) => ({ path })),
+      ),
+    ).toEqual([
+      { path: "crlf.txt", hash: sha256("one\ntwo\n") },
+      { path: "split.txt", hash: sha256(`${chunk}\nend\r`) },
+      { path: "cr.txt", hash: sha256("a\rb") },
+    ]);
+  });
+
   test("a folder swapped for a link out after the check is not read through", async () => {
     // Windows does not rename a folder while a file in it is open, so the swap cannot be staged.
     if (process.platform === "win32") return;
@@ -590,6 +611,8 @@ describe("freshness", () => {
   test("a note checked in a worktree is fresh once its work reaches the project", async () => {
     const repo = realpathSync(await makeRepo({ "a.ts": "a\n" }));
     dirs.push(repo);
+    // Git for Windows' default: a checkout writes CRLF where the commit holds LF.
+    await gitOk(repo, ["config", "core.autocrlf", "true"]);
     const tree = join(temp(), "wt");
     await gitOk(repo, ["worktree", "add", "-q", "-b", "work", tree]);
     writeFiles(tree, { "a.ts": "a from the task\n" });
