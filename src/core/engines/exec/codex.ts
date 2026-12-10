@@ -1,10 +1,21 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
-import type { Usage } from "@shared/contracts";
+import { join } from "node:path";
+import type { Autonomy, Usage } from "@shared/contracts";
+import { BUILTIN_SERVER_NAME } from "../../mcp/builtin";
 import { isSameOrInside } from "../../platform/paths";
 import { resolveExecutable } from "../../platform/process";
 import type { McpServerSpec } from "../../sessions/types";
 import type { ToolEvent } from "../acp-session";
-import { errorText, isRecord, num, outputText, str, textContent } from "./common";
+import {
+  cmdWouldRead,
+  errorText,
+  hiddenVar,
+  isRecord,
+  num,
+  outputText,
+  str,
+  textContent,
+} from "./common";
 import type { ExecAdapter, ExecEvent, McpForTurn, TurnInput } from "./types";
 
 /** MCP server names become TOML keys in `-c mcp_servers.<name>…`; anything else is skipped. */
@@ -31,40 +42,86 @@ export function gitMetadataOutside(cwd: string): boolean {
   }
 }
 
+/** Run by `process.execPath`: starts a stdio server with its own variables (launch-stdio.ts). */
+const LAUNCH_STDIO = join(import.meta.dir, "launch-stdio.ts");
+
 /**
  * `-c` overrides that add MCP servers to this invocation only. Header and environment values
- * travel in environment variables (`env_http_headers`, `env_vars`), never in the arguments.
+ * travel in hidden environment variables (`env_http_headers`, `env_vars`), never in the
+ * arguments; a stdio server gets its variables under their real names through
+ * launch-stdio.ts, so they never reach Codex or the commands its agent runs. Vataha's own
+ * server is approved (Vataha gates its tools); a connection only when the agent works freely,
+ * since a headless turn refuses a tool it would have to ask about. When Codex runs through a
+ * Windows `.cmd` script, a connection whose settings cmd.exe would read as commands is left out.
  */
-export function codexMcp(specs: McpServerSpec[]): McpForTurn {
+export function codexMcp(specs: McpServerSpec[], autonomy: Autonomy, cmdShim = false): McpForTurn {
   const args: string[] = [];
   const env: Record<string, string> = {};
+  const withheld: string[] = [];
+  const leftOut: string[] = [];
   specs.forEach((spec, i) => {
     if (!SAFE_NAME.test(spec.name)) return;
     const key = `mcp_servers.${spec.name}`;
+    const own: string[] = [];
+    const ownEnv: Record<string, string> = {};
     const set = (field: string, value: unknown) =>
-      args.push("-c", `${key}.${field}=${JSON.stringify(value)}`);
+      own.push("-c", `${key}.${field}=${JSON.stringify(value)}`);
+    const hide = (values: Record<string, string> | undefined) =>
+      Object.entries(values ?? {}).map(([name, value], j) => {
+        const variable = hiddenVar(i, j);
+        ownEnv[variable] = value;
+        return [name, variable] as const;
+      });
     if (spec.transport === "http") {
       set("url", spec.url);
-      const headers = Object.entries(spec.headers ?? {});
+      const headers = hide(spec.headers);
       if (headers.length > 0) {
-        const pairs = headers.map(([name, value], j) => {
-          const variable = `VATAHA_MCP_${i}_${j}`;
-          env[variable] = value;
-          return `${JSON.stringify(name)} = ${JSON.stringify(variable)}`;
-        });
-        args.push("-c", `${key}.env_http_headers={ ${pairs.join(", ")} }`);
+        const pairs = headers.map(
+          ([name, variable]) => `${JSON.stringify(name)} = ${JSON.stringify(variable)}`,
+        );
+        own.push("-c", `${key}.env_http_headers={ ${pairs.join(", ")} }`);
       }
     } else {
-      set("command", spec.command);
-      set("args", spec.args);
-      const names = Object.keys(spec.env ?? {});
-      Object.assign(env, spec.env);
-      if (names.length > 0) set("env_vars", names);
+      const vars = hide(spec.env);
+      set("command", process.execPath);
+      set("args", [
+        LAUNCH_STDIO,
+        ...vars.map(([name, variable]) => `${name}=${variable}`),
+        "--",
+        spec.command,
+        ...spec.args,
+      ]);
+      if (vars.length > 0)
+        set(
+          "env_vars",
+          vars.map(([, variable]) => variable),
+        );
     }
-    // Vataha's own tools: a headless turn cannot ask, and would otherwise refuse them.
-    set("default_tools_approval_mode", "approve");
+    if (cmdShim && own.some(cmdWouldRead)) {
+      leftOut.push(spec.name);
+      return;
+    }
+    if (spec.name === BUILTIN_SERVER_NAME || autonomy === "free") {
+      set("default_tools_approval_mode", "approve");
+    } else {
+      withheld.push(spec.name);
+    }
+    args.push(...own);
+    Object.assign(env, ownEnv);
   });
-  return { args, env, files: [] };
+  const problems = [
+    ...(leftOut.length > 0
+      ? [
+          `Codex is installed as a Windows .cmd script, and cmd.exe would read parts of the settings of ${leftOut.join(", ")} as commands (% ! ^ & | < > or brackets, as in "Program Files (x86)"), so its turns run without them. Install Codex's own .exe, or switch it to its ACP driver in Settings → Engines.`,
+        ]
+      : []),
+    ...(withheld.length > 0
+      ? [
+          `Under "Ask first", Codex refuses the tools of ${withheld.join(", ")} when it runs from its command line: the agent must work freely to use them on this engine.`,
+        ]
+      : []),
+  ];
+  return { args, env, files: [], ...(problems.length > 0 ? { problem: problems.join("\n") } : {}) };
 }
 
 export function codexArgs(input: TurnInput, metadataOutside: boolean): string[] {
@@ -236,7 +293,7 @@ export function mapCodexEvent(event: unknown): ExecEvent[] {
 export const codexAdapter: ExecAdapter = {
   id: "codex",
   issuesSessionId: false,
-  prepareMcp: (specs) => codexMcp(specs),
+  prepareMcp: (specs, _dir, autonomy, cmdShim) => codexMcp(specs, autonomy, cmdShim),
   buildTurn(input) {
     const outside = input.autonomy === "free" && gitMetadataOutside(input.cwd);
     return { args: codexArgs(input, outside), stdin: input.prompt, env: {} };

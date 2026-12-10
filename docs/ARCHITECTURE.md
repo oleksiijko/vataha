@@ -281,19 +281,35 @@ Built-in engines and how they are launched. Each launch line must be verified
 against the installed CLI or adapter before it ships; an engine that could not
 be verified on the build machine is listed as "experimental" in the UI.
 
-| Engine                       | Launch                                                                                      | Notes                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Gemini CLI                   | `gemini --acp`                                                                              | native ACP                                                      |
-| Antigravity                  | `agy acp`                                                                                   | native ACP                                                      |
-| Claude Code                  | the `claude-agent-acp` bin from `@zed-industries/claude-agent-acp` (a dependency of Vataha) | adapter over the Claude Agent SDK; uses the user's Claude login |
-| Codex                        | the binary from `@zed-industries/codex-acp-<platform>-<arch>` (a dependency)                | adapter over Codex; uses the user's Codex login                 |
-| Grok Build (formerly Cursor) | `grok agent stdio` (version: `grok version`)                                                | from its docs; not installed on the build machine: experimental |
-| Custom                       | user-defined command and args (Settings → Engines)                                          | any ACP agent                                                   |
-| Fake                         | `bun src/core/engines/fake/agent.ts`                                                        | tests only, enabled by `VATAHA_FAKE_ENGINE=1`                   |
+| Engine                       | Launch                                                                                 | Notes                                                           |
+| ---------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Gemini CLI                   | `gemini --acp`                                                                         | native ACP                                                      |
+| Antigravity                  | `agy acp`                                                                              | native ACP                                                      |
+| Claude Code                  | the `claude-agent-acp` bin from `@agentclientprotocol/claude-agent-acp` (a dependency) | adapter over the Claude Agent SDK; uses the user's Claude login |
+| Codex                        | the binary from `@zed-industries/codex-acp-<platform>-<arch>` (a dependency)           | adapter over Codex; uses the user's Codex login                 |
+| Grok Build (formerly Cursor) | `grok agent stdio` (version: `grok version`)                                           | from its docs; not installed on the build machine: experimental |
+| Custom                       | user-defined command and args (Settings → Engines)                                     | any ACP agent                                                   |
+| Fake                         | `bun src/core/engines/fake/agent.ts`                                                   | tests only, enabled by `VATAHA_FAKE_ENGINE=1`                   |
 
-The Claude Code adapter is run by the Bun running the core, with
-`CLAUDE_CODE_EXECUTABLE` set to the installed `claude`, so the user's version
-and login are used rather than the CLI bundled in the SDK. Codex is launched as
+Claude Code runs through the ACP adapter `@agentclientprotocol/claude-agent-acp`
+(pinned; the renamed `@zed-industries/claude-agent-acp`), which drives the Claude
+Agent SDK, which runs the `claude` CLI in stream-json mode. Per Anthropic's
+support page "Use the Claude Agent SDK with your Claude plan" (2026-10-30), SDK
+and `claude -p` use draws on the user's Claude subscription limits (the separate
+SDK credit announced for 2026-06-15 was paused). The adapter is run by the Bun
+running the core, with `CLAUDE_AGENT_SDK_CLIENT_APP=vataha/<version>` so
+Anthropic sees which app drives it; `CLAUDE_CODE_ENTRYPOINT` is never set. It
+hands Claude Code a session's MCP servers and settings over stdin, which needs
+Claude Code 2.1.328: `CLAUDE_CODE_EXECUTABLE` names the user's `claude` when the
+detected version is at least that (their version and login), and is otherwise
+left out, so the adapter runs the Claude Code it comes with, signed in as the
+user's; the engine's status `notice` says so (`engines/claude-code.ts`). Vataha
+passes its whole environment on, and the CLI bills `ANTHROPIC_API_KEY` or
+`ANTHROPIC_AUTH_TOKEN` at API rates instead of the plan without asking: when
+either is set (non-empty), the status `notice` says "ANTHROPIC_API_KEY is set,
+so Claude Code bills that key at API rates instead of your Claude plan." (naming
+the variable). The variables are never removed; a user may rely on the key.
+Codex is launched as
 the platform binary itself: the package's JS launcher runs it with `spawnSync`,
 so stopping the launcher would leave the agent running.
 
@@ -337,12 +353,23 @@ that printed nothing its adapter understands did no work, so that turn fails
 even on exit 0, and its error says what the driver knows: the argv (the message
 and secrets masked), the folder, how the message went (bytes written to stdin
 and whether it was closed, or as an argument) and the first lines of stderr.
+The turn's result comes from the CLI's exit, not from its output closing:
+`exitThenDrain` (`platform/process.ts`, shared with `platform/shell.ts`) reads
+for at most one more second, then stops what is left in the CLI's process
+group, so a helper holding the output neither holds the turn nor outlives it.
+Text a CLI prints after its terminal event is ignored. A failed turn keeps the
+usage the CLI reported (Gemini and Antigravity report it on failures too). A
+resumed turn that fails before the CLI printed anything it understands means the
+CLI lost that session: the session manager forgets the stored id, adds the
+notice "The engine could not continue its earlier session, so this turn started
+a new one." and runs the turn once more as a new session, preamble first; a
+second failure is reported as usual.
 
 | Adapter     | Launch (after the command)                                                                                            | Prompt | Session id                  |
 | ----------- | --------------------------------------------------------------------------------------------------------------------- | ------ | --------------------------- |
 | codex       | `exec --model M [-c model_reasoning_effort=E] --json --color never --skip-git-repo-check --sandbox S [resume ID] -`   | stdin  | `thread.started`            |
 | gemini      | `-m M --output-format stream-json (--session-id \| --resume) ID (--yolo \| --approval-mode plan) --skip-trust`        | stdin  | issued by Vataha (UUID)     |
-| cursor      | `-p --output-format stream-json --model M-E [--force --sandbox disabled] [--resume ID] PROMPT`                        | argv   | `session_id` on every event |
+| cursor      | `-p --output-format stream-json --model M-E [--force --sandbox disabled] [--resume ID] -- PROMPT`                     | argv   | `session_id` on every event |
 | antigravity | `--output-format stream-json --model M (--dangerously-skip-permissions \| --mode plan) [--conversation ID] -p PROMPT` | argv   | `conversation_id`           |
 
 An exec engine never stops to ask for permission, so autonomy maps to the CLI's
@@ -354,22 +381,45 @@ runs `danger-full-access` with `approval_policy="never"`, since the sandbox
 would block commits. Gemini needs `--skip-trust` (headless Gemini refuses tools
 in an untrusted folder). A prompt passed as an argument is checked against the
 platform limit (Windows: 32,767 characters, 8,191 through a `.cmd` shim; one
-POSIX argument: 128 KiB) and refused with a message, never cut. An engine
+POSIX argument: 128 KiB) and refused with a message, never cut; a NUL
+character, which no argument can carry, is refused in a plain sentence, and no
+start error echoes the message. A prompt that starts with `-` stays the prompt:
+Cursor's follows `--` (commander; reasoning only, cursor-agent is not installed
+here), and Antigravity's is `-p`'s value, which agy 1.5.28 takes whole even
+when it starts with `-` (checked with a real prompt; agy takes a `--` after
+`-p` as the prompt itself). An engine
 installed as a Windows `.cmd`/`.bat` script runs through `cmd.exe`, which may
 read line breaks, `% ! ^ & | < >` and brackets in its arguments as its own
 syntax (a `"` in an argument flips its quoting); a turn whose arguments hold any
 of them is refused with the way out (the ACP driver, or the engine's own
-`.exe`). Quotes alone pass: Codex options carry them every turn. A model whose
+`.exe`), except that a Codex connection whose settings hold them is left out of
+the turn with a notice naming it, and the turn runs. Quotes alone pass: Codex
+options carry them every turn. A model whose
 minimum CLI version is newer than the installed CLI is refused before the turn
 starts, with the upgrade command (Homebrew, the CLI's own updater, or its
 installer).
 
 Vataha's MCP server reaches an exec engine for that one invocation only, never
-through the user's configuration: Codex gets `-c mcp_servers.<name>.url=…` with
-the headers in `env_http_headers` (values in environment variables) and
-`default_tools_approval_mode="approve"`; Gemini gets a private system-settings
+through the user's configuration. A command line is visible to every local user
+(`ps`), so no key or secret goes in one: Vataha's own server is given as the
+key-less `/mcp` URL with the session key as an `Authorization: Bearer` header
+(`keyInHeader`, `mcp/builtin.ts`). Codex gets `-c mcp_servers.<name>.url=…` with
+the headers in `env_http_headers`, their values in hidden environment variables
+`VATAHA_MCP_TOKEN_<i>_<j>`. A stdio connection is started through
+`engines/exec/launch-stdio.ts`, run by the core's own runtime (no shell), which
+gives that server alone its variables under their real names from the hidden
+ones (`env_vars`); the real names never reach Codex's environment, and Codex's
+default `shell_environment_policy` keeps names containing `TOKEN` out of the
+commands its agent runs. (Overriding `shell_environment_policy.exclude` instead
+would replace the user's own list and clash with a `filters` table.) Vataha's
+own server is approved (`default_tools_approval_mode="approve"`; Vataha gates
+its tools); a connection is approved only when the agent works freely, and under
+"Ask first" the session's first turn says that Codex refuses its tools from the
+command line. Gemini gets a private system-settings
 file through `GEMINI_CLI_SYSTEM_SETTINGS_PATH` that keeps the machine's own
-system settings and refers to the secrets as `$VAR`. Cursor (unverified) and
+system settings and refers to the secrets as `$VAR`; Gemini does not keep those
+variables from its agent's commands unless its own
+`security.environmentVariableRedaction` is turned on (off by default). Cursor (unverified) and
 Antigravity (its `--settings` rejects `mcpServers`; servers live only in its
 user `mcp_config.json`) have none, and a session that has MCP servers gets a
 notice saying so.
@@ -400,7 +450,9 @@ adapters send and turns record).
 Handshake requests time out after 90 s; a prompt has no deadline. An engine
 without HTTP MCP support gets each HTTP server as the stdio shim
 `[bun, src/cli/index.ts, "mcp-shim", url]`, with the headers as JSON in
-`VATAHA_MCP_HEADERS`. MCP URLs, headers and env values are redacted from error
+`VATAHA_MCP_HEADERS`; for Vataha's own server the shim's URL is the key-less
+`/mcp` and the key is a Bearer header there, never an argument. An engine that
+takes HTTP servers gets the `/mcp/<key>` URL over its stdio connection. MCP URLs, headers and env values are redacted from error
 text, which reaches logs and the chat.
 
 Lifecycle: the child is started on the first prompt and stopped after 15 idle
@@ -413,7 +465,10 @@ SIGINT/SIGTERM/SIGHUP, SIGINT/SIGBREAK on Windows). When the core starts,
 before it runs, sets the task to `needs_you` — the user continues with one
 click, which loads the engine session again. A session's launch choices (model,
 mode, autonomy, role, preamble, agent) are stored with it (migration 010) so a
-session created by an earlier run of the core can start its engine again.
+session created by an earlier run of the core can start its engine again. So is
+its driver (migration 011): a session always opens with the driver it was
+created with, since one driver cannot continue the other's engine session, and
+a driver change in Settings applies to sessions created after it.
 
 ### Fake engine
 
@@ -509,7 +564,10 @@ Rules that keep the system predictable:
   exec engine too; a turn the core left running is `interrupted` after a
   restart and the next prompt continues the CLI's own session; usage lands on
   the turn. The preamble goes with every prompt until the engine has named a
-  session: an exec CLI that failed before it started one kept nothing.
+  session: an exec CLI that failed before it started one kept nothing. A
+  session keeps the driver it was created with (migration 011); a driver
+  change applies to new sessions. An exec session whose CLI lost the session
+  being resumed starts over once in that turn, preamble first, with a notice.
 - **Failures read as one sentence where the engine's own text cannot be acted
   on** (`plainFailure` in `engines/engine-session.ts`). Gemini CLI turning an
   account away (`IneligibleTierError`, "no longer supported for Gemini Code
@@ -616,7 +674,10 @@ optional service factories so tests can supply a fake `SessionManager`.
 
 ## 8. Built-in MCP server
 
-The core hosts an MCP server at `POST /mcp/:mcpKey` (Streamable HTTP). The key
+The core hosts an MCP server at `POST /mcp/:mcpKey` (Streamable HTTP), also as
+`POST /mcp` with the key as an `Authorization: Bearer` header — the form every
+command line and the shim get, since a process's arguments are visible to every
+local user. The key
 is a random secret created per session; it identifies the calling session, so
 tools never take a "who am I" argument. The server is stateless — every request
 stands alone — and uses only tools: no MCP sessions, sampling, roots or logging,
@@ -656,9 +717,9 @@ logged or sent to the UI after being saved (the UI shows that a value is set).
 
 Implementation notes (`src/core/mcp`, `src/core/connections`):
 
-- `GET` and `DELETE` on `/mcp/:mcpKey` answer 405 (no server-sent stream, no
-  sessions). An unknown key, or the key of an archived or deleted task, gets
-  the same 404 JSON-RPC error. A call works with or without `initialize`.
+- `GET` and `DELETE` on `/mcp/:mcpKey` and `/mcp` answer 405 (no server-sent
+  stream, no sessions). An unknown or missing key, or the key of an archived or
+  deleted task, gets the same 404 JSON-RPC error. A call works with or without `initialize`.
 - The route never times out (`Route.waits`): `ask_user` waits as long as the
   user takes. A tool's `signal` aborts when the engine cancels the call
   (`notifications/cancelled`, matched by session and JSON-RPC id across
@@ -896,7 +957,7 @@ stop, send, done, archive) answer the task as it is afterwards; room actions
 the engine list; `PUT /api/settings/:key` answers all settings.
 
 The server keeps Bun's idle timeout (10 seconds). A route that may
-legitimately take longer is marked `waits` and is never timed out: `POST /mcp/:mcpKey`,
+legitimately take longer is marked `waits` and is never timed out: `POST /mcp[/:mcpKey]`,
 `POST /api/engines/refresh`, `DELETE /api/tasks/:id`, and the task stop and
 archive actions.
 
@@ -923,7 +984,7 @@ core on a free port with a fresh data folder and only the fake engine;
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
 | Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                         |
 | Notes       | `GET/POST /api/projects/:id/notes`, `PATCH/DELETE /api/notes/:id`                                                                                                                                    |
-| MCP         | `POST /mcp/:mcpKey`                                                                                                                                                                                  |
+| MCP         | `POST /mcp[/:mcpKey]`                                                                                                                                                                                |
 
 WebSocket frames are the bus events (section 6) as `{ t: "<event>", … }`.
 Global frames go to every client. Item frames go only to clients that sent
@@ -1156,7 +1217,13 @@ tests in Chromium, Firefox and WebKit.
   case where the file system ignores it, Windows short names such as
   `RUNNER~1` expanded, the form git reports) and lower-cases on Windows.
   `inside` means below the folder, so `/a/..b` is inside `/a` and `/a-2` is
-  not. Temporary files go under `os.tmpdir()`. The data directory is `.vataha`
+  not, and a folder is never inside itself, the root included. Paths must be
+  absolute: an empty or relative one throws (a caller's bug, never the core's
+  working folder). `..` is applied after the part before it is resolved, as the
+  system does, so `link/..` is the parent of the link's target. A part that
+  does not exist yet is compared without case where its volume ignores case
+  (asked of the disk: the nearest existing name spelled the other way is the
+  same folder). Temporary files go under `os.tmpdir()`. The data directory is `.vataha`
   in the user's home directory on every system.
 - A process is started from an argv array, never through a shell. The
   executable is resolved with `Bun.which`, which finds `.cmd` and `.exe` on
@@ -1171,10 +1238,14 @@ tests in Chromium, Firefox and WebKit.
   is then stopped. "Exited 0 with the output still held" is exit 0. A
   descendant that left the group (or any leftover on Windows, where there is
   no group to signal once the shell exited) cannot be stopped portably; the
-  call still returns within the limit plus the kill grace plus one second.
+  call still returns within the limit plus the kill grace plus one second. The
+  same rule (`exitThenDrain`) ends a command-line engine's turn.
 - `platform/process.ts` stops a process together with its children: the
   process group on macOS and Linux, `taskkill /T /F` on Windows. Nothing else
-  sends signals.
+  sends signals. A core killed without warning (SIGKILL, a crash of the
+  runtime) leaves a running turn's CLI alive until it ends: reaping recorded
+  process groups at the next start could stop an unrelated process that reused
+  the id, and Vataha never stops a process it cannot prove it started.
 - File modes mean nothing on Windows. Nothing relies on them for safety there.
 - `.gitattributes` keeps text files at LF. Tests never call POSIX tools; a
   helper process in a test is `process.execPath` running a script. Windows

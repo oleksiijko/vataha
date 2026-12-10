@@ -3,7 +3,16 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Usage } from "@shared/contracts";
 import type { McpServerSpec } from "../../sessions/types";
-import { errorText, isRecord, num, outputText, str, textContent, toolKindFor } from "./common";
+import {
+  errorText,
+  hiddenVar,
+  isRecord,
+  num,
+  outputText,
+  str,
+  textContent,
+  toolKindFor,
+} from "./common";
 import type { ExecAdapter, ExecEvent, McpForTurn, TurnInput } from "./types";
 
 /**
@@ -52,7 +61,7 @@ export function geminiMcp(
     const hidden = (values: Record<string, string> | undefined) =>
       Object.fromEntries(
         Object.entries(values ?? {}).map(([name, value], j) => {
-          const variable = `VATAHA_MCP_${i}_${j}`;
+          const variable = hiddenVar(i, j);
           vars[variable] = value;
           return [name, `$${variable}`];
         }),

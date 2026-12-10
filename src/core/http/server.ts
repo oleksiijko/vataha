@@ -2,6 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
 import type { BunRequest, Server } from "bun";
 import type { z } from "zod";
+import { isInside } from "../platform/paths";
 import { allowedFor, checkOrigin, hasValidToken } from "./auth";
 import type { SocketData, WsHub } from "./ws";
 
@@ -197,7 +198,7 @@ async function serveUi(uiDir: string | null, pathname: string): Promise<Response
     return new Response("Bad path", { status: 400 });
   }
   const file = resolve(uiDir, `.${decoded}`);
-  const inside = file.startsWith(resolve(uiDir) + sep);
+  const inside = isInside(file, resolve(uiDir));
   if (inside && file !== index && existsSync(file) && statSync(file).isFile()) {
     const immutable = file.includes(`${sep}assets${sep}`);
     return new Response(Bun.file(file), {

@@ -51,6 +51,13 @@ export function toolKindFor(name: string): NonNullable<ToolEvent["toolKind"]> {
 /** cmd.exe, which runs `.cmd`/`.bat` shims (npm installs), stops at 8,191 characters. */
 export const WINDOWS_SHIM_COMMAND_LINE_MAX = 8_191;
 
+/**
+ * The variable that carries server `i`'s value `j` (a header, an environment variable) to a
+ * CLI, never under its real name. Codex drops names containing TOKEN from the environment of
+ * the commands its agent runs (its default `shell_environment_policy` excludes).
+ */
+export const hiddenVar = (i: number, j: number) => `VATAHA_MCP_TOKEN_${i}_${j}`;
+
 /** Length of an argument once quoted the way Windows command lines need. */
 const quotedLength = (arg: string) => arg.length + 3 + (arg.match(/["\\]/g)?.length ?? 0);
 
@@ -62,6 +69,12 @@ const quotedLength = (arg: string) => arg.length + 3 + (arg.match(/["\\]/g)?.len
  */
 const CMD_SYNTAX = /[%!^&|<>()\r\n]/;
 
+/** Whether cmd.exe could read part of `arg` as its own syntax (see CMD_SYNTAX). */
+export const cmdWouldRead = (arg: string) => CMD_SYNTAX.test(arg);
+
+/** Whether `binary` is a Windows script that runs through cmd.exe (an npm `.cmd` shim). */
+export const isCmdShim = (binary: string) => /\.(cmd|bat)$/i.test(binary);
+
 /**
  * Why the command line cannot run, or null when it can. `prompt` is the message when it rides
  * on the command line (null when it goes on stdin). Never truncates or rewrites: the caller
@@ -72,9 +85,15 @@ export function commandLineProblem(
   prompt: string | null,
   platform: NodeJS.Platform = process.platform,
 ): string | null {
+  const nul = argv.find((arg) => arg.includes("\0"));
+  if (nul !== undefined) {
+    return nul === prompt
+      ? "The message contains a NUL character, which a command line cannot carry. Remove it and send the message again."
+      : "This engine's command line would contain a NUL character, which a command line cannot carry. Check the engine's and its connections' settings.";
+  }
   if (platform === "win32") {
-    const shim = /\.(cmd|bat)$/i.test(argv[0] ?? "");
-    const unsafe = shim ? argv.slice(1).find((arg) => CMD_SYNTAX.test(arg)) : undefined;
+    const shim = isCmdShim(argv[0] ?? "");
+    const unsafe = shim ? argv.slice(1).find(cmdWouldRead) : undefined;
     if (unsafe !== undefined) {
       const what = unsafe === prompt ? "the message" : "its options";
       return `This engine is installed as a Windows .cmd script, and cmd.exe would read parts of ${what} as commands (line breaks, % ! ^ & | < > and brackets). Switch the engine to its ACP driver in Settings → Engines, or install the engine's own .exe.`;

@@ -2,12 +2,16 @@
 // (docs/ARCHITECTURE.md, sections 7 and 18). Every other program is spawned from an argv
 // array, never through a shell.
 
-import { OWN_PROCESS_GROUP, resolveExecutable, stopOnCoreExit, stopProcessTree } from "./process";
+import {
+  exitThenDrain,
+  OWN_PROCESS_GROUP,
+  resolveExecutable,
+  stopOnCoreExit,
+  stopProcessTree,
+} from "./process";
 
 const IS_WINDOWS = process.platform === "win32";
 const KILL_GRACE_MS = 3_000;
-/** How long output is still read once the command exited. */
-const OUTPUT_AFTER_EXIT_MS = 1_000;
 
 export interface ShellResult {
   /** null when the command was killed. */
@@ -110,29 +114,12 @@ export async function runShellCommand(
       if (options.onOutput) options.onOutput(decoder.decode(value, { stream: true }));
     }
   };
-  const output = Promise.all(readers.map(drain)).then(
-    () => true,
-    () => true,
-  );
+  const output = Promise.all(readers.map(drain));
 
   try {
-    // The result is the shell's exit, not the pipes closing: a child it left behind can hold
-    // them open. A timeout or an abort stops the tree, so the exit comes within the time
-    // limit plus the grace period.
-    const exitCode = await proc.exited;
-    const closed = await Promise.race([output, Bun.sleep(OUTPUT_AFTER_EXIT_MS).then(() => false)]);
-    if (!closed) {
-      // Something still holds the output. A leftover in the command's own process group is
-      // stopped; a descendant that left the group (setsid, a detached child) cannot be
-      // stopped portably, so reading simply ends here and the call returns on time.
-      for (const reader of readers) reader.cancel().catch(() => {});
-      if (!stopping) {
-        stopping = true;
-        stopProcessTree(proc, 0).catch((error: unknown) =>
-          console.error(`[shell] could not stop what process ${proc.pid} left behind:`, error),
-        );
-      }
-    }
+    // A timeout or an abort stops the tree, so the exit comes within the time limit plus the
+    // grace period.
+    const exitCode = await exitThenDrain(proc, readers, output, () => stopping);
     const all = Buffer.concat(chunks);
     const outputTail = all
       .subarray(Math.max(0, all.byteLength - options.tailBytes))

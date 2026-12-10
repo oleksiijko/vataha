@@ -2,33 +2,90 @@
 // volumes `C:\Work` and `c:\work` (or `/Users/a/Work` and `/Users/a/work`) are one folder;
 // on Linux and on case-sensitive volumes they are two. Every folder comparison in the core
 // goes through here.
-import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, parse, sep } from "node:path";
 
 const IS_WINDOWS = process.platform === "win32";
 
+/** The part of a path that exists, as the disk has it, and the rest as written. */
+interface Resolved {
+  real: string;
+  missing: string[];
+}
+
 /**
- * `path` made absolute with symlinks resolved, in the part of it that exists. Resolving also
- * gives that part the case it has on disk wherever the file system ignores case, so two
- * spellings of one folder come out the same; a part that does not exist is kept as written.
- * The native resolver is the one that also expands Windows short names (`C:\Users\RUNNER~1`
- * is `C:\Users\runneradmin`, the form git reports); the plain one keeps them.
+ * Walks `path` the way the system does: `..` leaves the folder a symlink points to, not the
+ * folder the link sits in. Throws on a relative or empty path, which is a caller's bug: it
+ * would silently be taken against the core's own working folder.
+ */
+function resolveParts(path: string): Resolved {
+  if (!isAbsolute(path)) throw new Error(`Expected an absolute path, got "${path}"`);
+  const { root } = parse(path);
+  let current: Resolved = { real: root, missing: [] };
+  for (const part of path.slice(root.length).split(/[\\/]+/)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      current =
+        current.missing.length > 0
+          ? { real: current.real, missing: current.missing.slice(0, -1) }
+          : { real: dirname(current.real), missing: [] };
+      continue;
+    }
+    const next = join(current.real, part);
+    current =
+      current.missing.length === 0 && existsSync(next)
+        ? { real: realpathSync.native(next), missing: [] }
+        : { real: current.real, missing: [...current.missing, part] };
+  }
+  return current;
+}
+
+/**
+ * `path` with symlinks resolved, in the part of it that exists. Resolving also gives that part
+ * the case it has on disk wherever the file system ignores case, so two spellings of one
+ * folder come out the same; a part that does not exist is kept as written. The native resolver
+ * is the one that also expands Windows short names (`C:\Users\RUNNER~1` is
+ * `C:\Users\runneradmin`, the form git reports); the plain one keeps them.
  */
 export function realPath(path: string): string {
-  const full = resolve(path);
-  if (existsSync(full)) return realpathSync.native(full);
-  const parent = dirname(full);
-  return parent === full ? full : join(realPath(parent), basename(full));
+  const { real, missing } = resolveParts(path);
+  return join(real, ...missing);
+}
+
+/**
+ * Whether the volume holding the existing folder `dir` ignores case, asked of the disk: the
+ * nearest name in it with letters, spelled the other way, is the same folder. A path with no
+ * letters on its volume falls back to the platform's default.
+ */
+function ignoresCase(dir: string): boolean {
+  const device = statSync(dir).dev;
+  for (let at = dir; dirname(at) !== at; at = dirname(at)) {
+    const name = at.slice(dirname(at).length).replace(/^[\\/]+/, "");
+    const flipped = [...name]
+      .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()))
+      .join("");
+    if (flipped === name) continue;
+    const here = statSync(at);
+    if (here.dev !== device) break;
+    const other = join(dirname(at), flipped);
+    if (!existsSync(other)) return false;
+    const there = statSync(other);
+    return there.dev === here.dev && there.ino === here.ino;
+  }
+  return IS_WINDOWS || process.platform === "darwin";
 }
 
 /**
  * The form of `path` to compare. On Windows it is also lower-cased: NTFS ignores case (only
  * folders set case-sensitive for WSL do not), so the comparison does not lean on the case the
- * system reports.
+ * system reports. A part that does not exist yet is lower-cased where its volume ignores case,
+ * since it will be one folder however it is spelled.
  */
 export function pathKey(path: string): string {
-  const real = realPath(path);
-  return IS_WINDOWS ? real.toLowerCase() : real;
+  const { real, missing } = resolveParts(path);
+  if (IS_WINDOWS) return join(real, ...missing).toLowerCase();
+  const fold = missing.length > 0 && ignoresCase(real);
+  return join(real, ...(fold ? missing.map((part) => part.toLowerCase()) : missing));
 }
 
 /** Whether two paths name the same file or folder. */
@@ -39,7 +96,8 @@ export function samePath(a: string, b: string): boolean {
 /** Whether `child` lies inside the folder `parent` (not the folder itself). */
 export function isInside(child: string, parent: string): boolean {
   const folder = pathKey(parent);
-  return pathKey(child).startsWith(folder.endsWith(sep) ? folder : folder + sep);
+  const key = pathKey(child);
+  return key !== folder && key.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 }
 
 /** Whether `child` is the folder `parent` or lies inside it. */
