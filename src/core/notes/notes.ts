@@ -1,0 +1,301 @@
+// Project notes (docs/ARCHITECTURE.md, section 20): short facts about a project, tied to
+// files, written by agents with note_add and by the user on the Project page. A note with
+// the title of an existing one replaces it; freshness is computed on every read.
+
+import {
+  type Note,
+  type NoteAuthor,
+  type NoteInput,
+  type NotePatch,
+  type NoteRef,
+  type NoteView,
+  noteAuthorSchema,
+  noteKindSchema,
+  noteRefSchema,
+  noteTitleKey,
+  type Project,
+  type Task,
+} from "@shared/contracts";
+import { newId, randomHex } from "@shared/ids";
+import { NOTES_PER_PROJECT_MAX } from "@shared/limits";
+import { z } from "zod";
+import type { Bus } from "../bus";
+import { type Db, transaction } from "../db/db";
+import { getProject, insertRow } from "../db/rows";
+import { HttpError } from "../http/server";
+import { checkRefs, freshnessOf, ignoresCase, revisionOf } from "./files";
+import { composeNotesSection, normalizeRefPath } from "./prompt";
+
+export interface NoteFilter {
+  /** Words that must all appear in the title, the text or a file path. */
+  query?: string;
+  /** Only notes about files at or under one of these project-relative paths. */
+  paths?: readonly string[];
+}
+
+export interface NoteWriter {
+  author: NoteAuthor;
+  sourceTaskId: string | null;
+  /** Where the refs are checked: the calling task's workspace, or the project folder. */
+  folder: string;
+}
+
+export interface NoteService {
+  /** The project's notes, most recently changed first, each with its freshness. */
+  list(projectId: string, filter?: NoteFilter): Promise<NoteView[]>;
+  /** Checks and stores a note; one with the same title is replaced. Throws HttpError with the reason. */
+  add(
+    projectId: string,
+    input: NoteInput,
+    writer: NoteWriter,
+  ): Promise<{ note: NoteView; replaced: boolean }>;
+  /** The user's edit; the files are checked again against the project folder. */
+  update(noteId: string, patch: NotePatch): Promise<NoteView>;
+  remove(noteId: string): void;
+  /** "What earlier work established", for a task's first prompt; null when there are no notes. */
+  promptSection(task: Task): Promise<string | null>;
+}
+
+type NoteRow = {
+  id: string;
+  project_id: string;
+  kind: string;
+  title: string;
+  title_key: string;
+  body: string;
+  refs: string;
+  author: string;
+  source_task_id: string | null;
+  revision: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+const refsSchema = z.array(noteRefSchema);
+
+function rowToNote(row: NoteRow): Note {
+  let refs: unknown;
+  try {
+    refs = JSON.parse(row.refs);
+  } catch {
+    refs = null;
+  }
+  const parsed = z
+    .object({ kind: noteKindSchema, author: noteAuthorSchema, refs: refsSchema })
+    .safeParse({ kind: row.kind, author: row.author, refs });
+  if (!parsed.success)
+    throw new Error(`Row ${row.id} in notes is invalid: ${parsed.error.message}`);
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    kind: parsed.data.kind,
+    title: row.title,
+    body: row.body,
+    refs: parsed.data.refs,
+    author: parsed.data.author,
+    sourceTaskId: row.source_task_id,
+    revision: row.revision,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function noteToRow(note: Note): NoteRow {
+  return {
+    id: note.id,
+    project_id: note.projectId,
+    kind: note.kind,
+    title: note.title,
+    title_key: noteTitleKey(note.title),
+    body: note.body,
+    refs: JSON.stringify(note.refs),
+    author: note.author,
+    source_task_id: note.sourceTaskId,
+    revision: note.revision,
+    created_at: note.createdAt,
+    updated_at: note.updatedAt,
+  };
+}
+
+const FACT_NEEDS_REF = "A fact needs at least one file in refs.";
+
+function matchesQuery(note: Note, query: string): boolean {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const text = [note.title, note.body, ...note.refs.map((r) => r.path)].join("\n").toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
+  const { db, bus } = deps;
+
+  const mustProject = (id: string): Project => {
+    const project = getProject(db, id);
+    if (!project) throw new HttpError(404, "No such project.");
+    return project;
+  };
+  const rowsOf = (projectId: string) =>
+    db
+      .query<NoteRow, [string]>(
+        "SELECT * FROM notes WHERE project_id = ?1 ORDER BY updated_at DESC, id",
+      )
+      .all(projectId)
+      .map(rowToNote);
+  const getNote = (id: string): Note | null => {
+    const row = db.query<NoteRow, [string]>("SELECT * FROM notes WHERE id = ?1").get(id);
+    return row ? rowToNote(row) : null;
+  };
+  const byTitle = (projectId: string, title: string): Note | null => {
+    const row = db
+      .query<NoteRow, [string, string]>(
+        "SELECT * FROM notes WHERE project_id = ?1 AND title_key = ?2",
+      )
+      .get(projectId, noteTitleKey(title));
+    return row ? rowToNote(row) : null;
+  };
+  const writeRow = (note: Note) =>
+    db
+      .query(
+        `UPDATE notes SET kind = $kind, title = $title, title_key = $title_key, body = $body,
+          refs = $refs, author = $author, source_task_id = $source_task_id,
+          revision = $revision, updated_at = $updated_at WHERE id = $id`,
+      )
+      .run(noteToRow(note));
+
+  /** The revision to record; a git failure leaves the note unchecked rather than refused. */
+  async function revisionFor(folder: string): Promise<string | null> {
+    try {
+      return await revisionOf(folder);
+    } catch (error) {
+      console.error("[notes] could not record the revision a note was checked against:", error);
+      return null;
+    }
+  }
+
+  async function withFreshness(project: Project, notes: Note[]): Promise<NoteView[]> {
+    const freshness = await freshnessOf(project.path, notes);
+    return notes.map((note) => ({ ...note, freshness: freshness.get(note.id) ?? "unchecked" }));
+  }
+
+  async function list(projectId: string, filter: NoteFilter = {}): Promise<NoteView[]> {
+    const project = mustProject(projectId);
+    let notes = rowsOf(projectId);
+    const query = filter.query?.trim();
+    if (query) notes = notes.filter((note) => matchesQuery(note, query));
+    const paths = (filter.paths ?? []).map(normalizeRefPath).filter((p) => p !== "");
+    if (paths.length > 0) {
+      const fold = (await ignoresCase(project.path))
+        ? (p: string) => p.toLowerCase()
+        : (p: string) => p;
+      const wanted = paths.map(fold);
+      notes = notes.filter((note) =>
+        note.refs.some((ref) => {
+          const path = fold(ref.path);
+          return wanted.some((p) => path === p || path.startsWith(`${p}/`));
+        }),
+      );
+    }
+    return withFreshness(project, notes);
+  }
+
+  async function add(projectId: string, input: NoteInput, writer: NoteWriter) {
+    const project = mustProject(projectId);
+    if (input.kind === "fact" && input.refs.length === 0) throw new HttpError(400, FACT_NEEDS_REF);
+    const refs = await checkRefs(writer.folder, input.refs);
+    const revision = await revisionFor(writer.folder);
+    // Everything from here is synchronous, so two adds of one title cannot interleave.
+    const { note, replaced } = transaction(db, () => {
+      const now = Date.now();
+      const existing = byTitle(projectId, input.title);
+      const fields = {
+        kind: input.kind,
+        title: input.title,
+        body: input.body,
+        refs,
+        author: writer.author,
+        sourceTaskId: writer.sourceTaskId,
+        revision,
+        updatedAt: now,
+      };
+      if (existing) {
+        const next: Note = { ...existing, ...fields };
+        writeRow(next);
+        return { note: next, replaced: true };
+      }
+      const count =
+        db
+          .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM notes WHERE project_id = ?1")
+          .get(projectId)?.n ?? 0;
+      if (count >= NOTES_PER_PROJECT_MAX) {
+        throw new HttpError(
+          409,
+          `The project already has ${NOTES_PER_PROJECT_MAX} notes, the most it keeps. Replace a note by reusing its title, or delete one first.`,
+        );
+      }
+      const created: Note = { id: newId(), projectId, createdAt: now, ...fields };
+      insertRow(db, "notes", noteToRow(created));
+      return { note: created, replaced: false };
+    });
+    bus.emit("notes.updated", { projectId });
+    const [view] = await withFreshness(project, [note]);
+    if (!view) throw new Error("unreachable");
+    return { note: view, replaced };
+  }
+
+  async function update(noteId: string, patch: NotePatch): Promise<NoteView> {
+    const note = getNote(noteId);
+    if (!note) throw new HttpError(404, "No such note.");
+    const project = mustProject(note.projectId);
+    const kind = patch.kind ?? note.kind;
+    const wantedRefs: readonly NoteRef[] = patch.refs ?? note.refs;
+    if (kind === "fact" && wantedRefs.length === 0) throw new HttpError(400, FACT_NEEDS_REF);
+    // Saving checks the note again: its files must exist now, and they are its new revision.
+    const refs = await checkRefs(project.path, wantedRefs);
+    const revision = await revisionFor(project.path);
+    const next = transaction(db, () => {
+      const current = getNote(noteId);
+      if (!current) throw new HttpError(404, "No such note.");
+      const title = patch.title ?? current.title;
+      const clash = byTitle(current.projectId, title);
+      if (clash && clash.id !== current.id) {
+        throw new HttpError(409, `Another note is already called "${clash.title}".`);
+      }
+      const updated: Note = {
+        ...current,
+        kind,
+        title,
+        body: patch.body ?? current.body,
+        refs,
+        revision,
+        updatedAt: Math.max(Date.now(), current.updatedAt + 1),
+      };
+      writeRow(updated);
+      return updated;
+    });
+    bus.emit("notes.updated", { projectId: next.projectId });
+    const [view] = await withFreshness(project, [next]);
+    if (!view) throw new Error("unreachable");
+    return view;
+  }
+
+  function remove(noteId: string): void {
+    const note = getNote(noteId);
+    if (!note) throw new HttpError(404, "No such note.");
+    db.query("DELETE FROM notes WHERE id = ?1").run(noteId);
+    bus.emit("notes.updated", { projectId: note.projectId });
+  }
+
+  async function promptSection(task: Task): Promise<string | null> {
+    const project = getProject(db, task.projectId);
+    if (!project) return null;
+    const notes = await list(project.id);
+    if (notes.length === 0) return null;
+    return composeNotesSection({
+      notes,
+      prompt: task.prompt,
+      ignoreCase: await ignoresCase(project.path),
+      nonce: randomHex(4),
+    });
+  }
+
+  return { list, add, update, remove, promptSection };
+}

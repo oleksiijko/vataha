@@ -23,6 +23,15 @@ export const CHECK_MAX_ROUNDS = 2;
 export const CHECK_OUTPUT_TAIL_BYTES = 8 * 1024;
 export const HALT_WAIT_MS = 10_000;
 
+// Project notes (section 20)
+export const NOTE_BODY_MAX_BYTES = 2 * 1024;
+export const NOTE_REFS_MAX = 20;
+export const NOTES_PER_PROJECT_MAX = 500;
+/** Notes shown in a task's first prompt. */
+export const NOTES_PROMPT_MAX_BYTES = 6 * 1024;
+/** What one note_list call returns at most. */
+export const NOTE_LIST_MAX_BYTES = 16 * 1024;
+
 // Engines and sessions (section 5)
 export const SESSION_IDLE_STOP_MS = 15 * MINUTE;
 export const ENGINE_DETECT_CACHE_MS = MINUTE;

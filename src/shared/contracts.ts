@@ -1202,6 +1202,144 @@ export const setStatusInputSchema = z.object({
 });
 export type SetStatusInput = z.infer<typeof setStatusInputSchema>;
 
+// ─── Notes ───────────────────────────────────────────────────────────────────────────────
+// Project notes (section 20): short facts about a project, tied to files. The same input
+// schema serves the HTTP API and the note_add MCP tool, so its descriptions are written for
+// the agent.
+
+export const noteKindSchema = z.enum(["fact", "decision", "caution", "module"]);
+export type NoteKind = z.infer<typeof noteKindSchema>;
+
+export const noteAuthorSchema = z.enum(["agent", "user"]);
+export type NoteAuthor = z.infer<typeof noteAuthorSchema>;
+
+/** Computed when notes are read, never stored. */
+export const noteFreshnessSchema = z.enum(["fresh", "stale", "unchecked"]);
+export type NoteFreshness = z.infer<typeof noteFreshnessSchema>;
+
+/** A file a note is about: relative to the project folder, with `/` separators. */
+export const noteRefSchema = z.object({
+  path: z.string(),
+  line: z.number().int().positive().optional(),
+});
+export type NoteRef = z.infer<typeof noteRefSchema>;
+
+export const noteSchema = z.object({
+  id: idSchema,
+  projectId: idSchema,
+  kind: noteKindSchema,
+  title: z.string(),
+  body: z.string(),
+  refs: z.array(noteRefSchema),
+  author: noteAuthorSchema,
+  /** The task whose agent wrote it; null for the user's notes and once that task is deleted. */
+  sourceTaskId: idSchema.nullable(),
+  /** The git commit or tree its files were checked against; null outside git. */
+  revision: z.string().nullable(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type Note = z.infer<typeof noteSchema>;
+
+/** A note as the API answers it. */
+export const noteViewSchema = noteSchema.extend({ freshness: noteFreshnessSchema });
+export type NoteView = z.infer<typeof noteViewSchema>;
+
+/** What makes two notes "the same": the title trimmed, whitespace collapsed, case folded. */
+export const noteTitleKey = (title: string) =>
+  title.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+
+// Control characters (tab and line feed aside), line and paragraph separators, format and
+// private-use characters, lone surrogates and every character that renders as nothing: in
+// text an engine reads, any of them could hide instructions from the user.
+const HIDDEN_CHARACTER =
+  /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\u{2028}\u{2029}\u{fff9}-\u{fffb}]/u;
+const HIDDEN_MESSAGE = "Remove control and invisible characters";
+const visible = (text: string) => !HIDDEN_CHARACTER.test(text.replace(/[\t\n]/g, ""));
+const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
+
+const noteTitleInput = z
+  .string()
+  .trim()
+  .min(1, "Write a title")
+  .max(L.TITLE_MAX)
+  .refine((t) => !/[\r\n\t]/.test(t), "Write the title on one line")
+  .refine(visible, HIDDEN_MESSAGE)
+  .describe("One line that states the point, e.g. 'Task status is derived only in tasks.ts'.");
+
+const noteBodyInput = z
+  .string()
+  .overwrite((t) => t.replace(/\r\n?/g, "\n"))
+  .trim()
+  .refine((t) => utf8Bytes(t) <= L.NOTE_BODY_MAX_BYTES, `Keep the text within 2 KB`)
+  .refine(visible, HIDDEN_MESSAGE)
+  .describe("The details the next agent needs, at most 2 KB.");
+
+const noteRefInput = z.object({
+  path: z
+    .string()
+    .trim()
+    .min(1)
+    .max(L.PATH_MAX)
+    .refine(visible, HIDDEN_MESSAGE)
+    .describe("A file in the project, relative to the project folder."),
+  line: z.number().int().min(1).optional().describe("A line in that file, when it matters."),
+});
+
+const noteRefsInput = z
+  .array(noteRefInput)
+  .max(L.NOTE_REFS_MAX)
+  .describe(`The files the note is about, at most ${L.NOTE_REFS_MAX}.`);
+
+const FACT_NEEDS_REF = "A fact needs at least one file in refs";
+
+/** Body of POST /api/projects/:id/notes and input of the note_add MCP tool. */
+export const noteInputSchema = z
+  .object({
+    kind: noteKindSchema.describe(
+      "fact: how the code works; decision: a choice made and why; caution: a trap to avoid; module: what a part of the project is for.",
+    ),
+    title: noteTitleInput,
+    body: noteBodyInput.default(""),
+    refs: noteRefsInput.default([]),
+  })
+  .refine((n) => n.kind !== "fact" || n.refs.length > 0, {
+    message: FACT_NEEDS_REF,
+    path: ["refs"],
+  });
+export type NoteInput = z.infer<typeof noteInputSchema>;
+
+/** Body of PATCH /api/notes/:id. A fact still needs a file afterwards. */
+export const notePatchSchema = z
+  .object({
+    kind: noteKindSchema.optional(),
+    title: noteTitleInput.optional(),
+    body: noteBodyInput.optional(),
+    refs: noteRefsInput.optional(),
+  })
+  .refine(hasAnyField, NOTHING_TO_UPDATE);
+export type NotePatch = z.infer<typeof notePatchSchema>;
+
+/** Query of GET /api/projects/:id/notes: words searched in titles, text and files. */
+export const notesQuerySchema = z.object({ query: z.string().trim().max(L.TITLE_MAX).optional() });
+export type NotesQuery = z.infer<typeof notesQuerySchema>;
+
+/** Input of the note_list MCP tool. */
+export const noteListInputSchema = z.object({
+  paths: z
+    .array(z.string().trim().min(1).max(L.PATH_MAX))
+    .max(L.NOTE_REFS_MAX)
+    .optional()
+    .describe("Only notes about files at or under these paths, relative to the project folder."),
+  query: z
+    .string()
+    .trim()
+    .max(L.TITLE_MAX)
+    .optional()
+    .describe("Only notes whose title, text or files contain these words."),
+});
+export type NoteListInput = z.infer<typeof noteListInputSchema>;
+
 // ─── API: settings ───────────────────────────────────────────────────────────────────────
 
 export const settingValueSchema = z.object({ value: z.json() });
@@ -1246,6 +1384,8 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("engine.removed"), engineId: z.string() }),
   z.object({ t: z.literal("project.updated"), project: projectSchema }),
   z.object({ t: z.literal("project.removed"), projectId: idSchema }),
+  /** A note of this project was added, changed or deleted: fetch its notes again. */
+  z.object({ t: z.literal("notes.updated"), projectId: idSchema }),
   z.object({ t: z.literal("agent.updated"), agent: agentSchema }),
   z.object({ t: z.literal("agent.removed"), agentId: idSchema }),
 ]);

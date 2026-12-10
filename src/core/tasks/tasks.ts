@@ -76,6 +76,12 @@ export interface TaskServiceDeps {
   checkTimeoutMs?: number;
   /** How long delete, archive and stop wait for start steps and checks to wind down. */
   haltWaitMs?: number;
+  /**
+   * Extension point: text added to a new session's preamble, after the working notes (the
+   * project notes section, section 20); null adds nothing. A failure is reported as a notice
+   * and the task starts without it.
+   */
+  firstPromptContext?: (task: Task) => Promise<string | null>;
 }
 
 /** What the service knows about a task beyond its row; lost on restart by design. */
@@ -437,6 +443,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       // the task's agent says now: same agent, not edited since the session was made.
       if (!session || !agent || !launchedAsAgent(session, agent)) {
         if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
+        let context: string | null = null;
+        let contextError: string | null = null;
+        try {
+          context = (await deps.firstPromptContext?.(task)) ?? null;
+        } catch (error) {
+          console.error(`[tasks] could not add context to task ${taskId}:`, error);
+          contextError = error instanceof Error ? error.message : String(error);
+        }
+        const preamble = preambleFor(task, agent.instructions);
         session = sessions.create({
           kind: "task",
           taskId,
@@ -446,10 +461,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           engineMode: agent.engineMode,
           autonomy: agent.autonomy,
           role: "crew",
-          preamble: preambleFor(task, agent.instructions),
+          preamble: context ? `${preamble}\n\n${context}` : preamble,
           agentId: agent.id,
         });
         sessionTasks.set(session.id, taskId);
+        if (contextError !== null) {
+          notice(
+            session.id,
+            "error",
+            `The project's notes could not be added to this task: ${contextError}`,
+          );
+        }
       }
       if (workspace.setupNeeded && project.setupCommand !== null) {
         const ran = await runSetup(taskId, session.id, project.setupCommand, workspace, signal);

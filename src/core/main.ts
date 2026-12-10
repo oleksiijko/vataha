@@ -17,6 +17,8 @@ import {
   mcpRoutes,
 } from "./mcp/server";
 import { registerCrewTools } from "./mcp/tools-crew";
+import { createNoteService } from "./notes/notes";
+import { noteRoutes, registerNoteTools } from "./notes/routes";
 import { onStopSignal } from "./platform/process";
 import { createRoomService, type Rooms } from "./rooms/rooms";
 import { roomRoutes } from "./rooms/routes";
@@ -137,12 +139,18 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       sessions = manager;
       pageItems = manager.pageItems;
     }
-    const taskRuntime = createTaskService({ ...ctx, sessions });
+    const notes = createNoteService({ db, bus });
+    const taskRuntime = createTaskService({
+      ...ctx,
+      sessions,
+      firstPromptContext: (task) => notes.promptSection(task),
+    });
     tasks = taskRuntime;
     const roomService = createRoomService({ db, bus, tasks: taskRuntime, sessions });
     rooms = roomService;
     const mcpTools = createMcpToolRegistry();
     registerCrewTools(mcpTools, { db, rooms: roomService, tasks: taskRuntime, sessions });
+    registerNoteTools(mcpTools, { notes });
 
     // Feature areas add their routes here: one import and one line each.
     const routes = [
@@ -155,6 +163,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
       ...roomRoutes({ rooms: roomService }),
       ...connectionRoutes({ connections }),
+      ...noteRoutes({ db, notes }),
       ...mcpRoutes({ db, registry: mcpTools }),
     ];
     // After the task service subscribed to the bus, so it hears about these turns.

@@ -64,6 +64,7 @@ export function crewPreamble(input: PreambleInput): string {
     "Working notes for this task:",
     "- If you need a decision from the user, call ask_user; it returns their answer.",
     "- Call set_status with one short line whenever what you are doing changes.",
+    "- Record what the next agent would need to know with note_add: one fact per note, with the files it is about.",
   ];
   if (input.access === "read") {
     lines.push("- Do not change files. Read, run commands that change nothing, and report.");

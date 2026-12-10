@@ -31,6 +31,7 @@ export function applyFrame(state: State, frame: BusEventFrame): State {
       return withList(state, "engines", remove(state.engines, frame.engineId));
     case "room.message":
     case "flow_run.updated":
+    case "notes.updated":
     case "item.upsert":
     case "item.delta":
     case "turn.updated":

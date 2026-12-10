@@ -326,6 +326,26 @@ async function withWorkspaceDiff<T>(
   baseSha: string,
   read: (diff: Diff) => Promise<T>,
 ): Promise<T> {
+  return withWorkingCopyIndex(root, (env) =>
+    read((...format) =>
+      gitOk(
+        root,
+        ["diff", "--cached", "-M", "--no-color", "--no-ext-diff", ...format, baseSha, "--"],
+        env,
+      ),
+    ),
+  );
+}
+
+/**
+ * Runs `use` with GIT_INDEX_FILE set to a copy of the index of `root` (a repository's top
+ * folder) that also holds every unstaged and untracked (not ignored) file. The real index
+ * is never touched.
+ */
+async function withWorkingCopyIndex<T>(
+  root: string,
+  use: (env: { GIT_INDEX_FILE: string }) => Promise<T>,
+): Promise<T> {
   const indexPath = (await gitOk(root, ["rev-parse", "--git-path", "index"])).trim();
   const realIndex = isAbsolute(indexPath) ? indexPath : join(root, indexPath);
   const tempDir = mkdtempSync(join(tmpdir(), "vataha-index-"));
@@ -333,16 +353,19 @@ async function withWorkspaceDiff<T>(
     const env = { GIT_INDEX_FILE: join(tempDir, "index") };
     if (existsSync(realIndex)) copyFileSync(realIndex, env.GIT_INDEX_FILE);
     await gitOk(root, ["add", "--all", "--", "."], env);
-    return await read((...format) =>
-      gitOk(
-        root,
-        ["diff", "--cached", "-M", "--no-color", "--no-ext-diff", ...format, baseSha, "--"],
-        env,
-      ),
-    );
+    return await use(env);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * The tree object of everything in the working copy at `root` (a repository's top folder):
+ * committed, staged, unstaged and untracked (not ignored) files. Writing it stores those
+ * files as objects, so a later diff can compare against this exact state.
+ */
+export function workingCopyTree(root: string): Promise<string> {
+  return withWorkingCopyIndex(root, async (env) => (await gitOk(root, ["write-tree"], env)).trim());
 }
 
 /** The Changes view: every changed file with its line counts, and the unified diff. */
