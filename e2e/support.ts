@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import type { State } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
 
 export function token(): string {
@@ -16,11 +17,13 @@ type OpenOptions = {
   sample?: boolean;
   /** Stored theme choice, written before any page script runs. */
   theme?: "auto" | "dark" | "light";
+  /** Serve this state instead of the sample crew. */
+  state?: State;
 };
 
 /** Opens `path` signed in. Live frames still come from the real core. */
 export async function openApp(page: Page, path = "/", options: OpenOptions = {}): Promise<void> {
-  const { sample = true, theme } = options;
+  const { sample = true, theme, state } = options;
   if (theme) {
     await page.addInitScript((value) => {
       if (!sessionStorage.getItem("e2e.theme-set")) {
@@ -29,8 +32,8 @@ export async function openApp(page: Page, path = "/", options: OpenOptions = {})
       }
     }, theme);
   }
-  if (sample) {
-    const body = JSON.stringify(SAMPLE);
+  if (sample || state) {
+    const body = JSON.stringify(state ?? SAMPLE);
     await page.route("**/api/state", (route) =>
       route.fulfill({ contentType: "application/json", body }),
     );

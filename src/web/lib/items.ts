@@ -101,6 +101,9 @@ export function useSessionItems({
     if (!enabled || watchedKey === "") return;
     const ids = new Set(watchedKey.split(","));
     const unwatch = [...ids].map((sessionId) => watch(sessionId));
+    // Items written between the page fetch and the watch never arrive as frames: fetch the
+    // newest page once more now that they flow.
+    void queryClient.invalidateQueries({ queryKey: keyRef.current });
     const unsubscribe = subscribe((frame) => {
       const sessionId =
         frame.t === "item.upsert"
@@ -156,6 +159,8 @@ export function useSessionItems({
     /** Shown items; the previous key's while the new ones load. */
     items: query.data?.items ?? [],
     hasMore: query.data?.hasMore ?? false,
+    /** True while the shown items are still the previous key's. */
+    isPlaceholder: query.isPlaceholderData,
     /** True only on a first load with nothing to show. */
     isLoading: query.isLoading,
     error: query.error,

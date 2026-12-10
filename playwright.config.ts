@@ -14,13 +14,27 @@ export default defineConfig({
   reporter: process.env.CI ? "github" : "list",
   globalTeardown: "./e2e/teardown.ts",
   use: { baseURL: `http://127.0.0.1:${port}`, trace: "retain-on-failure" },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] }, testIgnore: /task-live\.spec\.ts/ },
+    // Real turns emit live frames to every open page, so they run after the injected-state specs.
+    {
+      name: "live",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: /task-live\.spec\.ts/,
+      dependencies: ["chromium"],
+    },
+  ],
   webServer: {
     // Serves the built UI; `bun run e2e` builds it first.
     command: "bun src/cli/index.ts --no-open",
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
-    env: { VATAHA_PORT: String(port), VATAHA_DATA_DIR: process.env.VATAHA_E2E_DATA_DIR },
+    env: {
+      VATAHA_PORT: String(port),
+      VATAHA_DATA_DIR: process.env.VATAHA_E2E_DATA_DIR,
+      // The scripted test engine, for specs that drive real turns (e2e/task-live.spec.ts).
+      VATAHA_FAKE_ENGINE: "1",
+    },
     gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
     stdout: "pipe",
   },

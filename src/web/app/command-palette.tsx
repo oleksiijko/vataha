@@ -15,6 +15,7 @@ import {
 import { AgentAvatar } from "@/ui/identity";
 import { StatusGlyph } from "@/ui/status";
 import { ALL_NAV, navShortcut, SHORTCUTS } from "./nav";
+import { useRegisteredPageCommands } from "./page-commands";
 
 const THEME_ICON = { auto: Monitor, dark: Moon, light: Sun } as const;
 
@@ -35,6 +36,8 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
   const agents = useAgents().data ?? [];
   const flows = useFlows().data ?? [];
   const rooms = useRooms().data ?? [];
+  const pageCommands = useRegisteredPageCommands();
+  const pageGroups = [...new Set(pageCommands.map((command) => command.group))];
 
   const run = (action: () => void) => {
     onOpenChange(false);
@@ -48,6 +51,23 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
         <CommandInput placeholder="Search or jump to…" />
         <CommandList>
           <CommandEmpty>Nothing matches.</CommandEmpty>
+          {pageGroups.map((group) => (
+            <CommandGroup key={group} heading={group}>
+              {pageCommands
+                .filter((command) => command.group === group)
+                .map((command) => (
+                  <CommandItem
+                    key={command.id}
+                    value={`${group} ${command.label}`}
+                    onSelect={() => run(command.run)}
+                  >
+                    {command.icon && <command.icon />}
+                    {command.label}
+                    {command.shortcut && <CommandShortcut>{command.shortcut}</CommandShortcut>}
+                  </CommandItem>
+                ))}
+            </CommandGroup>
+          ))}
           <CommandGroup heading="Go to">
             {ALL_NAV.map((entry) => (
               <CommandItem

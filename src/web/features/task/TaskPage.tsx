@@ -1,28 +1,556 @@
-import { useParams } from "react-router";
-import { useTask } from "@/lib/data";
+import type { Engine, Item, Task } from "@shared/contracts";
+import {
+  ArchiveIcon,
+  CopyIcon,
+  MessageSquareIcon,
+  PanelRightIcon,
+  PlayIcon,
+  SquareIcon,
+  Trash2Icon,
+} from "lucide-react";
+import {
+  type ReactNode,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Link, useParams } from "react-router";
+import { toast } from "sonner";
+import { type PageCommand, usePageCommands } from "@/app/page-commands";
+import { insideLayer, isTyping } from "@/app/shortcuts";
+import { api } from "@/lib/api";
+import { useAgent, useEngines, useProjects, useTask } from "@/lib/data";
+import { useSessionItems } from "@/lib/items";
+import { Button } from "@/ui/button";
 import { PageHeader } from "@/ui/layout";
-import { EmptyState } from "@/ui/states";
-import { StatusGlyph } from "@/ui/status";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
+import { Skeleton } from "@/ui/skeleton";
+import { EmptyState, ErrorState } from "@/ui/states";
+import { statusLabel } from "@/ui/status";
+import { errorText, useTaskActions } from "./actions";
+import { Composer, type ComposerHandle } from "./Composer";
+import { Conversation, type ConversationHandle, ConversationSkeleton } from "./Conversation";
+import { Inspector, type InspectorTab, useMediaQuery } from "./Inspector";
+import { INSPECTOR_SHORTCUT, STOP_SHORTCUT, TaskHeader } from "./TaskHeader";
+import {
+  buildBlocks,
+  checksCouldNotRun,
+  forwardAction,
+  lastActivityAt,
+  latestPlan,
+  pendingRequests,
+  queueState,
+  streamingItemId,
+  turnRunning,
+} from "./transcript";
 
-/** A task's chat and changes. Placeholder until the feature lands. */
+/** Wide enough for the inspector to sit beside the chat (DESIGN.md, Shell). */
+const WIDE = "(min-width: 1280px)";
+
 export function TaskPage() {
   const { taskId } = useParams();
-  const task = useTask(taskId).data;
-  return (
-    <>
-      <PageHeader
-        title={
-          task ? (
-            <span className="flex items-center gap-2">
-              <StatusGlyph status={task.status} attention={task.attention} />
-              {task.title}
-            </span>
-          ) : (
-            "Task"
-          )
+  const query = useTask(taskId);
+  const task = query.data;
+
+  if (query.isLoading) return <TaskSkeleton />;
+  if (query.error) {
+    return (
+      <ErrorState
+        title="The task could not be loaded"
+        details={errorText(query.error)}
+        action={
+          <Button variant="outline" onClick={() => void query.refetch()}>
+            Try again
+          </Button>
         }
       />
-      <EmptyState headline={task ? "No messages yet" : "Task not found"} />
-    </>
+    );
+  }
+  if (!task) {
+    return (
+      <>
+        <PageHeader title="Task" />
+        <EmptyState
+          headline="Task not found"
+          description="It may have been deleted, or the link is wrong."
+          actions={[
+            <Button key="board" asChild>
+              <Link to="/board">Go to the board</Link>
+            </Button>,
+          ]}
+        />
+      </>
+    );
+  }
+  // A new task is a new page: drafts, scroll and requests never carry over.
+  return <TaskView key={task.id} task={task} />;
+}
+
+function TaskSkeleton() {
+  return (
+    <div role="status" aria-label="Loading the task" className="flex min-h-0 flex-1 flex-col">
+      <div className="flex h-16 items-center gap-3 border-b border-border px-4">
+        <Skeleton className="size-8" />
+        <div className="flex flex-1 flex-col gap-1.5">
+          <Skeleton className="h-4 w-1/3" />
+          <Skeleton className="h-3 w-1/5" />
+        </div>
+        <Skeleton className="h-8 w-24" />
+      </div>
+      <ConversationSkeleton />
+    </div>
   );
+}
+
+function TaskView({ task }: { task: Task }) {
+  const agent = useAgent(task.agentId).data ?? null;
+  const project = useProjects().data?.find((p) => p.id === task.projectId) ?? null;
+  const engine = useEngines().data?.find((e) => e.id === agent?.engineId) ?? null;
+  const actions = useTaskActions(task);
+
+  const fetchPage = useCallback(
+    (before: number | undefined, signal: AbortSignal) =>
+      api.tasks.items(task.id, { before }, signal),
+    [task.id],
+  );
+  const session = useSessionItems({
+    queryKey: ["items", "task", task.id],
+    fetchPage,
+    // Any write: the first turn starting is one (its activity clears).
+    refetchWhileNoSession: task.updatedAt,
+  });
+  const items = session.items;
+  // Rendering a page of older items can take a moment; it never blocks typing or scrolling.
+  const shown = useDeferredValue(items);
+  const attentionKind = task.attention?.kind ?? null;
+  const status = task.status;
+  const streamingId = useMemo(
+    () =>
+      streamingItemId(shown, {
+        status,
+        attention: attentionKind ? { kind: attentionKind, detail: "" } : null,
+      }),
+    [shown, status, attentionKind],
+  );
+  const blocks = useMemo(
+    () =>
+      buildBlocks(
+        shown,
+        { status, attention: attentionKind ? { kind: attentionKind, detail: "" } : null },
+        streamingId,
+      ),
+    [shown, status, attentionKind, streamingId],
+  );
+  const requests = useMemo(
+    () => (session.isPlaceholder || task.archivedAt !== null ? [] : pendingRequests(items)),
+    [items, session.isPlaceholder, task.archivedAt],
+  );
+  const plan = useMemo(() => latestPlan(items), [items]);
+  const heldCount = useMemo(
+    () =>
+      items.filter((item) => item.kind === "user_message" && queueState(item, task) === "held")
+        .length,
+    [items, task],
+  );
+  const lastEventAt = lastActivityAt(items.slice(-50), task.updatedAt);
+  const forward = forwardAction(task);
+
+  // ─── Inspector: beside the chat when wide, a sheet otherwise ────────────────────────────
+  const wide = useMediaQuery(WIDE);
+  const [inspectorOpen, setInspectorOpen] = useState(() => wide && task.status === "review");
+  const [tab, setTab] = useState<InspectorTab>(() =>
+    checksCouldNotRun(task) ? "checks" : "changes",
+  );
+  const statusKey = `${task.status}:${attentionKind ?? ""}`;
+  const previousStatus = useRef(statusKey);
+  useEffect(() => {
+    if (previousStatus.current === statusKey) return;
+    previousStatus.current = statusKey;
+    // Review is a destination: the changes come first. While the agent works, the chat does.
+    if (task.status === "review") {
+      setTab("changes");
+      if (wide) setInspectorOpen(true);
+    } else if (task.status === "working") {
+      if (wide) setInspectorOpen(false);
+    } else if (checksCouldNotRun(task) !== null) {
+      setTab("checks");
+      if (wide) setInspectorOpen(true);
+    }
+  }, [statusKey, task, wide]);
+  const toggleInspector = useCallback(() => setInspectorOpen((open) => !open), []);
+
+  // ─── Keyboard ───────────────────────────────────────────────────────────────────────────
+  const composer = useRef<ComposerHandle>(null);
+  const conversation = useRef<ConversationHandle>(null);
+  const canStop = task.archivedAt === null && turnRunning(task);
+  const stop = actions.stop;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && !event.altKey && event.key === ".") {
+        if (!canStop || insideLayer(event.target)) return;
+        event.preventDefault();
+        void stop();
+        return;
+      }
+      if (mod || event.altKey || isTyping(event.target) || insideLayer(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (key === INSPECTOR_SHORTCUT.toLowerCase()) {
+        event.preventDefault();
+        toggleInspector();
+      } else if (key === "c" && task.archivedAt === null) {
+        event.preventDefault();
+        composer.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canStop, stop, toggleInspector, task.archivedAt]);
+
+  // ─── Palette ────────────────────────────────────────────────────────────────────────────
+  const forwardRun = forward && !forward.disabledReason ? forward : null;
+  const commands = useMemo(() => {
+    const group = "This task";
+    const list: PageCommand[] = [];
+    if (forwardRun) {
+      const run = {
+        start: actions.start,
+        stop: actions.stop,
+        continue: actions.resume,
+        "resume-room": actions.resumeRoom,
+        done: actions.markDone,
+      }[forwardRun.action];
+      list.push({
+        id: `task-${forwardRun.action}`,
+        group,
+        label: FORWARD_COMMAND[forwardRun.action],
+        icon: forwardRun.action === "stop" ? SquareIcon : PlayIcon,
+        shortcut: forwardRun.action === "stop" ? STOP_SHORTCUT : undefined,
+        run: () => void run(),
+      });
+    } else if (canStop) {
+      list.push({
+        id: "task-stop",
+        group,
+        label: "Stop the agent",
+        icon: SquareIcon,
+        shortcut: STOP_SHORTCUT,
+        run: () => void actions.stop(),
+      });
+    }
+    list.push({
+      id: "task-details",
+      group,
+      label: inspectorOpen ? "Hide task details" : "Show task details",
+      icon: PanelRightIcon,
+      shortcut: INSPECTOR_SHORTCUT,
+      run: toggleInspector,
+    });
+    if (task.archivedAt === null) {
+      list.push({
+        id: "task-write",
+        group,
+        label: "Write a message",
+        icon: MessageSquareIcon,
+        shortcut: "C",
+        // The palette returns focus to its opener as it closes; focus after that.
+        run: () => setTimeout(() => composer.current?.focus(), 0),
+      });
+    }
+    const branch = task.branch;
+    if (branch) {
+      list.push({
+        id: "task-copy-branch",
+        group,
+        label: "Copy branch name",
+        icon: CopyIcon,
+        run: () =>
+          void navigator.clipboard.writeText(branch).then(
+            () => toast("Branch name copied"),
+            () =>
+              toast.error("Could not copy", { description: "The browser refused the clipboard." }),
+          ),
+      });
+    }
+    if (task.archivedAt === null) {
+      list.push({
+        id: "task-archive",
+        group,
+        label: "Archive the task",
+        icon: ArchiveIcon,
+        run: () => void actions.archive(),
+      });
+    }
+    list.push({
+      id: "task-delete",
+      group,
+      label: "Delete the task…",
+      icon: Trash2Icon,
+      run: () => actions.setDeleteState({ step: "confirm" }),
+    });
+    return list;
+  }, [forwardRun, canStop, actions, inspectorOpen, toggleInspector, task.archivedAt, task.branch]);
+  usePageCommands(commands);
+
+  // ─── Screen-reader announcements ────────────────────────────────────────────────────────
+  const [announcement, announce] = useAnnouncer();
+  useStatusAnnouncements(task, items, streamingId, announce);
+
+  const failedStart =
+    task.status === "needs_you" &&
+    task.attention?.kind === "failed" &&
+    !session.isLoading &&
+    items.length === 0;
+
+  const inspector = (
+    <Inspector
+      task={task}
+      agent={agent}
+      engine={engine}
+      project={project}
+      items={items}
+      partial={session.hasMore}
+      tab={tab === "room" && !task.roomId ? "changes" : tab}
+      onTabChange={setTab}
+    />
+  );
+
+  let body: ReactNode;
+  if (session.isLoading && items.length === 0) {
+    body = (
+      <div className="min-h-0 flex-1">
+        <ConversationSkeleton />
+      </div>
+    );
+  } else if (session.error && items.length === 0) {
+    body = (
+      <ErrorState
+        title="The chat could not be loaded"
+        details={errorText(session.error)}
+        action={
+          <Button variant="outline" onClick={() => void session.refetch()}>
+            Try again
+          </Button>
+        }
+      />
+    );
+  } else {
+    body = (
+      <Conversation
+        handle={conversation}
+        task={task}
+        blocks={blocks}
+        lastEventAt={lastEventAt}
+        hasMore={session.hasMore}
+        loadOlder={session.loadOlder}
+        loadingOlder={session.loadingOlder}
+        olderError={session.olderError}
+        header={
+          failedStart ? (
+            <StartFailed task={task} engine={engine} />
+          ) : items.length === 0 && task.status === "todo" ? (
+            <FirstPrompt task={task} agentName={agent?.name ?? null} />
+          ) : null
+        }
+      />
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <TaskHeader
+        task={task}
+        agent={agent}
+        project={project}
+        forward={forward}
+        actions={actions}
+        inspectorOpen={inspectorOpen}
+        onToggleInspector={toggleInspector}
+      />
+      {task.archivedAt !== null && (
+        <div className="shrink-0 border-b border-border bg-surface-2 px-4 py-2 text-center text-ui text-muted-foreground">
+          Archived — this task is read-only.
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {body}
+          {task.archivedAt === null && engineProblem(engine) && task.status !== "done" && (
+            <EngineProblem engine={engine as Engine} />
+          )}
+          <Composer
+            handle={composer}
+            task={task}
+            agent={agent}
+            engine={engine}
+            items={items}
+            requests={requests}
+            plan={plan && task.status !== "done" ? plan : null}
+            heldCount={heldCount}
+            actions={actions}
+            onSent={() => {
+              conversation.current?.jumpToLatest();
+              announce(
+                task.status === "working"
+                  ? "Message queued. It goes out when the turn ends."
+                  : "Message sent.",
+              );
+            }}
+          />
+        </div>
+        {wide && inspectorOpen && (
+          <aside
+            aria-label="Task details"
+            className="flex w-[400px] shrink-0 flex-col border-l border-border pt-2"
+            data-testid="inspector"
+          >
+            {inspector}
+          </aside>
+        )}
+      </div>
+      {!wide && (
+        <Sheet open={inspectorOpen} onOpenChange={setInspectorOpen}>
+          <SheetContent className="gap-0 p-0 pt-3" data-testid="inspector">
+            <SheetTitle className="sr-only">Task details</SheetTitle>
+            <SheetDescription className="sr-only">
+              Changes, checks and details of this task.
+            </SheetDescription>
+            <div className="flex min-h-0 flex-1 flex-col pr-10">{inspector}</div>
+          </SheetContent>
+        </Sheet>
+      )}
+      <div role="status" aria-live="polite" className="sr-only" data-testid="announcer">
+        {announcement}
+      </div>
+    </div>
+  );
+}
+
+const FORWARD_COMMAND = {
+  start: "Start the task",
+  stop: "Stop the agent",
+  continue: "Continue the task",
+  "resume-room": "Resume the room",
+  done: "Mark the task done",
+} as const;
+
+// ─── States inside the chat ──────────────────────────────────────────────────────────────
+
+function FirstPrompt({ task, agentName }: { task: Task; agentName: string | null }) {
+  return (
+    <div className="flex flex-col items-end gap-2 pt-6" data-testid="first-prompt">
+      <div className="max-w-full rounded-xl rounded-br-sm border border-dashed border-border bg-surface-2 px-3.5 py-2 text-body whitespace-pre-wrap break-words">
+        {task.prompt}
+      </div>
+      <p className="text-meta text-muted-foreground">
+        {agentName ? `Start sends this to ${agentName}.` : "Choose an agent below, then start."}
+      </p>
+    </div>
+  );
+}
+
+/** A session that never started: the engine's own words and what fixes it. */
+function StartFailed({ task, engine }: { task: Task; engine: Engine | null }) {
+  const problem = engineProblem(engine);
+  return (
+    <div
+      role="alert"
+      className="flex flex-col gap-2 rounded-xl bg-danger-tint p-4"
+      data-testid="start-failed"
+    >
+      <p className="text-title-sm text-danger-foreground">The task could not start</p>
+      <pre className="font-mono text-mono whitespace-pre-wrap">{task.attention?.detail}</pre>
+      <p className="text-ui">
+        {problem && engine
+          ? `${engine.label}: ${engine.installHint} Then press Continue.`
+          : "Fix what the message names, then press Continue to try again."}{" "}
+        <Link to="/settings?section=engines" className="underline underline-offset-2">
+          Engine settings
+        </Link>
+      </p>
+    </div>
+  );
+}
+
+/** The engine is missing, broken or signed out, as detection last saw it. */
+function engineProblem(engine: Engine | null): string | null {
+  const status = engine?.status;
+  if (!status) return null;
+  if (!status.installed) return status.problem ?? "It is not installed.";
+  return status.problem;
+}
+
+function EngineProblem({ engine }: { engine: Engine }) {
+  return (
+    <div className="mx-auto w-full max-w-[720px] px-4 md:px-6" data-testid="engine-problem">
+      <div
+        role="alert"
+        className="flex flex-col gap-1 rounded-lg bg-warning-tint px-3 py-2 text-ui"
+      >
+        <p className="font-medium text-warning-foreground">{engine.label} cannot run right now</p>
+        <p>{engineProblem(engine)}</p>
+        <p className="text-meta text-muted-foreground">
+          {engine.installHint}{" "}
+          <Link to="/settings?section=engines" className="underline underline-offset-2">
+            Engine settings
+          </Link>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ─── Announcements ───────────────────────────────────────────────────────────────────────
+
+/** A polite live region's text; the same words twice are still read twice. */
+function useAnnouncer(): [string, (text: string) => void] {
+  const [text, setText] = useState("");
+  const flip = useRef(false);
+  const announce = useCallback((next: string) => {
+    flip.current = !flip.current;
+    setText(flip.current ? next : `${next} `);
+  }, []);
+  return [text, announce];
+}
+
+const ANNOUNCE_MAX = 300;
+
+/**
+ * Reads out what matters once: a status change, and each agent message when it is complete
+ * (never token by token).
+ */
+function useStatusAnnouncements(
+  task: Task,
+  items: Item[],
+  streamingId: string | null,
+  announce: (text: string) => void,
+) {
+  const statusKey = `${task.status}:${task.attention?.kind ?? ""}:${task.attention?.detail ?? ""}`;
+  const previousStatus = useRef(statusKey);
+  useEffect(() => {
+    if (previousStatus.current === statusKey) return;
+    previousStatus.current = statusKey;
+    const label = statusLabel(task.status, task.attention);
+    if (task.status === "working") announce("The agent is working.");
+    else if (task.status === "review") announce("The agent finished. Ready for review.");
+    else if (task.status === "needs_you") announce(`${label}: ${task.attention?.detail ?? ""}`);
+    else if (task.status === "done") announce("The task is done.");
+  }, [statusKey, task, announce]);
+
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const previousStreaming = useRef(streamingId);
+  useEffect(() => {
+    const finished = previousStreaming.current;
+    previousStreaming.current = streamingId;
+    if (!finished || finished === streamingId) return;
+    const item = itemsRef.current.find((i) => i.id === finished);
+    if (item?.kind !== "agent_message" || item.text.trim() === "") return;
+    const text =
+      item.text.length > ANNOUNCE_MAX ? `${item.text.slice(0, ANNOUNCE_MAX)}…` : item.text;
+    announce(`The agent says: ${text}`);
+  }, [streamingId, announce]);
 }

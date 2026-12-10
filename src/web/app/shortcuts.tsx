@@ -6,13 +6,13 @@ import { Kbd } from "@/ui/kbd";
 import { ALL_NAV, navShortcut, SHORTCUTS } from "./nav";
 
 /** True while the user is typing, so single-key shortcuts stay out of the way. */
-function isTyping(target: EventTarget | null): boolean {
+export function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
 }
 
 /** The key was pressed inside a dialog, menu or popover: that layer owns the keyboard. */
-const insideLayer = (target: EventTarget | null) =>
+export const insideLayer = (target: EventTarget | null) =>
   target instanceof Element &&
   target.closest(
     '[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]',
