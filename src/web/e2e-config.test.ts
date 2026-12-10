@@ -13,7 +13,7 @@ test("real-core specs have their own core and never wait on another project", as
   const injected = projects.find((project) => project.name === "chromium");
 
   for (const project of projects) expect(project.dependencies ?? []).toEqual([]);
-  expect(core?.use?.baseURL).toBe("http://127.0.0.1:4901");
+  expect(core?.use?.baseURL).toBe("http://127.0.0.1:5000");
   expect(injected?.use?.baseURL).toBe("http://127.0.0.1:4900");
   expect(core?.metadata).toEqual({ dataDir: "/nonexistent/vataha-e2e-core" });
   expect(injected?.metadata).toEqual({ dataDir: "/nonexistent/vataha-e2e" });
@@ -21,6 +21,6 @@ test("real-core specs have their own core and never wait on another project", as
   const servers = [config.webServer ?? []].flat();
   expect(servers.map((server) => [server.url, server.env?.VATAHA_DATA_DIR])).toEqual([
     ["http://127.0.0.1:4900/api/health", "/nonexistent/vataha-e2e"],
-    ["http://127.0.0.1:4901/api/health", "/nonexistent/vataha-e2e-core"],
+    ["http://127.0.0.1:5000/api/health", "/nonexistent/vataha-e2e-core"],
   ]);
 });

@@ -10,7 +10,8 @@ import { defineConfig, devices } from "@playwright/test";
 process.env.VATAHA_E2E_DATA_DIR ??= mkdtempSync(join(tmpdir(), "vataha-e2e-"));
 process.env.VATAHA_E2E_CORE_DATA_DIR ??= mkdtempSync(join(tmpdir(), "vataha-e2e-core-"));
 const port = Number(process.env.VATAHA_E2E_PORT ?? 4791);
-const corePort = Number(process.env.VATAHA_E2E_CORE_PORT ?? port + 1);
+// 100 up, not 1: the e2e ports of parallel worktrees sit next to each other (4821, 4822…).
+const corePort = Number(process.env.VATAHA_E2E_CORE_PORT ?? port + 100);
 
 const server = (serverPort: number, dataDir: string) => ({
   // Serves the built UI; `bun run e2e` builds it first.
