@@ -17,7 +17,12 @@ import {
   toNewConnection,
   validateConnectionForm,
 } from "./connection-form";
-import { engineIdFromName, toCustomEngine, validateEngineForm } from "./engine-form";
+import {
+  engineClashError,
+  engineIdFromName,
+  toCustomEngine,
+  validateEngineForm,
+} from "./engine-form";
 import {
   connectionReach,
   driverChoices,
@@ -53,11 +58,13 @@ describe("engineHealth", () => {
 
 describe("driverChoices", () => {
   const twoDrivers = { drivers: ["exec", "acp"] as const };
+  const codexLine = { command: "codex", args: [], adapter: "codex" as const };
 
   test("the driver in use is described by the engine's own flags", () => {
     const engine = sampleEngine("a", {
       drivers: [...twoDrivers.drivers],
       driver: "exec",
+      exec: codexLine,
       asksPermission: false,
       mcp: true,
     });
@@ -105,10 +112,23 @@ describe("driverChoices", () => {
 });
 
 describe("connectionReach", () => {
-  test("follows mcp and asksPermission", () => {
+  const line = (adapter: "codex" | "gemini") => ({ command: adapter, args: [], adapter });
+
+  test("follows mcp, and on the command line what the core does engine by engine", () => {
     expect(connectionReach(sampleEngine("a"))).toBe("all");
-    expect(connectionReach(sampleEngine("a", { asksPermission: false }))).toBe("work-freely");
     expect(connectionReach(sampleEngine("a", { mcp: false }))).toBe("none");
+    // Codex refuses a connection's tools under "Ask first" (exec/codex.ts, codexMcp).
+    const codex = { driver: "exec" as const, asksPermission: false, exec: line("codex") };
+    expect(connectionReach(sampleEngine("codex", codex))).toBe("work-freely");
+    // Gemini is handed every connection, trusted, in both modes (exec/gemini.ts): no claim.
+    const gemini = { driver: "exec" as const, asksPermission: false, exec: line("gemini") };
+    expect(connectionReach(sampleEngine("gemini", gemini))).toBe("all");
+  });
+
+  test("the sentence says what Codex does under “Ask first”, and no more", () => {
+    expect(WORK_FREELY_SENTENCE).toBe(
+      "It uses your connections only for agents set to “Work freely”: under “Ask first” it refuses their tools, and the session's first message says which. Vataha's own tools work either way.",
+    );
   });
 });
 
@@ -246,11 +266,33 @@ describe("connection form", () => {
 });
 
 describe("engine form", () => {
-  test("the id comes from the name", () => {
+  test("the id comes from the name's Latin letters and digits", () => {
     expect(engineIdFromName("My Agent 2")).toBe("my-agent-2");
     expect(engineIdFromName("  Café  Bot!")).toBe("cafe-bot");
-    expect(engineIdFromName("---")).toBe("");
     expect(engineIdFromName("a".repeat(60))).toHaveLength(40);
+  });
+
+  test("a name with none, or a reserved id, gets a generated id that stays the same", () => {
+    const idRule = /^[a-z0-9][a-z0-9-]{0,39}$/;
+    for (const name of ["Ватага", "---", "!!!", "Fake", "fake!"]) {
+      const id = engineIdFromName(name);
+      expect(id).toMatch(idRule);
+      expect(id).toStartWith("engine-");
+      expect(engineIdFromName(name)).toBe(id);
+    }
+    expect(engineIdFromName("Ватага")).not.toBe(engineIdFromName("Чайка"));
+    expect(validateEngineForm({ name: "Ватага", command: "x", args: "" })).toEqual({});
+    expect(validateEngineForm({ name: "!!", command: "x", args: "" })).toEqual({});
+  });
+
+  test("a clash names the engine that has the id", () => {
+    const claude = sampleEngine("claude-code", { label: "Claude Code" });
+    expect(engineClashError(engineIdFromName("Claude  code!"), [claude])).toBe(
+      "This name clashes with the engine “Claude Code”. Pick another name.",
+    );
+    expect(engineClashError("gone", [claude])).toBe(
+      "An engine with this name already exists. Pick another name.",
+    );
   });
 
   test("validates and builds the request", () => {
@@ -258,9 +300,6 @@ describe("engine form", () => {
       name: "Give the engine a name.",
       command: "Enter the program that starts the engine.",
     });
-    expect(validateEngineForm({ name: "!!", command: "x", args: "" }).name).toBe(
-      "Use at least one letter or digit.",
-    );
     expect(toCustomEngine({ name: "Local Agent", command: " agent ", args: "--acp\n" })).toEqual({
       id: "local-agent",
       label: "Local Agent",

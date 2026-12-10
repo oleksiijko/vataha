@@ -68,7 +68,7 @@ export function SettingGroup({ className, ...props }: React.ComponentProps<"div"
 /** A core hint or notice: prose, with each `command` as code that can be copied. */
 export function CommandText({ text, className }: { text: string; className?: string }) {
   return (
-    <p className={cn("text-ui leading-6", className)}>
+    <p className={cn("min-w-0 break-words text-ui leading-6", className)}>
       {splitCommands(text).map((part, index) =>
         part.kind === "text" ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one fixed string
@@ -76,7 +76,10 @@ export function CommandText({ text, className }: { text: string; className?: str
         ) : (
           // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one fixed string
           <span key={index} className="inline-flex max-w-full items-center align-middle">
-            <code className="truncate rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-mono text-foreground">
+            <code
+              title={part.value}
+              className="truncate rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-mono text-foreground"
+            >
               {part.value}
             </code>
             <CopyButton text={part.value} label={`Copy “${part.value}”`} className="size-6" />

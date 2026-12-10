@@ -1,4 +1,4 @@
-import type { Engine, EngineDriver } from "@shared/contracts";
+import type { Engine, EngineDriver, ExecAdapterId } from "@shared/contracts";
 
 /** `badge` is the Badge variant: outline for nothing to say, a status tone otherwise. */
 export type EngineHealth = {
@@ -54,19 +54,27 @@ export function driverChoices(engine: Engine): DriverChoice[] {
 }
 
 /**
- * Which agents on this engine get the user's connections, from its flags: none without
- * MCP; with MCP but no way to ask mid-turn, only agents set to “Work freely” (under
- * “Ask first” a connection's tools are refused); otherwise every agent.
+ * Command-line engines that refuse a connection's tools under “Ask first”: Codex approves
+ * them only for an agent that works freely (`codexMcp`, exec/codex.ts). Gemini is handed
+ * every connection, trusted, in both modes, so nothing is claimed for it.
+ */
+const WITHHOLDS_CONNECTIONS: ReadonlySet<ExecAdapterId> = new Set(["codex"]);
+
+/**
+ * Which agents on this engine get the user's connections: none without MCP; on a command
+ * line that refuses them under “Ask first”, only agents set to “Work freely”; otherwise every
+ * agent.
  */
 export function connectionReach(engine: Engine): "all" | "work-freely" | "none" {
   if (!engine.mcp) return "none";
-  return engine.asksPermission ? "all" : "work-freely";
+  const adapter = engine.driver === "exec" ? engine.exec?.adapter : undefined;
+  return adapter && WITHHOLDS_CONNECTIONS.has(adapter) ? "work-freely" : "all";
 }
 
 /** What an engine without Vataha's MCP server cannot do. */
 export const NO_MCP_SENTENCE = "It can't use connections, post in rooms or ask you questions.";
 export const WORK_FREELY_SENTENCE =
-  "Your connections work only for agents set to “Work freely”; with “Ask first” their tools are refused.";
+  "It uses your connections only for agents set to “Work freely”: under “Ask first” it refuses their tools, and the session's first message says which. Vataha's own tools work either way.";
 
 export type TextPart = { kind: "text" | "command"; value: string };
 

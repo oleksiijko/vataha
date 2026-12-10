@@ -1,6 +1,6 @@
-import type { Engine } from "@shared/contracts";
 import { useState } from "react";
 import { ApiError, api } from "@/lib/api";
+import { useEngines } from "@/lib/data";
 import { sortErrors } from "@/lib/form-errors";
 import { Button } from "@/ui/button";
 import {
@@ -17,6 +17,7 @@ import { Textarea } from "@/ui/textarea";
 import {
   type EngineErrors,
   type EngineForm,
+  engineClashError,
   engineFieldOf,
   toCustomEngine,
   validateEngineForm,
@@ -27,15 +28,16 @@ const EMPTY: EngineForm = { name: "", command: "", args: "" };
 type AddEngineDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onAdded: (engine: Engine) => void;
 };
 
 /** Adds an engine Vataha doesn't know: any program that speaks the Agent Client Protocol. */
-export function AddEngineDialog({ open, onOpenChange, onAdded }: AddEngineDialogProps) {
+/** The new engine reaches the list through its live update, not this request's answer. */
+export function AddEngineDialog({ open, onOpenChange }: AddEngineDialogProps) {
   const [form, setForm] = useState<EngineForm>(EMPTY);
   const [errors, setErrors] = useState<EngineErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const engines = useEngines();
 
   const set = (field: keyof EngineForm, value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
@@ -58,15 +60,15 @@ export function AddEngineDialog({ open, onOpenChange, onAdded }: AddEngineDialog
     setFormError(null);
     if (Object.values(found).some(Boolean)) return;
     setBusy(true);
+    const input = toCustomEngine(form);
     try {
-      const engine = await api.engines.addCustom(toCustomEngine(form));
-      onAdded(engine);
+      await api.engines.addCustom(input);
       setBusy(false);
       close(false);
     } catch (error) {
       setBusy(false);
       if (error instanceof ApiError && error.status === 409) {
-        setErrors({ name: "An engine with this name already exists. Pick another name." });
+        setErrors({ name: engineClashError(input.id, engines.data ?? []) });
         return;
       }
       const message = error instanceof Error ? error.message : String(error);

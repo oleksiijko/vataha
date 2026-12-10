@@ -35,7 +35,7 @@ import { SETTINGS_SECTIONS } from "./sections";
 
 const SECTION = SETTINGS_SECTIONS[1];
 
-/** Writes the engines an action answered into the state, as their live frames would. */
+/** Writes the engines a check answered into the state, as their live frames would. */
 const store = (engines: Engine[]) => {
   for (const engine of engines) applyLocally({ t: "engine.updated", engine });
 };
@@ -84,7 +84,7 @@ export function EnginesSection() {
           ))}
         </ul>
       )}
-      <AddEngineDialog open={adding} onOpenChange={setAdding} onAdded={(e) => store([e])} />
+      <AddEngineDialog open={adding} onOpenChange={setAdding} />
     </section>
   );
 }
@@ -143,8 +143,10 @@ function EngineCard({ engine }: { engine: Engine }) {
 
       {status && !status.installed ? (
         <Callout tone="neutral">
-          {status.problem && <p className="text-muted-foreground">{status.problem}.</p>}
-          <CommandText text={engine.installHint} />
+          {status.problem && (
+            <CommandText text={`${status.problem}.`} className="text-muted-foreground" />
+          )}
+          <EngineFix engine={engine} />
         </Callout>
       ) : (
         <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-ui">
@@ -159,26 +161,20 @@ function EngineCard({ engine }: { engine: Engine }) {
         </dl>
       )}
 
-      {engine.id === "claude-code" && <ClaudeBilling />}
-      {/* Right under the billing line, so a notice about billing reads as its exception. */}
-      {status?.installed && status.notice && (
+      {/* A notice (API-key billing, the adapter's own Claude Code) replaces the usual billing line. */}
+      {engine.id === "claude-code" && !status?.notice && <ClaudeBilling />}
+      {status?.notice && (
         <Callout tone="warning" data-testid="engine-notice">
           <CommandText text={status.notice} />
         </Callout>
       )}
       {status?.installed && status.problem && (
         <Callout tone="warning">
-          <p>
-            Vataha found {engine.label} but it didn't answer: {status.problem}.
-          </p>
-          <CommandText text={engine.installHint} />
+          <CommandText
+            text={`Vataha found ${engine.label} but it didn't answer: ${status.problem}.`}
+          />
+          <EngineFix engine={engine} />
         </Callout>
-      )}
-      {status?.installed && status.loggedIn === null && !status.problem && (
-        <CommandText
-          text={`Setup: ${engine.installHint}`}
-          className="text-meta leading-6 text-muted-foreground"
-        />
       )}
 
       {engine.drivers.length > 1 ? (
@@ -187,6 +183,25 @@ function EngineCard({ engine }: { engine: Engine }) {
         <ConnectionNote engine={engine} />
       )}
     </article>
+  );
+}
+
+/**
+ * How to fix an engine that is missing or doesn't answer: the core's install hint for a
+ * built-in engine; for one you added, its command, which is what to check.
+ */
+function EngineFix({ engine }: { engine: Engine }) {
+  if (engine.builtin) return <CommandText text={engine.installHint} />;
+  const command = [engine.launch.command, ...engine.launch.args].join(" ");
+  return (
+    <>
+      <p>Check the command below.</p>
+      <p>
+        <code className="break-all rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-mono text-foreground">
+          {command}
+        </code>
+      </p>
+    </>
   );
 }
 
@@ -260,16 +275,15 @@ function DriverChoice({ engine }: { engine: Engine }) {
       setChangedFrom(null);
       return { from: engine.driver };
     },
-    onSuccess: (updated, _driver, context) => {
-      setChangedFrom(context.from);
-      store([updated]);
-    },
+    // The answer is not stored: it can be older than the live update with the new check.
+    onSuccess: (_updated, _driver, context) => setChangedFrom(context.from),
   });
   const choices = driverChoices(engine);
   const [first, second] = choices;
   if (!first || !second) return null;
   const value = change.isPending ? change.variables : engine.driver;
   const labelId = `driver-${engine.id}`;
+  const noteId = `driver-note-${engine.id}`;
 
   return (
     <div className="grid gap-2 border-t border-border pt-3">
@@ -290,11 +304,18 @@ function DriverChoice({ engine }: { engine: Engine }) {
             { value: second.driver, label: second.label },
           ]}
           value={value}
+          disabled={change.isPending}
+          aria-describedby={noteId}
           onValueChange={(driver) => {
             if (driver !== engine.driver && !change.isPending) change.mutate(driver);
           }}
         />
       </div>
+      <p id={noteId} className="text-meta text-muted-foreground">
+        {change.isPending
+          ? "Saving the driver…"
+          : "A change applies to tasks and chats started after it; sessions already started keep the driver they began with."}
+      </p>
       <ul className="grid gap-1 text-meta text-muted-foreground">
         {choices.map((choice) => (
           <li key={choice.driver}>

@@ -1,13 +1,21 @@
-import type { CustomEngineInput } from "@shared/contracts";
+import type { CustomEngineInput, Engine } from "@shared/contracts";
 import { COMMAND_MAX, NAME_MAX } from "@shared/limits";
 
 export type EngineForm = { name: string; command: string; args: string };
 export type EngineField = keyof EngineForm;
 export type EngineErrors = Partial<Record<EngineField, string>>;
 
-/** An engine's id, from its name: "My Agent 2" → "my-agent-2". Empty when nothing is left. */
+/** Ids the core refuses even when no engine has them (`FAKE_ENGINE_ID` in registry.ts). */
+const RESERVED_IDS = new Set(["fake"]);
+
+/**
+ * The id an engine gets from its name, which may be any text. The id keeps the name's
+ * Latin letters and digits ("My Agent 2" → "my-agent-2"); when none are left ("Ватага") or
+ * the id is reserved, it is "engine-" and a hash of the name, so the same name always makes
+ * the same id and adding it twice is a clash rather than a second engine.
+ */
 export function engineIdFromName(name: string): string {
-  return name
+  const latin = name
     .toLowerCase()
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
@@ -15,6 +23,22 @@ export function engineIdFromName(name: string): string {
     .replace(/^-+/, "")
     .slice(0, 40)
     .replace(/-+$/, "");
+  if (latin !== "" && !RESERVED_IDS.has(latin)) return latin;
+  // FNV-1a over the trimmed name.
+  let hash = 0x811c9dc5;
+  for (const char of name.trim()) {
+    hash ^= char.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `engine-${hash.toString(36)}`;
+}
+
+/** The name error for the core's 409: which engine already has the id this name makes. */
+export function engineClashError(id: string, engines: readonly Engine[]): string {
+  const other = engines.find((engine) => engine.id === id);
+  return other
+    ? `This name clashes with the engine “${other.label}”. Pick another name.`
+    : "An engine with this name already exists. Pick another name.";
 }
 
 const argList = (text: string) =>
@@ -29,7 +53,6 @@ export function validateEngineForm(form: EngineForm): EngineErrors {
   const name = form.name.trim();
   if (name === "") errors.name = "Give the engine a name.";
   else if (name.length > NAME_MAX) errors.name = `Use at most ${NAME_MAX} characters.`;
-  else if (engineIdFromName(name) === "") errors.name = "Use at least one letter or digit.";
 
   const command = form.command.trim();
   if (command === "") errors.command = "Enter the program that starts the engine.";
