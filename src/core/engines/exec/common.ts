@@ -69,6 +69,12 @@ const quotedLength = (arg: string) => arg.length + 3 + (arg.match(/["\\]/g)?.len
  */
 const CMD_SYNTAX = /[%!^&|<>()\r\n]/;
 
+/** Whether cmd.exe could read part of `arg` as its own syntax (see CMD_SYNTAX). */
+export const cmdWouldRead = (arg: string) => CMD_SYNTAX.test(arg);
+
+/** Whether `binary` is a Windows script that runs through cmd.exe (an npm `.cmd` shim). */
+export const isCmdShim = (binary: string) => /\.(cmd|bat)$/i.test(binary);
+
 /**
  * Why the command line cannot run, or null when it can. `prompt` is the message when it rides
  * on the command line (null when it goes on stdin). Never truncates or rewrites: the caller
@@ -86,8 +92,8 @@ export function commandLineProblem(
       : "This engine's command line would contain a NUL character, which a command line cannot carry. Check the engine's and its connections' settings.";
   }
   if (platform === "win32") {
-    const shim = /\.(cmd|bat)$/i.test(argv[0] ?? "");
-    const unsafe = shim ? argv.slice(1).find((arg) => CMD_SYNTAX.test(arg)) : undefined;
+    const shim = isCmdShim(argv[0] ?? "");
+    const unsafe = shim ? argv.slice(1).find(cmdWouldRead) : undefined;
     if (unsafe !== undefined) {
       const what = unsafe === prompt ? "the message" : "its options";
       return `This engine is installed as a Windows .cmd script, and cmd.exe would read parts of ${what} as commands (line breaks, % ! ^ & | < > and brackets). Switch the engine to its ACP driver in Settings → Engines, or install the engine's own .exe.`;

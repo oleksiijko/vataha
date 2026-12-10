@@ -6,7 +6,16 @@ import { isSameOrInside } from "../../platform/paths";
 import { resolveExecutable } from "../../platform/process";
 import type { McpServerSpec } from "../../sessions/types";
 import type { ToolEvent } from "../acp-session";
-import { errorText, hiddenVar, isRecord, num, outputText, str, textContent } from "./common";
+import {
+  cmdWouldRead,
+  errorText,
+  hiddenVar,
+  isRecord,
+  num,
+  outputText,
+  str,
+  textContent,
+} from "./common";
 import type { ExecAdapter, ExecEvent, McpForTurn, TurnInput } from "./types";
 
 /** MCP server names become TOML keys in `-c mcp_servers.<name>…`; anything else is skipped. */
@@ -42,21 +51,25 @@ const LAUNCH_STDIO = join(import.meta.dir, "launch-stdio.ts");
  * arguments; a stdio server gets its variables under their real names through
  * launch-stdio.ts, so they never reach Codex or the commands its agent runs. Vataha's own
  * server is approved (Vataha gates its tools); a connection only when the agent works freely,
- * since a headless turn refuses a tool it would have to ask about.
+ * since a headless turn refuses a tool it would have to ask about. When Codex runs through a
+ * Windows `.cmd` script, a connection whose settings cmd.exe would read as commands is left out.
  */
-export function codexMcp(specs: McpServerSpec[], autonomy: Autonomy): McpForTurn {
+export function codexMcp(specs: McpServerSpec[], autonomy: Autonomy, cmdShim = false): McpForTurn {
   const args: string[] = [];
   const env: Record<string, string> = {};
   const withheld: string[] = [];
+  const leftOut: string[] = [];
   specs.forEach((spec, i) => {
     if (!SAFE_NAME.test(spec.name)) return;
     const key = `mcp_servers.${spec.name}`;
+    const own: string[] = [];
+    const ownEnv: Record<string, string> = {};
     const set = (field: string, value: unknown) =>
-      args.push("-c", `${key}.${field}=${JSON.stringify(value)}`);
+      own.push("-c", `${key}.${field}=${JSON.stringify(value)}`);
     const hide = (values: Record<string, string> | undefined) =>
       Object.entries(values ?? {}).map(([name, value], j) => {
         const variable = hiddenVar(i, j);
-        env[variable] = value;
+        ownEnv[variable] = value;
         return [name, variable] as const;
       });
     if (spec.transport === "http") {
@@ -66,7 +79,7 @@ export function codexMcp(specs: McpServerSpec[], autonomy: Autonomy): McpForTurn
         const pairs = headers.map(
           ([name, variable]) => `${JSON.stringify(name)} = ${JSON.stringify(variable)}`,
         );
-        args.push("-c", `${key}.env_http_headers={ ${pairs.join(", ")} }`);
+        own.push("-c", `${key}.env_http_headers={ ${pairs.join(", ")} }`);
       }
     } else {
       const vars = hide(spec.env);
@@ -84,17 +97,31 @@ export function codexMcp(specs: McpServerSpec[], autonomy: Autonomy): McpForTurn
           vars.map(([, variable]) => variable),
         );
     }
+    if (cmdShim && own.some(cmdWouldRead)) {
+      leftOut.push(spec.name);
+      return;
+    }
     if (spec.name === BUILTIN_SERVER_NAME || autonomy === "free") {
       set("default_tools_approval_mode", "approve");
     } else {
       withheld.push(spec.name);
     }
+    args.push(...own);
+    Object.assign(env, ownEnv);
   });
-  const problem =
-    withheld.length > 0
-      ? `Under "Ask first", Codex refuses the tools of ${withheld.join(", ")} when it runs from its command line: the agent must work freely to use them on this engine.`
-      : undefined;
-  return { args, env, files: [], ...(problem ? { problem } : {}) };
+  const problems = [
+    ...(leftOut.length > 0
+      ? [
+          `Codex is installed as a Windows .cmd script, and cmd.exe would read parts of the settings of ${leftOut.join(", ")} as commands (% ! ^ & | < > or brackets, as in "Program Files (x86)"), so its turns run without them. Install Codex's own .exe, or switch it to its ACP driver in Settings → Engines.`,
+        ]
+      : []),
+    ...(withheld.length > 0
+      ? [
+          `Under "Ask first", Codex refuses the tools of ${withheld.join(", ")} when it runs from its command line: the agent must work freely to use them on this engine.`,
+        ]
+      : []),
+  ];
+  return { args, env, files: [], ...(problems.length > 0 ? { problem: problems.join("\n") } : {}) };
 }
 
 export function codexArgs(input: TurnInput, metadataOutside: boolean): string[] {
@@ -266,7 +293,7 @@ export function mapCodexEvent(event: unknown): ExecEvent[] {
 export const codexAdapter: ExecAdapter = {
   id: "codex",
   issuesSessionId: false,
-  prepareMcp: (specs, _dir, autonomy) => codexMcp(specs, autonomy),
+  prepareMcp: (specs, _dir, autonomy, cmdShim) => codexMcp(specs, autonomy, cmdShim),
   buildTurn(input) {
     const outside = input.autonomy === "free" && gitMetadataOutside(input.cwd);
     return { args: codexArgs(input, outside), stdin: input.prompt, env: {} };

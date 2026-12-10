@@ -217,6 +217,25 @@ describe("codex", () => {
     expect(free.problem).toBeUndefined();
   });
 
+  test("through a Windows .cmd script, a connection cmd.exe would misread is left out, not the turn", () => {
+    const x86: McpServerSpec = {
+      name: "tool",
+      transport: "stdio",
+      command: "C:\\Program Files (x86)\\Tool\\tool.exe",
+      args: [],
+      env: { TOOL_KEY: "s3cr3t-value" },
+    };
+    const mcp = codexMcp([...scope, x86], "free", true);
+    expect(mcp.args.join(" ")).not.toContain("mcp_servers.tool.");
+    expect(Object.values(mcp.env)).not.toContain("s3cr3t-value");
+    expect(mcp.args).toContain('mcp_servers.github.default_tools_approval_mode="approve"');
+    expect(mcp.problem).toContain("the settings of tool as commands");
+    const argv = ["C:\\npm\\codex.cmd", "exec", ...mcp.args, "-"];
+    expect(commandLineProblem(argv, null, "win32")).toBeNull();
+    // Without the script in between, nothing is left out.
+    expect(codexMcp([x86], "free", false).args.join(" ")).toContain("Program Files (x86)");
+  });
+
   test("a stdio server gets its variables through the launcher, never under their real names", () => {
     const mcp = codexMcp(scope, "free");
     expect(Object.keys(mcp.env).sort()).toEqual([

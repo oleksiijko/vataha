@@ -64,7 +64,13 @@ export interface ExecAdapter {
    * Hands MCP servers to one invocation without touching the user's configuration; absent
    * when the CLI has no way to. `dir` is a private folder for files it needs.
    */
-  prepareMcp?(specs: McpServerSpec[], dir: string, autonomy: Autonomy): McpForTurn;
+  /** `cmdShim`: the CLI runs through a Windows `.cmd` script, so cmd.exe reads its arguments. */
+  prepareMcp?(
+    specs: McpServerSpec[],
+    dir: string,
+    autonomy: Autonomy,
+    cmdShim: boolean,
+  ): McpForTurn;
   buildTurn(input: TurnInput): TurnCommand;
   mapEvent(event: unknown, context: MapContext): ExecEvent[];
 }

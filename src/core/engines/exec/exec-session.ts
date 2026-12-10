@@ -24,7 +24,7 @@ import type {
 } from "../engine-session";
 import { SessionLostError, TurnFailedError } from "../turn-failure";
 import { EXEC_ADAPTERS } from "./adapters";
-import { commandLineProblem } from "./common";
+import { commandLineProblem, isCmdShim } from "./common";
 import type { ExecAdapter, ExecEvent, McpForTurn } from "./types";
 
 const TAIL_CHARS = 4_000;
@@ -122,7 +122,8 @@ export class ExecSession implements EngineSession {
     if (specs.length > 0) {
       if (adapter.prepareMcp) {
         mcpDir = mkdtempSync(join(tmpdir(), "vataha-exec-"));
-        mcp = adapter.prepareMcp(specs, mcpDir, options.autonomy);
+        const cmdShim = process.platform === "win32" && isCmdShim(binary);
+        mcp = adapter.prepareMcp(specs, mcpDir, options.autonomy, cmdShim);
         if (mcp.problem) notices.push(mcp.problem);
       } else {
         notices.push(
