@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Server } from "bun";
 import { type Bus, createBus } from "./bus";
 import { agentLaunchRoutes, createAgentLaunch } from "./config/agent-launch";
-import { bundleRoutes, databaseFlowStore, type FlowStore } from "./config/bundle";
+import { bundleRoutes, databaseFlowBundleStore, type FlowBundleStore } from "./config/bundle";
 import { createProjectConfig } from "./config/config";
 import { connectionAccessRoutes, createConnectionAccess } from "./config/connection-access";
 import { configRoutes } from "./config/routes";
@@ -92,7 +92,7 @@ export interface CoreServices {
    * Section 19: where export and import read and write flows. The flows service passes its
    * own store; until then flows are read and written straight from the `flows` table.
    */
-  flowStore?: (ctx: ServiceContext) => FlowStore;
+  flowBundleStore?: (ctx: ServiceContext) => FlowBundleStore;
 }
 
 /** Reads VATAHA_PORT, VATAHA_DATA_DIR and VATAHA_DEV_UI. Throws on a malformed value. */
@@ -206,7 +206,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...bundleRoutes({
         db,
         bus,
-        flows: services.flowStore?.(ctx) ?? databaseFlowStore(db),
+        flows: services.flowBundleStore?.(ctx) ?? databaseFlowBundleStore(db),
         launch,
       }),
     ];

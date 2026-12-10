@@ -36,7 +36,7 @@ import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type { AgentLaunchStore } from "./agent-launch";
 
 /** Flow storage belongs to the flows service; the core wires it in (see main.ts). */
-export interface FlowStore {
+export interface FlowBundleStore {
   list(): Flow[];
   /** Synchronous and silent: it runs inside the import's transaction; events follow the commit. */
   insert(input: { name: string; graph: FlowGraph }): Flow;
@@ -93,7 +93,7 @@ const agentRefs = (graph: FlowGraph): string[] =>
 
 export function exportDocument(deps: {
   db: Db;
-  flows: FlowStore;
+  flows: FlowBundleStore;
   launch: AgentLaunchStore;
   now?: number;
 }): ExportDocument {
@@ -341,7 +341,7 @@ function prepare(
 // ─── Import ──────────────────────────────────────────────────────────────────────────────
 
 export function importDocument(
-  deps: { db: Db; bus: Bus; flows: FlowStore; launch: AgentLaunchStore },
+  deps: { db: Db; bus: Bus; flows: FlowBundleStore; launch: AgentLaunchStore },
   raw: unknown,
   options: { dryRun: boolean },
 ): ImportResult {
@@ -383,7 +383,7 @@ export function importDocument(
 export function bundleRoutes(deps: {
   db: Db;
   bus: Bus;
-  flows: FlowStore;
+  flows: FlowBundleStore;
   launch: AgentLaunchStore;
 }): RouteModule {
   return [
@@ -401,7 +401,7 @@ export function bundleRoutes(deps: {
 }
 
 /** Flows read and written straight from the `flows` table, until the flows service offers a store. */
-export function databaseFlowStore(db: Db): FlowStore {
+export function databaseFlowBundleStore(db: Db): FlowBundleStore {
   return {
     list: () => listFlows(db),
     insert({ name, graph }) {

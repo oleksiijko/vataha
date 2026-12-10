@@ -5,7 +5,7 @@ import type { ExportDocument, ImportResult } from "@shared/config";
 import type { Agent, Flow, FlowGraph } from "@shared/contracts";
 import { listFlows } from "../db/rows";
 import { startTestCore, type TestCore } from "../testing";
-import { databaseFlowStore } from "./bundle";
+import { databaseFlowBundleStore } from "./bundle";
 import { type Api, apiOf } from "./test-api";
 
 setDefaultTimeout(60_000);
@@ -92,7 +92,10 @@ describe("export and import", () => {
       args: ["--verbose"],
       env: { API_TOKEN: "do-not-export" },
     });
-    databaseFlowStore(source.db).insert({ name: "Ship it", graph: graphFor(writer.id, reader.id) });
+    databaseFlowBundleStore(source.db).insert({
+      name: "Ship it",
+      graph: graphFor(writer.id, reader.id),
+    });
     doc = await from.get<ExportDocument>("/api/export");
   });
   afterAll(async () => {

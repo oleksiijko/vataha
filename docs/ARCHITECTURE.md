@@ -1206,7 +1206,7 @@ writes nothing; without it the plan is made again and applied in one
 transaction. An item with a problem (invalid, hidden characters, a flow using
 an agent that is not imported) is left out and named. Agent arguments travel,
 variables never do. Flows are read and written through an injected
-`FlowStore` (`CoreServices.flowStore`).
+`FlowBundleStore` (`CoreServices.flowBundleStore`).
 
 Routes: `GET/PUT /api/projects/:id/config`, `POST
 /api/projects/:id/config/approve`, `POST /api/projects/:id/config/save`,
