@@ -1,0 +1,378 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { type Connections, createConnections } from "../connections/connections";
+import { createRoomService, type Rooms } from "../rooms/rooms";
+import { FakeSessions, FakeTasks, type Kit, openKit, type Served, serve } from "../rooms/test-kit";
+import {
+  createMcpServersFor,
+  createMcpToolRegistry,
+  defineTool,
+  type McpToolRegistry,
+  mcpRoutes,
+  ToolError,
+} from "./server";
+import { registerCrewTools } from "./tools-crew";
+
+let kit: Kit;
+let tasks: FakeTasks;
+let sessions: FakeSessions;
+let rooms: Rooms;
+let registry: McpToolRegistry;
+let connections: Connections;
+let served: Served;
+const clients: Client[] = [];
+
+beforeEach(() => {
+  kit = openKit();
+  tasks = new FakeTasks();
+  sessions = new FakeSessions();
+  rooms = createRoomService({ db: kit.db, bus: kit.bus, tasks, sessions });
+  connections = createConnections(kit.db);
+  registry = createMcpToolRegistry();
+  registerCrewTools(registry, { db: kit.db, rooms, tasks, sessions });
+  served = serve(kit.bus, mcpRoutes({ db: kit.db, registry }));
+});
+
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map((c) => c.close()));
+  await served.stop();
+  rooms.dispose();
+  kit.close();
+});
+
+async function connect(key: string): Promise<Client> {
+  const client = new Client({ name: "test-engine", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${served.url}/mcp/${key}`)));
+  clients.push(client);
+  return client;
+}
+
+const keyOf = (taskId: string) => kit.sessionOf(taskId).key;
+
+async function call(client: Client, name: string, args: Record<string, unknown>) {
+  const result = (await client.callTool({ name, arguments: args })) as CallToolResult;
+  const first = result.content[0];
+  return { text: first?.type === "text" ? first.text : "", isError: result.isError === true };
+}
+
+const toolNames = async (client: Client) =>
+  (await client.listTools()).tools.map((t) => t.name).sort();
+
+function team() {
+  const mira = kit.task("Mira");
+  const theo = kit.task("Theo");
+  const room = rooms.createWithMembers({ name: "Team", taskIds: [mira.id, theo.id] });
+  return { mira, theo, room };
+}
+
+describe("tool listing", () => {
+  test("a task outside a room gets ask_user and set_status only", async () => {
+    const solo = kit.task("Solo");
+    expect(await toolNames(await connect(keyOf(solo.id)))).toEqual(["ask_user", "set_status"]);
+  });
+
+  test("a room member also gets the room tools", async () => {
+    const { mira } = team();
+    const tools = (await (await connect(keyOf(mira.id))).listTools()).tools;
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "ask_user",
+      "room_members",
+      "room_post",
+      "room_read",
+      "set_status",
+    ]);
+    const post = tools.find((t) => t.name === "room_post");
+    expect(post?.description).toContain("wakes them");
+    expect(post?.inputSchema.required).toEqual(["text"]);
+  });
+
+  test("the setup chat gets the setup tools, and features can add tools by role", async () => {
+    const setup = kit.setupSession();
+    registry.add(
+      "setup",
+      defineTool({
+        name: "create_agent",
+        description: "Creates an agent.",
+        input: z.object({ name: z.string().min(1) }),
+        run: (input, ctx) => `would create ${input.name} for ${ctx.session.kind}`,
+      }),
+    );
+    const client = await connect(setup.key);
+    expect(await toolNames(client)).toEqual(["create_agent"]);
+    expect(await call(client, "create_agent", { name: "Mira" })).toEqual({
+      text: "would create Mira for setup",
+      isError: false,
+    });
+  });
+
+  test("a tool name registered twice for a role is refused", () => {
+    const tool = defineTool({
+      name: "set_status",
+      description: "x",
+      input: z.object({}),
+      run: () => "",
+    });
+    expect(() => registry.add("crew", tool)).toThrow("registered twice");
+  });
+});
+
+describe("keys", () => {
+  test("an unknown key or an archived task's key reveals nothing", async () => {
+    const archived = kit.task("Old", { archived: true });
+    for (const key of ["0".repeat(64), keyOf(archived.id), "x"]) {
+      const response = await fetch(`${served.url}/mcp/${key}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Not found" },
+        id: null,
+      });
+    }
+    await expect(connect("0".repeat(64))).rejects.toThrow();
+  });
+
+  test("GET and DELETE answer 405", async () => {
+    const solo = kit.task("Solo");
+    for (const method of ["GET", "DELETE"]) {
+      const response = await fetch(`${served.url}/mcp/${keyOf(solo.id)}`, { method });
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("POST");
+    }
+  });
+
+  test("a key reaches only its own task's room, whatever the arguments say", async () => {
+    const { mira, room } = team();
+    const other = kit.task("Zed");
+    const otherRoom = rooms.createWithMembers({ name: "Other", taskIds: [other.id] });
+    const client = await connect(keyOf(mira.id));
+    const posted = await call(client, "room_post", { text: "hello", roomId: otherRoom.id });
+    expect(posted.isError).toBe(false);
+    expect(rooms.messages(room.id, { limit: 10 }).messages.map((m) => m.text)).toEqual(["hello"]);
+    expect(rooms.messages(otherRoom.id, { limit: 10 }).messages).toEqual([]);
+    rooms.postFromUser(otherRoom.id, "secret plans");
+    expect((await call(client, "room_read", {})).text).not.toContain("secret plans");
+  });
+});
+
+describe("room_post", () => {
+  test("posts, wakes the named teammates and carries the turn's depth", async () => {
+    const { mira, theo, room } = team();
+    kit.turn(kit.sessionOf(mira.id).session.id, "running", 2);
+    const result = await call(await connect(keyOf(mira.id)), "room_post", {
+      text: "Parser is done",
+      to: ["@theo"],
+    });
+    expect(result).toEqual({
+      text: "Posted. @Theo will be woken — now if idle, otherwise when their current turn ends.",
+      isError: false,
+    });
+    const [message] = rooms.messages(room.id, { limit: 10 }).messages;
+    expect(message).toMatchObject({
+      sender: "agent",
+      senderTaskId: mira.id,
+      mentions: [theo.id],
+      depth: 2,
+    });
+    expect(tasks.wakes.map((w) => [w.taskId, w.digest.depth])).toEqual([[theo.id, 3]]);
+  });
+
+  test("explains what is wrong with the input", async () => {
+    const { mira } = team();
+    const client = await connect(keyOf(mira.id));
+    const empty = await call(client, "room_post", { text: "   " });
+    expect(empty.isError).toBe(true);
+    expect(empty.text).toContain("Write the message in text");
+    const unknown = await call(client, "room_post", { text: "hi", to: ["Nobody"] });
+    expect(unknown).toEqual({
+      text: "Nobody in the room is called @Nobody. Teammates: @Theo.",
+      isError: true,
+    });
+    const self = await call(client, "room_post", { text: "hi", to: ["Mira"] });
+    expect(self.text).toContain("your own handle");
+  });
+
+  test("tells the agent when the room is paused", async () => {
+    const { mira, room } = team();
+    rooms.pause(room.id, "Paused by the user.");
+    const result = await call(await connect(keyOf(mira.id)), "room_post", {
+      text: "hi",
+      to: ["Theo"],
+    });
+    expect(result.text).toContain("The room is paused (Paused by the user.), so nobody was woken.");
+    expect(tasks.wakes).toEqual([]);
+  });
+});
+
+describe("room_read and room_members", () => {
+  test("room_read returns unread messages fenced, then nothing", async () => {
+    const { mira, room } = team();
+    rooms.postFromUser(room.id, "first");
+    rooms.postFromUser(room.id, "second");
+    const client = await connect(keyOf(mira.id));
+    const read = await call(client, "room_read", {});
+    expect(read.text).toMatch(
+      /--- BEGIN room messages [0-9a-f]{8} ---\n\[\d\d:\d\d\] the user: first\n/,
+    );
+    expect(read.text).toContain("the user: second\n--- END room messages");
+    expect((await call(client, "room_read", {})).text).toBe(
+      'No unread messages in the room "Team".',
+    );
+  });
+
+  test("room_members lists the teammates and marks the caller", async () => {
+    const { mira } = team();
+    const result = await call(await connect(keyOf(mira.id)), "room_members", {});
+    const parsed = JSON.parse(result.text) as { room: string; members: Record<string, unknown>[] };
+    expect(parsed.room).toBe("Team");
+    expect(parsed.members).toEqual([
+      {
+        handle: "Mira",
+        you: true,
+        agent: "Mira",
+        task: "Work of Mira",
+        status: "working",
+        activity: null,
+      },
+      { handle: "Theo", agent: "Theo", task: "Work of Theo", status: "working", activity: null },
+    ]);
+  });
+});
+
+describe("ask_user and set_status", () => {
+  test("ask_user waits for the user's answer", async () => {
+    const solo = kit.task("Solo");
+    const client = await connect(keyOf(solo.id));
+    const pending = call(client, "ask_user", {
+      question: "Which branch?",
+      options: ["main", "dev"],
+    });
+    while (sessions.questions.length === 0) await Bun.sleep(5);
+    const [question] = sessions.questions;
+    expect(question).toMatchObject({
+      sessionId: kit.sessionOf(solo.id).session.id,
+      text: "Which branch?",
+      options: ["main", "dev"],
+    });
+    question?.answer("dev, please");
+    expect(await pending).toEqual({ text: "The user answered: dev, please", isError: false });
+  });
+
+  test("ask_user reports a withdrawn question and bad input", async () => {
+    const solo = kit.task("Solo");
+    const client = await connect(keyOf(solo.id));
+    const pending = call(client, "ask_user", { question: "Ok?" });
+    while (sessions.questions.length === 0) await Bun.sleep(5);
+    sessions.questions[0]?.cancel("the turn was stopped");
+    expect(await pending).toEqual({
+      text: "The question was withdrawn before the user answered: the turn was stopped",
+      isError: true,
+    });
+    const tooMany = await call(client, "ask_user", {
+      question: "Pick",
+      options: Array.from({ length: 11 }, (_, i) => `o${i}`),
+    });
+    expect(tooMany.isError).toBe(true);
+    expect(tooMany.text).toContain("options");
+  });
+
+  test("set_status sets one clean line", async () => {
+    const solo = kit.task("Solo");
+    const client = await connect(keyOf(solo.id));
+    expect(await call(client, "set_status", { text: "  Reading\nthe parser\u200b " })).toEqual({
+      text: "Status updated.",
+      isError: false,
+    });
+    expect(tasks.statuses).toEqual([{ taskId: solo.id, text: "Reading the parser" }]);
+    const long = await call(client, "set_status", { text: "x".repeat(121) });
+    expect(long.isError).toBe(true);
+    expect((await call(client, "set_status", { text: "\u200b\u200b" })).isError).toBe(true);
+  });
+});
+
+describe("errors inside tools", () => {
+  test("an unexpected error is logged and the agent gets a plain message", async () => {
+    registry.add(
+      "crew",
+      defineTool({
+        name: "explode",
+        description: "x",
+        input: z.object({}),
+        run() {
+          throw new Error("token=abc123 at /Users/someone");
+        },
+      }),
+    );
+    registry.add(
+      "crew",
+      defineTool({
+        name: "refuse",
+        description: "x",
+        input: z.object({}),
+        run() {
+          throw new ToolError("Finish the review first.");
+        },
+      }),
+    );
+    const client = await connect(keyOf(kit.task("Solo").id));
+    const logged: unknown[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => logged.push(args);
+    try {
+      const exploded = await call(client, "explode", {});
+      expect(exploded.isError).toBe(true);
+      expect(exploded.text).not.toContain("abc123");
+      expect(logged).toHaveLength(1);
+    } finally {
+      console.error = error;
+    }
+    expect(await call(client, "refuse", {})).toEqual({
+      text: "Finish the review first.",
+      isError: true,
+    });
+  });
+});
+
+describe("mcpServersFor", () => {
+  test("lists the built-in server with the session's key, then the enabled connections", () => {
+    const solo = kit.task("Solo");
+    connections.create({
+      name: "Git Hub!",
+      transport: "http",
+      enabled: true,
+      config: { url: "https://mcp.example.com/x", headers: { Authorization: "Bearer s3cret" } },
+    });
+    connections.create({
+      name: "crew",
+      transport: "stdio",
+      enabled: true,
+      config: { command: "npx", args: ["server"], env: { KEY: "v" } },
+    });
+    connections.create({
+      name: "Off",
+      transport: "stdio",
+      enabled: false,
+      config: { command: "off", args: [], env: {} },
+    });
+    const serversFor = createMcpServersFor({ db: kit.db, baseUrl: () => served.url, connections });
+    expect(serversFor(kit.sessionOf(solo.id).session)).toEqual([
+      { name: "crew", transport: "http", url: `${served.url}/mcp/${keyOf(solo.id)}` },
+      { name: "crew-2", transport: "stdio", command: "npx", args: ["server"], env: { KEY: "v" } },
+      {
+        name: "git-hub",
+        transport: "http",
+        url: "https://mcp.example.com/x",
+        headers: { Authorization: "Bearer s3cret" },
+      },
+    ]);
+  });
+});

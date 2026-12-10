@@ -1,0 +1,195 @@
+// The built-in MCP server (docs/ARCHITECTURE.md, section 8): POST /mcp/:mcpKey, stateless,
+// tools only. The key identifies the calling session, so no tool takes a "who am I" argument.
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { Session, Task } from "@shared/contracts";
+import type { z } from "zod";
+import type { Connections } from "../connections/connections";
+import type { Db } from "../db/db";
+import { getSessionByMcpKey, getSessionMcpKey, getTask } from "../db/rows";
+import { VERSION } from "../http/meta";
+import { HttpError, type RouteModule } from "../http/server";
+
+/** The built-in server's name as engines show it; never a product name. */
+export const BUILTIN_SERVER_NAME = "crew";
+
+/**
+ * An MCP server handed to an engine session. Declared here until the sessions stream's
+ * identical type in src/core/sessions/types.ts is merged; then this one goes.
+ */
+export type McpServerSpec =
+  | { name: string; transport: "http"; url: string; headers?: Record<string, string> }
+  | {
+      name: string;
+      transport: "stdio";
+      command: string;
+      args: string[];
+      env?: Record<string, string>;
+    };
+
+/** Which tools a session gets: task sessions are `crew`, the setup chat is `setup`. */
+export type McpRole = "crew" | "setup";
+
+export interface McpToolContext {
+  session: Session;
+  /** The session's task; null for the setup chat. */
+  task: Task | null;
+  /** Aborted when the engine gives up on the call. */
+  signal: AbortSignal;
+}
+
+/** A failure the agent can act on; its message is returned to the agent as is. */
+export class ToolError extends Error {}
+
+export interface McpTool<S extends z.ZodType = z.ZodType> {
+  name: string;
+  /** Read by the agent: say what the tool does and when to use it. */
+  description: string;
+  /** A zod object schema from src/shared; the SDK validates the call's arguments with it. */
+  input: S;
+  /** Whether a session sees the tool; listed always when omitted. */
+  listed?(ctx: Omit<McpToolContext, "signal">): boolean;
+  /** Returns the text the agent gets back. Throw ToolError (or HttpError) for a failure it can act on. */
+  run(input: z.output<S>, ctx: McpToolContext): Promise<string> | string;
+}
+
+/** Keeps the type of `run`'s input tied to the schema. */
+export const defineTool = <S extends z.ZodType>(tool: McpTool<S>): McpTool<S> => tool;
+
+/**
+ * Where tools are added, per role. Each feature registers its own tools from its own
+ * folder (`registry.add("crew", finishTool(deps))`) before the core starts serving.
+ */
+export interface McpToolRegistry {
+  add(role: McpRole, tool: McpTool): void;
+  toolsFor(role: McpRole, ctx: Omit<McpToolContext, "signal">): McpTool[];
+}
+
+export function createMcpToolRegistry(): McpToolRegistry {
+  const tools: Record<McpRole, McpTool[]> = { crew: [], setup: [] };
+  return {
+    add(role, tool) {
+      if (tools[role].some((t) => t.name === tool.name)) {
+        throw new Error(`MCP tool "${tool.name}" is registered twice for role ${role}`);
+      }
+      tools[role].push(tool);
+    },
+    toolsFor(role, ctx) {
+      return tools[role].filter((tool) => tool.listed?.(ctx) ?? true);
+    },
+  };
+}
+
+const textResult = (text: string, isError = false): CallToolResult => ({
+  content: [{ type: "text", text }],
+  ...(isError ? { isError: true } : {}),
+});
+
+async function runTool(tool: McpTool, args: unknown, ctx: McpToolContext): Promise<CallToolResult> {
+  try {
+    return textResult(await tool.run(args, ctx));
+  } catch (error) {
+    if (error instanceof ToolError || error instanceof HttpError) {
+      return textResult(error.message, true);
+    }
+    console.error(`[mcp] tool ${tool.name} failed:`, error);
+    return textResult(
+      "The tool failed inside the app. Try once more; if it fails again, tell the user.",
+      true,
+    );
+  }
+}
+
+const jsonRpcError = (status: number, code: number, message: string, headers = {}) =>
+  Response.json({ jsonrpc: "2.0", error: { code, message }, id: null }, { status, headers });
+
+// The same answer for a key that never existed and one whose task is gone or archived.
+const unknownKey = () => jsonRpcError(404, -32001, "Not found");
+
+/** POST /mcp/:mcpKey, plus 405 for GET and DELETE (no sessions, no server-sent stream). */
+export function mcpRoutes(deps: { db: Db; registry: McpToolRegistry }): RouteModule {
+  const notAllowed = () =>
+    jsonRpcError(405, -32000, "Method not allowed. This server answers POST only.", {
+      Allow: "POST",
+    });
+  return [
+    {
+      method: "POST",
+      path: "/mcp/:mcpKey",
+      auth: "none",
+      async handler({ req, params }) {
+        const session = getSessionByMcpKey(deps.db, params.mcpKey ?? "");
+        if (!session) return unknownKey();
+        const task = session.taskId ? getTask(deps.db, session.taskId) : null;
+        if (session.kind === "task" && (task === null || task.archivedAt !== null)) {
+          return unknownKey();
+        }
+
+        const role: McpRole = session.kind === "task" ? "crew" : "setup";
+        const server = new McpServer({ name: BUILTIN_SERVER_NAME, version: VERSION });
+        server.server.onerror = (error) => console.warn(`[mcp] ${error.message}`);
+        for (const tool of deps.registry.toolsFor(role, { session, task })) {
+          server.registerTool(
+            tool.name,
+            { description: tool.description, inputSchema: tool.input },
+            (args: unknown, extra) => runTool(tool, args, { session, task, signal: extra.signal }),
+          );
+        }
+        // Stateless: a fresh server per request. Answers stream as SSE, which carries a
+        // keep-alive comment while a long call such as ask_user waits for the user.
+        const transport = new WebStandardStreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+        });
+        await server.connect(transport);
+        return transport.handleRequest(req);
+      },
+    },
+    { method: "GET", path: "/mcp/:mcpKey", auth: "none", handler: notAllowed },
+    { method: "DELETE", path: "/mcp/:mcpKey", auth: "none", handler: notAllowed },
+  ];
+}
+
+/** Server names engines accept: letters, digits, dashes and underscores. */
+function serverName(name: string, taken: Set<string>): string {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "connection";
+  let candidate = base;
+  for (let n = 2; taken.has(candidate); n++) candidate = `${base}-${n}`;
+  taken.add(candidate);
+  return candidate;
+}
+
+/**
+ * The MCP servers for an engine session: the built-in server (its URL carries the
+ * session's key) followed by every enabled connection.
+ */
+export function createMcpServersFor(deps: {
+  db: Db;
+  /** The core's origin, e.g. http://127.0.0.1:4747; read when a session starts. */
+  baseUrl: () => string;
+  connections: Pick<Connections, "enabled">;
+}): (session: Session) => McpServerSpec[] {
+  return (session) => {
+    const key = getSessionMcpKey(deps.db, session.id);
+    if (key === null) throw new Error(`Session ${session.id} has no MCP key`);
+    const taken = new Set([BUILTIN_SERVER_NAME]);
+    const builtin: McpServerSpec = {
+      name: BUILTIN_SERVER_NAME,
+      transport: "http",
+      url: `${deps.baseUrl()}/mcp/${encodeURIComponent(key)}`,
+    };
+    const external = deps.connections.enabled().map((c): McpServerSpec => {
+      const name = serverName(c.name, taken);
+      return c.transport === "stdio"
+        ? { name, transport: "stdio", ...c.config }
+        : { name, transport: "http", ...c.config };
+    });
+    return [builtin, ...external];
+  };
+}

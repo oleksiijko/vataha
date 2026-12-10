@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "bun";
 import { type Bus, createBus } from "./bus";
+import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
 import { listItems } from "./db/rows";
 import { createEngineRegistry, engineRoutes } from "./engines/registry";
@@ -108,6 +109,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const taskRuntime = tasks;
 
     // Feature areas add their routes here: one import and one line each.
+    const connections = createConnections(db);
     const routes = [
       ...metaRoutes({ db, engines: () => engines.list() }),
       ...engineRoutes({ engines }),
@@ -116,6 +118,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...agentRoutes({ db, bus }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
+      ...connectionRoutes({ connections }),
     ];
     // After the task service subscribed to the bus, so it hears about these turns.
     markInterruptedTurns(db, bus);

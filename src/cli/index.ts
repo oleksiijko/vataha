@@ -3,12 +3,15 @@ import { healthSchema } from "@shared/contracts";
 import pkg from "../../package.json" with { type: "json" };
 import { readToken } from "../core/http/auth";
 import { type CoreConfig, configFromEnv, serveUntilSignal } from "../core/main";
+import { runMcpShim } from "../core/mcp/shim";
 
 const HELP = `Vataha ${pkg.version} — run a crew of coding agents.
 
 Usage:
   vataha [--no-open]   Start Vataha and open it in the browser
   vataha status        Say whether Vataha is running
+  vataha mcp-shim <url>
+                       Bridge a stdio MCP client to an HTTP MCP server (engines use it)
   vataha --help        Show this help
   vataha --version     Print the version
 
@@ -21,6 +24,7 @@ class UsageError extends Error {}
 type Command =
   | { name: "start"; open: boolean }
   | { name: "status" }
+  | { name: "mcp-shim"; url: URL }
   | { name: "help" }
   | { name: "version" };
 
@@ -31,6 +35,16 @@ function parseArgs(args: string[]): Command {
   if (first === "status") {
     if (rest.length > 0) throw new UsageError(`"status" takes no options, got ${rest.join(" ")}`);
     return { name: "status" };
+  }
+  if (first === "mcp-shim") {
+    const [url, ...extra] = rest;
+    if (url === undefined || extra.length > 0) {
+      throw new UsageError(`"mcp-shim" takes one URL, got ${rest.length} arguments`);
+    }
+    if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) {
+      throw new UsageError(`"mcp-shim" needs an http or https URL, got "${url}"`);
+    }
+    return { name: "mcp-shim", url: new URL(url) };
   }
   let open = true;
   for (const arg of args) {
@@ -121,6 +135,14 @@ async function main(args: string[]): Promise<number> {
       return status(configFromEnv());
     case "start":
       await start(configFromEnv(), command.open);
+      return 0;
+    case "mcp-shim":
+      // Stdout belongs to the MCP client: only JSON-RPC lines go there.
+      await runMcpShim(command.url, {
+        input: process.stdin,
+        write: (text) => process.stdout.write(text),
+        log: (text) => process.stderr.write(`${text}\n`),
+      });
       return 0;
   }
 }

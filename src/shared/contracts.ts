@@ -1087,6 +1087,58 @@ export const connectionPatchSchema = z
   .refine(hasAnyField, NOTHING_TO_UPDATE);
 export type ConnectionPatch = z.infer<typeof connectionPatchSchema>;
 
+// ─── MCP: crew tools ─────────────────────────────────────────────────────────────────────
+// Input of the built-in MCP server's tools for task sessions (section 8). The descriptions
+// reach the engine as JSON Schema, so they are written for the agent.
+
+export const roomPostInputSchema = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1, "Write the message in text")
+    .max(L.ROOM_MESSAGE_MAX)
+    .describe("The message for the room."),
+  to: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(L.HANDLE_MAX + 1),
+    )
+    .max(L.ROOM_POST_RECIPIENTS_MAX)
+    .optional()
+    .describe(
+      "Handles of the teammates who must act on this message; each one is woken. Leave it out to post without waking anyone.",
+    ),
+});
+export type RoomPostInput = z.infer<typeof roomPostInputSchema>;
+
+export const askUserInputSchema = z.object({
+  question: z
+    .string()
+    .trim()
+    .min(1, "Write the question")
+    .max(L.QUESTION_MAX)
+    .describe("One clear question for the user."),
+  options: z
+    .array(z.string().trim().min(1).max(L.TITLE_MAX))
+    .max(L.QUESTION_OPTIONS_MAX)
+    .optional()
+    .describe("Suggested answers; the user may still answer in their own words."),
+});
+export type AskUserInput = z.infer<typeof askUserInputSchema>;
+
+export const setStatusInputSchema = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1, "Write the status line")
+    .max(L.STATUS_TEXT_MAX)
+    .describe(`What you are doing right now, in at most ${L.STATUS_TEXT_MAX} characters.`),
+});
+export type SetStatusInput = z.infer<typeof setStatusInputSchema>;
+
 // ─── API: settings ───────────────────────────────────────────────────────────────────────
 
 export const settingValueSchema = z.object({ value: z.json() });

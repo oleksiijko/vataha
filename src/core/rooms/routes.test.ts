@@ -1,0 +1,87 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { RoomMessage, RoomMessagesPage, RoomWithMembers } from "@shared/contracts";
+import { createRoomService, type Rooms } from "./rooms";
+import { roomRoutes } from "./routes";
+import { FakeSessions, FakeTasks, type Kit, openKit, type Served, serve } from "./test-kit";
+
+let kit: Kit;
+let tasks: FakeTasks;
+let rooms: Rooms;
+let served: Served;
+
+beforeEach(() => {
+  kit = openKit();
+  tasks = new FakeTasks();
+  rooms = createRoomService({ db: kit.db, bus: kit.bus, tasks, sessions: new FakeSessions() });
+  served = serve(kit.bus, roomRoutes({ rooms }));
+});
+
+afterEach(async () => {
+  await served.stop();
+  rooms.dispose();
+  kit.close();
+});
+
+const send = (path: string, body: unknown) =>
+  served.api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+test("the rooms routes create, add, post, page, pause and resume", async () => {
+  const mira = kit.task("Mira");
+  const theo = kit.task("Theo");
+
+  const created = await send("/api/rooms", { name: "Team", taskIds: [mira.id] });
+  expect(created.status).toBe(201);
+  const room = (await created.json()) as RoomWithMembers;
+  expect(room.members.map((m) => m.handle)).toEqual(["Mira"]);
+
+  const added = await send(`/api/rooms/${room.id}/members`, { taskId: theo.id });
+  expect(added.status).toBe(201);
+  expect(((await added.json()) as RoomWithMembers).members.map((m) => m.handle)).toEqual([
+    "Mira",
+    "Theo",
+  ]);
+
+  const posted = await send(`/api/rooms/${room.id}/messages`, { text: "@Theo start please" });
+  expect(posted.status).toBe(201);
+  expect(((await posted.json()) as RoomMessage).mentions).toEqual([theo.id]);
+  await Bun.sleep(0);
+  expect(tasks.wakes.map((w) => w.taskId)).toEqual([theo.id]);
+
+  const page = (await (
+    await served.api(`/api/rooms/${room.id}/messages?limit=10`)
+  ).json()) as RoomMessagesPage;
+  expect(page.messages.map((m) => m.text)).toEqual(["@Theo start please"]);
+
+  const paused = (await (await send(`/api/rooms/${room.id}/pause`, {})).json()) as RoomWithMembers;
+  expect(paused).toMatchObject({ paused: true, pauseReason: "Paused by the user." });
+  const resumed = (await (
+    await send(`/api/rooms/${room.id}/resume`, {})
+  ).json()) as RoomWithMembers;
+  expect(resumed.paused).toBe(false);
+
+  const list = (await (await served.api("/api/rooms")).json()) as RoomWithMembers[];
+  expect(list.map((r) => r.id)).toEqual([room.id]);
+});
+
+test("the rooms routes answer clear errors", async () => {
+  const mira = kit.task("Mira");
+  const room = rooms.createWithMembers({ name: "Team", taskIds: [mira.id] });
+
+  expect((await fetch(`${served.url}/api/rooms`)).status).toBe(401);
+  expect((await send("/api/rooms/unknown0000/messages", { text: "x" })).status).toBe(404);
+  expect((await send("/api/rooms/../x/messages", { text: "x" })).status).toBe(404);
+  const empty = await send(`/api/rooms/${room.id}/messages`, { text: "" });
+  expect(empty.status).toBe(400);
+  const busy = await send(`/api/rooms/${room.id}/members`, { taskId: mira.id });
+  expect(busy.status).toBe(409);
+  expect(((await busy.json()) as { error: string }).error).toContain("already in this room");
+  const badHandle = await send(`/api/rooms/${room.id}/members`, {
+    taskId: kit.task("Theo").id,
+    handle: "two words",
+  });
+  expect(badHandle.status).toBe(400);
+});

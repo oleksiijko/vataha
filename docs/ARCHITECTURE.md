@@ -144,9 +144,10 @@ recorded in `_migrations`; an applied migration is never edited.
 | `turns`         | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                       |
 | `items`         | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
 | `task_events`   | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
-| `rooms`         | `id`, `name`, `paused`, `pause_reason`, `created_at`                                                                                                                                                                                                                                                                                                             |
+| `rooms`         | `id`, `name`, `paused`, `pause_reason`, `depth_base` (depth budget restarts here on resume), `created_at`                                                                                                                                                                                                                                                        |
 | `room_members`  | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
 | `room_messages` | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
+| `room_wakes`    | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                               |
 | `flows`         | `id`, `name` (unique), `graph` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                |
 | `flow_runs`     | `id`, `flow_id`, `task_id` (the flow card), `snapshot` (JSON graph frozen at start), `state` (JSON), `status`, `created_at`, `updated_at`                                                                                                                                                                                                                        |
 | `flow_events`   | `id`, `flow_run_id`, `kind`, `data` (JSON), `created_at`                                                                                                                                                                                                                                                                                                         |
@@ -504,6 +505,20 @@ built-in server. Vataha does not interpret them; a persistent-memory server is
 simply one connection. Connection secrets live in the database and are never
 logged or sent to the UI after being saved (the UI shows that a value is set).
 
+Implementation notes (`src/core/mcp`, `src/core/connections`):
+
+- `GET` and `DELETE` on `/mcp/:mcpKey` answer 405 (no server-sent stream, no
+  sessions). An unknown key, or the key of an archived or deleted task, gets
+  the same 404 JSON-RPC error. A call works with or without `initialize`.
+- Tools are added through a registry by role
+  (`registry.add("crew" | "setup", defineTool({...}))`); a tool throws
+  `ToolError` for a message the agent should see, anything else is logged and
+  the agent gets a generic message.
+- Connection server names are slugged to `[a-z0-9_-]` and made unique; `crew`
+  is reserved for the built-in server. The public form hides env and header
+  values and, in a URL, the user name, password, query values and fragment.
+  Stdio `args` are shown as entered.
+
 ## 9. Rooms
 
 A room is where "agents talk to each other" happens. Members are tasks (their
@@ -558,6 +573,30 @@ Every task gets a short **crew preamble** before its first prompt: who the
 teammates are, that the room tools exist and when to use them, that `ask_user`
 reaches the user, and that `set_status` keeps the user informed. Text that
 Vataha injects into an engine never contains marketing or product names.
+
+Implementation notes (`src/core/rooms`):
+
+- Handles: the agent's name, NFKC, spaces to `-`, other punctuation dropped,
+  40 characters, then `-2`, `-3`… within the room (case-insensitive). A task
+  joins one room; joining writes `tasks.room_id`.
+- A wake's depth is one more than the deepest digest message that named the
+  member; the other messages in the digest are context and do not deepen it.
+- A wake that has to wait is not a queued prompt: when the member's turn
+  completes, the digest is built from whatever is still unread then (nothing
+  is sent if the agent read it with `room_read`). After a failed or stopped
+  turn the wake keeps waiting for the next completed one. Waiting wakes live
+  in memory and are lost on restart; the messages stay unread.
+- The digest shows `[HH:MM] <handle> → @<named>: text` lines, the newest 20
+  messages / 8 KB, and `(N earlier messages not shown — call room_read to see
+  them.)`. The read mark moves only when every unread message was shown
+  whole. Lines inside a message that spell a fence marker are rewritten, and
+  invisible and control characters are removed.
+- `room_read` returns the oldest unread messages within the same caps and
+  marks only those as read.
+- Resuming a room sets `depth_base` to its deepest message and clears its
+  wake counts, so the room gets a fresh budget. Pausing drops waiting wakes.
+- A wake that fails leaves the messages unread and posts a notice naming the
+  member; the reason goes to the log.
 
 ## 10. Flows
 
