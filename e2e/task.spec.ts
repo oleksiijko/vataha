@@ -74,9 +74,9 @@ test.describe("task page: every item kind", () => {
     ).toBeVisible();
     await expect(log.getByText(/Check passed/)).toBeVisible();
     await expect(log.getByText("The turn failed: the engine closed the connection.")).toBeVisible();
-    await expect(
-      log.getByText("Continue to try again, or send a message that changes the approach."),
-    ).toBeVisible();
+    // The task is in Review, so Continue is not offered and not suggested.
+    await expect(log.getByText("Send a message that changes the approach.")).toBeVisible();
+    await expect(log.getByText(/Continue to try again/)).toHaveCount(0);
     await expect(log.getByText("You asked the agent to continue")).toBeVisible();
     // The core's own prompts are never shown as the user's words.
     await expect(log.getByText("--- BEGIN check output")).toHaveCount(0);

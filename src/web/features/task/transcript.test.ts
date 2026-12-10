@@ -7,6 +7,8 @@ import {
   checksCouldNotRun,
   forwardAction,
   latestPlan,
+  noticeNextStep,
+  noticeOffers,
   parseCommandNotice,
   pendingRequests,
   queueState,
@@ -362,5 +364,47 @@ describe("forwardAction", () => {
       forwardAction({ ...base, agentId: null, status: "todo", attention: null })?.disabledReason,
     ).toBe("Choose an agent first.");
     expect(forwardAction({ ...base, archivedAt: 1, status: "review", attention: null })).toBeNull();
+  });
+});
+
+describe("noticeNextStep", () => {
+  const both = { continue: true, send: true };
+  const sendOnly = { continue: false, send: true };
+  const none = { continue: false, send: false };
+
+  test("a warning suggests nothing", () => {
+    const text = 'The engine does not offer the model "x"; it uses its default.';
+    expect(noticeNextStep(text, "warning", both)).toBeNull();
+  });
+
+  test("Continue is suggested only while the task offers it", () => {
+    expect(noticeNextStep("Something broke.", "error", both)).toBe(
+      "Continue the task to try again.",
+    );
+    expect(noticeNextStep("Something broke.", "error", sendOnly)).toBeNull();
+    expect(noticeNextStep("The turn failed: boom", "error", sendOnly)).toBe(
+      "Send a message that changes the approach.",
+    );
+    expect(noticeNextStep("The turn failed: boom", "error", none)).toBeNull();
+    expect(noticeNextStep("The engine refused the request.", "error", sendOnly)).toBe(
+      "Send a message that rephrases the request.",
+    );
+  });
+
+  test("the task's state says what is offered", () => {
+    const base = {
+      kind: "single",
+      agentId: "agent0000001",
+      roomId: null,
+      archivedAt: null,
+    } as const;
+    const failed = {
+      ...base,
+      status: "needs_you",
+      attention: { kind: "failed", detail: "x" },
+    } as const;
+    expect(noticeOffers(failed)).toEqual(both);
+    expect(noticeOffers({ ...base, status: "review", attention: null })).toEqual(sendOnly);
+    expect(noticeOffers({ ...failed, archivedAt: 1 })).toEqual(none);
   });
 });

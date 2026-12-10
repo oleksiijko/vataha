@@ -39,6 +39,8 @@ import {
   type CheckRound,
   type CommandNotice,
   failedCount,
+  type NoticeOffers,
+  noticeNextStep,
   type Permission,
   planProgress,
   type QueueState,
@@ -113,6 +115,8 @@ function sameBlock(previous: { block: Block }, next: { block: Block }): boolean 
 
 /** True for an archived task: its history shows, nothing in it can be acted on. */
 export const ReadOnlyChat = createContext(false);
+/** What the task offers now, for the next step under an error notice. */
+export const ChatOffers = createContext<NoticeOffers>({ continue: false, send: false });
 
 function UserBubble({ item, queue }: { item: ItemOfKind<"user_message">; queue: QueueState }) {
   const readOnly = use(ReadOnlyChat);
@@ -813,21 +817,9 @@ function SetupLine({
 }
 
 /** What to do after an error the core wrote into the chat. */
-function errorNextStep(text: string): string {
-  if (text.startsWith("The turn failed:")) {
-    return "Continue to try again, or send a message that changes the approach.";
-  }
-  if (text.startsWith("The engine stopped because it reached")) {
-    return "Continue to let the agent finish, or send a smaller next step.";
-  }
-  if (text.startsWith("The engine refused")) {
-    return "Send a message that rephrases the request.";
-  }
-  return "Continue the task to try again.";
-}
 
 function NoticeLine({ item }: { item: ItemOfKind<"notice"> }) {
-  const readOnly = use(ReadOnlyChat);
+  const nextStep = noticeNextStep(item.text, item.level, use(ChatOffers));
   const [first = "", ...rest] = item.text.split("\n");
   const body = rest.join("\n").trim();
   const automatic = /^(Allowed|Refused) by rule: /.test(item.text);
@@ -856,9 +848,7 @@ function NoticeLine({ item }: { item: ItemOfKind<"notice"> }) {
             {body}
           </pre>
         )}
-        {!readOnly && (
-          <p className="pl-5.5 text-meta text-foreground">{errorNextStep(item.text)}</p>
-        )}
+        {nextStep && <p className="pl-5.5 text-meta text-foreground">{nextStep}</p>}
       </div>
     );
   }

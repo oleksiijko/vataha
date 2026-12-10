@@ -7,15 +7,16 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useReducer,
   useRef,
 } from "react";
 import { Button } from "@/ui/button";
 import { LiveLine } from "@/ui/status";
 import { errorText } from "./actions";
-import { BlockView, ReadOnlyChat } from "./blocks";
+import { BlockView, ChatOffers, ReadOnlyChat } from "./blocks";
 import { distanceFromBottom, INITIAL_PIN, pinReducer } from "./pin";
-import type { Block } from "./transcript";
+import { type Block, noticeOffers } from "./transcript";
 
 /** How close to the top the next older page starts loading. */
 const OLDER_MARGIN_PX = 600;
@@ -67,6 +68,9 @@ export function Conversation({
    * continues across the page boundary).
    */
   const restore = useRef<{ node: HTMLElement | null; offset: number; height: number } | null>(null);
+  const offer = noticeOffers(task);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the two flags are the identity
+  const offers = useMemo(() => offer, [offer.continue, offer.send]);
 
   const toBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -196,11 +200,13 @@ export function Conversation({
           )}
           {header}
           <ReadOnlyChat value={task.archivedAt !== null}>
-            {blocks.map((block) => (
-              <div key={block.key} data-block={block.kind}>
-                <BlockView block={block} />
-              </div>
-            ))}
+            <ChatOffers value={offers}>
+              {blocks.map((block) => (
+                <div key={block.key} data-block={block.kind}>
+                  <BlockView block={block} />
+                </div>
+              ))}
+            </ChatOffers>
           </ReadOnlyChat>
           {working && (
             <div className="flex h-6 items-center gap-2" data-testid="live-line">

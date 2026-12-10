@@ -451,3 +451,40 @@ export function forwardAction(
       }
   }
 }
+
+/** The actions the chat may suggest under a notice: only those the task offers now. */
+export interface NoticeOffers {
+  continue: boolean;
+  send: boolean;
+}
+
+export function noticeOffers(
+  task: Pick<Task, "status" | "attention" | "kind" | "agentId" | "roomId" | "archivedAt">,
+): NoticeOffers {
+  return {
+    continue: forwardAction(task)?.action === "continue",
+    send: task.archivedAt === null && task.kind === "single",
+  };
+}
+
+/** The next step under an error notice, or null; a warning suggests nothing. */
+export function noticeNextStep(
+  text: string,
+  level: ItemOfKind<"notice">["level"],
+  offers: NoticeOffers,
+): string | null {
+  if (level !== "error") return null;
+  if (text.startsWith("The turn failed:")) {
+    if (offers.continue)
+      return "Continue to try again, or send a message that changes the approach.";
+    return offers.send ? "Send a message that changes the approach." : null;
+  }
+  if (text.startsWith("The engine stopped because it reached")) {
+    if (offers.continue) return "Continue to let the agent finish, or send a smaller next step.";
+    return offers.send ? "Send a smaller next step." : null;
+  }
+  if (text.startsWith("The engine refused")) {
+    return offers.send ? "Send a message that rephrases the request." : null;
+  }
+  return offers.continue ? "Continue the task to try again." : null;
+}
