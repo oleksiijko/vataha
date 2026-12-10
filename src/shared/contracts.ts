@@ -862,6 +862,7 @@ export const engineSchema = engineDefinitionSchema.extend({
 export type Engine = z.infer<typeof engineSchema>;
 
 export const engineDriverInputSchema = z.object({ driver: engineDriverSchema });
+export type EngineDriverInput = z.infer<typeof engineDriverInputSchema>;
 
 // ─── Settings ────────────────────────────────────────────────────────────────────────────
 

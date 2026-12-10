@@ -13,7 +13,9 @@
  *   delay: <ms>       waits before ending the turn (to test cancel)
  *   fail: <message>   ends the turn with the CLI's failure event
  *   crash             exits 3 with a message on stderr and no terminal event
+ *   refuse: <message> exits 1 before the session starts, the message and a stack on stderr
  *   echo-session      replies "session <id> resumed=<true|false>"
+ *   echo-prompt       replies with the whole prompt it was given
  *   echo-argv         replies with the arguments as JSON
  *   mcp: <tool> <json>  calls the tool on the MCP server handed over the CLI's own way
  *
@@ -263,6 +265,14 @@ async function main(): Promise<void> {
     flagValue("--session-id") ??
     `${format}-session-${process.pid}`;
 
+  // Some CLIs refuse before they create a session (Gemini CLI on an account it no longer serves).
+  const refusal = prompt.match(/^refuse:\s*(.*)$/m)?.[1];
+  if (refusal !== undefined) {
+    console.error(
+      `${refusal}\n    at setupUser (file:///fake/cli.js:10:5)\n    at main (file:///fake/cli.js:20:3)`,
+    );
+    process.exit(1);
+  }
   dialect.start(sessionId);
   const replies: string[] = [];
   let n = 0;
@@ -296,6 +306,9 @@ async function main(): Promise<void> {
         break;
       case "echo-session":
         replies.push(`session ${sessionId} resumed=${resumed}`);
+        break;
+      case "echo-prompt":
+        replies.push(prompt.trim());
         break;
       case "echo-argv":
         replies.push(JSON.stringify(argv.slice(0, fromStdin ? undefined : -1)));

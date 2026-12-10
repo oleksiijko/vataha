@@ -52,6 +52,20 @@ export interface OpenedEngineSession {
   choices: EngineChoices | null;
 }
 
+/** Gemini CLI turning away an account Google no longer serves through it, with either driver. */
+const GEMINI_ACCOUNT_REFUSED = /IneligibleTierError|no longer supported for Gemini Code Assist/i;
+
+/**
+ * One plain sentence, with the way out, for an engine failure whose own text (often a stack)
+ * says nothing the user can act on; null for any other failure.
+ */
+export function plainFailure(message: string): string | null {
+  if (GEMINI_ACCOUNT_REFUSED.test(message)) {
+    return "Google no longer serves this account type through Gemini CLI, so switch this agent to the Antigravity engine.";
+  }
+  return null;
+}
+
 /** Opens a session with the driver the engine is set to. */
 export async function openEngineSession(
   engine: Engine,

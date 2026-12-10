@@ -3,13 +3,14 @@ import { rmSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { ExecAdapterId, Item, ItemOfKind, Session, Turn } from "@shared/contracts";
-import { randomHex } from "@shared/ids";
+import { newId, randomHex } from "@shared/ids";
 import { z } from "zod";
 import { createBus } from "../../bus";
-import { openDatabase } from "../../db/db";
-import { getSession, getTurn } from "../../db/rows";
+import { type Db, openDatabase } from "../../db/db";
+import { getSession, getTurn, insertRow, turnToRow } from "../../db/rows";
 import {
   createSessionManager,
+  markInterruptedTurns,
   type SessionManagerDeps,
   type SessionManagerService,
 } from "../../sessions/session-manager";
@@ -42,13 +43,18 @@ async function until<T>(read: () => T | null | undefined | false, ms = 15_000): 
 }
 
 interface Harness {
+  db: Db;
   engines: EngineRegistry;
   sessions: SessionManagerService;
   create(input?: Partial<CreateSessionInput>): Session;
+  /** A new manager over the same database, as after a core restart (turns still running are interrupted). */
+  restart(): Promise<SessionManagerService>;
   items(sessionId: string): Item[];
   turn(sessionId: string, text: string): Promise<Turn>;
   ended(turnId: string): Promise<Turn>;
   engineSessionId(sessionId: string): string | null;
+  /** Leaves a turn `running` in the database, as a core that died in the middle of it would. */
+  leaveRunningTurn(sessionId: string): Turn;
 }
 
 function setup(adapter: ExecAdapterId, overrides: Partial<SessionManagerDeps> = {}): Harness {
@@ -56,18 +62,22 @@ function setup(adapter: ExecAdapterId, overrides: Partial<SessionManagerDeps> = 
   cleanups.push(() => db.close());
   const bus = createBus();
   const engines = createEngineRegistry({ db, bus, builtins: [fakeExecEngine(adapter)] });
-  const sessions = createSessionManager({ db, bus, engines, ...overrides });
-  cleanups.push(() => sessions.stopAll());
+  const make = () => {
+    const manager = createSessionManager({ db, bus, engines, ...overrides });
+    cleanups.push(() => manager.stopAll());
+    return manager;
+  };
   const ended = (turnId: string) =>
     until(() => {
       const turn = getTurn(db, turnId);
       return turn && turn.status !== "running" ? turn : null;
     });
-  return {
+  const harness: Harness = {
+    db,
     engines,
-    sessions,
+    sessions: make(),
     create: (input = {}) =>
-      sessions.create({
+      harness.sessions.create({
         kind: "task",
         taskId: null,
         engineId: `fake-${adapter}`,
@@ -79,21 +89,46 @@ function setup(adapter: ExecAdapterId, overrides: Partial<SessionManagerDeps> = 
         preamble: null,
         ...input,
       }),
-    items: (sessionId) => sessions.pageItems(sessionId, { limit: 500 }).items,
+    async restart() {
+      await harness.sessions.stopAll();
+      harness.sessions = make();
+      markInterruptedTurns(db, bus);
+      return harness.sessions;
+    },
+    items: (sessionId) => harness.sessions.pageItems(sessionId, { limit: 500 }).items,
     ended,
     async turn(sessionId, text) {
-      const started = await sessions.prompt(sessionId, { text, origin: "user" });
+      const started = await harness.sessions.prompt(sessionId, { text, origin: "user" });
       if (!("turnId" in started)) throw new Error("expected the prompt to start a turn");
       return ended(started.turnId);
     },
     engineSessionId: (sessionId) => getSession(db, sessionId)?.engineSessionId ?? null,
+    leaveRunningTurn(sessionId) {
+      const turn: Turn = {
+        id: newId(),
+        sessionId,
+        origin: "user",
+        status: "running",
+        stopReason: null,
+        wakeDepth: 0,
+        usage: null,
+        startedAt: Date.now(),
+        endedAt: null,
+      };
+      insertRow(db, "turns", turnToRow(turn));
+      return turn;
+    },
   };
+  return harness;
 }
 
 const ofKind = <K extends Item["kind"]>(items: Item[], kind: K) =>
   items.filter((i): i is ItemOfKind<K> => i.kind === kind);
 const answers = (items: Item[]) => ofKind(items, "agent_message").map((i) => i.text);
 const notices = (items: Item[]) => ofKind(items, "notice").map((i) => i.text);
+
+const GEMINI_REFUSED =
+  "Google no longer serves this account type through Gemini CLI, so switch this agent to the Antigravity engine.";
 
 const ADAPTERS: ExecAdapterId[] = ["codex", "gemini", "cursor", "antigravity"];
 
@@ -133,6 +168,59 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
     expect(text).toContain("crashing on request");
   }, 20_000);
 
+  test("stop holds the queue; the held prompt continues the CLI's session after a restart", async () => {
+    const h = setup(adapter);
+    const session = h.create();
+    const first = await h.sessions.prompt(session.id, {
+      text: "reply: x\ndelay: 30000",
+      origin: "user",
+    });
+    if (!("turnId" in first)) throw new Error("expected a turn");
+    await h.sessions.prompt(session.id, { text: "echo-session", origin: "user" });
+    // The CLI names its session as it starts; the turn is still waiting on its delay.
+    const id = await until(() => h.engineSessionId(session.id));
+    await h.sessions.stop(session.id);
+    expect((await h.ended(first.turnId)).status).toBe("cancelled");
+    expect(h.sessions.isBusy(session.id)).toBe(false);
+    expect(ofKind(h.items(session.id), "user_message").map((i) => i.queued)).toEqual([false, true]);
+
+    const manager = await h.restart();
+    expect(await manager.prompt(session.id, { text: "reply: after", origin: "user" })).toEqual({
+      queued: true,
+    });
+    await until(() => answers(h.items(session.id)).includes("after"));
+    expect(answers(h.items(session.id))).toContain(`session ${id} resumed=true`);
+    expect(h.engineSessionId(session.id)).toBe(id);
+  }, 30_000);
+
+  test("a turn the core left running is interrupted, then continued in the CLI's session", async () => {
+    const h = setup(adapter);
+    const session = h.create();
+    const first = await h.turn(session.id, "reply: hello");
+    // cursor-agent's result carries no token counts; the others land on the turn.
+    if (adapter === "cursor") expect(first.usage).toBeNull();
+    else expect(first.usage?.totalTokens).toBe(15);
+    const id = h.engineSessionId(session.id);
+    const left = h.leaveRunningTurn(session.id);
+    await h.restart();
+    expect(getTurn(h.db, left.id)?.status).toBe("interrupted");
+    await h.turn(session.id, "echo-session");
+    expect(answers(h.items(session.id)).at(-1)).toBe(`session ${id} resumed=true`);
+  }, 30_000);
+
+  test("the preamble goes first until the CLI has a session to continue", async () => {
+    const h = setup(adapter);
+    const session = h.create({ preamble: "You are a test." });
+    // Refused before the CLI started a session: nothing of that turn was kept.
+    expect((await h.turn(session.id, "refuse: no account")).status).toBe("failed");
+    expect(h.engineSessionId(session.id)).toBeNull();
+    await h.turn(session.id, "echo-prompt");
+    expect(answers(h.items(session.id)).at(-1)).toBe("You are a test.\n\necho-prompt");
+    expect(h.engineSessionId(session.id)).not.toBeNull();
+    await h.turn(session.id, "echo-prompt");
+    expect(answers(h.items(session.id)).at(-1)).toBe("echo-prompt");
+  }, 30_000);
+
   test("cancel stops the turn's process", async () => {
     const h = setup(adapter);
     const session = h.create();
@@ -166,6 +254,17 @@ describe("command-line engine details", () => {
     await h.turn(session.id, "echo-argv");
     expect(notices(h.items(session.id)).join("\n")).toContain('does not take the effort "ultra"');
     expect(answers(h.items(session.id)).at(-1)).toContain('model_reasoning_effort=\\"high\\"');
+  }, 20_000);
+
+  test("gemini: an account Google no longer serves reads as one sentence, not a stack", async () => {
+    const h = setup("gemini");
+    const session = h.create();
+    const turn = await h.turn(
+      session.id,
+      "refuse: IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the Antigravity suite of products.",
+    );
+    expect(turn.status).toBe("failed");
+    expect(notices(h.items(session.id))).toEqual([GEMINI_REFUSED]);
   }, 20_000);
 
   test("a model newer than the installed CLI is refused with an upgrade hint", async () => {

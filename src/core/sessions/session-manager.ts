@@ -32,7 +32,7 @@ import {
 } from "../db/rows";
 import type { EngineEvent, PermissionRequest, ToolEvent } from "../engines/acp-session";
 import { messageOf } from "../engines/detect";
-import { type EngineSession, openEngineSession } from "../engines/engine-session";
+import { type EngineSession, openEngineSession, plainFailure } from "../engines/engine-session";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type {
@@ -577,8 +577,13 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const engine = await ensureEngine(live);
       if (!running.cancelRequested) {
         const preamble = live.sendPreamble ? live.launch.preamble : null;
-        live.sendPreamble = false;
-        result = await engine.prompt(preamble ? [preamble, text] : [text]);
+        try {
+          result = await engine.prompt(preamble ? [preamble, text] : [text]);
+        } finally {
+          // Until the engine names its session (an exec engine does during its first turn)
+          // it kept nothing of this turn, so the preamble goes again with the next one.
+          if (live.session.engineSessionId !== null) live.sendPreamble = false;
+        }
       }
     } catch (error) {
       failure = error;
@@ -602,10 +607,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const cancelled = running.cancelRequested || result?.stopReason === "cancelled";
     const status = cancelled ? "cancelled" : failure ? "failed" : "completed";
     if (status === "failed") {
+      const reason = messageOf(failure);
       addItem(live.session.id, running.turn.id, {
         kind: "notice",
         level: "error",
-        text: `The turn failed: ${messageOf(failure)}`,
+        text: plainFailure(reason) ?? `The turn failed: ${reason}`,
       });
     }
     const stopNotice = result && STOP_NOTICES[result.stopReason];

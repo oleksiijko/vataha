@@ -397,6 +397,16 @@ describe("SessionManager", () => {
       level: "error",
       text: expect.stringContaining("boom"),
     });
+    // Gemini CLI turning the account away reads as one plain sentence over ACP too.
+    const refused = await promptTurn(
+      h,
+      session.id,
+      "fail: IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals.",
+    );
+    expect(refused.status).toBe("failed");
+    expect(ofKind(h.items(session.id), "notice").at(-1)?.text).toBe(
+      "Google no longer serves this account type through Gemini CLI, so switch this agent to the Antigravity engine.",
+    );
 
     expect((await promptTurn(h, session.id, "reply: before\ncrash")).status).toBe("failed");
     expect(ofKind(h.items(session.id), "notice").at(-1)?.text).toContain("exited with code 3");
