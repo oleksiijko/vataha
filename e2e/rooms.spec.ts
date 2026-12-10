@@ -309,6 +309,37 @@ test.describe("rooms, injected states", () => {
     expect(edges.stack).toBeLessThan(edges.name);
   });
 
+  test("a cut-off room name shows in full on hover, and a whole one has no tooltip", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 700 });
+    const state = crewState();
+    const live = state.rooms.find((r) => r.name === "API change");
+    if (!live) throw new Error("no live room");
+    const long = "API change for the mobile release that ships on Thursday with the audit field";
+    await serveMessages(page, crewMessages(state));
+    live.name = long;
+    await openCrew(page, `/rooms/${live.id}`, { state });
+    const tooltip = page.getByRole("tooltip");
+
+    await page.getByRole("heading", { level: 1 }).hover();
+    await expect(tooltip).toHaveText(long);
+    // Several moves: the tooltip lets the pointer cross to it before it closes.
+    await page.mouse.move(0, 0, { steps: 5 });
+    await expect(tooltip).toBeHidden();
+
+    const rooms = page.getByRole("navigation", { name: "Rooms" });
+    await rooms.getByText(long).hover();
+    await expect(tooltip).toHaveText(long);
+    // Several moves: the tooltip lets the pointer cross to it before it closes.
+    await page.mouse.move(0, 0, { steps: 5 });
+    await expect(tooltip).toBeHidden();
+
+    await rooms.getByText("Release prep").hover();
+    await page.waitForTimeout(600);
+    await expect(tooltip).toHaveCount(0);
+  });
+
   test("older messages load as the user scrolls up", async ({ page }) => {
     const state = crewState();
     await serveMessages(page, crewMessages(state));

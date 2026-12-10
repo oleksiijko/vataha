@@ -1,5 +1,32 @@
 import type * as React from "react";
+import { useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
+
+/**
+ * One line of text, cut with an ellipsis when it does not fit. Only when it is cut does
+ * hovering it show the whole text in a tooltip.
+ */
+export function Truncated({ className, children, ...props }: React.ComponentProps<"span">) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [full, setFull] = useState<string | null>(null);
+  return (
+    <Tooltip
+      open={full !== null}
+      onOpenChange={(open) => {
+        const el = ref.current;
+        setFull(open && el && el.scrollWidth > el.clientWidth ? el.textContent : null);
+      }}
+    >
+      <TooltipTrigger asChild>
+        <span ref={ref} className={cn("block truncate", className)} {...props}>
+          {children}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{full}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 type PageHeaderProps = {
   title: React.ReactNode;
@@ -17,7 +44,9 @@ export function PageHeader({ title, action, className }: PageHeaderProps) {
         className,
       )}
     >
-      <h1 className="min-w-0 truncate text-title">{title}</h1>
+      <h1 className="min-w-0 text-title">
+        <Truncated>{title}</Truncated>
+      </h1>
       {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
     </header>
   );

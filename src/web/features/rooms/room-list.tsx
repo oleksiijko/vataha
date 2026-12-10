@@ -7,6 +7,7 @@ import { isPauseNotice } from "@/features/room/messages";
 import { useLatestRoomMessage } from "@/lib/room-messages";
 import { relativeTime, useNow } from "@/lib/time";
 import { Badge } from "@/ui/badge";
+import { Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 
 /** Newest room first. */
@@ -97,9 +98,9 @@ export function RoomRow({ room }: { room: RoomWithMembers }) {
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
-            <span data-part="room-name" className="truncate font-medium text-body">
+            <Truncated data-part="room-name" className="font-medium text-body">
               {room.name}
-            </span>
+            </Truncated>
             {room.paused ? (
               <Badge variant="warning">
                 <PauseIcon aria-hidden />
@@ -143,7 +144,7 @@ export function CompactRoomRow({ room, active }: { room: RoomWithMembers; active
         className="flex flex-col gap-0.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent aria-[current=page]:bg-accent"
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate font-medium text-ui">{room.name}</span>
+          <Truncated className="font-medium text-ui">{room.name}</Truncated>
           {room.paused && (
             <>
               <PauseIcon aria-hidden className="size-3.5 shrink-0 stroke-2 text-warning" />
