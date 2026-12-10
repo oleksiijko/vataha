@@ -110,6 +110,15 @@ function TaskView({ task }: { task: Task }) {
     refetchWhileNoSession: task.updatedAt,
   });
   const items = session.items;
+  // A turn may start in a session the chat does not watch yet (a new agent took over the
+  // task): fetch the newest page again when the task starts working.
+  const working = task.status === "working";
+  const wasWorking = useRef(working);
+  const refetchItems = session.refetch;
+  useEffect(() => {
+    if (working && !wasWorking.current) void refetchItems();
+    wasWorking.current = working;
+  }, [working, refetchItems]);
   // Rendering a page of older items can take a moment; it never blocks typing or scrolling.
   const shown = useDeferredValue(items);
   const attentionKind = task.attention?.kind ?? null;

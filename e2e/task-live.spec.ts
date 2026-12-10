@@ -288,6 +288,59 @@ test("a task whose agent was deleted chooses another one", async ({ page, reques
   await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
 });
 
+test("a new agent takes over in a fresh session; the chat keeps the old one", async ({
+  page,
+  request,
+}) => {
+  const hal = await api<Agent>(request, "POST", "/api/agents", {
+    name: "Hal",
+    engineId: "fake",
+    autonomy: "ask",
+    model: "fake-small",
+    engineMode: "default",
+  });
+  const task = await api<Task>(request, "POST", "/api/tasks", {
+    projectId: plain.id,
+    agentId: hal.id,
+    prompt: "reply: Old agent answer.",
+    title: "Taken over",
+  });
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await waitForStatus(request, task.id, "review");
+  await api(request, "DELETE", `/api/agents/${hal.id}`);
+
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await expect(agentText(page, "Old agent answer.")).toHaveCount(1);
+  await page.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: "Faye" }).click();
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("echo-session");
+  await box.press("Enter");
+
+  // The new session runs Faye's model and got the task, the handover line and the message.
+  await expect(agentText(page, '"fake-large"')).toBeVisible({ timeout: 20_000 });
+  const handover = userBubble(
+    page,
+    "Another agent worked on this task before you; its changes are in the workspace.",
+  );
+  await expect(handover).toContainText("reply: Old agent answer.");
+  await expect(handover).toContainText("echo-session");
+  // The whole history stays, in order: the old agent's turn first.
+  const kinds = await chat(page)
+    .locator("[data-item-kind=user_message], [data-item-kind=agent_message]")
+    .evaluateAll((els) =>
+      els.map(
+        (el) => `${el.getAttribute("data-item-kind")}:${(el.textContent ?? "").slice(0, 30)}`,
+      ),
+    );
+  expect(kinds.slice(0, 3)).toEqual([
+    "user_message:You said: reply: Old agent ans",
+    "agent_message:Old agent answer.",
+    "user_message:You said: reply: Old agent ans",
+  ]);
+  await expect(userBubble(page, "Another agent worked")).toHaveCount(1);
+});
+
 test("the first prompt shows at once while the task starts", async ({ page, request }) => {
   const task = await newTask(request, slow, "reply: Started.", "Prompt while starting");
   await openApp(page, `/tasks/${task.id}`, { sample: false });

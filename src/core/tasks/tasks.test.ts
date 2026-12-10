@@ -22,7 +22,7 @@ import { gitOk, listBranches } from "../workspaces/git";
 import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
 import { createFakeSessions, type FakeSessions } from "./fake-sessions";
 import { createTaskService } from "./tasks";
-import { CONTINUE_PROMPT } from "./text";
+import { CONTINUE_PROMPT, HANDOVER_LINE } from "./text";
 import type { CreateTaskInput, TaskRuntime } from "./types";
 
 interface Harness {
@@ -648,6 +648,74 @@ describe("a task whose agent was deleted", () => {
     expect(h.tasks.update(task.id, { agentId: other.id }).agentId).toBe(other.id);
     // Once it has an agent again, the agent is fixed as for any task that has run.
     await expectHttp(() => h.tasks.update(task.id, { agentId: third.id }), 409);
+  });
+
+  /** A task that ran and lost its agent, and a different agent on another engine. */
+  async function replaced() {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const first = h.sessionOf(task.id);
+    h.db.query("DELETE FROM agents WHERE id = ?1").run(h.agent.id);
+    const now = Date.now();
+    const other: Agent = {
+      ...h.agent,
+      id: newId(),
+      name: "Other",
+      engineId: "other-engine",
+      instructions: "Write tests first.",
+      createdAt: now,
+      updatedAt: now,
+    };
+    insertRow(h.db, "agents", agentToRow(other));
+    return { h, task, first, other };
+  }
+
+  test("the next message opens a fresh session for the new agent; the old one is closed", async () => {
+    const { h, task, first, other } = await replaced();
+    h.sessions.finish(first, "completed");
+    await waitFor(() => h.task(task.id).status === "review", "review");
+
+    h.tasks.update(task.id, { agentId: other.id });
+    expect(h.sessions.stopped).toContain(first);
+    await h.tasks.send(task.id, "Add the missing test.");
+
+    const second = h.sessionOf(task.id);
+    expect(second).not.toBe(first);
+    const created = h.sessions.created.at(-1);
+    expect(created).toMatchObject({ engineId: "other-engine", agentId: other.id, taskId: task.id });
+    expect(created?.preamble).toContain("Write tests first.");
+    expect(h.sessions.prompts.at(-1)).toMatchObject({
+      sessionId: second,
+      input: {
+        origin: "user",
+        text: `Fix the login bug\n\n${HANDOVER_LINE}\n\nAdd the missing test.`,
+      },
+    });
+    // Later messages go to the new session as usual.
+    h.sessions.finish(second, "completed");
+    await waitFor(() => h.task(task.id).status === "review", "review again");
+    await h.tasks.send(task.id, "Thanks.");
+    expect(h.sessions.prompts.at(-1)).toMatchObject({
+      sessionId: second,
+      input: { text: "Thanks." },
+    });
+  });
+
+  test("Continue after a failure opens the fresh session with the task's prompt", async () => {
+    const { h, task, first, other } = await replaced();
+    h.sessions.finish(first, "failed");
+    await waitFor(() => h.task(task.id).attention?.kind === "failed", "failed");
+
+    h.tasks.update(task.id, { agentId: other.id });
+    await h.tasks.resume(task.id);
+
+    const second = h.sessionOf(task.id);
+    expect(second).not.toBe(first);
+    expect(h.sessions.prompts.at(-1)).toMatchObject({
+      sessionId: second,
+      input: { text: `Fix the login bug\n\n${HANDOVER_LINE}` },
+    });
   });
 });
 

@@ -62,6 +62,7 @@ import {
   commandNotice,
   crewPreamble,
   deriveTitle,
+  handoverPrompt,
   oneLine,
 } from "./text";
 import type { CreateTaskInput, TaskRuntime, WakeDigest } from "./types";
@@ -418,12 +419,57 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   // ─── Starting ──────────────────────────────────────────────────────────────────────────
 
-  /** Whether the session was made for this agent, after the agent's last edit. */
-  function launchedAsAgent(session: Session, agent: Agent): boolean {
+  /** The agent a session was made for; null for sessions from before the core recorded it. */
+  function sessionAgentId(sessionId: string): string | null {
     const row = db
       .query<{ agent_id: string | null }, [string]>("SELECT agent_id FROM sessions WHERE id = ?1")
-      .get(session.id);
-    return row?.agent_id === agent.id && agent.updatedAt <= session.createdAt;
+      .get(sessionId);
+    return row?.agent_id ?? null;
+  }
+
+  /** Whether the session was made for this agent, after the agent's last edit. */
+  function launchedAsAgent(session: Session, agent: Agent): boolean {
+    return sessionAgentId(session.id) === agent.id && agent.updatedAt <= session.createdAt;
+  }
+
+  function createTaskSession(task: Task, agent: Agent, cwd: string): Session {
+    const session = sessions.create({
+      kind: "task",
+      taskId: task.id,
+      engineId: agent.engineId,
+      cwd,
+      model: agent.model,
+      engineMode: agent.engineMode,
+      autonomy: agent.autonomy,
+      role: "crew",
+      preamble: preambleFor(task, agent.instructions),
+      agentId: agent.id,
+    });
+    sessionTasks.set(session.id, task.id);
+    return session;
+  }
+
+  /**
+   * Where the next turn goes when the task's agent changed after another agent's session ran:
+   * a fresh session for the new agent, in the same workspace (or the one made earlier whose
+   * first prompt did not get through). Null when the current session stays.
+   */
+  function takeoverSession(task: Task): Session | null {
+    const session = getTaskSession(db, task.id);
+    const agent = task.agentId ? getAgent(db, task.agentId) : null;
+    if (!session || !agent) return null;
+    const owner = sessionAgentId(session.id);
+    if (prompted(session.id)) {
+      return owner === null || owner === agent.id
+        ? null
+        : createTaskSession(task, agent, session.cwd);
+    }
+    const ranBefore = db
+      .query<{ one: number }, [string, string]>(
+        "SELECT 1 AS one FROM turns t JOIN sessions s ON s.id = t.session_id WHERE s.task_id = ?1 AND s.id != ?2 LIMIT 1",
+      )
+      .get(task.id, session.id);
+    return owner === agent.id && ranBefore ? session : null;
   }
 
   /** Workspace, session, setup command, then the task's prompt. */
@@ -439,19 +485,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       // the task's agent says now: same agent, not edited since the session was made.
       if (!session || !agent || !launchedAsAgent(session, agent)) {
         if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
-        session = sessions.create({
-          kind: "task",
-          taskId,
-          engineId: agent.engineId,
-          cwd: workspace.cwd,
-          model: agent.model,
-          engineMode: agent.engineMode,
-          autonomy: agent.autonomy,
-          role: "crew",
-          preamble: preambleFor(task, agent.instructions),
-          agentId: agent.id,
-        });
-        sessionTasks.set(session.id, taskId);
+        session = createTaskSession(task, agent, workspace.cwd);
       }
       if (workspace.setupNeeded && project.setupCommand !== null) {
         const ran = await runSetup(taskId, session.id, project.setupCommand, workspace, signal);
@@ -467,8 +501,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (signal.aborted) await sessions.cancel(sessionId);
   }
 
-  async function continueSession(sessionId: string, signal: AbortSignal): Promise<void> {
-    await sessions.prompt(sessionId, { text: CONTINUE_PROMPT, origin: "user" });
+  async function continueSession(
+    sessionId: string,
+    signal: AbortSignal,
+    text = CONTINUE_PROMPT,
+  ): Promise<void> {
+    await sessions.prompt(sessionId, { text, origin: "user" });
     if (signal.aborted) await sessions.cancel(sessionId);
   }
 
@@ -494,6 +532,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       throw conflict("The task has no agent. Choose one first.");
     }
     assertWriterFree(task);
+    // Another agent's session ran: the new agent starts afresh with the task's prompt.
+    const takeover = mode === "resume" ? takeoverSession(task) : null;
 
     const controller = new AbortController();
     live.run = controller;
@@ -502,8 +542,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       attention: null,
       activity: reached ? null : "Preparing workspace",
     });
-    const work =
-      session !== null && reached
+    const work = takeover
+      ? continueSession(takeover.id, controller.signal, handoverPrompt(task.prompt, null))
+      : session !== null && reached
         ? continueSession(session.id, controller.signal)
         : runFirstPrompt(taskId, controller.signal);
     const done = work
@@ -875,7 +916,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (task.archivedAt !== null) throw conflict("The task is archived.");
     if (liveOf(taskId).run) throw conflict("The task is still starting. Try again in a moment.");
     const session = getTaskSession(db, taskId);
-    if (!session || !prompted(session.id)) {
+    // A takeover whose first prompt did not get through left a session that has not run.
+    const reached = session !== null && prompted(session.id);
+    if (!session || (!reached && takeoverSession(task) === null)) {
       throw conflict(
         task.status === "todo"
           ? "Start the task first."
@@ -883,8 +926,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       );
     }
     assertWriterFree(task);
+    // Another agent's session ran: the new agent starts afresh with the task's prompt.
+    const takeover = takeoverSession(task);
     try {
-      await sessions.prompt(session.id, input);
+      if (takeover) {
+        await sessions.prompt(takeover.id, {
+          ...input,
+          text: handoverPrompt(task.prompt, input.text),
+        });
+      } else {
+        await sessions.prompt(session.id, input);
+      }
     } catch (error) {
       throw new HttpError(502, `The message did not reach the agent: ${messageOf(error)}`);
     }
@@ -1059,8 +1111,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const changesAgent = patch.agentId !== undefined && patch.agentId !== task.agentId;
       // A task whose agent was deleted may choose another one, between turns.
       if (changesAgent && task.agentId === null && task.status !== "todo") {
-        if (turnBusy(taskId) || liveOf(taskId).run) {
+        const live = liveOf(taskId);
+        if (turnBusy(taskId) || live.run || live.check) {
           throw conflict("The agent cannot change while a turn runs.");
+        }
+        // The session belongs to the old agent's engine, model and instructions: close it.
+        // The next turn opens a fresh one for the new agent.
+        const session = getTaskSession(db, taskId);
+        if (session && prompted(session.id)) {
+          track(
+            live,
+            sessions.stop(session.id).catch((error: unknown) => {
+              console.warn(`[tasks] could not close session ${session.id}:`, error);
+            }),
+          );
         }
       } else if ((changesPrompt || changesAgent) && task.status !== "todo") {
         throw conflict("The prompt and the agent can change only before the task starts.");

@@ -184,8 +184,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   // ─── Items ─────────────────────────────────────────────────────────────────────────────
 
+  // Numbered across a task's sessions, so a session that takes over a task continues its
+  // chat in order.
   const nextSeqQuery = db.query<{ seq: number }, [string]>(
-    "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM items WHERE session_id = ?1",
+    `SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM items WHERE session_id IN (
+       SELECT ?1 UNION SELECT o.id FROM sessions o JOIN sessions s ON o.task_id = s.task_id WHERE s.id = ?1
+     )`,
   );
   const nextSeq = (sessionId: string) => nextSeqQuery.get(sessionId)?.seq ?? 1;
   const updateItemQuery = db.query(

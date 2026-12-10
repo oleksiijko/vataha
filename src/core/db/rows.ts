@@ -409,6 +409,16 @@ export function getTaskSession(db: Db, taskId: string): Session | null {
   return row ? sessionFromRow(row) : null;
 }
 
+/** Every session of a task, oldest first. */
+export function listTaskSessionIds(db: Db, taskId: string): string[] {
+  return db
+    .query<{ id: string }, [string]>(
+      "SELECT id FROM sessions WHERE task_id = ?1 ORDER BY created_at, rowid",
+    )
+    .all(taskId)
+    .map((row) => row.id);
+}
+
 /** The newest setup-chat session. */
 export function getSetupSession(db: Db): Session | null {
   const row = db
