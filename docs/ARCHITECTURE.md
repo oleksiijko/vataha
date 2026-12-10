@@ -332,7 +332,11 @@ adapter's pure `map…Event` into item updates (assistant text, thoughts, tool
 calls, a plan, usage); consecutive text fragments of one read are joined into
 one event. The turn ends with the CLI's terminal event (completed, or failed
 with the CLI's own message) or, without one, its exit code and the tail of its
-stderr; a cancel stops the process tree and the turn ends `cancelled`.
+stderr; a cancel stops the process tree and the turn ends `cancelled`. A CLI
+that printed nothing its adapter understands did no work, so that turn fails
+even on exit 0, and its error says what the driver knows: the argv (the message
+and secrets masked), the folder, how the message went (bytes written to stdin
+and whether it was closed, or as an argument) and the first lines of stderr.
 
 | Adapter     | Launch (after the command)                                                                                            | Prompt | Session id                  |
 | ----------- | --------------------------------------------------------------------------------------------------------------------- | ------ | --------------------------- |

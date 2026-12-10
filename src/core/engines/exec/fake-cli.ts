@@ -4,7 +4,8 @@
  * `bun src/core/engines/exec/fake-cli.ts …` with `VATAHA_FAKE_CLI` set to the format to speak.
  * It reads the prompt the way the real CLI does (stdin for codex and gemini, the last argument
  * otherwise) and prints one turn of that CLI's JSON lines. Each prompt line that starts with a
- * marker does one thing, in order; a prompt with no marker gets the reply "OK".
+ * marker does one thing, in order; a prompt with no marker gets the reply "OK (…)" saying
+ * what arrived.
  *
  *   reply: <text>     the answer (Gemini and Antigravity stream it in fragments)
  *   think: <text>     a thought (Codex only)
@@ -13,6 +14,7 @@
  *   delay: <ms>       waits before ending the turn (to test cancel)
  *   fail: <message>   ends the turn with the CLI's failure event
  *   crash             exits 3 with a message on stderr and no terminal event
+ *   silent            exits 0 having printed nothing
  *   refuse: <message> exits 1 before the session starts, the message and a stack on stderr
  *   echo-session      replies "session <id> resumed=<true|false>"
  *   echo-prompt       replies with the whole prompt it was given
@@ -241,6 +243,40 @@ const DIALECTS: Record<string, Dialect> = {
   },
 };
 
+const MARKERS = new Set([
+  "reply",
+  "think",
+  "tool",
+  "tool-fail",
+  "plan",
+  "delay",
+  "fail",
+  "crash",
+  "echo-session",
+  "echo-prompt",
+  "echo-argv",
+  "mcp",
+]);
+
+/**
+ * The whole of stdin. On windows-latest `await Bun.stdin.text()` let the fake exit 0 before
+ * the prompt arrived, with nothing printed; the stream reader, which the ACP fake uses there,
+ * keeps the process alive until the input ends.
+ */
+async function readStdin(): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+  // An input that never ends would only time the test out; this says what had come by then.
+  const watchdog = setTimeout(() => {
+    console.error(`fake cli: stdin did not end within 5 s; ${text.length} characters had come`);
+    process.exit(4);
+  }, 5_000);
+  watchdog.unref();
+  for await (const chunk of Bun.stdin.stream()) text += decoder.decode(chunk, { stream: true });
+  clearTimeout(watchdog);
+  return text + decoder.decode();
+}
+
 async function main(): Promise<void> {
   if (argv[0] === "--version") {
     console.log("fake-cli 1.0.0");
@@ -253,7 +289,8 @@ async function main(): Promise<void> {
   const dialect = DIALECTS[format];
   if (!dialect) throw new Error(`unknown format "${format}"`);
   const fromStdin = format === "codex" || format === "gemini";
-  const prompt = fromStdin ? await Bun.stdin.text() : (argv.at(-1) ?? "");
+  const prompt = fromStdin ? await readStdin() : (argv.at(-1) ?? "");
+  if (prompt.trim() === "silent") process.exit(0);
 
   const resumeId =
     format === "codex"
@@ -276,9 +313,11 @@ async function main(): Promise<void> {
   dialect.start(sessionId);
   const replies: string[] = [];
   let n = 0;
+  let marked = false;
   for (const raw of prompt.split(/\r?\n/)) {
     const line = raw.trim();
     const [, marker, rest = ""] = line.match(/^([a-z-]+):\s*(.*)$/) ?? [null, line, ""];
+    if (marker && MARKERS.has(marker)) marked = true;
     switch (marker) {
       case "reply":
         replies.push(rest);
@@ -322,7 +361,11 @@ async function main(): Promise<void> {
       }
     }
   }
-  const reply = replies.length > 0 ? replies.join("\n") : "OK";
+  // A prompt with no marker in a test usually means it did not arrive whole: say what came,
+  // on stderr (shown when the turn fails) and in the reply (shown in a test's diff).
+  const received = `${Buffer.byteLength(prompt, "utf8")} bytes from ${fromStdin ? "stdin" : "the last argument"}: ${JSON.stringify(prompt.slice(0, 200))}; arguments ${JSON.stringify(argv)}`;
+  if (!marked) console.error(`fake cli: no marker in ${received}`);
+  const reply = replies.length > 0 ? replies.join("\n") : `OK (no marker in ${received})`;
   dialect.text(reply);
   dialect.finish(sessionId, reply);
 }

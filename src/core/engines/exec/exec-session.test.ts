@@ -171,6 +171,26 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
     expect(text).toContain("crashing on request");
   }, 20_000);
 
+  test("a CLI that exits printing nothing fails, saying what it was given", async () => {
+    const h = setup(adapter);
+    const session = h.create();
+    const turn = await h.turn(session.id, "silent");
+    expect(turn.status).toBe("failed");
+    const text = notices(h.items(session.id)).join("\n");
+    expect(text).toContain("exited with code 0 without printing anything Vataha understands");
+    expect(text).toContain(
+      `It ran: ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_CLI_PATH)}`,
+    );
+    expect(text).toContain(
+      adapter === "codex" || adapter === "gemini"
+        ? "the message went to its input: 6 bytes, 6 written, input closed"
+        : "the message (6 bytes) went as an argument",
+    );
+    // A message on the command line is not repeated in the error.
+    if (adapter === "cursor" || adapter === "antigravity") expect(text).toContain("<the message>");
+    expect(text).toContain("Its error output began: (nothing)");
+  }, 20_000);
+
   test("stop holds the queue; the held prompt continues the CLI's session after a restart", async () => {
     const h = setup(adapter);
     const session = h.create();
@@ -350,6 +370,12 @@ describe("command-line engine details", () => {
       expect(answer).toContain("mcp:echo -> echo hi");
       expect(answer).not.toContain(key);
       expect(auth).toContain(`Bearer ${key}`);
+      // The error of a turn with no output shows the arguments, never the server's address.
+      expect((await h.turn(session.id, "silent")).status).toBe("failed");
+      const error = notices(h.items(session.id)).at(-1) ?? "";
+      expect(error).toContain("It ran:");
+      expect(error).not.toContain(`127.0.0.1:${server.port}/mcp`);
+      expect(error).not.toContain(key);
     }, 30_000);
   });
 });

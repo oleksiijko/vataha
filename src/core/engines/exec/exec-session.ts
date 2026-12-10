@@ -198,7 +198,7 @@ export class ExecSession implements EngineSession {
     this.proc = proc;
     const forget = stopOnCoreExit(proc.pid);
     try {
-      return await this.runTurn(proc, turn.stdin);
+      return await this.runTurn(proc, argv, prompt, turn.stdin);
     } finally {
       forget();
       this.proc = null;
@@ -207,16 +207,26 @@ export class ExecSession implements EngineSession {
 
   private async runTurn(
     proc: Bun.Subprocess<"pipe", "pipe", "pipe">,
+    argv: string[],
+    prompt: string,
     stdin: string | null,
   ): Promise<TurnResult> {
+    // How the message went, for the error of a turn that ends without output.
+    let delivery =
+      stdin === null
+        ? `the message (${Buffer.byteLength(prompt, "utf8")} bytes) went as an argument`
+        : `the message went to its input: ${Buffer.byteLength(stdin, "utf8")} bytes`;
     try {
-      if (stdin !== null) proc.stdin.write(stdin);
+      if (stdin !== null) delivery += `, ${proc.stdin.write(stdin)} written`;
       await proc.stdin.end();
+      delivery += stdin === null ? "" : ", input closed";
     } catch (error) {
       // The CLI closed its input early; its exit and output say why.
+      delivery += `, writing it failed (${messageOf(error)})`;
       console.error("[engines] writing the prompt failed:", messageOf(error));
     }
-    const stderr = readTail(proc.stderr);
+    const stderr = readStderr(proc.stderr);
+    let events = 0;
     let usage: Usage | null = null;
     // Assigned in `apply`; the cast keeps TypeScript from narrowing it to null.
     let done = null as Extract<ExecEvent, { type: "done" }> | null;
@@ -226,6 +236,7 @@ export class ExecSession implements EngineSession {
     let line = 0;
 
     const apply = (event: ExecEvent) => {
+      events++;
       switch (event.type) {
         case "text":
           if (event.kind === "agent_message") textSeen = true;
@@ -306,9 +317,25 @@ export class ExecSession implements EngineSession {
       // A session the CLI never created cannot be resumed.
       throw new Error(this.scrub(finished.message));
     }
-    if (code === 0) return { stopReason: "end_turn", usage };
-    const detail = lastError ?? lastLines(await stderr) ?? lastLines(plainTail);
+    // A CLI that printed nothing it understood did no work, even if it exited 0.
+    if (code === 0 && events > 0) return { stopReason: "end_turn", usage };
+    const { head, tail } = await stderr;
     const how = proc.signalCode ? `was stopped by ${proc.signalCode}` : `exited with code ${code}`;
+    if (events === 0) {
+      const ran = argv.map((arg) =>
+        stdin === null && arg === prompt ? "<the message>" : JSON.stringify(arg),
+      );
+      const facts = [
+        `${this.options.label} ${how} without printing anything Vataha understands.`,
+        `It ran: ${ran.join(" ")}`,
+        `In ${this.options.cwd}, ${delivery}.`,
+        `Its error output began: ${firstLines(head) ?? "(nothing)"}`,
+      ];
+      const plain = firstLines(plainTail);
+      if (plain) facts.push(`Its other output: ${plain}`);
+      throw new Error(this.scrub(facts.join("\n")));
+    }
+    const detail = lastError ?? lastLines(tail) ?? lastLines(plainTail);
     throw new Error(this.scrub(`${this.options.label} ${how}${detail ? `: ${detail}` : ""}`));
   }
 
@@ -345,17 +372,29 @@ export class ExecSession implements EngineSession {
   }
 }
 
-async function readTail(stream: ReadableStream<Uint8Array>): Promise<string> {
+/** The start and the end of a CLI's error output. */
+async function readStderr(
+  stream: ReadableStream<Uint8Array>,
+): Promise<{ head: string; tail: string }> {
   const decoder = new TextDecoder();
+  let head = "";
   let tail = "";
   try {
     for await (const chunk of stream) {
-      tail = (tail + decoder.decode(chunk, { stream: true })).slice(-TAIL_CHARS);
+      const text = decoder.decode(chunk, { stream: true });
+      if (head.length < TAIL_CHARS) head = (head + text).slice(0, TAIL_CHARS);
+      tail = (tail + text).slice(-TAIL_CHARS);
     }
   } catch (error) {
     console.error("[engines] reading engine stderr failed:", messageOf(error));
   }
-  return tail;
+  return { head, tail };
+}
+
+/** The first lines of some output, kept short. */
+function firstLines(text: string): string | null {
+  const kept = text.trim().split(/\r?\n/).slice(0, 5).join("\n").slice(0, 1_000).trim();
+  return kept === "" ? null : kept;
 }
 
 /** The last lines of a CLI's error output, without stack frames. */
