@@ -5,6 +5,7 @@
 import {
   type AdvisorDays,
   type AdvisorView,
+  type Agent,
   type AgentRecord,
   type ApplyTipResult,
   type DismissTipResult,
@@ -145,6 +146,10 @@ export function createAdvisor(deps: {
   now?: () => number;
   /** The check command in force for a project (section 19); the projects row when omitted. */
   checkCommandOf?: (project: Project) => string | null;
+  /** Whether the agent's engine, with its driver in use, follows project rules; yes when omitted. */
+  followsRules?: (agent: Agent) => boolean;
+  /** Whether a project's rules in force refuse anything; no when omitted. */
+  hasDenyRule?: (projectId: string) => boolean;
 }): Advisor {
   const { db, bus } = deps;
   const now = deps.now ?? Date.now;
@@ -187,13 +192,30 @@ export function createAdvisor(deps: {
     }),
     bus.on("agent.updated", dropAll),
     bus.on("agent.removed", dropAll),
-    bus.on("project.updated", ({ project }) => dropProject(project.id)),
+    // A project's rules feed the agents' records (rulesCannotStop), which every project reads.
+    bus.on("project.updated", dropAll),
+    bus.on("engine.updated", dropAll),
     bus.on("project.removed", ({ projectId }) => dropProject(projectId)),
   ];
 
+  const agentProjectIds = (agentId: string) =>
+    db
+      .query<{ projectId: string }, [string]>(
+        "SELECT DISTINCT project_id AS projectId FROM tasks WHERE agent_id = ?1",
+      )
+      .all(agentId)
+      .map((r) => r.projectId);
+
+  const rulesCannotStop = (agent: Agent) =>
+    !(deps.followsRules?.(agent) ?? true) &&
+    agentProjectIds(agent.id).some((id) => deps.hasDenyRule?.(id) ?? false);
+
   const computeRecords = () =>
     new Map(
-      agentRecordMetrics(db, periodOf(L.ADVISOR_RECORD_DAYS, now())).map((r) => [r.agent.id, r]),
+      agentRecordMetrics(db, periodOf(L.ADVISOR_RECORD_DAYS, now())).map((r) => [
+        r.agent.id,
+        { ...r, rulesCannotStop: rulesCannotStop(r.agent) },
+      ]),
     );
 
   function cachedRecords(): Map<string, AgentRecordMetric> {
@@ -273,12 +295,7 @@ export function createAdvisor(deps: {
         ? [tip.subject]
         : tip.kind === "task"
           ? [getTask(db, tip.ids[0] ?? "")?.projectId ?? ""]
-          : db
-              .query<{ projectId: string }, [string]>(
-                "SELECT DISTINCT project_id AS projectId FROM tasks WHERE agent_id = ?1",
-              )
-              .all(tip.subject)
-              .map((r) => r.projectId);
+          : agentProjectIds(tip.subject);
     for (const projectId of projectIds) {
       if (!getProject(db, projectId)) continue;
       for (const days of [7, 30] as const) {

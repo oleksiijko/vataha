@@ -185,6 +185,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...ctx,
       sessions,
       settingsFor: projectConfig.settingsFor,
+      engines,
     });
     tasks = taskRuntime;
     // A raised limit of working tasks starts waiting tasks at once.
@@ -218,6 +219,9 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       bus,
       // The check command may come from the approved project file, not the projects row.
       checkCommandOf: (project) => projectConfig.settingsFor(project).checkCommand,
+      followsRules: (agent) => engines.get(agent.engineId)?.followsRules ?? true,
+      hasDenyRule: (projectId) =>
+        projectConfig.rulesFor(projectId).some((rule) => rule.decision === "deny"),
     });
     advisor = advisorService;
 

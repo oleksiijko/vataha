@@ -42,6 +42,7 @@ import {
   taskEventToRow,
   taskToRow,
 } from "../db/rows";
+import type { EngineRegistry } from "../engines/types";
 import { HttpError } from "../http/server";
 import { isInside, isSameOrInside, pathKey, realPath } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
@@ -87,6 +88,8 @@ export interface TaskServiceDeps {
   settingsFor?: (project: Project) => ProjectSettings;
   /** How long delete, archive and stop wait for start steps and checks to wind down. */
   haltWaitMs?: number;
+  /** Engines as their driver in use sees them: one that cannot follow rules gets a notice. */
+  engines?: Pick<EngineRegistry, "get">;
 }
 
 /** What the service knows about a task beyond its row; lost on restart by design. */
@@ -591,6 +594,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           agentId: agent.id,
         });
         sessionTasks.set(session.id, taskId);
+        // Section 19: rules act on the requests an engine sends; a command-line engine sends
+        // none, so say so once, before its first turn, where a deny rule would be expected.
+        const engine = deps.engines?.get(agent.engineId);
+        if (engine && !engine.followsRules && settings.rules.some((r) => r.decision === "deny")) {
+          notice(
+            session.id,
+            "info",
+            `${engine.label} does not ask before acting, so this project's rules cannot stop it.`,
+          );
+        }
       }
       const copied = workspace.copied;
       if (copied && copied.copied.length + copied.skipped.length > 0) {

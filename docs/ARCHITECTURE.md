@@ -262,7 +262,8 @@ interface EngineDefinition {
 ```
 
 The engine as the UI sees it adds `driver` (the one in use), `asksPermission`
-(false for `exec`), `mcp` (whether Vataha's MCP server reaches it) and
+(false for `exec`), `followsRules` (false for `exec`, section 19), `mcp`
+(whether Vataha's MCP server reaches it) and
 `modeSupport` (model id → mode ids it takes). Its status adds `loggedIn` and a
 `notice` (signed out, or the CLI is older than the default model needs, with the
 command that fixes it). Where an engine has both drivers the choice is a
@@ -1317,7 +1318,9 @@ there in the period. It holds when the agent is set to "Ask first", finished
 at least `EARNED_MIN_FINISHED` tasks, had at least `EARNED_MIN_PERMISSIONS`
 requests allowed and none refused (an answer of "none" is a refusal), and,
 when any of its tasks was checked, passed the first round in at least
-`EARNED_MIN_CHECK_PASS_SHARE` of them.
+`EARNED_MIN_CHECK_PASS_SHARE` of them. It never holds for an agent whose
+engine does not follow rules (section 19) when a project it has tasks in has
+a deny rule: asking first is then the only thing that stops it.
 
 `GET /api/advisor?projectId=&days=7|30` returns `AdvisorView`: four headline
 figures, `finishedTasks`, `enoughData` (at least `ADVISOR_ENOUGH_FINISHED`
@@ -1592,6 +1595,13 @@ type PermissionRule = {
   skip its own prompts when working freely asks too.
 - Rules act on the requests an engine sends. An engine set to work freely may
   not ask at all, and the rule editor says so beside "Work freely".
+- An engine whose driver in use is a command line (`exec`: Codex, Gemini,
+  Cursor, Antigravity) sends Vataha no permission requests, under either
+  autonomy, so no project rule reaches it; the engine reports `followsRules:
+  false`. In a project with a deny rule, such a task's chat gets one notice
+  before its first turn: "<Engine> does not ask before acting, so this
+  project's rules cannot stop it." The Advisor never offers such an agent
+  `earned_autonomy` while a project it has tasks in has a deny rule.
 - Every automatic answer is written into the session as an item ("Allowed by
   rule: bun test"), so the transcript shows what was decided and why.
 

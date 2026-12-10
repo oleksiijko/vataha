@@ -12,6 +12,7 @@ import {
   type ApplyTipResult,
   type Autonomy,
   type Block,
+  type Engine,
   engineSchema,
   type Flow,
   type FlowRun,
@@ -41,6 +42,7 @@ import { z } from "zod";
 import { periodOf, projectMetrics } from "./advisor/metrics";
 import { DAY, HOUR, MINUTE, seeder } from "./advisor/test-kit";
 import { getTaskSession, listTaskEvents, listTurns } from "./db/rows";
+import { fakeEngine, fakeExecEngine } from "./engines/registry";
 import { blockAgentIds } from "./flows/graph";
 import { createPermissionPolicy } from "./policy/policy";
 import { makeTempDir, startTestCore, type TestCore } from "./testing";
@@ -939,6 +941,102 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
       ]);
     } finally {
       await other.dispose();
+    }
+  });
+
+  test("an engine that cannot follow rules: a notice before its first turn, and no earned_autonomy", async () => {
+    const exec = await startTestCore({}, { engines: [fakeEngine(), fakeExecEngine("codex")] });
+    try {
+      const to = client(exec);
+      const dir = folder({ "README.md": "hello\n" });
+      const project = await to.post<Project>("/api/projects", { path: dir }, 201);
+      const plain = await to.post<Project>(
+        "/api/projects",
+        { path: folder({ "README.md": "hello\n" }) },
+        201,
+      );
+      await to.request("PUT", `/api/projects/${project.id}/rules`, {
+        rules: [{ scope: {}, match: { command: ["rm"] }, decision: "deny" }],
+      });
+      const engines = await to.get<Engine[]>("/api/engines");
+      expect(engines.find((e) => e.id === "fake-codex")?.followsRules).toBe(false);
+      expect(engines.find((e) => e.id === "fake")?.followsRules).toBe(true);
+      const agentOn = (engineId: string, name: string) =>
+        to.post<Agent>("/api/agents", { name, engineId, autonomy: "ask" }, 201);
+      const codex = await agentOn("fake-codex", "Codex");
+      const acp = await agentOn("fake", "Acp");
+      const noticesOf = async (taskId: string) =>
+        (await to.get<ItemsPage>(`/api/tasks/${taskId}/items?limit=200`)).items.flatMap((i) =>
+          i.kind === "notice" ? [i.text] : [],
+        );
+      const run = async (on: Project, agent: Agent) => {
+        const task = await to.post<Task>(
+          "/api/tasks",
+          { prompt: "reply: done", projectId: on.id, agentId: agent.id, isolation: "none" },
+          201,
+        );
+        await to.post(`/api/tasks/${task.id}/start`, undefined, 202);
+        await eventually(async () => {
+          const now = (await to.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
+          return now?.status === "review" ? now : undefined;
+        });
+        return task;
+      };
+      const warning =
+        "Fake codex does not ask before acting, so this project's rules cannot stop it.";
+
+      const warned = await run(project, codex);
+      expect(await noticesOf(warned.id)).toEqual([warning]);
+      // One notice: a later turn of the same session adds none.
+      await to.post(`/api/tasks/${warned.id}/send`, { text: "reply: again" }, 200);
+      await eventually(async () => {
+        const items = (await to.get<ItemsPage>(`/api/tasks/${warned.id}/items?limit=200`)).items;
+        return items.some((i) => i.kind === "agent_message" && i.text === "again") || undefined;
+      });
+      expect(await noticesOf(warned.id)).toEqual([warning]);
+      // Not where no rule denies anything, nor for an engine that follows rules.
+      expect(await noticesOf((await run(plain, codex)).id)).toEqual([]);
+      expect(await noticesOf((await run(project, acp)).id)).toEqual([]);
+
+      // The same clean record earns the tip on the rule-following engine only.
+      const now = Date.now();
+      const seed = seeder(exec.db);
+      const earned = (engineId: string, name: string) => {
+        const agent = seed.agent({
+          name,
+          engineId,
+          createdAt: now - 60 * DAY,
+          updatedAt: now - 60 * DAY,
+        });
+        for (let i = 0; i < EARNED_MIN_FINISHED; i++) {
+          const task = seed.task(project, agent, { createdAt: now - 2 * DAY });
+          seed.path(task, [
+            ["working", now - DAY],
+            ["review", now - DAY + HOUR],
+            ["done", now - HOUR],
+          ]);
+          if (i < EARNED_MIN_PERMISSIONS) seed.permission(task, now - DAY + MINUTE, "allow");
+        }
+        return agent;
+      };
+      const steadyCodex = earned("fake-codex", "Steady codex");
+      const steadyAcp = earned("fake", "Steady acp");
+      const tipOf = (agent: Agent) => `earned_autonomy:agent:${agent.id}`;
+      const view = await to.get<AdvisorView>(`/api/advisor?projectId=${project.id}&days=7`);
+      expect(view.tips.map((t) => t.id)).toContain(tipOf(steadyAcp));
+      expect(view.tips.map((t) => t.id)).not.toContain(tipOf(steadyCodex));
+      await to.request(
+        "POST",
+        `/api/advisor/tips/${encodeURIComponent(tipOf(steadyCodex))}/apply`,
+        undefined,
+        409,
+      );
+      // Without the deny rule the codex agent's record earns it too.
+      await to.request("PUT", `/api/projects/${project.id}/rules`, { rules: [] });
+      const after = await to.get<AdvisorView>(`/api/advisor?projectId=${project.id}&days=7`);
+      expect(after.tips.map((t) => t.id)).toContain(tipOf(steadyCodex));
+    } finally {
+      await exec.dispose();
     }
   });
 });

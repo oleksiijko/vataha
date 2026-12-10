@@ -255,6 +255,8 @@ export function fileOverlap(pair: OverlapPair): Tip {
 export function earnedAutonomy(record: AgentRecordMetric): Tip | null {
   const { agent, finished, checks } = record;
   if (agent.autonomy !== "ask") return null;
+  // Asking first is what stops it where the rules cannot; never suggest giving that up.
+  if (record.rulesCannotStop) return null;
   if (finished.finished < L.EARNED_MIN_FINISHED) return null;
   if (record.permissionsAllowed < L.EARNED_MIN_PERMISSIONS || record.permissionsRefused > 0) {
     return null;

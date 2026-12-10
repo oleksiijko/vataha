@@ -1064,6 +1064,11 @@ export const engineSchema = engineDefinitionSchema.extend({
   driver: engineDriverSchema,
   /** False when the engine never stops to ask: "Ask first" then runs it read-only. */
   asksPermission: z.boolean(),
+  /**
+   * False when the driver in use gives Vataha no permission requests to decide (a command
+   * line), so project rules (section 19) never reach the engine, under either autonomy.
+   */
+  followsRules: z.boolean(),
   /** False when Vataha's built-in MCP server cannot be handed to the engine. */
   mcp: z.boolean(),
   /** Model id → the mode ids it accepts; a model not listed accepts every mode. */

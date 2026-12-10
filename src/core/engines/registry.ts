@@ -345,6 +345,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         modes: EFFORT_CHOICES.filter((choice) => efforts.has(choice.id)),
         modeSupport: Object.fromEntries(models.map((m) => [m.id, m.efforts])),
         asksPermission: false,
+        followsRules: false,
         mcp: EXEC_ADAPTERS[exec.adapter].prepareMcp !== undefined,
       };
     }
@@ -356,6 +357,8 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
       modes: choices[id]?.modes ?? [],
       modeSupport: {},
       asksPermission: true,
+      // Rules are decided before autonomy on every request the engine sends.
+      followsRules: true,
       mcp: true,
     };
   }

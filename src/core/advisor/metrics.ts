@@ -592,6 +592,11 @@ export async function projectMetrics(
 
 export interface AgentRecordMetric {
   agent: Agent;
+  /**
+   * The agent's engine does not follow project rules (section 19) and a project it works in
+   * has a deny rule: working freely would get it past that rule. Set by the advisor.
+   */
+  rulesCannotStop?: boolean;
   period: Period;
   finished: FinishedSummary;
   checks: CheckCounts;

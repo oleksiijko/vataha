@@ -213,6 +213,11 @@ describe("engine registry", () => {
     });
     expect(registry.get("codex")).toMatchObject({ asksPermission: false, mcp: true });
     expect(registry.get("antigravity")).toMatchObject({ asksPermission: true, mcp: true });
+    // Project rules reach an engine only through its permission requests: the driver decides.
+    expect(registry.get("codex")?.followsRules).toBe(false);
+    expect(registry.get("codex", "acp")?.followsRules).toBe(true);
+    expect(registry.get("antigravity")?.followsRules).toBe(true);
+    expect(registry.get("antigravity", "exec")?.followsRules).toBe(false);
   });
 
   test("switches the driver, stores it and detects the driver's launch line", async () => {
