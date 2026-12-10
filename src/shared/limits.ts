@@ -12,6 +12,7 @@ export const ROOM_DIGEST_MAX_BYTES = 8 * 1024;
 export const FLOW_DEFAULT_MAX_STEPS = 20;
 export const FLOW_MAX_STEPS_LIMIT = 200;
 export const FLOW_MAX_BLOCKS = 50;
+export const FLOW_MAX_EDGES = 200;
 export const TEAM_MIN_MEMBERS = 2;
 export const TEAM_MAX_MEMBERS = 5;
 export const FLOW_REMINDER_TURNS = 1;
@@ -34,6 +35,9 @@ export const OUTCOME_MAX = 200;
 export const FLOW_HANDOFF_PROMPT_MAX_BYTES = 16 * 1024;
 export const FLOW_DIFF_PROMPT_MAX_BYTES = 32 * 1024;
 export const PREDICATE_MAX_ITEMS = 10;
+/** Entries in one page of a run's replay. */
+export const FLOW_REPLAY_PAGE_DEFAULT = 500;
+export const FLOW_REPLAY_PAGE_MAX = 2_000;
 
 // Workspaces (section 7)
 export const SETUP_COMMAND_TIMEOUT_MS = 10 * MINUTE;

@@ -25,6 +25,8 @@ export function applyFrame(state: State, frame: BusEventFrame): State {
       return withList(state, "projects", remove(state.projects, frame.projectId));
     case "room.updated":
       return withList(state, "rooms", upsert(state.rooms, frame.room));
+    case "room.removed":
+      return withList(state, "rooms", remove(state.rooms, frame.roomId));
     case "engine.updated":
       return withList(state, "engines", upsert(state.engines, frame.engine));
     case "engine.removed":

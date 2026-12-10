@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Block, FlowGraph } from "@shared/contracts";
+import { type Block, type FlowGraph, newFlowSchema } from "@shared/contracts";
+import { FLOW_MAX_BLOCKS, FLOW_MAX_EDGES } from "@shared/limits";
 import { agentIdsOf, edgeFor, graphProblems } from "./graph";
 import { evaluatePredicate, predicateText } from "./predicate";
 
@@ -135,6 +136,40 @@ describe("graphProblems", () => {
     expect(text).toContain("1–20 rounds");
     expect(text).toContain("one command line");
     expect(text).toContain("time limit");
+  });
+
+  test("a graph at the caps validates in under 100 ms; one edge more is refused", () => {
+    const agentId = "01J0000000000000000000000A";
+    const blocks = Array.from({ length: FLOW_MAX_BLOCKS }, (_, i) =>
+      agent(`b${i}`, { agentId } as Partial<Block>),
+    );
+    // Every edge leaves the same block: the worst case for the duplicate-label check.
+    const edges = Array.from({ length: FLOW_MAX_EDGES }, (_, i) =>
+      edge("b0", `b${1 + (i % (FLOW_MAX_BLOCKS - 1))}`, `way ${i}`),
+    );
+    const started = performance.now();
+    const parsed = newFlowSchema.safeParse({ name: "Big", graph: graph(blocks, edges) });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(graphProblems(parsed.data.graph)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(100);
+
+    const over = [...edges, edge("b0", "b1", "one more")];
+    expect(newFlowSchema.safeParse({ name: "Big", graph: graph(blocks, over) }).success).toBe(
+      false,
+    );
+  });
+
+  test("control and format characters are refused in block names and edge labels", () => {
+    const text = graphProblems(
+      graph(
+        [agent("a", { name: "A\u001b[31m" }), agent("b"), agent("c")],
+        [edge("a", "b", "x\u0000"), edge("a", "c", "y\u200b")],
+      ),
+    ).join(" ");
+    expect(text).toContain('The name of block "a" holds a control or format character.');
+    expect(text).toContain('The label of edge "a-b-x\u0000" holds a control or format character.');
+    expect(text).toContain("holds a control or format character.");
+    expect(graphProblems(graph([agent("a", { name: "Plan — 🎉 Ünïcode" })]))).toEqual([]);
   });
 
   test("a cycle of control blocks only is refused; one through an agent is fine", () => {

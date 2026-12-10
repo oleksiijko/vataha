@@ -2,12 +2,20 @@ import {
   approveGateSchema,
   finishInputSchema,
   flowPatchSchema,
+  flowReplayQuerySchema,
   idSchema,
   newFlowSchema,
   pickFlowSchema,
   runFlowSchema,
 } from "@shared/contracts";
-import { HttpError, json, type RouteContext, type RouteModule, readBody } from "../http/server";
+import {
+  HttpError,
+  json,
+  type RouteContext,
+  type RouteModule,
+  readBody,
+  readQuery,
+} from "../http/server";
 import { defineTool, type McpToolRegistry, ToolError } from "../mcp/server";
 import type { FlowRunner } from "./runner";
 import type { FlowStore } from "./store";
@@ -63,7 +71,7 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
     {
       method: "GET",
       path: "/api/flow-runs/:id/replay",
-      handler: (ctx) => json(runner.replay(runId(ctx))),
+      handler: (ctx) => json(runner.replay(runId(ctx), readQuery(ctx.url, flowReplayQuerySchema))),
     },
     {
       method: "POST",

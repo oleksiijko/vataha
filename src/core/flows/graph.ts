@@ -1,7 +1,14 @@
+// Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
+//
 // The structure of a flow graph (docs/ARCHITECTURE.md, section 10): what zod cannot check
 // on its own, and the ways out of a block.
 
-import type { Block, FlowEdge, FlowGraph } from "@shared/contracts";
+import {
+  type Block,
+  type FlowEdge,
+  type FlowGraph,
+  hasControlOrFormatChars,
+} from "@shared/contracts";
 import * as L from "@shared/limits";
 
 /** The labelled ways out of a control block; a port without an edge ends the path there. */
@@ -43,26 +50,28 @@ export function choiceName(graph: FlowGraph, edge: FlowEdge): string {
   return edge.label?.trim() || blockOf(graph, edge.to)?.name || edge.to;
 }
 
+/** Every agent id a block uses. */
+export function blockAgentIds(b: Block): string[] {
+  switch (b.type) {
+    case "agent":
+      return [b.agentId];
+    case "team":
+      return b.members.map((m) => m.agentId);
+    case "race":
+      return [
+        ...b.contenders.map((c) => c.agentId),
+        ...(b.judge === "user" ? [] : [b.judge.agentId]),
+      ];
+    case "debate":
+      return [b.authorAgentId, b.criticAgentId];
+    default:
+      return [];
+  }
+}
+
 /** Every agent id a graph uses, for the check before a run. */
 export function agentIdsOf(graph: FlowGraph): string[] {
-  const ids = graph.blocks.flatMap((b): string[] => {
-    switch (b.type) {
-      case "agent":
-        return [b.agentId];
-      case "team":
-        return b.members.map((m) => m.agentId);
-      case "race":
-        return [
-          ...b.contenders.map((c) => c.agentId),
-          ...(b.judge === "user" ? [] : [b.judge.agentId]),
-        ];
-      case "debate":
-        return [b.authorAgentId, b.criticAgentId];
-      default:
-        return [];
-    }
-  });
-  return [...new Set(ids)];
+  return [...new Set(graph.blocks.flatMap(blockAgentIds))];
 }
 
 /** A cycle made only of control blocks would run forever without an agent doing anything. */
@@ -165,7 +174,15 @@ function blockProblems(block: Block, out: FlowEdge[]): string[] {
 
   // The ways out.
   const labels = out.map((e) => labelKey(e.label));
-  const duplicate = labels.find((l, i) => l !== "" && labels.indexOf(l) !== i);
+  const seen = new Set<string>();
+  let duplicate: string | undefined;
+  for (const label of labels) {
+    if (label !== "" && seen.has(label)) {
+      duplicate = label;
+      break;
+    }
+    seen.add(label);
+  }
   if (isControl(block)) {
     const ports: readonly string[] = PORTS[block.type];
     const wrong = out.find((e) => !ports.includes(labelKey(e.label)));
@@ -197,6 +214,9 @@ export function graphProblems(graph: FlowGraph): string[] {
   if (graph.blocks.length > L.FLOW_MAX_BLOCKS) {
     problems.push(`A flow has at most ${L.FLOW_MAX_BLOCKS} blocks.`);
   }
+  if (graph.edges.length > L.FLOW_MAX_EDGES) {
+    problems.push(`A flow has at most ${L.FLOW_MAX_EDGES} edges.`);
+  }
   if (graph.maxSteps < 1 || graph.maxSteps > L.FLOW_MAX_STEPS_LIMIT) {
     problems.push(`maxSteps must be 1–${L.FLOW_MAX_STEPS_LIMIT}.`);
   }
@@ -208,6 +228,8 @@ export function graphProblems(graph: FlowGraph): string[] {
     const key = labelKey(block.name);
     if (key === "" || block.name.length > L.NAME_MAX) {
       problems.push(`Block "${block.id}" needs a name of at most ${L.NAME_MAX} characters.`);
+    } else if (hasControlOrFormatChars(block.name)) {
+      problems.push(`The name of block "${block.id}" holds a control or format character.`);
     } else if (names.has(key)) {
       problems.push(`Two blocks are named "${block.name.trim()}".`);
     }
@@ -227,6 +249,9 @@ export function graphProblems(graph: FlowGraph): string[] {
     }
     if ((edge.label ?? "").trim().length > L.EDGE_LABEL_MAX) {
       problems.push(`Edge "${edge.id}" has a label longer than ${L.EDGE_LABEL_MAX} characters.`);
+    }
+    if (hasControlOrFormatChars(edge.label ?? "")) {
+      problems.push(`The label of edge "${edge.id}" holds a control or format character.`);
     }
   }
   for (const block of graph.blocks)

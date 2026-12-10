@@ -21,6 +21,12 @@ export const engineIdSchema = z
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "Use lowercase letters, digits and dashes");
 
 const nameInput = z.string().trim().min(1, "Required").max(L.NAME_MAX);
+
+/**
+ * Whether text holds a control or format character (`\p{Cc}`, `\p{Cf}`): refused where a
+ * name or label goes unfenced into a prompt. The one shared check for that.
+ */
+export const hasControlOrFormatChars = (text: string): boolean => /[\p{Cc}\p{Cf}]/u.test(text);
 const titleInput = z.string().trim().min(1, "Required").max(L.TITLE_MAX);
 const promptInput = z.string().trim().min(1, "Required").max(L.PROMPT_MAX);
 /** One line on every platform: `cmd /c` runs only the first line of a longer one. */
@@ -457,9 +463,9 @@ export type FlowEdge = z.infer<typeof flowEdgeSchema>;
 export const flowGraphInputSchema = z
   .object({
     blocks: z.array(blockSchema).max(L.FLOW_MAX_BLOCKS),
-    edges: z.array(
-      flowEdgeSchema.extend({ label: z.string().trim().max(L.EDGE_LABEL_MAX).optional() }),
-    ),
+    edges: z
+      .array(flowEdgeSchema.extend({ label: z.string().trim().max(L.EDGE_LABEL_MAX).optional() }))
+      .max(L.FLOW_MAX_EDGES),
     startBlockId: z.string(),
     maxSteps: z.number().int().min(1).max(L.FLOW_MAX_STEPS_LIMIT).default(L.FLOW_DEFAULT_MAX_STEPS),
   })
@@ -767,8 +773,17 @@ export const flowActiveSchema = z.object({
   results: z.array(z.object({ taskId: idSchema, result: finishResultSchema })).optional(),
   /** Race contenders that ended without a result; the judge picks among the others. */
   failed: z.array(idSchema).optional(),
-  /** Race: its contenders, and the judge agent's task once judging started. */
-  race: z.object({ contenders: z.array(idSchema), judgeTaskId: idSchema.nullable() }).optional(),
+  /**
+   * Race: its contenders, the judge agent's task once judging started, and the results the
+   * judge was shown under each letter; its answer is read against that list only.
+   */
+  race: z
+    .object({
+      contenders: z.array(idSchema),
+      judgeTaskId: idSchema.nullable(),
+      shown: z.array(z.object({ letter: z.string(), taskId: idSchema })).optional(),
+    })
+    .optional(),
   /** Debate: whose turn it is, the round, and the objections so far. */
   debate: z
     .object({
@@ -828,6 +843,11 @@ export const flowRunStateSchema = z.object({
   loops: z.record(z.string(), count).optional(),
   /** Race contenders whose worktrees and branches are removed when the run ends. */
   contenders: z.array(idSchema).optional(),
+  /**
+   * The block a condition or loop reads: the last block that did work (or was skipped, then
+   * it handed on nothing), at the step it ran. Gates and control blocks pass it through.
+   */
+  inputsFrom: z.object({ blockId: z.string(), step: count }).nullable().optional(),
 });
 export type FlowRunState = z.infer<typeof flowRunStateSchema>;
 
@@ -1338,6 +1358,25 @@ export const flowReplayEntrySchema = z.discriminatedUnion("source", [
 ]);
 export type FlowReplayEntry = z.infer<typeof flowReplayEntrySchema>;
 
+/** `before` is the cursor of the previous page; pages go backwards from the newest entry. */
+export const flowReplayQuerySchema = z.object({
+  before: z.string().max(100).optional(),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(L.FLOW_REPLAY_PAGE_MAX)
+    .default(L.FLOW_REPLAY_PAGE_DEFAULT),
+});
+export type FlowReplayQuery = z.infer<typeof flowReplayQuerySchema>;
+
+/** One page, oldest first; `before` fetches the page before it, null on the first page. */
+export const flowReplayPageSchema = z.object({
+  entries: z.array(flowReplayEntrySchema),
+  before: z.string().nullable(),
+});
+export type FlowReplayPage = z.infer<typeof flowReplayPageSchema>;
+
 // ─── API: setup chat ─────────────────────────────────────────────────────────────────────
 
 export const setupViewSchema = z.object({
@@ -1491,6 +1530,7 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("turn.updated"), turn: turnSchema }),
   z.object({ t: z.literal("room.updated"), room: roomWithMembersSchema }),
   z.object({ t: z.literal("room.message"), message: roomMessageSchema }),
+  z.object({ t: z.literal("room.removed"), roomId: idSchema }),
   z.object({ t: z.literal("flow.updated"), flow: flowSchema }),
   z.object({ t: z.literal("flow.removed"), flowId: idSchema }),
   z.object({ t: z.literal("flow_run.updated"), run: flowRunSchema }),

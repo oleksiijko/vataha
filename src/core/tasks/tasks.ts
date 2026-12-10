@@ -374,10 +374,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     return join(task.worktreePath, (await repoOf(project.path))?.prefix ?? "");
   }
 
-  /** Returns false when the user stopped it; throws when it failed. */
+  /**
+   * Returns false when the user stopped it; throws when it failed. Without a session (a flow
+   * card) the outcome goes into the error instead of a notice.
+   */
   async function runSetup(
     taskId: string,
-    sessionId: string,
+    sessionId: string | null,
     command: string,
     workspace: Workspace,
     signal: AbortSignal,
@@ -394,16 +397,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     });
     if (outcome.aborted) return false;
     const ok = outcome.exitCode === 0;
-    notice(
-      sessionId,
-      ok ? "info" : "error",
-      commandNotice("setup", command, outcome, setupTimeoutMs),
-    );
+    const report = commandNotice("setup", command, outcome, setupTimeoutMs);
+    if (sessionId !== null) notice(sessionId, ok ? "info" : "error", report);
     if (!ok) {
       throw new Error(
-        outcome.timedOut
-          ? "The setup command ran out of time."
-          : `The setup command failed with exit code ${outcome.exitCode ?? "unknown"}.`,
+        sessionId === null
+          ? report
+          : outcome.timedOut
+            ? "The setup command ran out of time."
+            : `The setup command failed with exit code ${outcome.exitCode ?? "unknown"}.`,
       );
     }
     setSetupDone(workspace.ownerId, true);
@@ -944,12 +946,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   /**
    * What removing the task's worktree and branch would destroy: commits only its branch or
-   * its worktree's HEAD holds, and files not committed. A block task shares its flow card's
-   * worktree and a task with isolation "none" has none, so neither loses anything.
+   * its worktree's HEAD holds, and files not committed. A block task that shares its flow
+   * card's worktree and a task with isolation "none" have none, so neither loses anything; a
+   * race contender owns its worktree and is checked like any task.
    */
   async function unsavedWork(task: Task, family: Set<string>): Promise<Omit<UnsavedWork, "error">> {
     const none = { unmergedCommits: [], uncommittedFiles: [] };
-    if (task.parentTaskId !== null || task.worktreePath === null) return none;
+    if ((task.parentTaskId !== null && !ownsWorktree(task.id)) || task.worktreePath === null) {
+      return none;
+    }
     const project = getProject(db, task.projectId);
     const repo = project ? ((await repoOf(project.path))?.root ?? null) : null;
     if (repo === null) return none;
@@ -1171,9 +1176,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       // Marked first, so no start, message or wake slips in while the delete runs.
       for (const id of family) removing.add(id);
       try {
-        // Checked before anything stops, so a refusal changes nothing.
+        // Checked before anything stops, so a refusal changes nothing. A flow card's total
+        // includes the contenders that own their worktrees.
         if (!options.force) {
-          const unsaved = await unsavedWork(task, new Set(family));
+          const unsaved: Omit<UnsavedWork, "error"> = { unmergedCommits: [], uncommittedFiles: [] };
+          for (const id of family) {
+            const member = id === taskId ? task : getTask(db, id);
+            if (!member || (id !== taskId && !ownsWorktree(id))) continue;
+            const work = await unsavedWork(member, new Set(family));
+            unsaved.unmergedCommits.push(...work.unmergedCommits);
+            unsaved.uncommittedFiles.push(...work.uncommittedFiles);
+          }
           if (unsaved.unmergedCommits.length > 0 || unsaved.uncommittedFiles.length > 0) {
             throw new HttpError(
               409,
@@ -1194,10 +1207,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           await removeWorkspace(mustTask(taskId), new Set(family));
         }
         db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
+        // A flow card's room is its run's; it goes with the card.
+        const room = task.kind === "flow" ? task.roomId : null;
+        if (room !== null) db.query("DELETE FROM rooms WHERE id = ?1").run(room);
         for (const id of family) {
           lives.delete(id);
           bus.emit("task.removed", { taskId: id });
         }
+        if (room !== null) bus.emit("room.removed", { roomId: room });
       } finally {
         for (const id of family) removing.delete(id);
       }
@@ -1229,10 +1246,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       refuseIfRemoving(taskId);
       const task = mustTask(taskId);
       const project = mustProject(task);
-      const workspace = await withWorkspaceLock(workspaceKey(task), () =>
-        prepareWorkspace(task, project),
-      );
-      return workspace.cwd;
+      return withWorkspaceLock(workspaceKey(task), async () => {
+        const workspace = await prepareWorkspace(task, project);
+        // The same setup a task's first prompt runs, once per worktree.
+        if (workspace.setupNeeded && project.setupCommand !== null) {
+          await runSetup(
+            taskId,
+            null,
+            project.setupCommand,
+            workspace,
+            new AbortController().signal,
+          );
+        }
+        return workspace.cwd;
+      });
     },
 
     setFlowCard(taskId, change) {

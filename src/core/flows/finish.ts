@@ -1,11 +1,25 @@
+// Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
+//
 // A block's result (docs/ARCHITECTURE.md, section 10): the `finish` tool's input, or the
 // `<finish>{json}</finish>` block an engine without MCP ends its final message with.
 
 import { type FinishInput, type FinishResult, finishInputSchema } from "@shared/contracts";
 import { FINISH_BLOCK_MAX_BYTES, FINISH_SCAN_MAX_BYTES } from "@shared/limits";
 
-const OPEN = "<finish>";
-const CLOSE = "</finish>";
+// The tags in any letter case, matched in the text itself: lower-casing a copy first can
+// change its length ("İ" becomes two characters), so its indices would not fit the text.
+const OPEN = /<finish>/gi;
+const CLOSE = /<\/finish>/gi;
+
+/** Where the last match of `tag` that ends at or before `end` starts, or -1. One pass. */
+function lastTag(text: string, tag: RegExp, end: number): number {
+  tag.lastIndex = 0;
+  let last = -1;
+  for (let m = tag.exec(text); m !== null && m.index + m[0].length <= end; m = tag.exec(text)) {
+    last = m.index;
+  }
+  return last;
+}
 
 export const toResult = (input: FinishInput): FinishResult => ({
   summary: input.summary,
@@ -40,17 +54,16 @@ export type ParsedFinish = { ok: true; input: FinishInput } | { ok: false; error
 
 /**
  * The last complete `<finish>…</finish>` block in the end of `text`: null when there is
- * none, an error when it is too large or not a valid result. Two `lastIndexOf` scans, so
- * the cost is linear in the text whatever it contains.
+ * none, an error when it is too large or not a valid result. Two forward scans, so the cost
+ * is linear in the text whatever it contains.
  */
 export function parseFinishText(text: string): ParsedFinish {
   const tail = tailBytes(text, FINISH_SCAN_MAX_BYTES);
-  const lower = tail.toLowerCase();
-  const close = lower.lastIndexOf(CLOSE);
+  const close = lastTag(tail, CLOSE, tail.length);
   if (close === -1) return null;
-  const open = lower.lastIndexOf(OPEN, close);
+  const open = lastTag(tail, OPEN, close);
   if (open === -1) return null;
-  const body = tail.slice(open + OPEN.length, close);
+  const body = tail.slice(open + "<finish>".length, close);
   if (Buffer.byteLength(body, "utf8") > FINISH_BLOCK_MAX_BYTES) {
     return { ok: false, error: `the finish block is larger than ${FINISH_BLOCK_MAX_BYTES} bytes` };
   }

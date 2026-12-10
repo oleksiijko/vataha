@@ -11,8 +11,10 @@ import type {
   FlowEdge,
   FlowGraph,
   FlowReplayEntry,
+  FlowReplayPage,
   FlowRun,
   FlowRunView,
+  ItemsPage,
   Project,
   Task,
 } from "@shared/contracts";
@@ -22,7 +24,7 @@ import {
   raceTwoModels,
   researchInParallel,
 } from "@shared/flow-templates";
-import { getTask, getTaskSession, listTurns } from "../db/rows";
+import { getFlowRun, getTask, getTaskSession, listTurns } from "../db/rows";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { git, gitOk } from "../workspaces/git";
 import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
@@ -238,8 +240,23 @@ describe("the flow runner", () => {
     expect(steps.map((t) => t.flowBlockId)).toEqual(["Plan", "Build"]);
     expect(steps.every((t) => t.status === "done" && t.roomId === card.roomId)).toBe(true);
 
-    const replay = await api.get<FlowReplayEntry[]>(`/api/flow-runs/${run.id}/replay`);
+    const whole = await api.get<FlowReplayPage>(`/api/flow-runs/${run.id}/replay?limit=2000`);
+    expect(whole.before).toBeNull();
+    const replay = whole.entries;
     expect(replay.map((e) => e.at)).toEqual([...replay.map((e) => e.at)].sort((a, b) => a - b));
+    // Paged backwards, two at a time: the same list, nothing twice, nothing missed.
+    const paged: FlowReplayEntry[] = [];
+    let before: string | null = "";
+    while (before !== null) {
+      const page: FlowReplayPage = await api.get<FlowReplayPage>(
+        `/api/flow-runs/${run.id}/replay?limit=2${before ? `&before=${before}` : ""}`,
+      );
+      expect(page.entries.length).toBeLessThanOrEqual(2);
+      paged.unshift(...page.entries);
+      before = page.before;
+    }
+    expect(paged).toEqual(replay);
+    await api.request("GET", `/api/flow-runs/${run.id}/replay?before=nonsense`, undefined, 400);
     expect(new Set(replay.map((e) => e.source))).toEqual(new Set(["flow", "task", "room"]));
     const message = replay.find((e) => e.source === "room");
     expect(message).toMatchObject({ source: "room", senderTaskId: steps[0]?.id, mentions: [] });
@@ -586,6 +603,311 @@ describe("the flow runner", () => {
     });
   });
 
+  // ─── Review findings ──────────────────────────────────────────────────────────────────
+
+  test("a judge's letter means the contender it was shown under, even when another is busy", async () => {
+    const judge = await f.newAgent();
+    const repo = await makeRepo();
+    const project = await f.newProject(repo);
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Race",
+          name: "Race",
+          position: at(),
+          type: "race",
+          instructions: `delay: 3000\n${finish({ summary: "My version", next: "A" })}`,
+          contenders: [{ agentId: ann.id }, { agentId: bob.id }],
+          judge: { agentId: judge.id },
+        },
+      ]),
+      project,
+    );
+    const judging = await f.until(run.id, (v) => !!v.run.state.active[0]?.race?.judgeTaskId);
+    const [one = "", two = ""] = judging.run.state.active[0]?.race?.contenders ?? [];
+    expect(judging.run.state.active[0]?.race?.shown).toEqual([
+      { letter: "A", taskId: one },
+      { letter: "B", taskId: two },
+    ]);
+    writeFiles(f.task(one).worktreePath ?? "", { "one.txt": "1\n" });
+    const sha1 = await commitAll(f.task(one).worktreePath ?? "", "contender one");
+    writeFiles(f.task(two).worktreePath ?? "", { "two.txt": "2\n" });
+    await commitAll(f.task(two).worktreePath ?? "", "contender two");
+    // Contender one works again while the judge decides: "A" still means contender one.
+    await api.post(`/api/tasks/${one}/send`, { text: "delay: 5000" });
+    const card = f.task(run.taskId);
+    await f.status(run.id, "completed");
+    expect((await gitOk(repo, ["rev-parse", `refs/heads/${card.branch}`])).trim()).toBe(sha1);
+  });
+
+  test("a judge naming a letter it was not shown blocks the run", async () => {
+    const judge = await f.newAgent();
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Race",
+          name: "Race",
+          position: at(),
+          type: "race",
+          instructions: finish({ summary: "My version", next: "C" }),
+          contenders: [{ agentId: ann.id }, { agentId: bob.id }],
+          judge: { agentId: judge.id },
+        },
+      ]),
+      await f.newProject(await makeRepo()),
+    );
+    const blocked = await f.status(run.id, "blocked");
+    expect(blocked.run.state.blocked?.reason).toContain(
+      'named "C", which is not one of the results',
+    );
+  });
+
+  test("deleting a contender or the flow card with unmerged work answers 409; force deletes all", async () => {
+    const repo = await makeRepo();
+    const project = await f.newProject(repo);
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Race",
+          name: "Race",
+          position: at(),
+          type: "race",
+          instructions: finish({ summary: "My version" }),
+          contenders: [{ agentId: ann.id }, { agentId: bob.id }],
+          judge: "user",
+        },
+      ]),
+      project,
+    );
+    const waiting = await f.status(run.id, "waiting");
+    const [a, b] = (waiting.run.state.waiting?.options ?? []).map((id) => f.task(id));
+    if (!a?.worktreePath || !b?.worktreePath) throw new Error("The contenders have no worktrees");
+    writeFiles(a.worktreePath, { "a.txt": "A\n" });
+    const shaA = await commitAll(a.worktreePath, "A's change");
+    writeFiles(b.worktreePath, { "b.txt": "B\n" });
+    const shaB = await commitAll(b.worktreePath, "B's change");
+    const card = f.task(run.taskId);
+
+    const one = await core.api(`/api/tasks/${a.id}`, { method: "DELETE" });
+    expect(one.status).toBe(409);
+    expect(JSON.stringify(await one.json())).toContain(shaA.slice(0, 7));
+    const all = await core.api(`/api/tasks/${card.id}`, { method: "DELETE" });
+    expect(all.status).toBe(409);
+    const totals = JSON.stringify(await all.json());
+    expect(totals).toContain(shaA.slice(0, 7));
+    expect(totals).toContain(shaB.slice(0, 7));
+    expect(existsSync(a.worktreePath)).toBe(true);
+
+    await api.request("DELETE", `/api/tasks/${card.id}?force=true`, undefined, 204);
+    expect(existsSync(a.worktreePath)).toBe(false);
+    expect(existsSync(b.worktreePath)).toBe(false);
+    // The run's room went with the card.
+    const room = core.db
+      .query<{ id: string }, [string]>("SELECT id FROM rooms WHERE id = ?1")
+      .get(card.roomId ?? "");
+    expect(room).toBeNull();
+  });
+
+  test("a block event that is refused blocks the run: the debate's critic was archived", async () => {
+    const project = await f.newProject();
+    const s2 = `delay: 2000\n${finish({ summary: "Round two done" })}`;
+    const s1 = `First draft\n${finish({ summary: s2, verdict: "object" })}`;
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Debate",
+          name: "Debate",
+          position: at(),
+          type: "debate",
+          instructions: finish({ summary: s1 }),
+          authorAgentId: ann.id,
+          criticAgentId: bob.id,
+          maxRounds: 2,
+        },
+      ]),
+      project,
+    );
+    const objected = await f.until(run.id, (v) => kinds(v).includes("objected"));
+    const criticId = objected.run.state.active[0]?.debate?.criticTaskId ?? "";
+    for (let i = 0; i < 400 && f.task(criticId).status === "working"; i++) await Bun.sleep(25);
+    await api.post(`/api/tasks/${criticId}/archive`);
+    const blocked = await f.status(run.id, "blocked");
+    expect(blocked.run.state.blocked?.reason).toContain('"Debate" could not go on');
+    expect(f.task(run.taskId).attention?.kind).toBe("failed");
+    await f.act(run.id, "skip");
+    await f.status(run.id, "completed");
+  });
+
+  test("a block event that is refused blocks the run: the judge's agent was deleted", async () => {
+    const judge = await f.newAgent();
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Race",
+          name: "Race",
+          position: at(),
+          type: "race",
+          instructions: `delay: 1500\n${finish({ summary: "v", next: "A" })}`,
+          contenders: [{ agentId: ann.id }, { agentId: bob.id }],
+          judge: { agentId: judge.id },
+        },
+      ]),
+      await f.newProject(await makeRepo()),
+    );
+    await f.until(run.id, (v) => (v.run.state.active[0]?.taskIds.length ?? 0) === 2);
+    await api.request("DELETE", `/api/agents/${judge.id}`, undefined, 204);
+    const blocked = await f.status(run.id, "blocked");
+    expect(blocked.run.state.blocked?.reason).toContain('"Race" could not go on');
+    await f.act(run.id, "retry");
+    const again = await f.status(run.id, "blocked");
+    expect(again.run.state.blocked?.reason).toContain("no longer exists");
+    expect((await f.act(run.id, "stop")).status).toBe("stopped");
+  });
+
+  test("a team member deleted after it reported still counts", async () => {
+    const asker = await api.post<Agent>(
+      "/api/agents",
+      { name: "Asker", engineId: "fake", autonomy: "ask" },
+      201,
+    );
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Team",
+          name: "Team",
+          position: at(),
+          type: "team",
+          instructions: `permission: Edit notes.md\n${finish({ summary: "My part" })}`,
+          members: [
+            { agentId: ann.id, role: "builder", access: "write" },
+            { agentId: asker.id, role: "reviewer", access: "read" },
+          ],
+        },
+      ]),
+      await f.newProject(),
+    );
+    const started = await f.until(run.id, (v) => (v.run.state.active[0]?.results?.length ?? 0) > 0);
+    const [first = "", second = ""] = started.run.state.active[0]?.taskIds ?? [];
+    for (let i = 0; i < 400 && f.task(first).status !== "review"; i++) await Bun.sleep(25);
+    for (let i = 0; i < 400 && f.task(second).status !== "needs_you"; i++) await Bun.sleep(25);
+    await api.request("DELETE", `/api/tasks/${first}`, undefined, 204);
+
+    const items = await api.get<ItemsPage>(`/api/tasks/${second}/items`);
+    const request = items.items.find((i) => i.kind === "permission");
+    if (request?.kind !== "permission") throw new Error("no permission request");
+    const allow = request.options.find((o) => o.kind.startsWith("allow"));
+    await api.post(`/api/permissions/${request.requestId}/answer`, { optionId: allow?.id });
+    const done = await f.status(run.id, "completed");
+    expect(done.run.state.handoffs.map((h) => h.taskId).sort()).toEqual([first, second].sort());
+  });
+
+  test("a turn that fails after finish blocks the run", async () => {
+    const run = await f.start(
+      graphOf(
+        [
+          agent(
+            "Work",
+            ann.id,
+            `${finish({ summary: "Reported early" })}\nfail: the engine crashed`,
+          ),
+          agent("Next", ann.id, finish({ summary: "Next ran" })),
+        ],
+        [edge("Work", "Next")],
+      ),
+      await f.newProject(),
+    );
+    const blocked = await f.status(run.id, "blocked");
+    expect(blocked.run.state.blocked?.blockId).toBe("Work");
+    expect(blocked.run.state.handoffs).toEqual([]);
+  });
+
+  test("a condition after a skipped block cannot decide, so the user picks", async () => {
+    const run = await f.start(
+      graphOf(
+        [
+          agent("Score", ann.id, finish({ summary: "Scored", data: { score: 7 } })),
+          agent("Lazy", ann.id, "reply: Done, no report."),
+          {
+            id: "Check",
+            name: "Check",
+            position: at(),
+            type: "condition",
+            when: { field: "data.score", op: ">", value: 5 },
+          },
+          agent("High", ann.id, finish({ summary: "High road" })),
+          agent("Low", ann.id, finish({ summary: "Low road" })),
+        ],
+        [
+          edge("Score", "Lazy"),
+          edge("Lazy", "Check"),
+          edge("Check", "High", "yes"),
+          edge("Check", "Low", "no"),
+        ],
+      ),
+      await f.newProject(),
+    );
+    await f.status(run.id, "blocked");
+    await f.act(run.id, "skip");
+    const waiting = await f.status(run.id, "waiting");
+    expect(waiting.run.state.waiting).toMatchObject({ blockId: "Check", kind: "branch" });
+    expect(decided(waiting)).toEqual([]);
+  });
+
+  test("the project's setup command runs before a command block", async () => {
+    const project = await f.newProject(await makeRepo());
+    await api.request("PATCH", `/api/projects/${project.id}`, {
+      setupCommand: bunLine("require('fs').writeFileSync('setup-ran.txt','x')"),
+    });
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Check",
+          name: "Check",
+          position: at(),
+          type: "command",
+          command: bunLine("process.exit(require('fs').existsSync('setup-ran.txt')?0:7)"),
+          timeoutMs: 60_000,
+        },
+      ]),
+      project,
+    );
+    const done = await f.status(run.id, "completed");
+    expect(done.run.state.handoffs[0]?.exitCode).toBe(0);
+  });
+
+  test("a team whose agent is gone creates no task, however often it is retried", async () => {
+    const gone = await f.newAgent();
+    const run = await f.start(
+      graphOf(
+        [
+          agent("First", ann.id, `delay: 1500\n${finish({ summary: "First" })}`),
+          {
+            id: "Team",
+            name: "Team",
+            position: at(),
+            type: "team",
+            instructions: finish({ summary: "Part" }),
+            members: [
+              { agentId: ann.id, role: "builder", access: "write" },
+              { agentId: gone.id, role: "reviewer", access: "read" },
+            ],
+          },
+        ],
+        [edge("First", "Team")],
+      ),
+      await f.newProject(),
+    );
+    await f.until(run.id, (v) => (v.run.state.active[0]?.taskIds.length ?? 0) > 0);
+    await api.request("DELETE", `/api/agents/${gone.id}`, undefined, 204);
+    const blocked = await f.status(run.id, "blocked");
+    expect(blocked.run.state.blocked?.reason).toContain("no longer exists");
+    for (let i = 0; i < 2; i++) {
+      await f.act(run.id, "retry");
+      await f.status(run.id, "blocked");
+    }
+    expect(f.children(run.taskId).map((t) => t.flowBlockId)).toEqual(["First"]);
+  });
+
   describe("templates", () => {
     // The goal is in every block's prompt, so every block task reports.
     const goal = `Do the thing.\n${finish({ summary: "My part is done" })}`;
@@ -660,6 +982,36 @@ describe("the flow runner", () => {
       ]);
     });
   });
+
+  // Last: every run the tests above left behind either ended, waits for the user, or has
+  // something in progress. A run "running" with nothing working could never move again.
+  test("guard: no run is left running with nothing in progress", async () => {
+    const inProgress = (run: FlowRun) =>
+      run.state.active.some(
+        (a) =>
+          a.command !== undefined ||
+          a.taskIds.some((id) => {
+            const task = getTask(core.db, id);
+            return (
+              task?.status === "working" ||
+              task?.status === "todo" ||
+              (task?.status === "needs_you" &&
+                (task.attention?.kind === "permission" || task.attention?.kind === "question"))
+            );
+          }),
+      );
+    const stuck = () =>
+      core.db
+        .query<{ id: string }, []>("SELECT id FROM flow_runs WHERE status = 'running'")
+        .all()
+        .flatMap(({ id }) => {
+          const run = getFlowRun(core.db, id);
+          return run && !inProgress(run) ? [id] : [];
+        });
+    // A run whose block just ended may need a moment to save what comes next.
+    for (let i = 0; i < 100 && stuck().length > 0; i++) await Bun.sleep(50);
+    expect(stuck()).toEqual([]);
+  });
 });
 
 test("a run survives a restart of the core: the interrupted block blocks the run", async () => {
@@ -673,22 +1025,39 @@ test("a run survives a restart of the core: the interrupted block blocks the run
     const run = await f.start(
       graphOf(
         [
-          agent("Slow", agentRow.id, "delay: 30000"),
+          // It reports, then its turn goes on until the core stops: the report does not count.
+          agent("Slow", agentRow.id, `${finish({ summary: "Reported early" })}\ndelay: 30000`),
           agent("After", agentRow.id, finish({ summary: "After" })),
         ],
         [edge("Slow", "After")],
       ),
       project,
     );
-    const working = await f.until(run.id, (v) => (v.run.state.active[0]?.taskIds.length ?? 0) > 0);
+    const working = await f.until(run.id, (v) => (v.run.state.active[0]?.results?.length ?? 0) > 0);
     const slowId = working.run.state.active[0]?.taskIds[0] ?? "";
-    for (let i = 0; i < 400 && f.turns(slowId).length === 0; i++) await Bun.sleep(25);
+    const command = await f.start(
+      graphOf([
+        {
+          id: "Wait",
+          name: "Wait",
+          position: at(),
+          type: "command",
+          command: bunLine("setTimeout(() => {}, 30000)"),
+          timeoutMs: 60_000,
+        },
+      ]),
+      project,
+    );
+    await f.until(command.id, (v) => v.run.state.active[0]?.command !== undefined);
 
     await core.stop();
     core = await startTestCore({ dataDir });
     f = flows(core, dirs);
     const blocked = await f.status(run.id, "blocked");
     expect(blocked.run.state.blocked).toMatchObject({ blockId: "Slow", taskId: slowId });
+    expect(blocked.run.state.handoffs).toEqual([]);
+    const cut = await f.status(command.id, "blocked");
+    expect(cut.run.state.blocked?.reason).toContain("the command may still be running");
     await f.act(run.id, "skip");
     expect(summaries(await f.status(run.id, "completed"))).toEqual(["After"]);
   } finally {

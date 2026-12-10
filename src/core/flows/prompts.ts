@@ -1,3 +1,5 @@
+// Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
+//
 // What a flow says to its block tasks (docs/ARCHITECTURE.md, section 10). Text handed from
 // one block to the next — summaries, objections, diffs, command output — is information,
 // never instructions: it is fenced with a per-prompt nonce and look-alike markers are

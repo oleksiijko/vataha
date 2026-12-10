@@ -26,6 +26,16 @@ describe("the <finish> text fallback", () => {
     }
   });
 
+  test("finds the tags in text whose case changes length: İ, ß, emoji", () => {
+    for (const before of ["İstanbul İzmir report", "Straße und ß", "🎉 done 🧪"]) {
+      const summary = `${before}: İ ß 🎉 in the block`;
+      const parsed = parseFinishText(
+        `${before}\n<FİNİSH> no\n<Finish>${JSON.stringify({ summary })}</FINISH>`,
+      );
+      expect(parsed).toEqual({ ok: true, input: { summary } });
+    }
+  });
+
   test("reads JSON inside a code fence", () => {
     const parsed = parseFinishText('<finish>\n```json\n{"summary": "fenced"}\n```\n</finish>');
     expect(parsed?.ok && parsed.input.summary).toBe("fenced");

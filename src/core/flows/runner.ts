@@ -16,7 +16,8 @@ import type {
   FlowActive,
   FlowEvent,
   FlowHandoff,
-  FlowReplayEntry,
+  FlowReplayPage,
+  FlowReplayQuery,
   FlowRun,
   FlowRunView,
   PickFlow,
@@ -40,10 +41,7 @@ import {
   insertRow,
   itemFromRow,
   listFlowEvents,
-  listTaskEvents,
   listTurns,
-  type RoomMessageRow,
-  roomMessageFromRow,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError } from "../http/server";
@@ -65,6 +63,7 @@ import {
 import { parseFinishText, toResult } from "./finish";
 import {
   agentIdsOf,
+  blockAgentIds,
   blockOf,
   choiceName,
   edgeFor,
@@ -87,6 +86,7 @@ import {
   reminderPrompt,
   teamRole,
 } from "./prompts";
+import { replayPage } from "./replay";
 import type { FlowStore } from "./store";
 
 export interface FlowRunnerDeps {
@@ -109,7 +109,8 @@ export interface FlowRunner {
   skip(runId: string): Promise<FlowRun>;
   stop(runId: string): Promise<FlowRun>;
   pick(runId: string, choice: PickFlow): Promise<FlowRun>;
-  replay(runId: string): FlowReplayEntry[];
+  /** One page of the replay of section 17, newest first back to the start. */
+  replay(runId: string, query: FlowReplayQuery): FlowReplayPage;
   /** The `finish` tool: records the calling block task's result; it counts when its turn ends. */
   recordFinish(taskId: string, input: FinishInput): Promise<string>;
   dispose(): void;
@@ -198,9 +199,11 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
 
   /**
    * Runs `fn` alone for its run and saves what it changed. A refusal (HttpError, ToolError)
-   * changes nothing; any other failure blocks the run so the user can retry, skip or stop.
+   * of a user's request changes nothing and answers the request. Any other failure, and a
+   * refusal met by a job an event started (a turn ending, a command ending, a restart),
+   * blocks the run with its message, so retry, skip and stop work.
    */
-  function job<T>(runId: string, fn: (job: Job) => Promise<T>): Promise<T> {
+  function job<T>(runId: string, fn: (job: Job) => Promise<T>, fromEvent = false): Promise<T> {
     return exclusive(runId, async () => {
       if (disposed) throw new HttpError(503, "Vataha is stopping.");
       const ctx: Job = { run: mustRun(runId), events: [], dirty: false };
@@ -209,31 +212,38 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         if (ctx.events.length > 0 || ctx.dirty) save(ctx);
         return result;
       } catch (error) {
-        if (error instanceof HttpError || error instanceof ToolError) throw error;
-        console.error(`[flows] run ${runId} failed:`, error);
+        const refused = error instanceof HttpError || error instanceof ToolError;
+        if (refused && !fromEvent) throw error;
+        if (!refused) console.error(`[flows] run ${runId} failed:`, error);
         if (getFlowRun(db, runId) && LIVE.has(ctx.run.status)) {
           const active = ctx.run.state.active[0];
+          const blockId =
+            active?.blockId ?? ctx.run.state.blocked?.blockId ?? ctx.run.snapshot.startBlockId;
           setBlocked(ctx, {
-            blockId:
-              active?.blockId ?? ctx.run.state.blocked?.blockId ?? ctx.run.snapshot.startBlockId,
+            blockId,
             taskId: null,
-            reason: `The flow stopped on an error: ${messageOf(error)}`,
+            reason: refused
+              ? `"${blockName(ctx.run)(blockId)}" could not go on: ${messageOf(error)}`
+              : `The flow stopped on an error: ${messageOf(error)}`,
           });
           save(ctx);
         }
-        throw new HttpError(500, `The flow stopped on an error: ${messageOf(error)}`);
+        throw refused
+          ? error
+          : new HttpError(500, `The flow stopped on an error: ${messageOf(error)}`);
       } finally {
         if (!disposed) refreshCard(runId);
       }
     });
   }
 
-  /** A job started by an event, not by a request: its failure is logged, never thrown. */
+  /** A job started by an event, not by a request: what it cannot do blocks the run. */
   function background(runId: string, fn: (job: Job) => Promise<void>): void {
     if (disposed) return;
-    job(runId, fn).catch((error: unknown) => {
-      // A job queued before the core stopped does nothing; a run deleted meanwhile neither.
-      if (!(error instanceof HttpError && (error.status === 404 || error.status === 503))) {
+    job(runId, fn, true).catch((error: unknown) => {
+      // Refusals and failures are on the run by now; a job queued before the core stopped, or
+      // for a run deleted meanwhile, does nothing. Only a failure to record them is left.
+      if (!(error instanceof HttpError || error instanceof ToolError)) {
         console.error(`[flows] run ${runId}:`, messageOf(error));
       }
     });
@@ -282,33 +292,40 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     return block.type === "team" ? "member" : "agent";
   }
 
-  /** Finished contenders in race order: the judge names them A, B, C. */
-  /** A result counts once its task's turn has ended: until then the agent may still change it. */
+  /**
+   * A result counts once its task's turn has ended: until then the agent may still change it.
+   * A task deleted after it reported counts too.
+   */
   function reported(active: FlowActive, taskId: string): boolean {
     const task = getTask(db, taskId);
-    return resultOf(active, taskId) !== null && task !== null && stopped(task);
+    return resultOf(active, taskId) !== null && (task === null || stopped(task));
   }
 
+  /** Finished contenders in race order. */
   const finishedContenders = (active: FlowActive): string[] =>
     (active.race?.contenders ?? []).filter((id) => reported(active, id));
 
   function rulesFor(run: FlowRun, active: FlowActive, block: Block, role: Role): FinishRules {
     if (role === "critic") return { verdict: true };
-    if (role === "judge") {
-      return { winners: finishedContenders(active).map((_, i) => LETTERS[i] ?? String(i + 1)) };
-    }
+    if (role === "judge") return { winners: (active.race?.shown ?? []).map((s) => s.letter) };
     if (role !== "agent") return {};
     const out = outgoing(run.snapshot, block.id);
     return out.length > 1 ? { choices: out.map((e) => choiceName(run.snapshot, e)) } : {};
   }
 
-  /** The newest results that are not gate notes: what a predicate reads. */
+  /** What a predicate reads: the results of the block the run arrived from (none if skipped). */
   function predicateInputs(run: FlowRun): FlowHandoff[] {
-    const candidates = run.state.handoffs.filter((h) => h.source !== "gate");
-    const last = candidates.at(-1);
-    if (!last) return [];
-    return candidates.filter((h) => h.step === last.step && h.blockId === last.blockId);
+    const from = run.state.inputsFrom;
+    if (!from) return [];
+    return run.state.handoffs.filter(
+      (h) => h.blockId === from.blockId && h.step === from.step && h.source !== "gate",
+    );
   }
+
+  /** The next condition or loop reads what `block` hands on at this step. */
+  const arrivedFrom = (ctx: Job, block: Block) => {
+    ctx.run.state.inputsFrom = { blockId: block.id, step: ctx.run.state.steps };
+  };
 
   function lastTurnOf(taskId: string) {
     const session = getTaskSession(db, taskId);
@@ -607,11 +624,41 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
       });
     }
     ctx.run.state.active = [];
+    arrivedFrom(ctx, block);
     if (active) markDone(active.taskIds);
     await follow(ctx, block, next);
   }
 
   // ─── Starting blocks ────────────────────────────────────────────────────────────────────
+
+  /** Why an agent cannot run a block now, or null. */
+  function agentProblem(agentId: string): string | null {
+    const agent = getAgent(db, agentId);
+    if (!agent) return "The flow uses an agent that no longer exists. Choose another.";
+    const engine = engines.get(agent.engineId);
+    if (!engine)
+      return `${agent.name} uses the engine "${agent.engineId}", which Vataha does not know.`;
+    if (engine.status?.installed === false) {
+      return `${agent.name} uses ${engine.label}, which is not installed. ${engine.installHint}`;
+    }
+    return null;
+  }
+
+  /** Creates a block's tasks one by one; when one fails, the ones made so far go again. */
+  async function createAll(specs: Array<() => Promise<Task>>): Promise<Task[]> {
+    const created: Task[] = [];
+    try {
+      for (const make of specs) created.push(await make());
+      return created;
+    } catch (error) {
+      for (const task of created) {
+        await tasks.remove(task.id, { force: true }).catch((late: unknown) => {
+          console.error(`[flows] could not remove block task ${task.id}:`, late);
+        });
+      }
+      throw error;
+    }
+  }
 
   function beginTask(taskId: string): void {
     const { done } = tasks.begin(taskId);
@@ -688,6 +735,11 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
 
   async function startBlock(ctx: Job, block: Block): Promise<void> {
     const now = Date.now();
+    // Checked before any task exists, so a block that cannot start leaves nothing behind.
+    for (const agentId of blockAgentIds(block)) {
+      const problem = agentProblem(agentId);
+      if (problem) throw new Error(problem);
+    }
     switch (block.type) {
       case "agent": {
         const task = await createBlockTask(ctx, block, {
@@ -709,17 +761,17 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         return;
       }
       case "team": {
-        const members: Task[] = [];
-        for (const member of block.members) {
-          members.push(
-            await createBlockTask(ctx, block, {
-              agentId: member.agentId,
-              access: member.access,
-              title: titleFor(block, member.role.trim() || getAgent(db, member.agentId)?.name),
-              prompt: "(the prompt follows once the whole team is in the room)",
-            }),
-          );
-        }
+        const members = await createAll(
+          block.members.map(
+            (member) => () =>
+              createBlockTask(ctx, block, {
+                agentId: member.agentId,
+                access: member.access,
+                title: titleFor(block, member.role.trim() || getAgent(db, member.agentId)?.name),
+                prompt: "(the prompt follows once the whole team is in the room)",
+              }),
+          ),
+        );
         const card = mustCard(ctx.run);
         const handles = new Map(
           (card.roomId ? rooms.get(card.roomId).members : []).map((m) => [m.taskId, m.handle]),
@@ -746,22 +798,22 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
       }
       case "race": {
         const tip = await flowTip(ctx);
-        const contenders: Task[] = [];
-        for (const [i, contender] of block.contenders.entries()) {
-          contenders.push(
-            await createBlockTask(ctx, block, {
-              agentId: contender.agentId,
-              access: "write",
-              title: titleFor(block, `contender ${LETTERS[i] ?? i + 1}`),
-              prompt: blockPrompt({
-                ...promptInput(ctx, block, block.instructions),
-                role: CONTENDER_ROLE,
-                rules: {},
+        const contenders = await createAll(
+          block.contenders.map(
+            (contender, i) => () =>
+              createBlockTask(ctx, block, {
+                agentId: contender.agentId,
+                access: "write",
+                title: titleFor(block, `contender ${LETTERS[i] ?? i + 1}`),
+                prompt: blockPrompt({
+                  ...promptInput(ctx, block, block.instructions),
+                  role: CONTENDER_ROLE,
+                  rules: {},
+                }),
+                ownWorktreeFrom: tip,
               }),
-              ownWorktreeFrom: tip,
-            }),
-          );
-        }
+          ),
+        );
         const ids = contenders.map((t) => t.id);
         ctx.run.state.contenders = [...(ctx.run.state.contenders ?? []), ...ids];
         startActive(ctx, {
@@ -961,6 +1013,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     });
     event(ctx, { kind: "decided", data: { blockId: block.id, label: port, detail: head } });
     ctx.run.state.active = [];
+    arrivedFrom(ctx, block);
     await followPort(ctx, block, port);
   }
 
@@ -1001,6 +1054,20 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
 
     const block = mustBlock(run, active.blockId);
     const role = roleOf(active, block, taskId);
+    // A turn that failed, was stopped or was cut off blocks, whatever it reported before.
+    const turnStatus = last?.turn?.status;
+    let failure: string | null = null;
+    if (task.status === "todo") failure = "Vataha stopped before it started.";
+    else if (turnStatus === "cancelled") failure = "Its turn was stopped.";
+    else if (
+      turnStatus === "failed" ||
+      turnStatus === "interrupted" ||
+      task.status === "needs_you"
+    ) {
+      failure = task.attention?.detail ?? "Its turn failed.";
+    }
+    if (failure !== null) return onFailure(ctx, block, active, taskId, role, failure);
+
     let result = resultOf(active, taskId);
     let problem: string | null = null;
     if (!result) {
@@ -1019,12 +1086,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     if (result) return onResult(ctx, block, active, taskId, role, result);
 
     const reminded = active.reminded ?? [];
-    const cancelled = last?.turn?.status === "cancelled";
-    let failure: string | null = null;
-    if (task.status === "todo") failure = "Vataha stopped before it started.";
-    else if (cancelled) failure = "Its agent was stopped before it reported a result.";
-    else if (task.status === "needs_you") failure = task.attention?.detail ?? "Its turn failed.";
-    else if (task.archivedAt !== null) failure = "Its task was archived.";
+    if (task.archivedAt !== null) failure = "Its task was archived.";
     else if (reminded.includes(taskId)) {
       failure = `It did not report a result after a reminder${problem ? ` (${problem})` : ""}.`;
     }
@@ -1061,7 +1123,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     setBlocked(ctx, {
       blockId: block.id,
       taskId,
-      reason: `"${block.name}"${who} has no result. ${failure}`,
+      reason: `"${block.name}"${who} did not finish. ${failure}`,
     });
   }
 
@@ -1123,12 +1185,13 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
       });
       return;
     }
+    const shown = finished.map((taskId, i) => ({ letter: LETTERS[i] ?? String(i + 1), taskId }));
     const entries = [];
-    for (const [i, id] of finished.entries()) {
-      const changes = await tasks.changes(id).catch(() => null);
+    for (const { letter, taskId } of shown) {
+      const changes = await tasks.changes(taskId).catch(() => null);
       entries.push({
-        letter: LETTERS[i] ?? String(i + 1),
-        summary: resultOf(active, id)?.summary ?? "",
+        letter,
+        summary: resultOf(active, taskId)?.summary ?? "",
         diff: changes?.diff ?? "",
       });
     }
@@ -1143,23 +1206,17 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
       }),
     });
     active.race.judgeTaskId = judge.id;
+    active.race.shown = shown;
     active.taskIds.push(judge.id);
     ctx.dirty = true;
     beginTask(judge.id);
   }
 
-  /** The contender a judge's `next` names: a letter, a task id, or a unique agent name. */
+  /** The contender a judge's `next` names, read against the letters it was shown, and only those. */
   function contenderNamed(active: FlowActive, next: string | null): string | null {
     if (next === null) return null;
-    const finished = finishedContenders(active);
     const key = labelKey(next).replace(/^result\s+/, "");
-    const byLetter = finished.find((_, i) => (LETTERS[i] ?? "").toLowerCase() === key);
-    if (byLetter) return byLetter;
-    if (finished.includes(next.trim())) return next.trim();
-    const byName = finished.filter(
-      (id) => labelKey(getAgent(db, getTask(db, id)?.agentId ?? "")?.name) === key,
-    );
-    return byName.length === 1 ? (byName[0] ?? null) : null;
+    return active.race?.shown?.find((s) => s.letter.toLowerCase() === key)?.taskId ?? null;
   }
 
   async function judged(
@@ -1168,24 +1225,22 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     active: FlowActive,
     result: FinishResult,
   ): Promise<void> {
+    const shown = active.race?.shown ?? [];
     const winner = contenderNamed(active, result.next);
-    const finished = finishedContenders(active);
-    if (winner) {
-      const refusal = await fastForward(ctx, winner);
-      if (!refusal) return raceWon(ctx, block, active, winner, "judge");
-      setWaiting(ctx, {
+    if (!winner) {
+      return setBlocked(ctx, {
         blockId: block.id,
-        kind: "pick",
-        reason: `The judge picked ${getTask(db, winner)?.title ?? winner}, but ${refusal} Pick the winner.`,
-        options: finished,
+        taskId: active.race?.judgeTaskId ?? null,
+        reason: `The judge of "${block.name}" named ${result.next ? `"${result.next}"` : "no result"}, which is not one of the results it was shown (${shown.map((s) => s.letter).join(", ")}). Retry runs the race again; skip goes on without it.`,
       });
-      return;
     }
+    const refusal = await fastForward(ctx, winner);
+    if (!refusal) return raceWon(ctx, block, active, winner, "judge");
     setWaiting(ctx, {
       blockId: block.id,
       kind: "pick",
-      reason: `The judge of "${block.name}" did not name a winner${result.next ? ` ("${result.next}")` : ""}. Pick it.`,
-      options: finished,
+      reason: `The judge picked ${getTask(db, winner)?.title ?? winner}, but ${refusal} Pick the winner.`,
+      options: shown.map((s) => s.taskId),
     });
   }
 
@@ -1344,6 +1399,23 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
       command.controller.abort();
       commands.delete(runId);
     }
+    // A block task deleted directly: what it reported counts; without a result the run blocks.
+    const live = db
+      .query<{ id: string }, [string]>(
+        "SELECT id FROM flow_runs WHERE status = 'running' AND instr(state, ?1) > 0",
+      )
+      .all(taskId);
+    for (const { id } of live) {
+      background(id, async (ctx) => {
+        const active = activeOf(ctx.run);
+        if (ctx.run.status !== "running" || !active?.taskIds.includes(taskId)) return;
+        const block = mustBlock(ctx.run, active.blockId);
+        const role = roleOf(active, block, taskId);
+        const result = resultOf(active, taskId);
+        if (result) return onResult(ctx, block, active, taskId, role, result);
+        return onFailure(ctx, block, active, taskId, role, "Its task was deleted.");
+      });
+    }
   }
 
   const unsubscribe = [
@@ -1375,7 +1447,8 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         return setBlocked(ctx, {
           blockId: active.blockId,
           taskId: null,
-          reason: "Vataha stopped while the command ran. Retry to run it again.",
+          reason:
+            "Vataha stopped while the command ran. If Vataha was stopped abruptly, the command may still be running; Retry runs it again even so.",
         });
       }
       for (const taskId of [...active.taskIds]) await settle(ctx, taskId, true);
@@ -1392,18 +1465,8 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     const project = getProject(db, input.projectId);
     if (!project) throw new HttpError(404, "No such project.");
     for (const agentId of agentIdsOf(graph)) {
-      const agent = getAgent(db, agentId);
-      if (!agent) throw badRequest("The flow uses an agent that no longer exists. Choose another.");
-      const engine = engines.get(agent.engineId);
-      if (!engine)
-        throw badRequest(
-          `${agent.name} uses the engine "${agent.engineId}", which Vataha does not know.`,
-        );
-      if (engine.status?.installed === false) {
-        throw badRequest(
-          `${agent.name} uses ${engine.label}, which is not installed. ${engine.installHint}`,
-        );
-      }
+      const problem = agentProblem(agentId);
+      if (problem) throw badRequest(problem);
     }
     const repo = await repoOf(project.path);
     if (graph.blocks.some((b) => b.type === "race") && !repo) {
@@ -1558,6 +1621,8 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         await abandonActive(ctx);
         if (active) markDone(active.taskIds);
         ctx.run.state.active = [];
+        // A skipped block hands on nothing: a predicate after it cannot decide.
+        if (!(block.type in PORTS) && block.type !== "gate") arrivedFrom(ctx, block);
         await skipPast(ctx, block);
       }),
 
@@ -1608,41 +1673,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         await enterBlock(ctx, edge.to);
       }),
 
-    replay(runId) {
-      const run = mustRun(runId);
-      const entries: FlowReplayEntry[] = listFlowEvents(db, runId).map((e) => ({
-        source: "flow",
-        at: e.createdAt,
-        event: e,
-      }));
-      const children = db
-        .query<{ id: string }, [string]>("SELECT id FROM tasks WHERE parent_task_id = ?1")
-        .all(run.taskId);
-      for (const { id } of children) {
-        for (const e of listTaskEvents(db, { taskId: id })) {
-          entries.push({ source: "task", at: e.createdAt, event: e });
-        }
-      }
-      const roomId = getTask(db, run.taskId)?.roomId ?? null;
-      if (roomId) {
-        const rows = db
-          .query<RoomMessageRow, [string]>(
-            "SELECT * FROM room_messages WHERE room_id = ?1 ORDER BY id",
-          )
-          .all(roomId);
-        for (const message of rows.map(roomMessageFromRow)) {
-          entries.push({
-            source: "room",
-            at: message.createdAt,
-            messageId: message.id,
-            senderTaskId: message.senderTaskId,
-            mentions: message.mentions,
-          });
-        }
-      }
-      // A stable sort keeps each source's own order for moments with the same timestamp.
-      return entries.sort((a, b) => a.at - b.at);
-    },
+    replay: (runId, query) => replayPage(db, mustRun(runId), query),
 
     async recordFinish(taskId, input) {
       const task = getTask(db, taskId);
