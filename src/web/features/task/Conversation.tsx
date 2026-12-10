@@ -167,7 +167,8 @@ export function Conversation({
         onScroll={(event) =>
           dispatch({ type: "scrolled", distance: distanceFromBottom(event.currentTarget) })
         }
-        className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+        // Agent text can hold words longer than the column; they break rather than scroll.
+        className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none] [overflow-wrap:anywhere]"
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the log scrolls by keyboard
         tabIndex={0}
         aria-label="Conversation"

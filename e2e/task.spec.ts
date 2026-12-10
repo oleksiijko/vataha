@@ -449,3 +449,82 @@ test.describe("task page: long chats", () => {
     await expect(log.getByRole("button", { name: /earlier messages/ })).toHaveCount(0);
   });
 });
+
+test.describe("task page: long words", () => {
+  const word = (c: string) => c.repeat(300);
+  const hostile = (): Item[] => {
+    const item = itemFactory(Date.now());
+    return [
+      item("user_message", { text: `Look at ${word("u")}`, queued: false }),
+      item("agent_thought", { text: word("t") }),
+      item("tool_call", {
+        toolCallId: "call-long",
+        title: `Read src/${word("p")}.ts`,
+        toolKind: "execute",
+        status: "failed",
+        input: { command: `cat ${word("i")}` },
+        content: [{ type: "content", content: { type: "text", text: word("o") } }],
+        locations: [{ path: `src/${word("l")}.ts` }],
+      }),
+      item("plan", {
+        entries: [
+          { content: word("s"), status: "in_progress" },
+          { content: "short step", status: "pending" },
+        ],
+      }),
+      item("agent_message", {
+        text: `${word("a")} and https://example.com/${word("h")} and \`${word("c")}\``,
+      }),
+      item("notice", { level: "warning", text: word("w") }),
+      item("notice", { level: "error", text: word("e") }),
+      item("notice", { level: "info", text: word("n") }),
+      item("room_digest", { roomId: "rom000000001", messageIds: [1] }),
+      item("proposal", {
+        proposalId: "prp000000009",
+        summary: word("y"),
+        items: [
+          {
+            op: "create_task",
+            ref: "t1",
+            project: "prj000000001",
+            prompt: word("z"),
+            start: false,
+          },
+        ],
+        status: "pending",
+        results: null,
+      }),
+      item("question", {
+        requestId: "req-long",
+        text: word("q"),
+        options: [word("f"), "Blue"],
+        status: "pending",
+        answer: null,
+      }),
+    ];
+  };
+
+  for (const width of [390, 1440]) {
+    test(`300-character tokens never scroll sideways at ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await openTask(page, {
+        task: { status: "needs_you", attention: { kind: "question", detail: "?" } },
+        items: hostile(),
+      });
+      const log = chat(page);
+      const closed = log.locator("button[aria-expanded=false]");
+      for (let i = 0; i < 20 && (await closed.count()) > 0; i++) await closed.first().click();
+      await page.getByTestId("plan-dock").getByRole("button").first().click();
+      const overflow = await page.evaluate(() => {
+        const wide = (el: Element | null) => (el ? el.scrollWidth - el.clientWidth : 0);
+        return {
+          page: wide(document.documentElement),
+          chat: wide(document.querySelector('[aria-label="Conversation"]')),
+          card: wide(document.querySelector("[data-testid=request-card]")),
+          dock: wide(document.querySelector("[data-testid=plan-dock]")),
+        };
+      });
+      expect(overflow).toEqual({ page: 0, chat: 0, card: 0, dock: 0 });
+    });
+  }
+});

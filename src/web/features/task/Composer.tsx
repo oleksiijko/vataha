@@ -203,7 +203,7 @@ function RequestCard({
     <section
       aria-label={request.kind === "permission" ? "Permission request" : "Question"}
       data-testid="request-card"
-      className="flex flex-col gap-3 rounded-xl border border-warning/40 bg-warning-tint p-3"
+      className="flex flex-col gap-3 rounded-xl border border-warning/40 bg-warning-tint p-3 [overflow-wrap:anywhere]"
     >
       <div className="flex items-start justify-between gap-2">
         {request.kind === "permission" ? (
@@ -224,6 +224,7 @@ function RequestCard({
               variant={index === (firstAllow === -1 ? 0 : firstAllow) ? "default" : "outline"}
               disabled={answering !== null}
               aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
+              className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal"
               onClick={() => void answer(option.id)}
             >
               {answering === option.id ? "Sending…" : option.label}
