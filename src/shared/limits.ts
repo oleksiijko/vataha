@@ -26,8 +26,10 @@ export const HALT_WAIT_MS = 10_000;
 // Project notes (section 20)
 export const NOTE_BODY_MAX_BYTES = 2 * 1024;
 export const NOTE_REFS_MAX = 20;
+/** A larger referenced file is refused by note_add and never read for freshness. */
+export const NOTE_REF_MAX_BYTES = 16 * 1024 * 1024;
 export const NOTES_PER_PROJECT_MAX = 500;
-/** Notes shown in a task's first prompt. */
+/** Notes shown after a task session's preamble. */
 export const NOTES_PROMPT_MAX_BYTES = 6 * 1024;
 /** What one note_list call returns at most. */
 export const NOTE_LIST_MAX_BYTES = 16 * 1024;

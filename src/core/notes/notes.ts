@@ -14,14 +14,13 @@ import {
   noteRefSchema,
   noteTitleKey,
   type Project,
-  type Task,
 } from "@shared/contracts";
 import { newId, randomHex } from "@shared/ids";
 import { NOTES_PER_PROJECT_MAX } from "@shared/limits";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
-import { getProject, insertRow } from "../db/rows";
+import { getProject, getTask, insertRow } from "../db/rows";
 import { HttpError } from "../http/server";
 import { checkRefs, freshnessOf, ignoresCase } from "./files";
 import { composeNotesSection, normalizeRefPath } from "./prompt";
@@ -52,8 +51,11 @@ export interface NoteService {
   /** The user's edit; the files are checked again against the project folder. */
   update(noteId: string, patch: NotePatch): Promise<NoteView>;
   remove(noteId: string): void;
-  /** "What earlier work established", for a task's first prompt; null when there are no notes. */
-  promptSection(task: Task): Promise<string | null>;
+  /**
+   * "What earlier work established", sent after the preamble of the task's session ahead of
+   * `prompt`; null when there are no notes. Throws an Error whose message is for the user.
+   */
+  promptSection(taskId: string, prompt: string): Promise<string | null>;
 }
 
 type NoteRow = {
@@ -130,13 +132,25 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
     if (!project) throw new HttpError(404, "No such project.");
     return project;
   };
+  const invalidRows = new Set<string>();
+  /** The project's notes; a row that does not parse is skipped and reported once. */
   const rowsOf = (projectId: string) =>
     db
       .query<NoteRow, [string]>(
         "SELECT * FROM notes WHERE project_id = ?1 ORDER BY updated_at DESC, rowid DESC",
       )
       .all(projectId)
-      .map(rowToNote);
+      .flatMap((row) => {
+        try {
+          return [rowToNote(row)];
+        } catch (error) {
+          if (!invalidRows.has(row.id)) {
+            invalidRows.add(row.id);
+            console.error("[notes] skipping a note:", error);
+          }
+          return [];
+        }
+      });
   const getNote = (id: string): Note | null => {
     const row = db.query<NoteRow, [string]>("SELECT * FROM notes WHERE id = ?1").get(id);
     return row ? rowToNote(row) : null;
@@ -236,6 +250,10 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
     const next = transaction(db, () => {
       const current = getNote(noteId);
       if (!current) throw new HttpError(404, "No such note.");
+      // Checking the files took time; an edit saved meanwhile must not be overwritten.
+      if (current.updatedAt !== note.updatedAt) {
+        throw new HttpError(409, "The note changed while this edit was checked. Load it again.");
+      }
       const title = patch.title ?? current.title;
       const clash = byTitle(current.projectId, title);
       if (clash && clash.id !== current.id) {
@@ -265,17 +283,23 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
     bus.emit("notes.updated", { projectId: note.projectId });
   }
 
-  async function promptSection(task: Task): Promise<string | null> {
-    const project = getProject(db, task.projectId);
-    if (!project) return null;
-    const notes = await list(project.id);
-    if (notes.length === 0) return null;
-    return composeNotesSection({
-      notes,
-      prompt: task.prompt,
-      ignoreCase: ignoresCase(project.path),
-      nonce: randomHex(4),
-    });
+  async function promptSection(taskId: string, prompt: string): Promise<string | null> {
+    try {
+      const task = getTask(db, taskId);
+      const project = task ? getProject(db, task.projectId) : null;
+      if (!project) return null;
+      const notes = await list(project.id);
+      if (notes.length === 0) return null;
+      return composeNotesSection({
+        notes,
+        prompt,
+        ignoreCase: ignoresCase(project.path),
+        nonce: randomHex(4),
+      });
+    } catch (error) {
+      console.error(`[notes] could not read the notes for task ${taskId}:`, error);
+      throw new Error("Project notes could not be read, so this task started without them.");
+    }
   }
 
   return { list, add, update, remove, promptSection };

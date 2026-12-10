@@ -1284,17 +1284,24 @@ export type Note = z.infer<typeof noteSchema>;
 export const noteViewSchema = noteSchema.extend({ freshness: noteFreshnessSchema });
 export type NoteView = z.infer<typeof noteViewSchema>;
 
-/** What makes two notes "the same": the title trimmed, whitespace collapsed, case folded. */
+/**
+ * What makes two notes "the same": the title in NFC, trimmed, whitespace collapsed and case
+ * folded through upper case, so "Straße" and "STRASSE" or "σοφος" and "σοφοσ" are one title.
+ */
 export const noteTitleKey = (title: string) =>
-  title.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  title.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase().toLowerCase();
 
-// Control characters (tab and line feed aside), line and paragraph separators, format and
-// private-use characters, lone surrogates and every character that renders as nothing: in
-// text an engine reads, any of them could hide instructions from the user.
+// Control characters (tab and line breaks included), line and paragraph separators, format
+// and private-use characters, lone surrogates, every character that renders as nothing and
+// the blank Braille pattern (the Hangul fillers are default-ignorable already): in text an
+// engine reads, any of them could hide instructions from the user.
 const HIDDEN_CHARACTER =
-  /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\u{2028}\u{2029}\u{fff9}-\u{fffb}]/u;
+  /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Default_Ignorable_Code_Point}\u{2028}\u{2029}\u{2800}\u{fff9}-\u{fffb}]/u;
 const HIDDEN_MESSAGE = "Remove control and invisible characters";
-const visible = (text: string) => !HIDDEN_CHARACTER.test(text.replace(/[\t\n]/g, ""));
+/** Whether `text` has none of the characters above; the one check for note text and paths. */
+export const isVisibleText = (text: string) => !HIDDEN_CHARACTER.test(text);
+/** Text that may span lines: tab and line feed are allowed. */
+const visibleMultiline = (text: string) => isVisibleText(text.replace(/[\t\n]/g, ""));
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
 
 const noteTitleInput = z
@@ -1303,7 +1310,7 @@ const noteTitleInput = z
   .min(1, "Write a title")
   .max(L.TITLE_MAX)
   .refine((t) => !/[\r\n\t]/.test(t), "Write the title on one line")
-  .refine(visible, HIDDEN_MESSAGE)
+  .refine(isVisibleText, HIDDEN_MESSAGE)
   .describe("One line that states the point, e.g. 'Task status is derived only in tasks.ts'.");
 
 const noteBodyInput = z
@@ -1311,17 +1318,18 @@ const noteBodyInput = z
   .overwrite((t) => t.replace(/\r\n?/g, "\n"))
   .trim()
   .refine((t) => utf8Bytes(t) <= L.NOTE_BODY_MAX_BYTES, `Keep the text within 2 KB`)
-  .refine(visible, HIDDEN_MESSAGE)
+  .refine(visibleMultiline, HIDDEN_MESSAGE)
   .describe("The details the next agent needs, at most 2 KB.");
 
 /** A ref as the user or an agent writes it; the core adds the hash. */
 const noteRefInput = z.object({
   path: z
     .string()
+    // Before trimming, so a tab or a line break anywhere is refused.
+    .refine(isVisibleText, HIDDEN_MESSAGE)
     .trim()
     .min(1)
     .max(L.PATH_MAX)
-    .refine(visible, HIDDEN_MESSAGE)
     .describe("A file in the project, relative to the project folder."),
   line: z.number().int().min(1).optional().describe("A line in that file, when it matters."),
 });

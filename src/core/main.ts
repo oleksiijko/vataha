@@ -129,22 +129,26 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     // Known once the server listens; engines read it when their session opens, never before.
     let coreUrl = "";
     const mcpServersFor = createMcpServersFor({ db, baseUrl: () => coreUrl, connections });
+    const notes = createNoteService({ db, bus });
     let sessions: SessionManager;
     let pageItems: ItemPager;
     if (services.sessions) {
       sessions = services.sessions(ctx);
       pageItems = (sessionId, page) => listItems(db, sessionId, page);
     } else {
-      const manager = createSessionManager({ db, bus, engines, mcpServersFor });
+      const manager = createSessionManager({
+        db,
+        bus,
+        engines,
+        mcpServersFor,
+        // A task session's preamble is followed by the project notes, read when it is sent.
+        preambleContext: async (session, prompt) =>
+          session.taskId === null ? null : notes.promptSection(session.taskId, prompt),
+      });
       sessions = manager;
       pageItems = manager.pageItems;
     }
-    const notes = createNoteService({ db, bus });
-    const taskRuntime = createTaskService({
-      ...ctx,
-      sessions,
-      firstPromptContext: (task) => notes.promptSection(task),
-    });
+    const taskRuntime = createTaskService({ ...ctx, sessions });
     tasks = taskRuntime;
     const roomService = createRoomService({ db, bus, tasks: taskRuntime, sessions });
     rooms = roomService;

@@ -1,12 +1,26 @@
 // Project notes through the HTTP API and the fake engine: what agents and the user can do,
 // and what a task's first prompt shows.
 
-import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readdirSync, rmSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Agent, ItemsPage, NoteView, Project, Task, TaskStatus } from "@shared/contracts";
+import type {
+  Agent,
+  Item,
+  ItemsPage,
+  NoteView,
+  Project,
+  Task,
+  TaskStatus,
+} from "@shared/contracts";
 import { newId } from "@shared/ids";
-import { NOTES_PER_PROJECT_MAX, NOTES_PROMPT_MAX_BYTES } from "@shared/limits";
+import {
+  NOTE_REF_MAX_BYTES,
+  NOTE_REFS_MAX,
+  NOTES_PER_PROJECT_MAX,
+  NOTES_PROMPT_MAX_BYTES,
+} from "@shared/limits";
+import { FAKE_AGENT_PATH } from "../engines/registry";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { makeRepo, writeFiles } from "../workspaces/test-repo";
 
@@ -70,28 +84,38 @@ describe("project notes over HTTP", () => {
     return call<Project>("POST", "/api/projects", { path }, 201);
   };
 
-  /** Runs a task (in the project folder) to review and returns everything its agent said. */
-  async function runTask(project: Project, prompt: string): Promise<string> {
-    const task = await call<Task>(
-      "POST",
-      "/api/tasks",
-      { prompt, projectId: project.id, agentId: agent.id, isolation: "none" },
-      201,
-    );
-    const settled = new Promise<TaskStatus>((resolve, reject) => {
+  /** Resolves when the task next waits for the user, with its status. */
+  const settled = (taskId: string) =>
+    new Promise<TaskStatus>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("the task did not settle")), WAIT_MS);
       const off = core.bus.on("task.updated", ({ task: t }) => {
-        if (t.id !== task.id || (t.status !== "review" && t.status !== "needs_you")) return;
+        if (t.id !== taskId || (t.status !== "review" && t.status !== "needs_you")) return;
         clearTimeout(timer);
         off();
         resolve(t.status);
       });
     });
+  const itemsOf = async (taskId: string): Promise<Item[]> =>
+    (await call<ItemsPage>("GET", `/api/tasks/${taskId}/items?limit=200`)).items;
+  const agentText = (items: Item[]) =>
+    items.flatMap((i) => (i.kind === "agent_message" ? [i.text] : [])).join("\n");
+
+  /** Runs a task (in the project folder) to review and returns its id and items. */
+  async function runTaskItems(project: Project, prompt: string, by = agent) {
+    const task = await call<Task>(
+      "POST",
+      "/api/tasks",
+      { prompt, projectId: project.id, agentId: by.id, isolation: "none" },
+      201,
+    );
+    const done = settled(task.id);
     await call("POST", `/api/tasks/${task.id}/start`, {}, 202);
-    expect(await settled).toBe("review");
-    const page = await call<ItemsPage>("GET", `/api/tasks/${task.id}/items?limit=200`);
-    return page.items.flatMap((i) => (i.kind === "agent_message" ? [i.text] : [])).join("\n");
+    expect(await done).toBe("review");
+    return { taskId: task.id, items: await itemsOf(task.id) };
   }
+  /** Runs a task to review and returns everything its agent said. */
+  const runTask = async (project: Project, prompt: string) =>
+    agentText((await runTaskItems(project, prompt)).items);
   const mcp = (tool: string, args: unknown) => `mcp:${tool} ${JSON.stringify(args)}`;
   const notesOf = (project: Project, query = "") =>
     call<NoteView[]>("GET", `/api/projects/${project.id}/notes${query}`);
@@ -335,6 +359,164 @@ describe("project notes over HTTP", () => {
       "No such note.",
     );
     expect(updates.filter((id) => id === project.id)).toHaveLength(4);
+  });
+
+  test("editing an unknown note answers 404 whatever the body", async () => {
+    expect(await failure("PATCH", `/api/notes/${newId()}`, {}, 404)).toBe("No such note.");
+    expect(await failure("PATCH", "/api/notes/not-an-id", { title: 5 }, 404)).toBe("No such note.");
+  });
+
+  test("after a fresh engine start the notes are read again; the stored preamble never holds them", async () => {
+    await call(
+      "POST",
+      "/api/engines/custom",
+      {
+        id: "fake-fresh",
+        label: "Fake without load",
+        command: process.execPath,
+        args: [FAKE_AGENT_PATH],
+        env: { VATAHA_FAKE_NO_LOAD: "1" },
+      },
+      201,
+    );
+    const fresh = await call<Agent>(
+      "POST",
+      "/api/agents",
+      { name: "Fresh", engineId: "fake-fresh", autonomy: "free" },
+      201,
+    );
+    const project = await newProject({ "a.ts": "one\n" }, false);
+    await call(
+      "POST",
+      `/api/projects/${project.id}/notes`,
+      { kind: "fact", title: "About a", body: "A is one.", refs: [{ path: "a.ts" }] },
+      201,
+    );
+    const { taskId } = await runTaskItems(project, "echo-prompt", fresh);
+    // The engine dies; the next prompt starts a new engine session that cannot load the old one.
+    let done = settled(taskId);
+    await call("POST", `/api/tasks/${taskId}/send`, { text: "crash" });
+    await done;
+    writeFiles(project.path, { "a.ts": "two\n" });
+    done = settled(taskId);
+    await call("POST", `/api/tasks/${taskId}/send`, { text: "echo-prompt" });
+    await done;
+    const sections = (await itemsOf(taskId)).flatMap((i) =>
+      i.kind === "agent_message" && i.text.includes("project notes") ? [section(i.text)] : [],
+    );
+    expect(sections).toHaveLength(2);
+    expect(sections[0]).toContain("[fact] About a (a.ts)\n  A is one.");
+    expect(sections[1]).toContain("[possibly outdated, fact] About a (a.ts)\n--- END");
+    const nonces = sections.map(
+      (text) => /--- BEGIN project notes (\w+) ---/.exec(text ?? "")?.[1],
+    );
+    expect(nonces[0]).not.toBe(nonces[1]);
+    const stored = core.db
+      .query("SELECT preamble FROM sessions WHERE task_id = ?1")
+      .all(taskId) as { preamble: string }[];
+    expect(stored.length).toBeGreaterThan(0);
+    for (const { preamble } of stored) expect(preamble).not.toContain("project notes");
+  });
+
+  test("a note that cannot be read is skipped; notes that cannot be read at all leave a notice", async () => {
+    const project = await newProject({ "a.ts": "a\n" }, false);
+    const base = `/api/projects/${project.id}/notes`;
+    await call("POST", base, { kind: "fact", title: "About a", refs: [{ path: "a.ts" }] }, 201);
+    await call("POST", base, { kind: "decision", title: "Kept" }, 201);
+    core.db
+      .query(`UPDATE notes SET refs = '[{"path":1}]' WHERE project_id = ?1 AND kind = 'fact'`)
+      .run(project.id);
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect((await notesOf(project)).map((n) => n.title)).toEqual(["Kept"]);
+      core.db.run("ALTER TABLE notes RENAME TO notes_away");
+      let items: Item[];
+      try {
+        ({ items } = await runTaskItems(project, "echo-prompt"));
+      } finally {
+        core.db.run("ALTER TABLE notes_away RENAME TO notes");
+      }
+      expect(items.flatMap((i) => (i.kind === "notice" ? [i.text] : []))).toEqual([
+        "Project notes could not be read, so this task started without them.",
+      ]);
+      expect(section(agentText(items))).toBeNull();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  test("the core answers other requests while it hashes files at the size cap", async () => {
+    // The core runs in its own process, so its event loop is measured, not this one.
+    const dir = makeTempDir("vataha-notes-core-");
+    dirs.push(dir);
+    const script = join(dir, "core.ts");
+    writeFileSync(
+      script,
+      [
+        `import { startTestCore } from ${JSON.stringify(join(import.meta.dir, "..", "testing.ts"))};`,
+        "const core = await startTestCore();",
+        "console.log(JSON.stringify({ url: core.url, token: core.token }));",
+        "for await (const _line of console) break;",
+        "await core.dispose();",
+        "process.exit(0);",
+      ].join("\n"),
+    );
+    const child = Bun.spawn([process.execPath, script], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    try {
+      let out = "";
+      const reader = child.stdout.getReader();
+      while (!out.includes("\n")) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error(`the core stopped: ${out}`);
+        out += new TextDecoder().decode(value);
+      }
+      const { url, token } = JSON.parse(out) as { url: string; token: string };
+      const api = (path: string, body?: unknown) =>
+        fetch(`${url}${path}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+      const folder = makeTempDir("vataha-notes-big-");
+      dirs.push(folder);
+      const refs = Array.from({ length: NOTE_REFS_MAX }, (_, i) => ({ path: `big${i}.bin` }));
+      for (const { path } of refs) {
+        writeFiles(folder, { [path]: "" });
+        truncateSync(join(folder, path), NOTE_REF_MAX_BYTES);
+      }
+      const project = (await (await api("/api/projects", { path: folder })).json()) as Project;
+      const added = await api(`/api/projects/${project.id}/notes`, {
+        kind: "fact",
+        title: "Big files",
+        refs,
+      });
+      expect(added.status).toBe(201);
+      const listing = api(`/api/projects/${project.id}/notes`).then(
+        async (res) => (await res.json()) as NoteView[],
+      );
+      let listed = false;
+      void listing.then(
+        () => (listed = true),
+        () => (listed = true),
+      );
+      const waits: number[] = [];
+      while (!listed) {
+        const started = performance.now();
+        await api("/api/projects");
+        waits.push(performance.now() - started);
+      }
+      expect((await listing)[0]?.freshness).toBe("fresh");
+      expect(waits.length).toBeGreaterThan(1);
+      expect(Math.max(...waits)).toBeLessThan(100);
+    } finally {
+      child.stdin.write("stop\n");
+      await child.stdin.end();
+      await child.exited;
+    }
   });
 
   test(`a project keeps at most ${NOTES_PER_PROJECT_MAX} notes`, async () => {

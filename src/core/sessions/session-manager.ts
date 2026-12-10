@@ -124,6 +124,13 @@ export interface SessionManagerDeps {
   permissionPolicy?: PermissionPolicy;
   idleStopMs?: number;
   cancelGraceMs?: number;
+  /**
+   * Extension point: text sent after the stored preamble each time the preamble is sent (the
+   * project notes section, section 20), composed then for `prompt`, the text it goes ahead
+   * of; null adds nothing. When it throws, its message becomes an error notice and the
+   * preamble goes without it.
+   */
+  preambleContext?: (session: Session, prompt: string) => Promise<string | null>;
 }
 
 export interface SessionManagerService extends SessionManager {
@@ -570,13 +577,33 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return turn;
   }
 
+  /** The stored preamble with the context composed now; never stored itself. */
+  async function preambleOf(live: Live, running: RunningTurn, prompt: string) {
+    let context: string | null = null;
+    try {
+      context = (await deps.preambleContext?.(live.session, prompt)) ?? null;
+    } catch (error) {
+      console.error(`[sessions] the preamble context of ${live.session.id} failed:`, error);
+      addItem(live.session.id, running.turn.id, {
+        kind: "notice",
+        level: "error",
+        text: messageOf(error),
+      });
+    }
+    const parts = [live.launch.preamble, context].filter((part) => part !== null && part !== "");
+    return parts.length > 0 ? parts.join("\n\n") : null;
+  }
+
   async function runTurn(live: Live, running: RunningTurn, text: string): Promise<void> {
     let result: { stopReason: StopReason; usage: Usage | null } | null = null;
     let failure: unknown = null;
     try {
       const engine = await ensureEngine(live);
+      const preamble =
+        live.sendPreamble && !running.cancelRequested
+          ? await preambleOf(live, running, text)
+          : null;
       if (!running.cancelRequested) {
-        const preamble = live.sendPreamble ? live.launch.preamble : null;
         try {
           result = await engine.prompt(preamble ? [preamble, text] : [text]);
         } finally {

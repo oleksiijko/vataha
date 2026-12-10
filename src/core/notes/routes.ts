@@ -2,6 +2,7 @@
 // note_add and note_list (docs/ARCHITECTURE.md, section 20).
 
 import {
+  idSchema,
   noteInputSchema,
   noteListInputSchema,
   notePatchSchema,
@@ -50,8 +51,14 @@ export function noteRoutes(deps: { db: Db; notes: NoteService }): RouteModule {
     {
       method: "PATCH",
       path: "/api/notes/:id",
-      handler: async ({ req, params }) =>
-        json(await notes.update(params.id ?? "", await readBody(req, notePatchSchema))),
+      handler: async ({ req, params }) => {
+        // An unknown note is a 404 whatever the body says.
+        const id = idSchema.safeParse(params.id);
+        if (!id.success || !db.query("SELECT 1 FROM notes WHERE id = ?1").get(id.data)) {
+          throw new HttpError(404, "No such note.");
+        }
+        return json(await notes.update(id.data, await readBody(req, notePatchSchema)));
+      },
     },
     {
       method: "DELETE",
