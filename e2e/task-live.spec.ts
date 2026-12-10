@@ -127,6 +127,33 @@ test("a turn streams to Review and opens the changes", async ({ page, request })
   await expect(page.getByTestId("announcer")).toContainText(/Ready for review|The agent says/);
 });
 
+test("a slow items request loses nothing that arrived while it loaded", async ({
+  page,
+  request,
+}) => {
+  // A slow network: every items page is answered 800 ms after the core read it.
+  await page.route("**/api/tasks/*/items*", async (route) => {
+    const response = await route.fetch();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await route.fulfill({ response });
+  });
+  const steps: string[] = [];
+  for (let i = 1; i <= 30; i++) steps.push(`notice: n${i}`, "delay: 100");
+  steps.push("delay: 20000", "reply: Finished.");
+  const task = await newTask(request, plain, steps.join("\n"), "Slow items request");
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await waitForStatus(request, task.id, "working");
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+
+  const held = async () =>
+    (
+      await api<{ items: { kind: string }[] }>(request, "GET", `/api/tasks/${task.id}/items`)
+    ).items.filter((item) => item.kind === "notice").length;
+  await expect.poll(held, { timeout: 15_000 }).toBe(30);
+  await expect(chat(page).locator("[data-block=notice]")).toHaveCount(30, { timeout: 10_000 });
+  await api(request, "POST", `/api/tasks/${task.id}/stop`);
+});
+
 test("a permission is answered in place", async ({ page, request }) => {
   const task = await newTask(
     request,

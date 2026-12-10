@@ -94,11 +94,11 @@ export function useSessionItems({
   const query = useQuery({
     queryKey,
     enabled,
-    queryFn: async ({ signal }) =>
-      mergeNewestPage(
-        queryClient.getQueryData<ItemsView>(queryKey),
-        await fetchPage(undefined, signal),
-      ),
+    queryFn: async ({ signal }) => {
+      const page = await fetchPage(undefined, signal);
+      // The cache as it is now: frames folded in while the page loaded must stay.
+      return mergeNewestPage(queryClient.getQueryData<ItemsView>(queryKey), page);
+    },
     placeholderData: (previous) => previous,
   });
 
