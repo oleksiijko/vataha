@@ -799,7 +799,9 @@ Running a flow (`{ flowId, projectId, goal, baseRef? }`):
 
 1. Validate the graph and freeze it as the run's `snapshot`. Refuse to start if
    an agent is missing or its engine is not installed.
-2. Create the flow card (a task with `kind: "flow"`), its workspace and its room.
+2. Create the flow card (a task with `kind: "flow"`) and its room; the request
+   answers once the run is recorded, and the workspace and the first block
+   follow in the run's queue.
 3. Run blocks from `startBlockId`. Each executed block is a hidden task
    (`parent_task_id` = the flow card) whose prompt contains the goal, the
    block's instructions and the summaries handed over by the blocks before it
@@ -904,8 +906,16 @@ block task asks permission or a question), needs you at a gate, a pick or a
 blocked block, review when the run completes or stops. A race contender is a
 block task with its own worktree (`tasks.own_worktree`, migration 040); other
 block tasks share the flow card's workspace. The project's setup command runs
-once per worktree the first time a block needs the workspace, a command block
-included, through the same code a task's first prompt uses. A graph has at most
+once per worktree, before the first agent, team, debate or command block that
+works in the card's folder (race contenders run it in their own worktrees, as
+tasks do). It never holds the run's queue: the block shows as preparing
+(`active.preparing`), the command runs through the same code a task's first
+prompt uses, and its end comes back as an event, like a command block's. Success
+starts the block; failure blocks the run with the setup report as the reason
+and posts the same notice on the flow card's chat (a session that only holds
+notices; it never starts an engine). Stop, delete and archive stop the setup
+command's process tree at once. The replay shows each setup run as one `setup`
+event with its outcome (`done`, `failed`, `stopped`). A graph has at most
 50 blocks and 200 edges (`limits.ts`, enforced by its zod schema); block names
 and edge labels refuse control and format characters (`\p{Cc}`, `\p{Cf}`,
 `hasControlOrFormatChars` in `src/shared/contracts.ts`).
@@ -923,9 +933,10 @@ user retries or skips it. Archiving the flow card stops its run; deleting it
 deletes its room too.
 
 Vataha never stops a process it cannot prove it started, so a command block's
-process is not reaped at boot: when the core was killed rather than stopped,
-the command may still be running. The block's "Vataha stopped while the
-command ran" message says so, and that Retry runs it again even so.
+process (or a setup command's) is not reaped at boot: when the core was killed
+rather than stopped, the command may still be running. The block's "Vataha
+stopped while the command ran" (or "the setup command") message says so, and
+that Retry runs it again even so.
 
 ## 11. Setup chat
 
