@@ -1141,12 +1141,16 @@ As built, the definitions are:
 
 - **Waiting**: each `needs_you` stretch between consecutive status rows,
   clipped to the period. A task still waiting counts up to now; an archived
-  one up to its archiving.
+  one up to its archiving. A task at its token budget (attention `budget`,
+  section 19) waits for the user like any other; a task waiting for a free
+  slot stays in To do and never counts.
 - **Review**: tasks in `review` now (flow block tasks left out), timed from
   their last entry into Review. A task with no recorded entry, or one stamped
   after now, is counted but not timed.
 - **Checks**: each task's first check result ever, counted when it falls in
-  the period.
+  the period. Whether the project has a check command is asked of the
+  configuration in force (section 19), so a command from the approved project
+  file counts.
 - **Finished**: a task in `done` now whose last move to `done` falls in the
   period.
 - **Tokens**: per finished task, the sum of `totalTokens` over the turns that
@@ -1400,8 +1404,10 @@ As built (`core/config/`, migration 060):
   the rendered name must be a safe git ref. A branch outside `vataha/` is not
   deleted with its task.
 - `instructions` are appended to the first prompt as "Instructions for this
-  project:". `defaultAgent` names an agent (case-insensitive); a name no agent
-  has is passed over.
+  project:", after the task's own prompt; the preamble and the project notes
+  section (section 20) go ahead of both. They are the user's approved words,
+  so they are not fenced. `defaultAgent` names an agent (case-insensitive); a name no agent has is
+  passed over.
 
 **Limits**, per project, with defaults in `src/shared/limits.ts`
 (`DEFAULT_LIMITS`, `LIMIT_RANGES`); the read sites call
@@ -1628,6 +1634,12 @@ the API and the two crew tools).
   files as fit ("N more files").
 - **Engines without MCP** cannot call `note_add` or `note_list`, but still
   get the section with their preamble.
+- **Read access.** A task with read access (section 19) calls both tools: a
+  note is kept by the app, not written into the workspace, so "never edits"
+  does not cover it, and its refs are checked in the folder the task reads.
+  When its engine asks permission before an MCP tool call, the request is of
+  kind `other`, which the built-in read-access rules make the user's to
+  answer.
 - **Trust.** A note was written by an agent that may have read untrusted
   text. It is always fenced, is never shown as the user's words, and cannot
   answer a question or a permission request.

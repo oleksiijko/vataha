@@ -5,12 +5,16 @@ import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { ProjectConfigView } from "@shared/config";
 import {
+  type AdvisorView,
   type Agent,
+  type ApplyTipResult,
   type Autonomy,
   engineSchema,
   type Item,
   type ItemsPage,
+  type NoteView,
   noContentSchema,
   okSchema,
   type Project,
@@ -23,9 +27,17 @@ import {
   taskSchema,
   unsavedWorkSchema,
 } from "@shared/contracts";
-import { CHECK_MAX_ROUNDS, ROOM_MAX_WAKES_PER_HOUR } from "@shared/limits";
+import {
+  CHECK_MAX_ROUNDS,
+  EARNED_MIN_FINISHED,
+  EARNED_MIN_PERMISSIONS,
+  ROOM_MAX_WAKES_PER_HOUR,
+} from "@shared/limits";
 import { z } from "zod";
+import { periodOf, projectMetrics } from "./advisor/metrics";
+import { DAY, HOUR, MINUTE, seeder } from "./advisor/test-kit";
 import { getTaskSession, listTaskEvents, listTurns } from "./db/rows";
+import { createPermissionPolicy } from "./policy/policy";
 import { makeTempDir, startTestCore, type TestCore } from "./testing";
 import { gitOk } from "./workspaces/git";
 import { bunLine, makeRepo, writeFiles } from "./workspaces/test-repo";
@@ -562,5 +574,254 @@ describe("(g) a core restart", () => {
       rmSync(dataDir, { recursive: true, force: true });
       rmSync(projectDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("wave 2: the advisor, configuration and project notes together", () => {
+  let core: TestCore;
+  let api: ReturnType<typeof client>;
+  const dirs: string[] = [];
+  let agentCount = 0;
+
+  beforeAll(async () => {
+    core = await startTestCore();
+    api = client(core);
+  });
+
+  afterAll(async () => {
+    await core.dispose();
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const put = <T>(path: string, body: unknown) => api.request<T>("PUT", path, body);
+  const folder = (files: Record<string, string>) => {
+    const dir = makeTempDir("vataha-project-");
+    dirs.push(dir);
+    writeFiles(dir, files);
+    return dir;
+  };
+  const newProject = (path: string) => api.post<Project>("/api/projects", { path }, 201);
+  const newAgent = (autonomy: Autonomy) =>
+    api.post<Agent>(
+      "/api/agents",
+      { name: `Crew ${++agentCount}`, engineId: "fake", autonomy },
+      201,
+    );
+  const newTask = (project: Project, agent: Agent, prompt: string, isolation = "none") =>
+    api.post<Task>(
+      "/api/tasks",
+      { prompt, projectId: project.id, agentId: agent.id, isolation },
+      201,
+    );
+  const taskOf = async (id: string) => {
+    const task = (await api.get<Task[]>("/api/tasks")).find((t) => t.id === id);
+    if (!task) throw new Error(`No task ${id}`);
+    return task;
+  };
+  const settled = (id: string, status: TaskStatus, attention?: string) =>
+    eventually(async () => {
+      const task = await taskOf(id);
+      const match =
+        task.status === status && (attention === undefined || task.attention?.kind === attention);
+      return match ? task : undefined;
+    });
+  const agentText = async (taskId: string) =>
+    (await api.get<ItemsPage>(`/api/tasks/${taskId}/items?limit=200`)).items
+      .flatMap((i) => (i.kind === "agent_message" ? [i.text] : []))
+      .join("\n");
+  const advisorView = (project: Project) =>
+    api.get<AdvisorView>(`/api/advisor?projectId=${project.id}&days=7`);
+  /** Puts `.vataha/project.json` in the project and approves it, as the review card does. */
+  const approveProjectFile = async (project: Project, file: Record<string, unknown>) => {
+    writeFiles(project.path, { ".vataha/project.json": JSON.stringify(file) });
+    const { review } = await api.get<ProjectConfigView>(`/api/projects/${project.id}/config`);
+    if (!review) throw new Error("The project file was not offered for review");
+    expect(review.problem).toBeNull();
+    return api.post<ProjectConfigView>(`/api/projects/${project.id}/config/approve`, {
+      hash: review.hash,
+      decision: "approve",
+    });
+  };
+
+  test("a task waiting for a free slot is not waiting on the user; a used-up budget is", async () => {
+    const path = await makeRepo();
+    dirs.push(path);
+    const project = await newProject(path);
+    await put(`/api/projects/${project.id}/config`, {
+      limits: { maxWorkingTasks: 1, taskTokenBudget: 1_000 },
+    });
+    const agent = await newAgent("free");
+    const spender = await newTask(project, agent, "delay: 6000\nusage: 600 600", "worktree");
+    const queued = await newTask(project, agent, "reply: my turn", "worktree");
+    await api.post(`/api/tasks/${spender.id}/start`, undefined, 202);
+    await settled(spender.id, "working");
+    await api.post(`/api/tasks/${queued.id}/start`, undefined, 202);
+    const waiting = await eventually(async () => {
+      const task = await taskOf(queued.id);
+      return task.activity === "Waiting for a free slot" ? task : undefined;
+    });
+    expect(waiting.status).toBe("todo");
+    // Queued for a slot is the project's limit at work, not the user's to answer.
+    expect((await advisorView(project)).metrics.waitedForYou).toEqual({
+      value: 0,
+      reason: null,
+      sample: 0,
+    });
+
+    // The budget is reached when the turn completes: that task waits for the user, and its
+    // freed slot starts the queued one.
+    await settled(spender.id, "needs_you", "budget");
+    await settled(queued.id, "review");
+    const after = (await advisorView(project)).metrics.waitedForYou;
+    expect(after.sample).toBe(1);
+    expect(after.value).toBeGreaterThan(0);
+    const metrics = await projectMetrics(core.db, project.id, periodOf(7, Date.now()));
+    expect(metrics?.waiting.byReason.map((r) => r.kind)).toEqual(["budget"]);
+    const statuses = listTaskEvents(core.db, { taskId: queued.id })
+      .filter((e) => e.kind === "status")
+      .map((e) => (e.data as { to: TaskStatus }).to);
+    expect(statuses).toEqual(["todo", "working", "review"]);
+  });
+
+  test("a read-access task lists and adds notes; its engine's tool requests stay the user's", async () => {
+    const project = await newProject(folder({ "src/a.ts": "export const a = 1;\n" }));
+    const agent = await newAgent("free");
+    const reader = await core.services.tasks.create({
+      prompt: [
+        'mcp:note_add {"kind":"fact","title":"The entry point is src/a.ts","refs":[{"path":"src/a.ts"}]}',
+        'mcp:note_list {"paths":["src/a.ts"]}',
+      ].join("\n"),
+      projectId: project.id,
+      agentId: agent.id,
+      isolation: "none",
+      access: "read",
+    });
+    await api.post(`/api/tasks/${reader.id}/start`, undefined, 202);
+    await settled(reader.id, "review");
+    const text = await agentText(reader.id);
+    // A note is kept by the app, not written into the workspace: read access does not stop it.
+    expect(text).toContain('mcp:note_add -> Saved the note "The entry point is src/a.ts".');
+    expect(text).toMatch(
+      /mcp:note_list -> [\s\S]*\[fact\] The entry point is src\/a\.ts \(src\/a\.ts\)/,
+    );
+    expect(await api.get<NoteView[]>(`/api/projects/${project.id}/notes`)).toMatchObject([
+      { author: "agent", sourceTaskId: reader.id, freshness: "fresh" },
+    ]);
+
+    // An engine that asks before an MCP tool call sends kind "other": for a read task the
+    // built-in rule makes it the user's question, whatever the project allows.
+    const writer = await newTask(project, agent, "reply: done");
+    await api.post(`/api/tasks/${writer.id}/start`, undefined, 202);
+    await settled(writer.id, "review");
+    const policy = createPermissionPolicy({
+      db: core.db,
+      rulesFor: () => [{ scope: {}, match: { kind: "other" }, decision: "allow" }],
+    });
+    const decideFor = (taskId: string) => {
+      const session = getTaskSession(core.db, taskId);
+      if (!session) throw new Error(`No session for ${taskId}`);
+      return policy.decide({
+        sessionId: session.id,
+        taskId,
+        agentId: agent.id,
+        request: { kind: "other", title: "note_add", command: null, paths: [] },
+      });
+    };
+    expect(decideFor(reader.id)).toBe("ask");
+    expect(decideFor(writer.id)).toBe("allow");
+  });
+
+  test("the notes section and the project file's instructions reach the first prompt in order", async () => {
+    const project = await newProject(folder({ "src/a.ts": "export const a = 1;\n" }));
+    await api.post<NoteView>(
+      `/api/projects/${project.id}/notes`,
+      {
+        kind: "fact",
+        title: "Sessions start in src/a.ts",
+        body: "Read it first.",
+        refs: [{ path: "src/a.ts" }],
+      },
+      201,
+    );
+    await approveProjectFile(project, {
+      instructions: "Answer in English.\nRun the tests before you finish.",
+    });
+    const task = await newTask(project, await newAgent("free"), "echo-prompt");
+    await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+    await settled(task.id, "review");
+
+    // The engine gets two blocks: the preamble with the notes section after it, then the
+    // task's prompt with the project's instructions after it.
+    const echo = await agentText(task.id);
+    const begin = /--- BEGIN project notes ([0-9a-f]{8}) ---/.exec(echo);
+    if (!begin) throw new Error(`No notes section in: ${echo}`);
+    const at = (text: string) => {
+      const index = echo.indexOf(text);
+      expect(index).toBeGreaterThanOrEqual(0);
+      return index;
+    };
+    const order = [
+      at("Working notes for this task:"),
+      at(begin[0]),
+      at("[fact] Sessions start in src/a.ts (src/a.ts)"),
+      at(`--- END project notes ${begin[1]} ---`),
+      at("Call note_list"),
+      at(" | echo-prompt"),
+      at("Instructions for this project:\nAnswer in English.\nRun the tests before you finish."),
+    ];
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(echo.split("Instructions for this project:")).toHaveLength(2);
+    expect(echo.split("--- BEGIN project notes")).toHaveLength(2);
+  });
+
+  test("an applied earned_autonomy tip does not override a project file's deny rule", async () => {
+    const project = await newProject(folder({ "README.md": "hello\n" }));
+    const now = Date.now();
+    const seed = seeder(core.db);
+    const agent = seed.agent({
+      name: "Steady",
+      createdAt: now - 60 * DAY,
+      updatedAt: now - 60 * DAY,
+    });
+    for (let i = 0; i < EARNED_MIN_FINISHED; i++) {
+      const task = seed.task(project, agent, { createdAt: now - 2 * DAY });
+      seed.path(task, [
+        ["working", now - DAY],
+        ["review", now - DAY + HOUR],
+        ["done", now - HOUR],
+      ]);
+      if (i < EARNED_MIN_PERMISSIONS) seed.permission(task, now - DAY + MINUTE, "allow");
+    }
+    await approveProjectFile(project, {
+      checkCommand: bunLine("process.exit(0)"),
+      rules: [{ scope: {}, match: { command: ["rm"] }, decision: "deny" }],
+    });
+
+    const view = await advisorView(project);
+    const tipId = `earned_autonomy:agent:${agent.id}`;
+    expect(view.tips.map((t) => t.id)).toContain(tipId);
+    // The check command in force is the approved file's, not the projects row's.
+    expect(view.metrics.checksPassedFirstTime.reason).toBe("No check ran in this period.");
+    const applied = await api.post<ApplyTipResult>(
+      `/api/advisor/tips/${encodeURIComponent(tipId)}/apply`,
+    );
+    expect(applied.agent.autonomy).toBe("free");
+
+    // Rules come before autonomy: the deny rule still refuses, the rest runs freely.
+    const task = await newTask(
+      project,
+      applied.agent,
+      "permission-run: rm -rf build\npermission-run: ls",
+    );
+    await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+    await settled(task.id, "review");
+    const text = await agentText(task.id);
+    expect(text).toContain("permission: reject");
+    expect(text).toContain("permission: allow-once");
+    expect(text.indexOf("permission: reject")).toBeLessThan(text.indexOf("permission: allow-once"));
+    const notices = (
+      await api.get<ItemsPage>(`/api/tasks/${task.id}/items?limit=200`)
+    ).items.flatMap((i) => (i.kind === "notice" ? [i.text] : []));
+    expect(notices).toContain("Refused by rule: rm -rf build");
   });
 });
