@@ -1200,6 +1200,21 @@ export const engineChoiceSchema = z.object({
 });
 export type EngineChoice = z.infer<typeof engineChoiceSchema>;
 
+/**
+ * Which agents get the user's connections: every agent, only agents set to "Work freely"
+ * (the engine refuses their tools under "Ask first"), or none (Vataha can't hand it MCP).
+ */
+export const connectionReachSchema = z.enum(["always", "free-only", "never"]);
+export type ConnectionReach = z.infer<typeof connectionReachSchema>;
+
+/** What one driver of an engine does with project rules and the user's connections. */
+export const driverCapabilitiesSchema = z.object({
+  /** False when the driver never stops to ask, so project rules never reach the engine. */
+  followsRules: z.boolean(),
+  connections: connectionReachSchema,
+});
+export type DriverCapabilities = z.infer<typeof driverCapabilitiesSchema>;
+
 /** An engine as the UI sees it. */
 export const engineSchema = engineDefinitionSchema.extend({
   /** True when the launch line could not be verified on this machine's build. */
@@ -1219,6 +1234,8 @@ export const engineSchema = engineDefinitionSchema.extend({
   followsRules: z.boolean(),
   /** False when Vataha's built-in MCP server cannot be handed to the engine. */
   mcp: z.boolean(),
+  /** Each of `drivers` with what it does; the UI's sentences read these, never an adapter id. */
+  capabilities: z.partialRecord(engineDriverSchema, driverCapabilitiesSchema),
   /** Model id → the mode ids it accepts; a model not listed accepts every mode. */
   modeSupport: z.record(z.string(), z.array(z.string())),
 });

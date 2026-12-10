@@ -32,6 +32,7 @@ const ENGINES: Engine[] = [
     driver: "exec",
     exec: CODEX_LINE,
     followsRules: false,
+    capabilities: { exec: { followsRules: false, connections: "free-only" } },
     models: [{ id: "m1", name: "Model One", description: null }],
     status: {
       loggedIn: false,
@@ -54,6 +55,10 @@ const ENGINES: Engine[] = [
     exec: CODEX_LINE,
     followsRules: false,
     mcp: true,
+    capabilities: {
+      exec: { followsRules: false, connections: "free-only" },
+      acp: { followsRules: true, connections: "always" },
+    },
     experimental: true,
   }),
   sampleEngine("sample-nomcp", {

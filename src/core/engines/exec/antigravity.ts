@@ -118,6 +118,7 @@ export function mapAntigravityEvent(event: unknown, context: MapContext): ExecEv
 export const antigravityAdapter: ExecAdapter = {
   id: "antigravity",
   issuesSessionId: false,
+  connections: "never",
   buildTurn: (input) => ({ args: antigravityArgs(input), stdin: null, env: {} }),
   mapEvent: (event, context) => mapAntigravityEvent(event, context),
 };

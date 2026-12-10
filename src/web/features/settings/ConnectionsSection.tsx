@@ -137,9 +137,9 @@ const engineName = (engine: Engine) =>
 function EngineLimits() {
   const engines = useEngines();
   const installed = (engines.data ?? []).filter((engine) => engine.status?.installed);
-  const none = installed.filter((engine) => connectionReach(engine) === "none").map(engineName);
+  const none = installed.filter((engine) => connectionReach(engine) === "never").map(engineName);
   const freely = installed
-    .filter((engine) => connectionReach(engine) === "work-freely")
+    .filter((engine) => connectionReach(engine) === "free-only")
     .map(engineName);
   if (none.length === 0 && freely.length === 0) return null;
   return (

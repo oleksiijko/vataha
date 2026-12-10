@@ -18,6 +18,7 @@ export const ENGINE: Engine = {
   driver: "acp",
   followsRules: true,
   mcp: true,
+  capabilities: { acp: { followsRules: true, connections: "always" } },
   modeSupport: {},
   requires: "claude",
   installHint: "Run `claude` once in a terminal to sign in.",

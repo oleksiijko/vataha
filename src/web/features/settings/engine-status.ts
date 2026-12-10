@@ -1,4 +1,4 @@
-import type { Engine, EngineDriver, ExecAdapterId } from "@shared/contracts";
+import type { ConnectionReach, Engine, EngineDriver } from "@shared/contracts";
 
 /** `badge` is the Badge variant: outline for nothing to say, a status tone otherwise. */
 export type EngineHealth = {
@@ -29,16 +29,15 @@ export const DRIVER_LABEL: Record<EngineDriver, string> = {
 export type DriverChoice = { driver: EngineDriver; label: string; sentence: string };
 
 /**
- * What each of an engine's drivers means for the user. For the driver in use the engine's
- * own flags decide; for another driver only what holds for every engine on it: the agent
- * protocol can stop to ask, the command line never does (docs/ARCHITECTURE.md, section 5).
- * Whether another driver reaches connections differs per engine, so it is not claimed
- * until that driver is in use and the core reports it.
+ * What each of an engine's drivers means for the user, from what the core reports for that
+ * driver (`capabilities`): whether it can stop to ask, and which agents get connections. A
+ * driver the core says nothing about claims only what holds for every engine on it: the
+ * agent protocol can stop to ask, the command line never does (docs/ARCHITECTURE.md, 5).
  */
 export function driverChoices(engine: Engine): DriverChoice[] {
   return engine.drivers.map((driver) => {
-    const current = driver === engine.driver;
-    const asks = current ? engine.followsRules : driver === "acp";
+    const reported = engine.capabilities[driver];
+    const asks = reported?.followsRules ?? driver === "acp";
     const lifetime =
       driver === "acp" ? "Stays running for the whole task" : "Starts again for every message";
     const sentences = [
@@ -46,29 +45,18 @@ export function driverChoices(engine: Engine): DriverChoice[] {
         ? `${lifetime} and can stop to ask you before it acts.`
         : `${lifetime} and never stops to ask, so with “Ask first” it can read but not change files.`,
     ];
-    const connections = current ? connectionReach(engine) : "unknown";
-    if (connections === "none") sentences.push(NO_MCP_SENTENCE);
-    if (connections === "work-freely") sentences.push(WORK_FREELY_SENTENCE);
+    if (reported?.connections === "never") sentences.push(NO_MCP_SENTENCE);
+    if (reported?.connections === "free-only") sentences.push(WORK_FREELY_SENTENCE);
     return { driver, label: DRIVER_LABEL[driver], sentence: sentences.join(" ") };
   });
 }
 
 /**
- * Command-line engines that refuse a connection's tools under “Ask first”: Codex approves
- * them only for an agent that works freely (`codexMcp`, exec/codex.ts). Gemini is handed
- * every connection, trusted, in both modes, so nothing is claimed for it.
+ * Which agents on this engine get the user's connections, as the core reports it for the
+ * driver in use: every agent, only those set to “Work freely”, or none.
  */
-const WITHHOLDS_CONNECTIONS: ReadonlySet<ExecAdapterId> = new Set(["codex"]);
-
-/**
- * Which agents on this engine get the user's connections: none without MCP; on a command
- * line that refuses them under “Ask first”, only agents set to “Work freely”; otherwise every
- * agent.
- */
-export function connectionReach(engine: Engine): "all" | "work-freely" | "none" {
-  if (!engine.mcp) return "none";
-  const adapter = engine.driver === "exec" ? engine.exec?.adapter : undefined;
-  return adapter && WITHHOLDS_CONNECTIONS.has(adapter) ? "work-freely" : "all";
+export function connectionReach(engine: Engine): ConnectionReach {
+  return engine.capabilities[engine.driver]?.connections ?? (engine.mcp ? "always" : "never");
 }
 
 /** Under the engines that don't give every agent connections, which it then refers to. */
@@ -78,7 +66,7 @@ export const AUDIENCE_SENTENCE =
 /** Who gets a connection that is on, as rows and the dialog say it. */
 export function connectionAudience(engines: readonly Engine[]): string {
   const limited = engines.some(
-    (engine) => engine.status?.installed && connectionReach(engine) !== "all",
+    (engine) => engine.status?.installed && connectionReach(engine) !== "always",
   );
   return limited ? "Agents whose engine can use connections" : "All agents";
 }

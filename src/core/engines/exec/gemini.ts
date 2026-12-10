@@ -184,6 +184,8 @@ export function mapGeminiEvent(event: unknown): ExecEvent[] {
 export const geminiAdapter: ExecAdapter = {
   id: "gemini",
   issuesSessionId: true,
+  // geminiMcp hands every connection over, trusted, in both modes.
+  connections: "always",
   prepareMcp: (specs, dir) => geminiMcp(specs, dir),
   buildTurn: (input) => ({ args: geminiArgs(input), stdin: input.prompt, env: {} }),
   mapEvent: (event) => mapGeminiEvent(event),

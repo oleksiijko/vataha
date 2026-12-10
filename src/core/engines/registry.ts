@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import {
   type CustomEngineInput,
   customEngineInputSchema,
+  type DriverCapabilities,
   type Engine,
   type EngineDefinition,
   type EngineDriver,
@@ -83,6 +84,18 @@ const CLAUDE_TOOLS_OFF = { claudeCode: { options: { tools: [], strictMcpConfig: 
  * `session/new` (gemini 0.64.0, agy 1.5.28, claude-agent-acp 0.117.0, codex-acp 0.16.0).
  * Grok Build is taken from its documentation and marked experimental.
  */
+/**
+ * What `driver` does with project rules and connections. The agent protocol decides rules
+ * before autonomy on every request and takes Vataha's MCP servers; a command line never asks,
+ * and its adapter says which agents get connections.
+ */
+function capabilitiesOf(definition: EngineDefinition, driver: EngineDriver): DriverCapabilities {
+  if (driver === "exec" && definition.exec) {
+    return { followsRules: false, connections: EXEC_ADAPTERS[definition.exec.adapter].connections };
+  }
+  return { followsRules: true, connections: "always" };
+}
+
 export function builtinEngines(
   env: Record<string, string | undefined> = process.env,
 ): BuiltinEngine[] {
@@ -360,6 +373,9 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
 
   /** The engine as its `driver` sees it; detection reports only on the driver in use. */
   function toEngine(entry: BuiltinEngine, driver = driverOf(entry.definition)): Engine {
+    const capabilities = Object.fromEntries(
+      entry.definition.drivers.map((d) => [d, capabilitiesOf(entry.definition, d)]),
+    );
     const id = entry.definition.id;
     const base = {
       ...entry.definition,
@@ -378,6 +394,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         modeSupport: Object.fromEntries(models.map((m) => [m.id, m.efforts])),
         followsRules: false,
         mcp: EXEC_ADAPTERS[exec.adapter].prepareMcp !== undefined,
+        capabilities,
       };
     }
     return {
@@ -390,6 +407,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
       // Rules are decided before autonomy on every request the engine sends.
       followsRules: true,
       mcp: true,
+      capabilities,
     };
   }
 

@@ -58,16 +58,19 @@ describe("engineHealth", () => {
 });
 
 describe("driverChoices", () => {
-  const twoDrivers = { drivers: ["exec", "acp"] as const };
   const codexLine = { command: "codex", args: [], adapter: "codex" as const };
+  const both = {
+    exec: { followsRules: false, connections: "free-only" as const },
+    acp: { followsRules: true, connections: "always" as const },
+  };
 
-  test("the driver in use is described by the engine's own flags", () => {
+  test("each driver is described by what the core reports for it", () => {
     const engine = sampleEngine("a", {
-      drivers: [...twoDrivers.drivers],
+      drivers: ["exec", "acp"],
       driver: "exec",
       exec: codexLine,
       followsRules: false,
-      mcp: true,
+      capabilities: both,
     });
     const [exec, acp] = driverChoices(engine);
     expect(exec?.label).toBe("Command line");
@@ -76,54 +79,66 @@ describe("driverChoices", () => {
     expect(exec?.sentence).toContain(WORK_FREELY_SENTENCE);
     expect(acp?.label).toBe("Agent protocol");
     expect(acp?.sentence).toContain("can stop to ask you");
+    expect(acp?.sentence).not.toContain("connections");
   });
 
-  test("an engine without MCP says so for the driver in use", () => {
+  test("a driver not in use is described too, from its own flags", () => {
+    const engine = sampleEngine("a", {
+      drivers: ["acp", "exec"],
+      driver: "acp",
+      capabilities: both,
+    });
+    const exec = driverChoices(engine).find((c) => c.driver === "exec");
+    expect(exec?.sentence).toContain("never stops to ask");
+    expect(exec?.sentence).toContain(WORK_FREELY_SENTENCE);
+  });
+
+  test("a driver that can't hand over connections says so", () => {
     const engine = sampleEngine("a", {
       drivers: ["acp", "exec"],
       driver: "exec",
       followsRules: false,
       mcp: false,
+      capabilities: {
+        acp: { followsRules: true, connections: "always" },
+        exec: { followsRules: false, connections: "never" },
+      },
     });
     const exec = driverChoices(engine).find((c) => c.driver === "exec");
     expect(exec?.sentence).toContain(NO_MCP_SENTENCE);
     expect(exec?.sentence).not.toContain(WORK_FREELY_SENTENCE);
   });
 
-  test("connections are not claimed for a driver that is not in use", () => {
-    const engine = sampleEngine("a", { drivers: ["acp", "exec"], driver: "acp" });
+  test("a driver the core says nothing about claims nothing", () => {
+    const engine = sampleEngine("a", {
+      drivers: ["acp", "exec"],
+      driver: "acp",
+      capabilities: { acp: { followsRules: true, connections: "always" } },
+    });
     const exec = driverChoices(engine).find((c) => c.driver === "exec");
     expect(exec?.sentence).toContain("never stops to ask");
     expect(exec?.sentence).not.toContain("connections");
-    const acp = driverChoices(engine).find((c) => c.driver === "acp");
-    expect(acp?.sentence).not.toContain("connections");
-  });
-
-  test("the flags decide, not the driver's name", () => {
-    // A hypothetical command-line engine that can ask: no read-only warning, every agent connects.
-    const engine = sampleEngine("a", {
-      drivers: ["exec", "acp"],
-      driver: "exec",
-      followsRules: true,
-    });
-    const exec = driverChoices(engine).find((c) => c.driver === "exec");
-    expect(exec?.sentence).toContain("can stop to ask you");
-    expect(connectionReach(engine)).toBe("all");
   });
 });
 
 describe("connectionReach", () => {
   const line = (adapter: "codex" | "gemini") => ({ command: adapter, args: [], adapter });
+  const exec = (connections: "always" | "free-only" | "never") => ({
+    driver: "exec" as const,
+    drivers: ["exec" as const],
+    followsRules: false,
+    capabilities: { exec: { followsRules: false, connections } },
+  });
 
-  test("follows mcp, and on the command line what the core does engine by engine", () => {
-    expect(connectionReach(sampleEngine("a"))).toBe("all");
-    expect(connectionReach(sampleEngine("a", { mcp: false }))).toBe("none");
-    // Codex refuses a connection's tools under "Ask first" (exec/codex.ts, codexMcp).
-    const codex = { driver: "exec" as const, followsRules: false, exec: line("codex") };
-    expect(connectionReach(sampleEngine("codex", codex))).toBe("work-freely");
-    // Gemini is handed every connection, trusted, in both modes (exec/gemini.ts): no claim.
-    const gemini = { driver: "exec" as const, followsRules: false, exec: line("gemini") };
-    expect(connectionReach(sampleEngine("gemini", gemini))).toBe("all");
+  test("reads the driver's flags, never the adapter id", () => {
+    expect(connectionReach(sampleEngine("a"))).toBe("always");
+    expect(connectionReach(sampleEngine("a", { mcp: false }))).toBe("never");
+    expect(connectionReach(sampleEngine("codex", { ...exec("always"), exec: line("codex") }))).toBe(
+      "always",
+    );
+    expect(
+      connectionReach(sampleEngine("gemini", { ...exec("free-only"), exec: line("gemini") })),
+    ).toBe("free-only");
   });
 
   test("rows say “All agents” only when every installed engine gives every agent connections", () => {

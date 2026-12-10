@@ -224,6 +224,20 @@ describe("engine registry", () => {
     expect(registry.get("codex", "acp")?.followsRules).toBe(true);
     expect(registry.get("antigravity")?.followsRules).toBe(true);
     expect(registry.get("antigravity", "exec")?.followsRules).toBe(false);
+    // Each driver says what it does with rules and connections, so the UI never reads an
+    // adapter id: Codex's command line hands connections only to agents that work freely.
+    expect(registry.get("codex")?.capabilities).toEqual({
+      exec: { followsRules: false, connections: "free-only" },
+      acp: { followsRules: true, connections: "always" },
+    });
+    expect(registry.get("gemini")?.capabilities.exec).toEqual({
+      followsRules: false,
+      connections: "always",
+    });
+    expect(registry.get("cursor")?.capabilities.exec?.connections).toBe("never");
+    expect(registry.get("claude-code")?.capabilities).toEqual({
+      acp: { followsRules: true, connections: "always" },
+    });
   });
 
   test("switches the driver, stores it and detects the driver's launch line", async () => {

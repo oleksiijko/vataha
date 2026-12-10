@@ -1,4 +1,4 @@
-import type { Autonomy, ExecAdapterId, Usage } from "@shared/contracts";
+import type { Autonomy, ConnectionReach, ExecAdapterId, Usage } from "@shared/contracts";
 import type { McpServerSpec } from "../../sessions/types";
 import type { EngineEvent } from "../acp-session";
 
@@ -60,6 +60,11 @@ export interface ExecAdapter {
   id: ExecAdapterId;
   /** True when Vataha issues the session id up front instead of reading it from the output. */
   issuesSessionId: boolean;
+  /**
+   * Which agents get the user's connections through `prepareMcp`: "never" exactly when there
+   * is no `prepareMcp` (checked by a test).
+   */
+  connections: ConnectionReach;
   /**
    * Hands MCP servers to one invocation without touching the user's configuration; absent
    * when the CLI has no way to. `dir` is a private folder for files it needs.

@@ -276,7 +276,10 @@ interface EngineDefinition {
 The engine as the UI sees it adds `driver` (the one in use), `followsRules`
 (false for `exec`: it never stops to ask, so project rules never reach it and
 "Ask first" runs it read-only; section 19), `mcp`
-(whether Vataha's MCP server reaches it) and
+(whether Vataha's MCP server reaches it), `capabilities` (for each of its
+drivers, `followsRules` and `connections`: `always`, `free-only` — only agents
+set to "Work freely", as Codex's command line does — or `never`; Settings' driver
+sentences read these, never an adapter id) and
 `modeSupport` (model id → mode ids it takes). Its status adds `loggedIn` and a
 `notice` (signed out, or the CLI is older than the default model needs, with the
 command that fixes it). A command inside a core message (a hint, notice,

@@ -233,10 +233,10 @@ function ClaudeBilling() {
 /** For a one-driver engine, what its flags mean for connections; nothing when all agents get them. */
 function ConnectionNote({ engine }: { engine: Engine }) {
   const reach = connectionReach(engine);
-  if (reach === "all") return null;
+  if (reach === "always") return null;
   return (
     <p className="text-meta text-muted-foreground">
-      {reach === "none" ? NO_MCP_SENTENCE : WORK_FREELY_SENTENCE}
+      {reach === "never" ? NO_MCP_SENTENCE : WORK_FREELY_SENTENCE}
     </p>
   );
 }

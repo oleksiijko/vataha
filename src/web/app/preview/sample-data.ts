@@ -174,6 +174,9 @@ export function sampleEngine(
   overrides: Omit<Partial<Engine>, "status"> & { status?: Partial<EngineStatus> | null } = {},
 ): Engine {
   const { status, ...rest } = overrides;
+  const driver = rest.driver ?? "acp";
+  const followsRules = rest.followsRules ?? true;
+  const connections = (rest.mcp ?? true) ? "always" : "never";
   return {
     id,
     label: id,
@@ -190,6 +193,7 @@ export function sampleEngine(
     followsRules: true,
     mcp: true,
     modeSupport: {},
+    capabilities: { [driver]: { followsRules, connections } },
     ...rest,
     status:
       status === null
