@@ -55,21 +55,35 @@ export const WINDOWS_SHIM_COMMAND_LINE_MAX = 8_191;
 const quotedLength = (arg: string) => arg.length + 3 + (arg.match(/["\\]/g)?.length ?? 0);
 
 /**
- * Why a command line holding the prompt as an argument cannot run, or null when it can.
- * Never truncates: the caller refuses the turn instead. `argv` includes the prompt.
+ * What cmd.exe reads as its own syntax in a `.cmd` shim's arguments, even inside quotes: line
+ * breaks end the command, `"` flips quoting, `%` and `!` expand variables, brackets close the
+ * shim's `( … %* )` block and the rest chain or redirect commands.
  */
-export function argvPromptProblem(
+const CMD_SYNTAX = /["%!^&|<>()\r\n]/;
+
+/**
+ * Why the command line cannot run, or null when it can. `prompt` is the message when it rides
+ * on the command line (null when it goes on stdin). Never truncates or rewrites: the caller
+ * refuses the turn instead.
+ */
+export function commandLineProblem(
   argv: readonly string[],
-  prompt: string,
+  prompt: string | null,
   platform: NodeJS.Platform = process.platform,
 ): string | null {
   if (platform === "win32") {
     const shim = /\.(cmd|bat)$/i.test(argv[0] ?? "");
+    const unsafe = shim ? argv.slice(1).find((arg) => CMD_SYNTAX.test(arg)) : undefined;
+    if (unsafe !== undefined) {
+      const what = unsafe === prompt ? "the message" : "its options";
+      return `This engine is installed as a Windows .cmd script, and cmd.exe would read parts of ${what} as commands (line breaks, quotes, % ! ^ & | < > and brackets). Switch the engine to its ACP driver in Settings → Engines, or install the engine's own .exe.`;
+    }
     const max = shim ? WINDOWS_SHIM_COMMAND_LINE_MAX : WINDOWS_COMMAND_LINE_MAX;
     const length = argv.reduce((sum, arg) => sum + quotedLength(arg), 0);
     if (length <= max) return null;
     return `The message is too long for this engine on Windows: its command line would be ${length} characters, over the ${max} Windows allows. Shorten the message or attach the text as a file.`;
   }
+  if (prompt === null) return null;
   const bytes = Buffer.byteLength(prompt, "utf8");
   if (bytes <= POSIX_ARGUMENT_MAX_BYTES) return null;
   return `The message is too long for this engine: ${bytes} bytes, over the ${POSIX_ARGUMENT_MAX_BYTES} one command-line argument can hold. Shorten the message or attach the text as a file.`;

@@ -2,7 +2,7 @@
 // the setup command, the check gate, and the one place task status is derived.
 
 import { existsSync, realpathSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import type {
   Agent,
   Attention,
@@ -39,6 +39,7 @@ import {
   taskToRow,
 } from "../db/rows";
 import { HttpError } from "../http/server";
+import { isInside, isSameOrInside, pathKey } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
 import type { PromptInput, SessionManager } from "../sessions/types";
 import {
@@ -270,7 +271,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   /** Tasks sharing a key work in the same folder: a flow card's blocks, or one project folder. */
   function workspaceKey(task: Task): string {
-    if (task.isolation === "none") return `dir:${getProject(db, task.projectId)?.path ?? ""}`;
+    if (task.isolation === "none") {
+      const path = getProject(db, task.projectId)?.path;
+      return `dir:${path === undefined ? "" : pathKey(path)}`;
+    }
     return `tree:${task.parentTaskId ?? task.id}`;
   }
 
@@ -280,9 +284,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     return join(worktreesDir, task.parentTaskId ?? task.id);
   }
 
-  const inside = (child: string, parent: string) =>
-    child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
-  const sameOrNested = (a: string, b: string) => a === b || inside(a, b) || inside(b, a);
+  const sameOrNested = (a: string, b: string) => isSameOrInside(a, b) || isInside(b, a);
 
   /**
    * Section 7: one task with write access active per workspace. Workspaces are compared by

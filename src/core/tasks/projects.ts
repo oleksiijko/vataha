@@ -2,7 +2,7 @@
 
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, sep } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import {
   type Branches,
   newProjectSchema,
@@ -15,6 +15,7 @@ import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import { getProject, insertRow, listProjects, projectToRow } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
+import { isSameOrInside, samePath } from "../platform/paths";
 import { listBranches, repoOf } from "../workspaces/git";
 
 /**
@@ -32,8 +33,7 @@ function projectFolder(path: string, dataDir: string): string {
   }
   if (!statSync(real).isDirectory())
     throw new HttpError(400, `${expanded} is a file, not a folder.`);
-  const data = realpathSync(dataDir);
-  if (real === data || real.startsWith(data.endsWith(sep) ? data : data + sep)) {
+  if (isSameOrInside(real, dataDir)) {
     throw new HttpError(
       400,
       `${expanded} is inside Vataha's data folder, so it cannot be a project.`,
@@ -58,9 +58,7 @@ export function projectRoutes(deps: { db: Db; bus: Bus; dataDir: string }): Rout
       handler: async ({ req }) => {
         const body = await readBody(req, newProjectSchema);
         const path = projectFolder(body.path, dataDir);
-        const taken = db
-          .query<{ name: string }, [string]>("SELECT name FROM projects WHERE path = ?1")
-          .get(path);
+        const taken = listProjects(db).find((p) => samePath(p.path, path));
         if (taken) throw new HttpError(409, `This folder is already the project "${taken.name}".`);
         const project: Project = {
           id: newId(),

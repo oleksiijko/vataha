@@ -21,7 +21,7 @@ import type {
   TurnResult,
 } from "../engine-session";
 import { EXEC_ADAPTERS } from "./adapters";
-import { argvPromptProblem } from "./common";
+import { commandLineProblem } from "./common";
 import type { ExecAdapter, ExecEvent, McpForTurn } from "./types";
 
 const TAIL_CHARS = 4_000;
@@ -178,10 +178,8 @@ export class ExecSession implements EngineSession {
       mcp: this.mcp,
     });
     const argv = [this.binary, ...this.options.launch.args, ...turn.args];
-    if (turn.stdin === null) {
-      const problem = argvPromptProblem(argv, prompt);
-      if (problem) throw new Error(problem);
-    }
+    const problem = commandLineProblem(argv, turn.stdin === null ? prompt : null);
+    if (problem) throw new Error(problem);
 
     let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
     try {

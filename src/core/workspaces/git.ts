@@ -2,10 +2,11 @@
 // repository with -C and runs without the variables that point git at another repository,
 // so nothing here can touch a repository other than the one passed in.
 
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ChangedFile, Changes, CommitSummary, Task } from "@shared/contracts";
+import { isInside, realPath, samePath } from "../platform/paths";
 import { OWN_PROCESS_GROUP, stopProcessTree } from "../platform/process";
 
 /** Every branch Vataha creates starts with this; only such branches are ever deleted. */
@@ -136,14 +137,6 @@ export async function listWorktrees(repo: string): Promise<WorktreeInfo[]> {
   return worktrees;
 }
 
-/** The real path, resolving symlinks in the part of `path` that exists. */
-function realOrSelf(path: string): string {
-  const full = resolve(path);
-  if (existsSync(full)) return realpathSync(full);
-  const parent = dirname(full);
-  return parent === full ? full : join(realOrSelf(parent), basename(full));
-}
-
 async function branchExists(repo: string, branch: string): Promise<boolean> {
   const result = await git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
   return result.exitCode === 0;
@@ -161,8 +154,7 @@ export async function ensureWorktree(
   branch: string,
   baseSha: string,
 ): Promise<boolean> {
-  const target = realOrSelf(path);
-  const registered = (await listWorktrees(repo)).find((w) => realOrSelf(w.path) === target);
+  const registered = (await listWorktrees(repo)).find((w) => samePath(w.path, path));
   if (registered && existsSync(path)) return false;
   // The folder was deleted by hand: git still lists it and would refuse to add it again.
   if (registered) await gitOk(repo, ["worktree", "remove", "--force", registered.path]);
@@ -186,9 +178,8 @@ export async function removeWorktree(
   path: string,
   ownedRoot: string,
 ): Promise<void> {
-  const root = realOrSelf(ownedRoot);
-  const target = realOrSelf(path);
-  if (!target.startsWith(root + sep)) {
+  const target = realPath(path);
+  if (!isInside(target, ownedRoot)) {
     throw new GitError(`Refusing to delete ${path}: it is not a Vataha worktree`);
   }
   if (repo !== null && existsSync(repo)) {

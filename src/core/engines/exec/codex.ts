@@ -1,7 +1,6 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
-import { realpathSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
 import type { Usage } from "@shared/contracts";
+import { isSameOrInside } from "../../platform/paths";
 import { resolveExecutable } from "../../platform/process";
 import type { McpServerSpec } from "../../sessions/types";
 import type { ToolEvent } from "../acp-session";
@@ -26,9 +25,7 @@ export function gitMetadataOutside(cwd: string): boolean {
       stderr: "ignore",
     });
     if (result.exitCode !== 0) return false;
-    const commonDir = realpathSync(result.stdout.toString().trim());
-    const rel = relative(realpathSync(cwd), commonDir);
-    return rel.startsWith("..") || isAbsolute(rel);
+    return !isSameOrInside(result.stdout.toString().trim(), cwd);
   } catch {
     return false;
   }

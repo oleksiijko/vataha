@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { mapAntigravityEvent } from "./antigravity";
 import { codexArgs, codexMcp, mapCodexEvent } from "./codex";
-import { argvPromptProblem } from "./common";
+import { commandLineProblem } from "./common";
 import { cursorArgs, mapCursorEvent } from "./cursor";
 import { geminiArgs, mapGeminiEvent } from "./gemini";
 import type { TurnInput } from "./types";
@@ -382,16 +382,33 @@ describe("antigravity", () => {
   });
 });
 
-describe("argvPromptProblem", () => {
+describe("commandLineProblem", () => {
   test("refuses a prompt over the Windows command-line limit, never truncating", () => {
-    expect(argvPromptProblem(["agy.exe", "-p", "x"], "x", "win32")).toBeNull();
+    expect(commandLineProblem(["agy.exe", "-p", "x"], "x", "win32")).toBeNull();
     const long = "x".repeat(33_000);
-    expect(argvPromptProblem(["agy.exe", "-p", long], long, "win32")).toContain("32767");
+    expect(commandLineProblem(["agy.exe", "-p", long], long, "win32")).toContain("32767");
     const medium = "x".repeat(9_000);
     // An npm .cmd shim runs through cmd.exe, which stops at 8,191 characters.
-    expect(argvPromptProblem(["cursor-agent.cmd", medium], medium, "win32")).toContain("8191");
-    expect(argvPromptProblem(["agy", "-p", medium], medium, "darwin")).toBeNull();
+    expect(commandLineProblem(["cursor-agent.cmd", medium], medium, "win32")).toContain("8191");
+    expect(commandLineProblem(["agy", "-p", medium], medium, "darwin")).toBeNull();
     const huge = "x".repeat(140_000);
-    expect(argvPromptProblem(["agy", huge], huge, "linux")).toContain("too long");
+    expect(commandLineProblem(["agy", huge], huge, "linux")).toContain("too long");
+    // On stdin the message is not on the command line at all.
+    expect(commandLineProblem(["codex", "exec", "-"], null, "linux")).toBeNull();
+  });
+
+  test("never hands cmd.exe text it would read as commands", () => {
+    const prompt = "Fix the bug.\nThen run tests & report";
+    expect(commandLineProblem(["agy.exe", "-p", prompt], prompt, "win32")).toBeNull();
+    expect(commandLineProblem(["C:\\npm\\cursor-agent.CMD", prompt], prompt, "win32")).toContain(
+      "parts of the message",
+    );
+    expect(
+      commandLineProblem(["cursor-agent.cmd", "plain words"], "plain words", "win32"),
+    ).toBeNull();
+    const effort = 'model_reasoning_effort="high"';
+    expect(commandLineProblem(["codex.cmd", "exec", "-c", effort, "-"], null, "win32")).toContain(
+      "parts of its options",
+    );
   });
 });
