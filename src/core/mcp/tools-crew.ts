@@ -3,6 +3,7 @@
 
 import {
   askUserInputSchema,
+  type RoomMember,
   type RoomWithMembers,
   roomPostInputSchema,
   setStatusInputSchema,
@@ -14,7 +15,8 @@ import { z } from "zod";
 import type { Db } from "../db/db";
 import { getAgent, getTask, listTurns } from "../db/rows";
 import { findMember, type Rooms } from "../rooms/rooms";
-import { composeReadResult } from "../rooms/wake";
+import type { PostInput } from "../rooms/types";
+import { composeReadResult, type WakeOutcome } from "../rooms/wake";
 import type { SessionManager } from "../sessions/types";
 import type { TaskService } from "../tasks/types";
 import { defineTool, type McpTool, type McpToolRegistry, ToolError } from "./server";
@@ -45,8 +47,53 @@ const handlesList = (room: RoomWithMembers, exceptTaskId: string) =>
     .map((m) => `@${m.handle}`)
     .join(", ") || "nobody else yet";
 
+/** One line per kind of outcome, in this order, each naming its members. */
+const OUTCOME_LABELS: Record<WakeOutcome["kind"], (o: WakeOutcome) => string> = {
+  woken: () => "Woken now",
+  later: () => "Woken when their current turn ends",
+  not_started: () =>
+    "Not woken, because their task has not started (they read the room when it starts)",
+  done: () => "Not woken, because their task is done",
+  nothing_new: () => "Not woken, because they had already read everything",
+  paused: (o) =>
+    `Not woken, because the room paused itself (${o.kind === "paused" ? o.reason : ""})`,
+};
+
+function wakeReply(
+  named: readonly RoomMember[],
+  wakes: ReadonlyMap<string, WakeOutcome>,
+  pausedAfter: boolean,
+): string {
+  const groups = new Map<string, string[]>();
+  for (const kind of Object.keys(OUTCOME_LABELS) as WakeOutcome["kind"][]) {
+    for (const member of named) {
+      const outcome = wakes.get(member.taskId);
+      if (outcome?.kind !== kind) continue;
+      const label = OUTCOME_LABELS[kind](outcome);
+      const handles = groups.get(label) ?? [];
+      const handle = `@${member.handle}`;
+      if (!handles.includes(handle)) handles.push(handle);
+      groups.set(label, handles);
+    }
+  }
+  const lines = [...groups].map(([label, handles]) => `${label}: ${handles.join(", ")}.`);
+  return ["Posted.", ...lines, ...(pausedAfter ? ["Carry on with your task."] : [])].join(" ");
+}
+
 export function crewTools(deps: CrewToolDeps): McpTool[] {
   const { db, rooms } = deps;
+  const postInput = (
+    task: Task,
+    text: string,
+    named: readonly RoomMember[],
+    sessionId: string,
+  ): PostInput => ({
+    sender: "agent",
+    senderTaskId: task.id,
+    text,
+    mentions: named.map((m) => m.taskId),
+    depth: currentWakeDepth(db, sessionId),
+  });
 
   const inRoom = ({ task }: { task: Task | null }) =>
     task !== null && rooms.roomOfTask(task.id) !== null;
@@ -78,20 +125,16 @@ export function crewTools(deps: CrewToolDeps): McpTool[] {
           }
           return member;
         });
-        rooms.post(room.id, {
-          sender: "agent",
-          senderTaskId: task.id,
-          text: input.text,
-          mentions: named.map((m) => m.taskId),
-          depth: currentWakeDepth(db, ctx.session.id),
-        });
-        const after = rooms.get(room.id);
-        if (after.paused) {
-          return `Posted. The room is paused (${after.pauseReason ?? "by the user"}), so nobody was woken. Carry on with your task.`;
+        if (room.paused) {
+          rooms.post(room.id, postInput(task, input.text, named, ctx.session.id));
+          return `Posted. The room is paused (${room.pauseReason ?? "by the user"}), so nobody was woken. Carry on with your task.`;
         }
+        const { wakes } = rooms.postAndWake(
+          room.id,
+          postInput(task, input.text, named, ctx.session.id),
+        );
         if (named.length === 0) return "Posted. Nobody was named, so nobody was woken.";
-        const list = [...new Set(named.map((m) => `@${m.handle}`))].join(", ");
-        return `Posted. ${list} will be woken — now if idle, otherwise when their current turn ends.`;
+        return wakeReply(named, wakes, rooms.get(room.id).paused);
       },
     }),
     defineTool({

@@ -107,6 +107,30 @@ describe("who is woken", () => {
   });
 });
 
+describe("finished members", () => {
+  test("a member whose task is done or archived is never woken; the room says so", async () => {
+    const { room, members } = team("Mira", "Theo", "Ada");
+    const [mira, theo, ada] = members;
+    if (!mira || !theo || !ada) throw new Error("fixture");
+    kit.db.query("UPDATE tasks SET status = 'done' WHERE id = ?1").run(theo.id);
+    kit.db.query("UPDATE tasks SET archived_at = 1 WHERE id = ?1").run(ada.id);
+    const { wakes } = rooms.postAndWake(room.id, {
+      sender: "agent",
+      senderTaskId: mira.id,
+      text: "@Theo @Ada one more thing",
+      mentions: [theo.id, ada.id],
+      depth: 0,
+    });
+    await flush();
+    expect(tasks.wakes).toEqual([]);
+    expect([...wakes.values()]).toEqual([{ kind: "done" }, { kind: "done" }]);
+    expect(systemTexts(room.id)).toEqual([
+      "@Theo is done and was not woken.",
+      "@Ada is done and was not woken.",
+    ]);
+  });
+});
+
 describe("mid-turn delivery", () => {
   test("a busy member is woken when its turn completes, with everything unread merged", async () => {
     const { room, members } = team("Mira");

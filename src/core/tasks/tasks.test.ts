@@ -843,6 +843,19 @@ describe("changes, archive and remove", () => {
     expect(getTask(h.db, forced.id)).toBeNull();
   });
 
+  test("a done task is never woken by a room", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    h.tasks.markDone(task.id);
+    await expectHttp(
+      h.tasks.wake(task.id, { roomId: "r", text: "digest", messageIds: [1], depth: 1 }),
+      409,
+    );
+    expect(h.task(task.id).status).toBe("done");
+  });
+
   test("archive keeps the worktree and the branch", async () => {
     const h = await harness();
     const task = await h.create();

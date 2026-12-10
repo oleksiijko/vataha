@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { ROOM_MAX_WAKES_PER_HOUR } from "@shared/limits";
 import { z } from "zod";
 import { type Connections, createConnections } from "../connections/connections";
 import { createRoomService, type Rooms } from "../rooms/rooms";
@@ -173,10 +174,7 @@ describe("room_post", () => {
       text: "Parser is done",
       to: ["@theo"],
     });
-    expect(result).toEqual({
-      text: "Posted. @Theo will be woken — now if idle, otherwise when their current turn ends.",
-      isError: false,
-    });
+    expect(result).toEqual({ text: "Posted. Woken now: @Theo.", isError: false });
     const [message] = rooms.messages(room.id, { limit: 10 }).messages;
     expect(message).toMatchObject({
       sender: "agent",
@@ -200,6 +198,34 @@ describe("room_post", () => {
     });
     const self = await call(client, "room_post", { text: "hi", to: ["Mira"] });
     expect(self.text).toContain("your own handle");
+  });
+
+  test("says who was woken and who was not, member by member", async () => {
+    const mira = kit.task("Mira");
+    const theo = kit.task("Theo");
+    const zed = kit.task("Zed");
+    const busy = kit.task("Busy");
+    const fresh = kit.task("Fresh", { session: false });
+    const room = rooms.createWithMembers({
+      name: "Team",
+      taskIds: [mira.id, theo.id, zed.id, busy.id, fresh.id],
+    });
+    sessions.busy.add(kit.sessionOf(busy.id).session.id);
+    // Zed has used up its wakes for this hour.
+    const now = Date.now();
+    for (let i = 0; i < ROOM_MAX_WAKES_PER_HOUR; i++) {
+      kit.db
+        .query("INSERT INTO room_wakes (room_id, task_id, woken_at) VALUES (?1, ?2, ?3)")
+        .run(room.id, zed.id, now - 1000);
+    }
+    const result = await call(await connect(keyOf(mira.id)), "room_post", {
+      text: "review please",
+      to: ["Theo", "Busy", "Fresh", "Zed"],
+    });
+    expect(tasks.wakes.map((w) => w.taskId)).toEqual([theo.id]);
+    expect(result.text).toBe(
+      `Posted. Woken now: @Theo. Woken when their current turn ends: @Busy. Not woken, because their task has not started (they read the room when it starts): @Fresh. Not woken, because the room paused itself (@Zed was woken ${ROOM_MAX_WAKES_PER_HOUR} times in the last hour.): @Zed. Carry on with your task.`,
+    );
   });
 
   test("tells the agent when the room is paused", async () => {

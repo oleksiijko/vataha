@@ -983,13 +983,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
     send: (taskId, text) => deliver(taskId, { text, origin: "user" }),
 
-    wake: (taskId, digest: WakeDigest) =>
-      deliver(taskId, {
+    wake: async (taskId, digest: WakeDigest) => {
+      // A finished task is never woken by a room (section 9).
+      if (mustTask(taskId).status === "done") throw conflict("The task is done.");
+      return deliver(taskId, {
         text: digest.text,
         origin: "wake",
         wakeDepth: digest.depth,
         digest: { roomId: digest.roomId, messageIds: digest.messageIds },
-      }),
+      });
+    },
 
     setStatus(taskId, text) {
       mustTask(taskId);

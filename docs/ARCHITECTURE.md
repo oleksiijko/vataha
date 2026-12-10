@@ -548,7 +548,10 @@ How an agent learns about a message:
    typed by the user) wakes that agent: if its session is idle, a new turn
    starts with a digest of its unread messages; if it is mid-turn, the digest
    waits in the queue and is delivered when the turn ends. Messages that name
-   nobody wake nobody.
+   nobody wake nobody. A task that is done or archived is never woken; the room
+   gets a system line saying so. A task that never started is not woken either;
+   it reads the room when it starts. `room_post` answers member by member: who
+   was woken now, who will be when their turn ends, and who was not and why.
 
 The digest is plain text, fenced as information rather than instructions:
 

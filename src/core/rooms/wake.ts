@@ -218,9 +218,23 @@ export interface WakerDeps {
   now(): number;
 }
 
+/** What naming a member in a message did. */
+export type WakeOutcome =
+  | { kind: "woken" }
+  /** Busy: woken when its current turn completes. */
+  | { kind: "later" }
+  /** Its task never started; it reads the room when it starts. */
+  | { kind: "not_started" }
+  /** Its task is done or archived; it is never woken. */
+  | { kind: "done" }
+  /** It had already read everything. */
+  | { kind: "nothing_new" }
+  /** The room is paused, or paused itself on this wake. */
+  | { kind: "paused"; reason: string };
+
 export interface Waker {
   /** A message named these members: wake each now, or when its current turn completes. */
-  request(roomId: string, taskIds: readonly string[]): void;
+  request(roomId: string, taskIds: readonly string[]): Map<string, WakeOutcome>;
   /** Drops waiting wakes of a room that was paused. */
   forgetRoom(roomId: string): void;
   dispose(): void;
@@ -233,25 +247,29 @@ export function createWaker(deps: WakerDeps): Waker {
   /** Tasks whose `wake` call has not settled; treated as busy. */
   const inFlight = new Set<string>();
 
-  function deliver(roomId: string, taskId: string): void {
+  function deliver(roomId: string, taskId: string): WakeOutcome {
     waiting.delete(taskId);
     const room = getRoom(db, roomId);
-    const member = room && !room.paused ? getMember(db, roomId, taskId) : null;
+    if (!room || room.paused) return { kind: "paused", reason: room?.pauseReason ?? "" };
+    const member = getMember(db, roomId, taskId);
     const task = member ? getTask(db, taskId) : null;
-    // A task that never started (or is archived) is not woken; the crew preamble has it
-    // read the room when it starts.
-    const session = task && task.archivedAt === null ? getTaskSession(db, taskId) : null;
-    if (!room || !member || !session) return;
+    if (!member || !task || task.archivedAt !== null || task.status === "done") {
+      return { kind: "done" };
+    }
+    // A task that never started is not woken; the crew preamble has it read the room when
+    // it starts.
+    const session = getTaskSession(db, taskId);
+    if (!session) return { kind: "not_started" };
 
     // A room message never answers a permission request or a question: while a turn runs
     // (also when it waits for the user) the wake waits for the turn to complete.
     if (inFlight.has(taskId) || deps.sessions.isBusy(session.id)) {
       waiting.set(taskId, roomId);
-      return;
+      return { kind: "later" };
     }
 
     const unread = unreadMessages(db, roomId, taskId);
-    if (unread.length === 0) return;
+    if (unread.length === 0) return { kind: "nothing_new" };
     const handles = handlesOf(db, roomId);
     const digest = composeDigest({ roomName: room.name, unread, handles, nonce: randomHex(4) });
     // The chain of wakes runs through the messages that named this member; the rest of
@@ -267,19 +285,15 @@ export function createWaker(deps: WakerDeps): Waker {
       ) + 1;
 
     if (depth > ROOM_MAX_DEPTH) {
-      deps.selfPause(
-        roomId,
-        `Agents woke each other ${ROOM_MAX_DEPTH} times in a row without you.`,
-      );
-      return;
+      const reason = `Agents woke each other ${ROOM_MAX_DEPTH} times in a row without you.`;
+      deps.selfPause(roomId, reason);
+      return { kind: "paused", reason };
     }
     const at = deps.now();
     if (countWakesSince(db, roomId, taskId, at - HOUR_MS) >= ROOM_MAX_WAKES_PER_HOUR) {
-      deps.selfPause(
-        roomId,
-        `@${member.handle} was woken ${ROOM_MAX_WAKES_PER_HOUR} times in the last hour.`,
-      );
-      return;
+      const reason = `@${member.handle} was woken ${ROOM_MAX_WAKES_PER_HOUR} times in the last hour.`;
+      deps.selfPause(roomId, reason);
+      return { kind: "paused", reason };
     }
 
     const newest = digest.messages.at(-1)?.id ?? 0;
@@ -311,6 +325,7 @@ export function createWaker(deps: WakerDeps): Waker {
         const again = waiting.get(taskId);
         if (again !== undefined) deliver(again, taskId);
       });
+    return { kind: "woken" };
   }
 
   const stopListening = deps.bus.on("turn.updated", ({ turn }) => {
@@ -323,7 +338,16 @@ export function createWaker(deps: WakerDeps): Waker {
 
   return {
     request(roomId, taskIds) {
-      for (const taskId of taskIds) deliver(roomId, taskId);
+      const outcomes = new Map<string, WakeOutcome>();
+      for (const taskId of taskIds) {
+        const outcome = deliver(roomId, taskId);
+        outcomes.set(taskId, outcome);
+        const handle = getMember(db, roomId, taskId)?.handle;
+        if (outcome.kind === "done" && handle) {
+          deps.notice(roomId, `@${handle} is done and was not woken.`);
+        }
+      }
+      return outcomes;
     },
     forgetRoom(roomId) {
       for (const [taskId, waitingRoom] of waiting) {

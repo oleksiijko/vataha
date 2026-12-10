@@ -37,7 +37,7 @@ import {
   unreadMessages,
 } from "./queries";
 import type { PostInput, RoomService } from "./types";
-import { type Caps, createWaker, type Fitted, fitMessages } from "./wake";
+import { type Caps, createWaker, type Fitted, fitMessages, type WakeOutcome } from "./wake";
 
 const HANDLE_PATTERN = /^[\p{L}\p{N}_-]{1,40}$/u;
 // "@handle" at the start or after a character that cannot be part of a handle or an address.
@@ -63,6 +63,11 @@ export interface Rooms extends RoomService {
   messages(roomId: string, page: RoomMessagesQuery): RoomMessagesPage;
   /** A post from the user; "@handle" names a member. */
   postFromUser(roomId: string, text: string): RoomMessage;
+  /** Like `post`, and says what naming each member did. */
+  postAndWake(
+    roomId: string,
+    input: PostInput,
+  ): { message: RoomMessage; wakes: Map<string, WakeOutcome> };
   /** The room a task belongs to, or null. */
   roomOfTask(taskId: string): RoomWithMembers | null;
   /** Like `read`, within caps, oldest first; marks only what it returns as read. */
@@ -202,6 +207,13 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
   }
 
   function post(roomId: string, input: PostInput): RoomMessage {
+    return postAndWake(roomId, input).message;
+  }
+
+  function postAndWake(
+    roomId: string,
+    input: PostInput,
+  ): { message: RoomMessage; wakes: Map<string, WakeOutcome> } {
     const room = get(roomId);
     const members = new Set(room.members.map((m) => m.taskId));
     if (input.sender === "agent" && !(input.senderTaskId && members.has(input.senderTaskId))) {
@@ -223,8 +235,15 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
     if (!message) throw new Error(`Room message for room ${roomId} was not stored`);
     bus.emit("room.message", { message });
     // A paused room still accepts posts; it just wakes nobody.
-    if (!room.paused && mentions.length > 0) waker.request(roomId, mentions);
-    return message;
+    const wakes = room.paused
+      ? new Map(
+          mentions.map((id): [string, WakeOutcome] => [
+            id,
+            { kind: "paused", reason: room.pauseReason ?? "" },
+          ]),
+        )
+      : waker.request(roomId, mentions);
+    return { message, wakes };
   }
 
   function readWithin(roomId: string, taskId: string, caps: Caps): Fitted {
@@ -269,6 +288,7 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
     },
     join,
     post,
+    postAndWake,
     read(roomId, taskId) {
       return readWithin(roomId, taskId, {
         messages: Number.POSITIVE_INFINITY,
