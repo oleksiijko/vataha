@@ -221,7 +221,7 @@ function Board({ project, projects, agents, tasks }: BoardProps) {
         {isFiltering(filter) && (
           <>
             <span className="text-meta text-muted-foreground" aria-live="polite">
-              {shown === 0 ? "No tasks match" : `${shown} of ${tasks.length}`}
+              {shown === 0 ? "None match" : `${shown} of ${tasks.length}`}
             </span>
             <Button variant="ghost" size="sm" onClick={() => setFilter(NO_FILTER)}>
               Clear
@@ -230,8 +230,20 @@ function Board({ project, projects, agents, tasks }: BoardProps) {
         )}
       </div>
 
+      {shown === 0 && (
+        <EmptyState
+          headline="No tasks match"
+          description="Nothing on this board matches the filter."
+          actions={[
+            <Button key="clear" variant="outline" onClick={() => setFilter(NO_FILTER)}>
+              Clear the filter
+            </Button>,
+          ]}
+        />
+      )}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: arrow keys move between the cards inside; each card is a link. */}
       <div
+        hidden={shown === 0}
         className="flex min-h-0 flex-1 gap-3 p-4 pt-3"
         data-testid="board"
         onKeyDown={moveBetweenCards}

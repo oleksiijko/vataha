@@ -160,8 +160,17 @@ const TaskTitle = ({ task }: { task: Task }) => (
   </Link>
 );
 
-const OpenTask = ({ task, label = "Open" }: { task: Task; label?: string }) => (
-  <Button variant="ghost" size="sm" asChild>
+/** Outlined when it is the row's only way forward, so it still reads as a button. */
+const OpenTask = ({
+  task,
+  label = "Open",
+  only = false,
+}: {
+  task: Task;
+  label?: string;
+  only?: boolean;
+}) => (
+  <Button variant={only ? "outline" : "ghost"} size="sm" asChild>
     <Link to={`/tasks/${task.id}`}>{label}</Link>
   </Button>
 );
@@ -185,8 +194,6 @@ function useAnswer() {
   return { busy, run };
 }
 
-type PendingRequest = ItemOfKind<"permission"> | ItemOfKind<"question">;
-
 /** The newest unanswered permission or question among a task's items, with its tool call. */
 function pendingRequest(items: readonly Item[]) {
   for (let i = items.length - 1; i >= 0; i--) {
@@ -199,7 +206,7 @@ function pendingRequest(items: readonly Item[]) {
                 other.kind === "tool_call" && other.toolCallId === item.toolCallId,
             )
           : undefined;
-      return { request: item as PendingRequest, call };
+      return { request: item, call };
     }
   }
   return null;
@@ -223,7 +230,7 @@ function RequestRow({ task }: { task: Task }) {
         need={detail}
         since={task.updatedAt}
       >
-        <OpenTask task={task} label="Open task" />
+        <OpenTask task={task} label="Open task" only />
       </RowFrame>
     );
   }
@@ -353,7 +360,7 @@ function TaskRow({ entry }: { entry: Extract<InboxEntry, { kind: "task" }> }) {
         }
         since={entry.since}
       >
-        <OpenTask task={task} label="Review" />
+        <OpenTask task={task} label="Review" only />
         <Button
           size="sm"
           variant="ghost"
@@ -395,7 +402,7 @@ function TaskRow({ entry }: { entry: Extract<InboxEntry, { kind: "task" }> }) {
           {resume}
         </Button>
       )}
-      <OpenTask task={task} label={kind === "gate" ? "Open to approve" : "Open"} />
+      <OpenTask task={task} label={kind === "gate" ? "Open to approve" : "Open"} only={!resume} />
     </RowFrame>
   );
 }
