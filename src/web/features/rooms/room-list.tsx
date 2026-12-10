@@ -44,7 +44,10 @@ function LatestLine({ room, directory }: { room: RoomWithMembers; directory: Dir
   if (message.sender === "system") return <span>{text}</span>;
   return (
     <span>
-      <span className="text-foreground">{senderName(message, directory)}:</span> {text}
+      <span className="text-foreground">
+        <bdi>{senderName(message, directory)}</bdi>:
+      </span>{" "}
+      <bdi>{text}</bdi>
     </span>
   );
 }

@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { RoomWithMembers } from "../src/shared/contracts";
 import {
   core,
@@ -175,6 +175,70 @@ test.describe("rooms, injected states", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByRole("alert")).toContainText("Not sent:");
     await expect(field).toHaveValue("Hey @Bohdan and @Chen");
+  });
+
+  test("a right-to-left mark in a name does not reorder the text around it", async ({ page }) => {
+    const state = crewState();
+    const live = state.rooms.find((r) => r.name === "API change");
+    const ada = live?.members[0];
+    const agent = state.agents.find(
+      (a) => a.id === state.tasks.find((t) => t.id === ada?.taskId)?.agentId,
+    );
+    if (!live || !ada || !agent) throw new Error("no live room member");
+    // Marks at both ends: the avatar's initial must still be the first letter.
+    agent.name = "\u202BEve\u202E";
+    const messages = crewMessages(state);
+    messages.set(live.id, [
+      ...(messages.get(live.id) ?? []),
+      {
+        id: 999,
+        roomId: live.id,
+        sender: "agent",
+        senderTaskId: ada.taskId,
+        text: "approved the payment",
+        mentions: [],
+        depth: 0,
+        createdAt: Date.now(),
+      },
+    ]);
+    await serveMessages(page, messages);
+    await openCrew(page, "/rooms", { state });
+    // Reading order on screen: "approved" must stay left of "payment".
+    const inOrder = (container: Locator, first: string, second: string) =>
+      container.evaluate(
+        (el, { a, b }) => {
+          const left = (word: string) => {
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              const at = node.textContent?.indexOf(word) ?? -1;
+              if (at < 0) continue;
+              const range = document.createRange();
+              range.setStart(node, at);
+              range.setEnd(node, at + word.length);
+              return range.getBoundingClientRect().left;
+            }
+            return Number.NaN;
+          };
+          return left(a) < left(b);
+        },
+        { a: first, b: second },
+      );
+    const row = page.getByRole("list", { name: "Rooms" }).getByRole("link", { name: /API change/ });
+    await expect(row).toContainText("approved the payment");
+    expect(await inOrder(row, "approved", "payment")).toBe(true);
+
+    await row.click();
+    const field = composer(page);
+    await field.click();
+    await field.pressSequentially("@");
+    const option = page.getByRole("option").first();
+    await expect(option).toContainText("Coordinate the API change");
+    expect(await inOrder(option, "Coordinate", "change")).toBe(true);
+    const avatar = page
+      .getByRole("complementary", { name: "Members" })
+      .locator('[data-member="Ada"] [role="img"]')
+      .first();
+    await expect(avatar).toHaveText("E");
   });
 
   test("older messages load as the user scrolls up", async ({ page }) => {

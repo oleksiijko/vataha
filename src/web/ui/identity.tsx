@@ -9,6 +9,7 @@ import {
   Sparkle,
   SquareTerminal,
 } from "lucide-react";
+import { Fragment } from "react";
 import { cn } from "@/lib/utils";
 
 const HUE: Record<AgentColor, string> = {
@@ -41,7 +42,8 @@ type AgentAvatarProps = {
  * place identity colour appears (DESIGN.md: colour is status, except the avatar tile).
  */
 export function AgentAvatar({ name, color, size = "md", className }: AgentAvatarProps) {
-  const initial = Array.from(name.trim())[0]?.toUpperCase() ?? "?";
+  // The first letter or digit: a name may start with an invisible direction mark.
+  const initial = /[\p{L}\p{N}]/u.exec(name)?.[0]?.toUpperCase() ?? "?";
   return (
     <span
       role="img"
@@ -55,6 +57,31 @@ export function AgentAvatar({ name, color, size = "md", className }: AgentAvatar
     >
       {initial}
     </span>
+  );
+}
+
+/**
+ * Names or titles shown in one line ("Ada · Fix the login bug"). Each is isolated, so a
+ * right-to-left mark inside one cannot reorder the rest of the line.
+ */
+export function NameList({
+  parts,
+  separator = " · ",
+}: {
+  parts: readonly (string | null | undefined)[];
+  separator?: string;
+}) {
+  const shown = parts.filter((part): part is string => Boolean(part));
+  return (
+    <>
+      {shown.map((part, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts never reorder
+        <Fragment key={index}>
+          {index > 0 && separator}
+          <bdi>{part}</bdi>
+        </Fragment>
+      ))}
+    </>
   );
 }
 

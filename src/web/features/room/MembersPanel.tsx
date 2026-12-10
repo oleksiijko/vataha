@@ -174,9 +174,13 @@ function AddMember({ room }: { room: RoomWithMembers }) {
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate">{task.title}</span>
                       <span className="truncate text-meta text-muted-foreground">
-                        {elsewhere
-                          ? `In ${roomName(task)} · a task joins one room`
-                          : agentName(task)}
+                        {elsewhere ? (
+                          <>
+                            In <bdi>{roomName(task)}</bdi> · a task joins one room
+                          </>
+                        ) : (
+                          agentName(task)
+                        )}
                       </span>
                     </span>
                   </CommandItem>

@@ -15,6 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog";
+import { NameList } from "@/ui/identity";
 import { Input } from "@/ui/input";
 import { StatusGlyph } from "@/ui/status";
 
@@ -137,9 +138,6 @@ export function CreateRoomDialog({ open, onOpenChange }: CreateRoomDialogProps) 
                     : full && !checked
                       ? `A new room starts with at most ${MAX_TASKS} tasks`
                       : null;
-                  const meta = [agentName(task) ?? "No agent", projectName(task)]
-                    .filter(Boolean)
-                    .join(" · ");
                   return (
                     <li
                       key={task.id}
@@ -169,7 +167,17 @@ export function CreateRoomDialog({ open, onOpenChange }: CreateRoomDialogProps) 
                           id={`${task.id}-why`}
                           className="truncate text-meta text-muted-foreground"
                         >
-                          {why ?? meta}
+                          {inRoom ? (
+                            <>
+                              In <bdi>{roomName(task.roomId ?? "")}</bdi>
+                            </>
+                          ) : (
+                            (why ?? (
+                              <NameList
+                                parts={[agentName(task) ?? "No agent", projectName(task)]}
+                              />
+                            ))
+                          )}
                         </span>
                       </label>
                     </li>

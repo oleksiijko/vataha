@@ -95,7 +95,7 @@ export function AgentEditor({ open, agent, agents, engines, onClose, onDelete }:
         confirmLabel="Discard changes"
         onConfirm={async () => onClose()}
       >
-        <p>Your changes to {agent ? agent.name : "the new agent"} are not saved.</p>
+        <p>Your changes to {agent ? <bdi>{agent.name}</bdi> : "the new agent"} are not saved.</p>
       </ConfirmDialog>
     </>
   );
@@ -503,12 +503,19 @@ function EngineNotice({
       setChecking(false);
     }
   };
+  const label = <bdi>{engine.label}</bdi>;
   const text =
-    readiness.kind === "not_installed"
-      ? `${engine.label} isn't installed on this computer, so this agent can't work yet. ${readiness.fix}`
-      : readiness.kind === "problem"
-        ? `${engine.label} can't run yet: ${readiness.message}`
-        : `Vataha hasn't checked ${engine.label} on this computer yet.`;
+    readiness.kind === "not_installed" ? (
+      <>
+        {label} isn't installed on this computer, so this agent can't work yet. {readiness.fix}
+      </>
+    ) : readiness.kind === "problem" ? (
+      <>
+        {label} can't run yet: {readiness.message}
+      </>
+    ) : (
+      <>Vataha hasn't checked {label} on this computer yet.</>
+    );
   return (
     <Notice id={id}>
       <span className="flex flex-col items-start gap-1.5">

@@ -20,7 +20,7 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
 import { IconButton } from "@/ui/icon-button";
-import { AgentAvatar, EngineGlyph } from "@/ui/identity";
+import { AgentAvatar, EngineGlyph, NameList } from "@/ui/identity";
 import { PageHeader } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState } from "@/ui/states";
@@ -157,14 +157,15 @@ function AgentCard({
   const model = agent.model
     ? (engine?.models.find((m) => m.id === agent.model)?.name ?? agent.model)
     : "Engine default";
+  const engineName = <bdi>{engine?.label ?? "Engine"}</bdi>;
   const problem =
-    readiness.kind === "missing"
-      ? "Engine not set up"
-      : readiness.kind === "not_installed"
-        ? `${engine?.label ?? "Engine"} not installed`
-        : readiness.kind === "problem"
-          ? `${engine?.label ?? "Engine"} needs attention`
-          : null;
+    readiness.kind === "missing" ? (
+      "Engine not set up"
+    ) : readiness.kind === "not_installed" ? (
+      <>{engineName} not installed</>
+    ) : readiness.kind === "problem" ? (
+      <>{engineName} needs attention</>
+    ) : null;
   return (
     <li className="relative" data-agent={agent.name}>
       <button
@@ -179,7 +180,7 @@ function AgentCard({
         <span className="flex min-w-0 items-center gap-2 text-ui text-muted-foreground">
           <EngineGlyph engineId={agent.engineId} size="sm" />
           <span className="truncate">
-            {engine?.label ?? agent.engineId} · {model}
+            <NameList parts={[engine?.label ?? agent.engineId, model]} />
           </span>
         </span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-meta text-muted-foreground">

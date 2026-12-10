@@ -223,7 +223,7 @@ function OlderMessages({ feed, roomName }: { feed: ChannelProps["feed"]; roomNam
   if (!feed.hasMore) {
     return (
       <p className="px-6 pt-2 pb-4 text-meta text-muted-foreground">
-        This is the start of {roomName}.
+        This is the start of <bdi>{roomName}</bdi>.
       </p>
     );
   }
