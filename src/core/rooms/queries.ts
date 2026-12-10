@@ -84,21 +84,12 @@ export function newestMessageId(db: Db, roomId: string): number {
   );
 }
 
-export function deepestMessage(db: Db, roomId: string): number {
+/** The newest message id when the room was last resumed (0: never). */
+export function resumedAfter(db: Db, roomId: string): number {
   return (
     db
-      .query<{ depth: number | null }, [string]>(
-        "SELECT MAX(depth) AS depth FROM room_messages WHERE room_id = ?1",
-      )
-      .get(roomId)?.depth ?? 0
-  );
-}
-
-export function depthBase(db: Db, roomId: string): number {
-  return (
-    db
-      .query<{ depth_base: number }, [string]>("SELECT depth_base FROM rooms WHERE id = ?1")
-      .get(roomId)?.depth_base ?? 0
+      .query<{ resumed_after: number }, [string]>("SELECT resumed_after FROM rooms WHERE id = ?1")
+      .get(roomId)?.resumed_after ?? 0
   );
 }
 

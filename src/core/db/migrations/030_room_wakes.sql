@@ -11,7 +11,7 @@ CREATE TABLE room_wakes (
 CREATE INDEX room_wakes_member ON room_wakes (room_id, task_id, woken_at);
 CREATE INDEX room_wakes_task ON room_wakes (task_id);
 
--- Message depths are absolute. Resuming a room sets this to the deepest message so far,
--- and ROOM_MAX_DEPTH is checked against (depth - depth_base): the room gets a fresh
--- budget instead of pausing again on the first wake.
-ALTER TABLE rooms ADD COLUMN depth_base INTEGER NOT NULL DEFAULT 0;
+-- The newest message id when the room was last resumed. A wake's depth counts only
+-- messages after it; older ones count as depth 0, so every resume grants exactly
+-- ROOM_MAX_DEPTH chained wakes.
+ALTER TABLE rooms ADD COLUMN resumed_after INTEGER NOT NULL DEFAULT 0;

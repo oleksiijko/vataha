@@ -29,7 +29,6 @@ import { HttpError } from "../http/server";
 import type { SessionManager } from "../sessions/types";
 import type { TaskService } from "../tasks/types";
 import {
-  deepestMessage,
   getMember,
   getMembershipOfTask,
   handlesOf,
@@ -255,8 +254,8 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
     get(roomId);
     transaction(db, () => {
       db.query(
-        "UPDATE rooms SET paused = 0, pause_reason = NULL, depth_base = ?2 WHERE id = ?1",
-      ).run(roomId, deepestMessage(db, roomId));
+        "UPDATE rooms SET paused = 0, pause_reason = NULL, resumed_after = ?2 WHERE id = ?1",
+      ).run(roomId, newestMessageId(db, roomId));
       db.query("DELETE FROM room_wakes WHERE room_id = ?1").run(roomId);
     });
     emitRoom(roomId);

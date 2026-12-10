@@ -20,11 +20,11 @@ import type { SessionManager } from "../sessions/types";
 import type { TaskService } from "../tasks/types";
 import {
   countWakesSince,
-  depthBase,
   getMember,
   handlesOf,
   markRead,
   recordWake,
+  resumedAfter,
   undoMarkRead,
   unreadMessages,
 } from "./queries";
@@ -257,10 +257,16 @@ export function createWaker(deps: WakerDeps): Waker {
     // The chain of wakes runs through the messages that named this member; the rest of
     // the digest is context.
     const causes = digest.messages.filter((m) => m.mentions.includes(taskId));
+    // Messages from before the last resume count as depth 0: a resume grants a fresh budget.
+    const resumed = resumedAfter(db, roomId);
     const depth =
-      Math.max(...(causes.length > 0 ? causes : digest.messages).map((m) => m.depth)) + 1;
+      Math.max(
+        ...(causes.length > 0 ? causes : digest.messages).map((m) =>
+          m.id > resumed ? m.depth : 0,
+        ),
+      ) + 1;
 
-    if (depth - depthBase(db, roomId) > ROOM_MAX_DEPTH) {
+    if (depth > ROOM_MAX_DEPTH) {
       deps.selfPause(
         roomId,
         `Agents woke each other ${ROOM_MAX_DEPTH} times in a row without you.`,

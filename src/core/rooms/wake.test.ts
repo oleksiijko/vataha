@@ -336,18 +336,50 @@ describe("loop guards", () => {
     expect(tasks.wakes).toEqual([]);
     expect(rooms.messages(room.id, { limit: 10 }).messages).toHaveLength(1);
 
-    // Paused for depth, then resumed: the chain may continue from where it stopped.
+    // Paused for depth, then resumed: the deep message from before the resume counts as 0.
     rooms.resume(room.id);
     agentPost(room.id, mira.id, "@Theo deep", [theo.id], ROOM_MAX_DEPTH + 3);
     await flush();
     expect(rooms.get(room.id).paused).toBe(true);
     rooms.resume(room.id);
     expect(rooms.get(room.id)).toMatchObject({ paused: false, pauseReason: null });
-    agentPost(room.id, mira.id, "@Theo deeper", [theo.id], ROOM_MAX_DEPTH + 3);
+    rooms.postFromUser(room.id, "@Theo go on");
     await flush();
-    expect(tasks.wakes.map((w) => [w.taskId, w.digest.depth])).toEqual([
-      [theo.id, ROOM_MAX_DEPTH + 4],
-    ]);
+    expect(tasks.wakes.map((w) => [w.taskId, w.digest.depth])).toEqual([[theo.id, 1]]);
+  });
+
+  test(`after every resume, at most ${ROOM_MAX_DEPTH} chained wakes happen before it pauses again`, async () => {
+    const { room, members } = team("Mira", "Theo");
+    const [mira, theo] = members;
+    if (!mira || !theo) throw new Error("fixture");
+    const other = (id: string) => (id === mira.id ? theo.id : mira.id);
+
+    /** The user names Mira; each woken agent names the other at its wake's depth. */
+    async function chain(): Promise<number> {
+      const start = tasks.wakes.length;
+      rooms.postFromUser(room.id, "@Mira start");
+      await flush();
+      while (!rooms.get(room.id).paused) {
+        const last = tasks.wakes.at(-1);
+        if (!last || tasks.wakes.length === start) break;
+        const before = tasks.wakes.length;
+        agentPost(room.id, last.taskId, "your turn", [other(last.taskId)], last.digest.depth);
+        clock += 1000;
+        await flush();
+        if (tasks.wakes.length === before) break;
+      }
+      return tasks.wakes.length - start;
+    }
+
+    const lengths: number[] = [];
+    for (let cycle = 0; cycle < 3; cycle++) {
+      lengths.push(await chain());
+      expect(rooms.get(room.id).paused).toBe(true);
+      rooms.resume(room.id);
+      rooms.read(room.id, mira.id);
+      rooms.read(room.id, theo.id);
+    }
+    expect(lengths).toEqual([ROOM_MAX_DEPTH, ROOM_MAX_DEPTH, ROOM_MAX_DEPTH]);
   });
 
   test("pausing drops wakes that were waiting for a turn to end", async () => {

@@ -144,7 +144,7 @@ recorded in `_migrations`; an applied migration is never edited.
 | `turns`         | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                       |
 | `items`         | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
 | `task_events`   | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
-| `rooms`         | `id`, `name`, `paused`, `pause_reason`, `depth_base` (depth budget restarts here on resume), `created_at`                                                                                                                                                                                                                                                        |
+| `rooms`         | `id`, `name`, `paused`, `pause_reason`, `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                                                                                                                     |
 | `room_members`  | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
 | `room_messages` | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
 | `room_wakes`    | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                               |
@@ -593,8 +593,11 @@ Implementation notes (`src/core/rooms`):
   invisible and control characters are removed.
 - `room_read` returns the oldest unread messages within the same caps and
   marks only those as read.
-- Resuming a room sets `depth_base` to its deepest message and clears its
-  wake counts, so the room gets a fresh budget. Pausing drops waiting wakes.
+- Resuming a room records its newest message id in `resumed_after` and clears
+  its wake counts. A wake's depth counts only messages after that id; older
+  ones count as depth 0, so after any number of resumes at most
+  `ROOM_MAX_DEPTH` chained wakes happen before the room pauses again. Pausing
+  drops waiting wakes.
 - A wake that fails leaves the messages unread and posts a notice naming the
   member; the reason goes to the log.
 
