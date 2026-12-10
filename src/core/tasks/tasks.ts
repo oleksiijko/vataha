@@ -215,6 +215,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       .all(taskId)
       .map((r) => r.id);
 
+  const ownsWorktree = (taskId: string): boolean =>
+    db
+      .query<{ own_worktree: number }, [string]>("SELECT own_worktree FROM tasks WHERE id = ?1")
+      .get(taskId)?.own_worktree === 1;
+
+  /** The task whose row holds the worktree: the task, or the flow card of a block task. */
+  const ownerIdOf = (task: Task): string =>
+    task.parentTaskId !== null && !ownsWorktree(task.id) ? task.parentTaskId : task.id;
+
   function liveOf(taskId: string): Live {
     let live = lives.get(taskId);
     if (!live) {
@@ -271,13 +280,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   /** Tasks sharing a key work in the same folder: a flow card's blocks, or one project folder. */
   function workspaceKey(task: Task): string {
     if (task.isolation === "none") return `dir:${getProject(db, task.projectId)?.path ?? ""}`;
-    return `tree:${task.parentTaskId ?? task.id}`;
+    return `tree:${ownerIdOf(task)}`;
   }
 
   /** The folder a task writes in: its project folder without isolation, else its worktree. */
   function writeFolder(task: Task): string {
     if (task.isolation === "none") return resolve(getProject(db, task.projectId)?.path ?? "");
-    return join(worktreesDir, task.parentTaskId ?? task.id);
+    return join(worktreesDir, ownerIdOf(task));
   }
 
   const inside = (child: string, parent: string) =>
@@ -337,7 +346,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return { cwd: project.path, ownerId: task.id, setupNeeded: false };
     const repo = await repoOf(project.path);
     if (!repo) throw new Error(`${project.path} is no longer a git repository.`);
-    const owner = task.parentTaskId ? mustTask(task.parentTaskId) : task;
+    const ownerId = ownerIdOf(task);
+    const owner = ownerId === task.id ? task : mustTask(ownerId);
     if (!owner.baseSha) throw new Error("The task has no base commit to start from.");
     const path = owner.worktreePath ?? join(worktreesDir, owner.id);
     const branch = owner.branch ?? branchName(owner.title, owner.id);
@@ -988,6 +998,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (parent && parent.projectId !== project.id) {
         throw badRequest("A block task must use its flow card's project.");
       }
+      if (parent) refuseIfRemoving(parent.id);
+      if (input.ownWorktreeFrom !== undefined && parent?.isolation !== "worktree") {
+        throw badRequest("Only a block task of a flow card with a worktree can have its own.");
+      }
       if (input.roomId && !getRoom(db, input.roomId)) throw notFound("No such room.");
       let agentId: string | null;
       if (kind === "flow") {
@@ -1004,7 +1018,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         }
         if (input.baseRef !== undefined)
           throw badRequest("A block task uses its flow card's base.");
-        workspace = parent;
+        workspace =
+          input.ownWorktreeFrom !== undefined
+            ? { isolation: "worktree", baseRef: parent.branch, baseSha: input.ownWorktreeFrom }
+            : parent;
       } else {
         workspace = await resolveIsolation(project, input);
       }
@@ -1042,7 +1059,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         archivedAt: null,
       };
       transaction(db, () => {
-        insertRow(db, "tasks", { ...taskToRow(task), access: input.access ?? "write" });
+        insertRow(db, "tasks", {
+          ...taskToRow(task),
+          access: input.access ?? "write",
+          own_worktree: input.ownWorktreeFrom !== undefined ? 1 : 0,
+        });
         appendEvent(task.id, now, statusEvent(null, task));
       });
       const saved = mustTask(task.id);
@@ -1161,8 +1182,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         }
         for (const id of family) await halt(id);
         // A block task works in its flow card's worktree; only the owner removes it. Read
-        // again: a start that was in flight may have just created the worktree.
-        if (task.parentTaskId === null) await removeWorkspace(mustTask(taskId), new Set(family));
+        // again: a start that was in flight may have just created the worktree. Race
+        // contenders own theirs, which go with the family.
+        for (const id of family.slice(1)) {
+          const child = getTask(db, id);
+          if (child && ownsWorktree(id)) await removeWorkspace(child, new Set(family));
+        }
+        if (task.parentTaskId === null || ownsWorktree(taskId)) {
+          await removeWorkspace(mustTask(taskId), new Set(family));
+        }
         db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
         for (const id of family) {
           lives.delete(id);
@@ -1191,6 +1219,34 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       } catch (error) {
         throw new HttpError(500, `The changes could not be read: ${messageOf(error)}`);
       }
+    },
+
+    sendFromFlow: (taskId, text, origin) => deliver(taskId, { text, origin }),
+
+    async ensureWorkspace(taskId) {
+      refuseIfRemoving(taskId);
+      const task = mustTask(taskId);
+      const project = mustProject(task);
+      const workspace = await withWorkspaceLock(workspaceKey(task), () =>
+        prepareWorkspace(task, project),
+      );
+      return workspace.cwd;
+    },
+
+    setFlowCard(taskId, change) {
+      const task = mustTask(taskId);
+      if (task.kind !== "flow") throw badRequest("Only a flow card's status is set by its flow.");
+      return write(taskId, change);
+    },
+
+    async releaseWorkspace(taskId) {
+      const task = mustTask(taskId);
+      if (task.parentTaskId === null || !ownsWorktree(taskId)) {
+        throw badRequest("Only a block task with its own worktree releases it.");
+      }
+      await halt(taskId);
+      await removeWorkspace(mustTask(taskId), new Set([taskId]));
+      write(taskId, { worktreePath: null, branch: null, activity: null });
     },
 
     dispose() {

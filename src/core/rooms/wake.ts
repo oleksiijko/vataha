@@ -34,39 +34,59 @@ const HOUR_MS = 60 * 60 * 1000;
 // ─── Text shown to an engine ─────────────────────────────────────────────────────────────
 
 const CUT_NOTE = " … (cut — call room_read for the whole message)";
-const MARKER_REMOVED = "(line removed: it looked like a room messages marker)";
 // Every character an engine may read as a line break: CR, CRLF, NEL, U+2028, U+2029.
 const LINE_BREAK = /\r\n?|[\u0085\u2028\u2029]/g;
 // Characters that render as blank but are letters, so \p{L} would keep them.
 const FILLERS = /[\u115F\u1160\u3164\uFFA0\u2800]/g;
 
+/** The words of a fence's markers ("BEGIN <words> <nonce>"), as a regex source in lowercase letters and spaces. */
+export interface Fence {
+  words: string;
+  /** Named in the line that replaces a look-alike. */
+  label: string;
+}
+
+/** The fence around a room digest and room_read. */
+export const ROOM_FENCE: Fence = { words: "room messages?", label: "room messages" };
+
 /**
- * Whether a line could pass for the fence around the digest. The per-digest nonce is the
- * real guarantee; this only catches look-alikes, on a copy that is NFKD-normalised (NFKC
- * would keep "É" whole; decomposed, its mark can be dropped), without marks and format
- * characters, with blank fillers and every run of non-letters as one space. Letters
- * from other scripts that look Latin (Cyrillic "е") are not chased: the nonce covers them.
+ * Whether a line could pass for a marker of the fence. The per-prompt nonce is the real
+ * guarantee; this only catches look-alikes, on a copy that is NFKD-normalised (NFKC would
+ * keep "É" whole; decomposed, its mark can be dropped), without marks and format
+ * characters, with blank fillers and every run of non-letters as one space. Letters from
+ * other scripts that look Latin (Cyrillic "е") are not chased: the nonce covers them.
  */
-function looksLikeMarker(line: string): boolean {
+function looksLikeMarker(line: string, fence: Fence): boolean {
   const key = line
     .normalize("NFKD")
     .replace(/[\p{M}\p{Cf}]/gu, "")
     .replace(FILLERS, " ")
     .toLowerCase()
     .replace(/[^\p{L}]+/gu, " ");
-  return /(?:^| )(?:begin|end) room messages?(?: |$)/u.test(key);
+  return new RegExp(`(?:^| )(?:begin|end) ${fence.words}(?: |$)`, "u").test(key);
 }
 
-/** Member text as it may appear inside the fence: one kind of line break, no invisible characters. */
-export function neutralizeMessageText(text: string): string {
+/**
+ * Text from elsewhere (a member, an agent, a command) as it may appear inside `fence`: one
+ * kind of line break, no invisible characters, no line that looks like the fence's markers.
+ */
+export function neutralizeFencedText(text: string, fence: Fence): string {
   return text
     .replace(LINE_BREAK, "\n")
     .replace(/[\p{Cf}\p{Co}]/gu, "")
     .replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
     .split("\n")
-    .map((line) => (looksLikeMarker(line) ? MARKER_REMOVED : line))
+    .map((line) =>
+      looksLikeMarker(line, fence)
+        ? `(line removed: it looked like a ${fence.label} marker)`
+        : line,
+    )
     .join("\n");
 }
+
+/** Member text as it may appear inside the room fence. */
+export const neutralizeMessageText = (text: string): string =>
+  neutralizeFencedText(text, ROOM_FENCE);
 
 /** A name shown on one line, quoted. */
 const quotedName = (name: string) =>

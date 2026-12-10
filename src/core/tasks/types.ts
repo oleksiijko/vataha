@@ -13,7 +13,15 @@ export interface CreateTaskInput extends NewTask {
    * time; flow blocks with `access: "read"` run beside the writer.
    */
   access?: BlockAccess;
+  /**
+   * A block task with a worktree of its own (a race contender), branched from this commit
+   * of its flow card's branch, instead of the flow card's worktree.
+   */
+  ownWorktreeFrom?: string;
 }
+
+/** What the flow runner sets on a flow card; nothing else changes a flow card's status. */
+export type FlowCardChange = Pick<Task, "status" | "attention" | "activity">;
 
 /** A batch of room messages for one member, already fenced as information (section 9). */
 export interface WakeDigest {
@@ -58,6 +66,20 @@ export interface TaskService {
    * refuses with 409 and the details of `UnsavedWork` when that would lose commits or files.
    */
   remove(taskId: string, options?: { force?: boolean }): Promise<void>;
+
+  // ─── For the flow runner (section 10) ───────────────────────────────────────────────────
+
+  /** A prompt from the flow runner to one of its block tasks: a reminder, or a debate's next round. */
+  sendFromFlow(taskId: string, text: string, origin: "flow" | "reminder"): Promise<void>;
+  /** Creates the task's workspace if it has none yet; returns the folder its agent works in. */
+  ensureWorkspace(taskId: string): Promise<string>;
+  /** Sets a flow card's status. */
+  setFlowCard(taskId: string, change: FlowCardChange): Task;
+  /**
+   * Stops a block task that has a worktree of its own and deletes that worktree and its
+   * branch. The task and its history stay.
+   */
+  releaseWorkspace(taskId: string): Promise<void>;
 }
 
 /** The task service as `main.ts` builds it: the interface plus what its routes need. */

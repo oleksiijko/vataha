@@ -1,0 +1,106 @@
+// Saved flows (docs/ARCHITECTURE.md, section 10): the graphs the canvas and the setup chat
+// build. Running one freezes its graph in the run, so editing a flow never changes a run.
+
+import type { Flow, FlowGraph } from "@shared/contracts";
+import { newId } from "@shared/ids";
+import { NAME_MAX } from "@shared/limits";
+import type { Bus } from "../bus";
+import type { Db } from "../db/db";
+import { flowToRow, getFlow, insertRow, listFlows } from "../db/rows";
+import { HttpError } from "../http/server";
+import { graphProblems } from "./graph";
+
+export interface FlowStore {
+  list(): Flow[];
+  /** Throws 404. */
+  get(flowId: string): Flow;
+  /** Checks the graph's structure (400 with every problem) and the name (409 when taken). */
+  createFlow(graph: FlowGraph, name: string): Flow;
+  update(flowId: string, patch: { name?: string; graph?: FlowGraph }): Flow;
+  remove(flowId: string): void;
+}
+
+function checkName(name: string): string {
+  const trimmed = name.trim();
+  if (trimmed === "" || trimmed.length > NAME_MAX) {
+    throw new HttpError(400, `A flow needs a name of at most ${NAME_MAX} characters.`);
+  }
+  return trimmed;
+}
+
+function checkGraph(graph: FlowGraph): FlowGraph {
+  const problems = graphProblems(graph);
+  if (problems.length > 0) throw new HttpError(400, problems.join(" "), { problems });
+  return graph;
+}
+
+const isNameClash = (error: unknown) =>
+  error instanceof Error && /UNIQUE constraint failed: flows\.name/.test(error.message);
+
+export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
+  const { db, bus } = deps;
+
+  const get = (flowId: string): Flow => {
+    const flow = getFlow(db, flowId);
+    if (!flow) throw new HttpError(404, "There is no such flow. It may have been deleted.");
+    return flow;
+  };
+
+  function save(flow: Flow, insert: boolean): Flow {
+    const row = flowToRow(flow);
+    try {
+      if (insert) insertRow(db, "flows", row);
+      else {
+        db.query("UPDATE flows SET name = ?2, graph = ?3, updated_at = ?4 WHERE id = ?1").run(
+          row.id,
+          row.name,
+          row.graph,
+          row.updated_at,
+        );
+      }
+    } catch (error) {
+      if (isNameClash(error))
+        throw new HttpError(409, `A flow named "${flow.name}" already exists.`);
+      throw error;
+    }
+    const saved = get(flow.id);
+    bus.emit("flow.updated", { flow: saved });
+    return saved;
+  }
+
+  return {
+    list: () => listFlows(db),
+    get,
+    createFlow(graph, name) {
+      const now = Date.now();
+      return save(
+        {
+          id: newId(),
+          name: checkName(name),
+          graph: checkGraph(graph),
+          createdAt: now,
+          updatedAt: now,
+        },
+        true,
+      );
+    },
+    update(flowId, patch) {
+      const flow = get(flowId);
+      return save(
+        {
+          ...flow,
+          name: patch.name === undefined ? flow.name : checkName(patch.name),
+          graph: patch.graph === undefined ? flow.graph : checkGraph(patch.graph),
+          updatedAt: Date.now(),
+        },
+        false,
+      );
+    },
+    remove(flowId) {
+      get(flowId);
+      // Runs keep their snapshot; their flow_id becomes null.
+      db.query("DELETE FROM flows WHERE id = ?1").run(flowId);
+      bus.emit("flow.removed", { flowId });
+    },
+  };
+}

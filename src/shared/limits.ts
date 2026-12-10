@@ -15,6 +15,25 @@ export const FLOW_MAX_BLOCKS = 50;
 export const TEAM_MIN_MEMBERS = 2;
 export const TEAM_MAX_MEMBERS = 5;
 export const FLOW_REMINDER_TURNS = 1;
+export const RACE_MIN_CONTENDERS = 2;
+export const RACE_MAX_CONTENDERS = 3;
+export const DEBATE_MIN_ROUNDS = 1;
+export const DEBATE_MAX_ROUNDS = 3;
+export const DEBATE_DEFAULT_ROUNDS = 2;
+export const LOOP_MAX_ROUNDS_LIMIT = 20;
+export const FLOW_COMMAND_MIN_TIMEOUT_MS = 1_000;
+export const FLOW_COMMAND_DEFAULT_TIMEOUT_MS = 10 * MINUTE;
+export const FLOW_COMMAND_MAX_TIMEOUT_MS = 60 * MINUTE;
+/** `finish.data`: a flat JSON object of at most this many bytes. */
+export const FINISH_DATA_MAX_BYTES = 16 * 1024;
+/** The `<finish>` text fallback: how much of the end of the turn's messages is read, and the block's cap. */
+export const FINISH_SCAN_MAX_BYTES = 64 * 1024;
+export const FINISH_BLOCK_MAX_BYTES = 32 * 1024;
+export const OUTCOME_MAX = 200;
+/** What a block's prompt shows of earlier results and of a diff. */
+export const FLOW_HANDOFF_PROMPT_MAX_BYTES = 16 * 1024;
+export const FLOW_DIFF_PROMPT_MAX_BYTES = 32 * 1024;
+export const PREDICATE_MAX_ITEMS = 10;
 
 // Workspaces (section 7)
 export const SETUP_COMMAND_TIMEOUT_MS = 10 * MINUTE;

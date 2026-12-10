@@ -1,0 +1,698 @@
+// The flow runner end to end: the real core with only the fake engine, driven through the
+// HTTP API. Block instructions carry the fake engine's markers, so `mcp:finish {...}` makes a
+// block task report its result through the `finish` tool.
+
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
+import type {
+  Agent,
+  Block,
+  Flow,
+  FlowEdge,
+  FlowGraph,
+  FlowReplayEntry,
+  FlowRun,
+  FlowRunView,
+  Project,
+  Task,
+} from "@shared/contracts";
+import {
+  buildCheckApprove,
+  planBuildReview,
+  raceTwoModels,
+  researchInParallel,
+} from "@shared/flow-templates";
+import { getTask, getTaskSession, listTurns } from "../db/rows";
+import { makeTempDir, startTestCore, type TestCore } from "../testing";
+import { git, gitOk } from "../workspaces/git";
+import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
+import { graphProblems } from "./graph";
+
+setDefaultTimeout(60_000);
+const WAIT_MS = 20_000;
+
+/** A prompt line that makes the fake engine call the `finish` tool. */
+const finish = (input: object) => `mcp:finish ${JSON.stringify(input)}`;
+
+let placed = 0;
+const at = () => {
+  placed += 1;
+  return { x: placed * 100, y: 0 };
+};
+
+const agent = (
+  name: string,
+  agentId: string,
+  instructions: string,
+  access: "write" | "read" = "write",
+): Block => ({ id: name, name, position: at(), type: "agent", agentId, instructions, access });
+
+const edge = (from: string, to: string, label?: string): FlowEdge => ({
+  id: `${from}-${to}-${label ?? ""}`,
+  from,
+  to,
+  ...(label === undefined ? {} : { label }),
+});
+
+const graphOf = (blocks: Block[], edges: FlowEdge[] = [], maxSteps = 20): FlowGraph => ({
+  blocks,
+  edges,
+  startBlockId: blocks[0]?.id ?? "",
+  maxSteps,
+});
+
+function client(core: TestCore) {
+  const request = async <T>(method: string, path: string, body?: unknown, status = 200) => {
+    const res = await core.api(path, {
+      method,
+      ...(body === undefined
+        ? {}
+        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    if (res.status !== status) throw new Error(`${method} ${path}: ${res.status} ${text}`);
+    return (text === "" ? null : JSON.parse(text)) as T;
+  };
+  return {
+    request,
+    get: <T>(path: string) => request<T>("GET", path),
+    post: <T>(path: string, body: unknown = {}, status = 200) =>
+      request<T>("POST", path, body, status),
+  };
+}
+
+type Client = ReturnType<typeof client>;
+
+/** The flows API of one core, with the helpers every test needs. */
+function flows(core: TestCore, dirs: string[]) {
+  const api = client(core);
+  let agents = 0;
+  const helpers = {
+    api,
+    newAgent: (name = `Agent ${++agents}`) =>
+      api.post<Agent>("/api/agents", { name, engineId: "fake", autonomy: "free" }, 201),
+    newProject: async (path?: string) => {
+      const dir = path ?? makeTempDir("vataha-flow-project-");
+      dirs.push(dir);
+      return api.post<Project>("/api/projects", { path: dir }, 201);
+    },
+    save: (graph: FlowGraph, name = `Flow ${Math.random().toString(36).slice(2, 8)}`) =>
+      api.post<Flow>("/api/flows", { name, graph }, 201),
+    start: async (graph: FlowGraph, project: Project, goal = "Get the job done.") => {
+      const flow = await helpers.save(graph);
+      return api.post<FlowRun>(`/api/flows/${flow.id}/run`, { projectId: project.id, goal }, 201);
+    },
+    view: (runId: string) => api.get<FlowRunView>(`/api/flow-runs/${runId}`),
+    /** Polls the run until `match` holds. */
+    until: async (runId: string, match: (view: FlowRunView) => boolean) => {
+      const deadline = Date.now() + WAIT_MS;
+      let last: FlowRunView | null = null;
+      for (;;) {
+        last = await helpers.view(runId);
+        if (match(last)) return last;
+        if (Date.now() > deadline) {
+          throw new Error(
+            `The run did not get there within ${WAIT_MS} ms: ${JSON.stringify(
+              {
+                status: last.run.status,
+                state: last.run.state,
+                events: last.events.map((e) => e.kind),
+              },
+              null,
+              1,
+            )}`,
+          );
+        }
+        await Bun.sleep(25);
+      }
+    },
+    status: (runId: string, status: FlowRun["status"]) =>
+      helpers.until(runId, (v) => v.run.status === status),
+    act: (runId: string, action: string, body: unknown = {}, status = 200) =>
+      api.post<FlowRun>(`/api/flow-runs/${runId}/${action}`, body, status),
+    task: (taskId: string): Task => {
+      const task = getTask(core.db, taskId);
+      if (!task) throw new Error(`No task ${taskId}`);
+      return task;
+    },
+    children: (cardId: string): Task[] =>
+      core.db
+        .query<{ id: string }, [string]>(
+          "SELECT id FROM tasks WHERE parent_task_id = ?1 ORDER BY created_at, rowid",
+        )
+        .all(cardId)
+        .map(({ id }) => helpers.task(id)),
+    turns: (taskId: string) => {
+      const session = getTaskSession(core.db, taskId);
+      return session ? listTurns(core.db, session.id) : [];
+    },
+  };
+  return helpers;
+}
+
+const summaries = (view: FlowRunView) => view.run.state.handoffs.map((h) => h.summary);
+const kinds = (view: FlowRunView) => view.events.map((e) => e.kind);
+const decided = (view: FlowRunView) =>
+  view.events.flatMap((e) => (e.kind === "decided" ? [e.data.label] : []));
+
+describe("the flow runner", () => {
+  let core: TestCore;
+  let f: ReturnType<typeof flows>;
+  let api: Client;
+  let ann: Agent;
+  let bob: Agent;
+  const dirs: string[] = [];
+
+  beforeAll(async () => {
+    core = await startTestCore();
+    f = flows(core, dirs);
+    api = f.api;
+    ann = await f.newAgent("Ann");
+    bob = await f.newAgent("Bob");
+  });
+
+  afterAll(async () => {
+    await core.dispose();
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("flows are saved, validated, renamed and deleted", async () => {
+    const graph = graphOf([agent("Only", ann.id, "")]);
+    const flow = await f.save(graph, "Saved flow");
+    expect((await api.get<Flow[]>("/api/flows")).map((x) => x.id)).toContain(flow.id);
+    const renamed = await api.request<Flow>("PATCH", `/api/flows/${flow.id}`, { name: "Renamed" });
+    expect(renamed.name).toBe("Renamed");
+    await api.request("POST", "/api/flows", { name: "Renamed", graph }, 409);
+    const bad = graphOf(
+      [agent("A", ann.id, ""), agent("B", ann.id, ""), agent("C", ann.id, "")],
+      [edge("A", "B"), edge("A", "C")],
+    );
+    const refused = await core.api("/api/flows", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Bad", graph: bad }),
+    });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("each needs a label");
+    await api.request("DELETE", `/api/flows/${flow.id}`, undefined, 204);
+    await api.request("GET", `/api/flows/${flow.id}`, undefined, 404).catch(() => {});
+    expect((await api.get<Flow[]>("/api/flows")).map((x) => x.id)).not.toContain(flow.id);
+  });
+
+  test("a linear flow runs its blocks in order, and the replay lists what happened", async () => {
+    const project = await f.newProject();
+    const run = await f.start(
+      graphOf(
+        [
+          agent(
+            "Plan",
+            ann.id,
+            [
+              `mcp:room_post ${JSON.stringify({ text: "Planning now" })}`,
+              finish({ summary: "Planned it", outcome: "planned" }),
+            ].join("\n"),
+            "read",
+          ),
+          agent("Build", bob.id, finish({ summary: "Built it" })),
+        ],
+        [edge("Plan", "Build")],
+      ),
+      project,
+    );
+    const done = await f.status(run.id, "completed");
+    expect(summaries(done)).toEqual(["Planned it", "Built it"]);
+    expect(done.run.state.handoffs[0]?.outcome).toBe("planned");
+    expect(kinds(done)).toEqual([
+      "started",
+      "block_started",
+      "block_finished",
+      "block_started",
+      "block_finished",
+      "completed",
+    ]);
+
+    const card = f.task(run.taskId);
+    expect(card.kind).toBe("flow");
+    expect(card.status).toBe("review");
+    const steps = f.children(card.id);
+    expect(steps.map((t) => t.flowBlockId)).toEqual(["Plan", "Build"]);
+    expect(steps.every((t) => t.status === "done" && t.roomId === card.roomId)).toBe(true);
+
+    const replay = await api.get<FlowReplayEntry[]>(`/api/flow-runs/${run.id}/replay`);
+    expect(replay.map((e) => e.at)).toEqual([...replay.map((e) => e.at)].sort((a, b) => a - b));
+    expect(new Set(replay.map((e) => e.source))).toEqual(new Set(["flow", "task", "room"]));
+    const message = replay.find((e) => e.source === "room");
+    expect(message).toMatchObject({ source: "room", senderTaskId: steps[0]?.id, mentions: [] });
+    expect(JSON.stringify(message)).not.toContain("Planning now");
+    expect(replay.some((e) => e.source === "task" && e.event.taskId === steps[1]?.id)).toBe(true);
+  });
+
+  test("an agent chooses the way on with finish.next, and the user chooses when it does not", async () => {
+    const project = await f.newProject();
+    const branching = (next: string) =>
+      graphOf(
+        [
+          agent("Decide", ann.id, finish({ summary: "Decided", next })),
+          agent("Fix", bob.id, finish({ summary: "Fixed" })),
+          agent("Ship", bob.id, finish({ summary: "Shipped" })),
+        ],
+        [edge("Decide", "Fix", "fix"), edge("Decide", "Ship", "ship")],
+      );
+
+    const chosen = await f.start(branching("Ship"), project);
+    const done = await f.status(chosen.id, "completed");
+    expect(summaries(done)).toEqual(["Decided", "Shipped"]);
+    expect(decided(done)).toEqual(["ship"]);
+
+    const lost = await f.start(branching("nowhere"), project);
+    const waiting = await f.status(lost.id, "waiting");
+    expect(waiting.run.state.waiting).toMatchObject({
+      blockId: "Decide",
+      kind: "branch",
+      options: ["fix", "ship"],
+    });
+    expect(f.task(lost.taskId)).toMatchObject({ status: "needs_you", attention: { kind: "gate" } });
+    await f.act(lost.id, "pick", { branch: "nope" }, 400);
+    await f.act(lost.id, "pick", { branch: "FIX" });
+    expect(summaries(await f.status(lost.id, "completed"))).toEqual(["Decided", "Fixed"]);
+  });
+
+  test("a condition reads finish.data, and one it cannot decide asks the user", async () => {
+    const project = await f.newProject();
+    const scored = (data: object) =>
+      graphOf(
+        [
+          agent("Score", ann.id, finish({ summary: "Scored", data })),
+          {
+            id: "Check",
+            name: "Check",
+            position: at(),
+            type: "condition",
+            when: { field: "data.score", op: ">", value: 5 },
+          },
+          agent("High", bob.id, finish({ summary: "High road" })),
+          agent("Low", bob.id, finish({ summary: "Low road" })),
+        ],
+        [edge("Score", "Check"), edge("Check", "High", "yes"), edge("Check", "Low", "no")],
+      );
+
+    const high = await f.start(scored({ score: 7 }), project);
+    const done = await f.status(high.id, "completed");
+    expect(summaries(done)).toEqual(["Scored", "High road"]);
+    expect(decided(done)).toEqual(["yes"]);
+
+    const unknown = await f.start(scored({ other: 1 }), project);
+    const waiting = await f.status(unknown.id, "waiting");
+    expect(waiting.run.state.waiting?.reason).toContain("cannot decide");
+    expect(waiting.run.state.waiting?.options).toEqual(["yes", "no"]);
+    await f.act(unknown.id, "pick", { branch: "no" });
+    expect(summaries(await f.status(unknown.id, "completed"))).toEqual(["Scored", "Low road"]);
+  });
+
+  test("a loop goes round until its limit", async () => {
+    const project = await f.newProject();
+    const run = await f.start(
+      graphOf(
+        [
+          agent("Work", ann.id, finish({ summary: "Another round", outcome: "not yet" })),
+          {
+            id: "Again",
+            name: "Again",
+            position: at(),
+            type: "loop",
+            until: { field: "outcome", op: "==", value: "done" },
+            maxRounds: 3,
+          },
+        ],
+        [edge("Work", "Again"), edge("Again", "Work", "again")],
+      ),
+      project,
+    );
+    const done = await f.status(run.id, "completed");
+    expect(summaries(done)).toEqual(["Another round", "Another round", "Another round"]);
+    expect(decided(done)).toEqual(["again", "again", "done"]);
+    expect(done.run.state.loops).toEqual({});
+  });
+
+  test("a gate waits for the user, and stop ends the run there", async () => {
+    const project = await f.newProject();
+    const run = await f.start(
+      graphOf(
+        [
+          { id: "Gate", name: "Gate", position: at(), type: "gate", prompt: "Look first." },
+          agent("After", ann.id, finish({ summary: "Never runs" })),
+        ],
+        [edge("Gate", "After")],
+      ),
+      project,
+    );
+    await f.status(run.id, "waiting");
+    expect(f.task(run.taskId)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "gate", detail: "Look first." },
+    });
+    await f.act(run.id, "retry", {}, 409);
+    const stopped = await f.act(run.id, "stop");
+    expect(stopped.status).toBe("stopped");
+    expect(f.task(run.taskId).status).toBe("review");
+    await f.act(run.id, "approve", {}, 409);
+    expect(f.children(run.taskId)).toEqual([]);
+  });
+
+  test("a team block ends when every member has reported", async () => {
+    const project = await f.newProject();
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Team",
+          name: "Team",
+          position: at(),
+          type: "team",
+          instructions: finish({ summary: "My part is done" }),
+          members: [
+            { agentId: ann.id, role: "builder", access: "write" },
+            { agentId: bob.id, role: "reviewer", access: "read" },
+          ],
+        },
+      ]),
+      project,
+    );
+    const done = await f.status(run.id, "completed");
+    const members = f.children(run.taskId);
+    expect(members).toHaveLength(2);
+    expect(done.run.state.handoffs.map((h) => h.taskId).sort()).toEqual(
+      members.map((t) => t.id).sort(),
+    );
+    await f.until(run.id, () => members.every((t) => f.task(t.id).status === "done"));
+    expect(members[1]?.prompt).toContain("@Ann (builder)");
+  });
+
+  test("a debate: the critic objects once, then approves", async () => {
+    const project = await f.newProject();
+    // Each report carries the next agent's markers: the fake engine acts on every line of
+    // its prompt, and the reports reach the next prompt as fenced text.
+    const s3 = `Fixed the edge case\n${finish({ summary: "Good now", verdict: "approve" })}`;
+    const s2 = `Handle the edge case\n${finish({ summary: s3 })}`;
+    const s1 = `First draft\n${finish({ summary: s2, verdict: "object" })}`;
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Debate",
+          name: "Debate",
+          position: at(),
+          type: "debate",
+          instructions: finish({ summary: s1 }),
+          authorAgentId: ann.id,
+          criticAgentId: bob.id,
+          maxRounds: 2,
+        },
+      ]),
+      project,
+    );
+    const done = await f.status(run.id, "completed");
+    expect(done.run.state.handoffs).toHaveLength(1);
+    expect(done.run.state.handoffs[0]).toMatchObject({ summary: s3, verdict: "approve" });
+    expect(kinds(done).filter((k) => k === "objected")).toHaveLength(1);
+    const [author, critic] = f.children(run.taskId);
+    expect(author?.flowBlockId).toBe("Debate");
+    expect(f.turns(author?.id ?? "")).toHaveLength(2);
+    expect(f.turns(critic?.id ?? "")).toHaveLength(2);
+  });
+
+  test("a debate that runs out of rounds blocks, and skip accepts the author's work", async () => {
+    const project = await f.newProject();
+    const objection = `Not good\n${finish({ summary: "Still not good", verdict: "object" })}`;
+    const s1 = `Draft\n${finish({ summary: objection, verdict: "object" })}`;
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Debate",
+          name: "Debate",
+          position: at(),
+          type: "debate",
+          instructions: finish({ summary: s1 }),
+          authorAgentId: ann.id,
+          criticAgentId: bob.id,
+          maxRounds: 1,
+        },
+      ]),
+      project,
+    );
+    const blocked = await f.status(run.id, "blocked");
+    expect(blocked.run.state.blocked).toMatchObject({ kind: "debate", objections: [objection] });
+    expect(f.task(run.taskId).attention?.kind).toBe("failed");
+    await f.act(run.id, "skip");
+    const done = await f.status(run.id, "completed");
+    expect(summaries(done)).toEqual([s1]);
+  });
+
+  test("a race: the user picks, the flow branch gets the winner's commit, the worktrees go", async () => {
+    const repo = await makeRepo();
+    const project = await f.newProject(repo);
+    const run = await f.start(
+      graphOf([
+        {
+          id: "Race",
+          name: "Race",
+          position: at(),
+          type: "race",
+          instructions: finish({ summary: "My version" }),
+          contenders: [{ agentId: ann.id }, { agentId: bob.id }],
+          judge: "user",
+        },
+      ]),
+      project,
+    );
+    const waiting = await f.status(run.id, "waiting");
+    const [aId = "", bId = ""] = waiting.run.state.waiting?.options ?? [];
+    const a = f.task(aId);
+    const b = f.task(bId);
+    const card = f.task(run.taskId);
+    if (!a.worktreePath || !b.worktreePath || !a.branch || !b.branch || !card.branch) {
+      throw new Error("The contenders have no worktrees");
+    }
+    expect(a.worktreePath).not.toBe(b.worktreePath);
+    expect(a.worktreePath).not.toBe(card.worktreePath);
+
+    writeFiles(a.worktreePath, { "winner.txt": "A\n" });
+    const winnerSha = await commitAll(a.worktreePath, "the winning change");
+    writeFiles(b.worktreePath, { "loser.txt": "B\n" });
+    // Uncommitted work cannot win.
+    await f.act(run.id, "pick", { taskId: b.id }, 409);
+    await f.act(run.id, "pick", { taskId: "not-a-contender" }, 400);
+
+    await f.act(run.id, "pick", { taskId: a.id });
+    const done = await f.status(run.id, "completed");
+    expect(done.events.some((e) => e.kind === "picked" && e.data.by === "user")).toBe(true);
+    expect((await gitOk(repo, ["rev-parse", `refs/heads/${card.branch}`])).trim()).toBe(winnerSha);
+    for (const contender of [a, b]) {
+      expect(existsSync(contender.worktreePath ?? "")).toBe(false);
+      const ref = await git(repo, [
+        "show-ref",
+        "--verify",
+        "--quiet",
+        `refs/heads/${contender.branch}`,
+      ]);
+      expect(ref.exitCode).not.toBe(0);
+    }
+    expect(existsSync(card.worktreePath ?? "")).toBe(true);
+  });
+
+  test("a block that never reports gets one reminder, then blocks; retry and skip", async () => {
+    const project = await f.newProject();
+    const run = await f.start(
+      graphOf(
+        [
+          agent("Lazy", ann.id, "reply: Done, but I forgot to report it."),
+          agent("After", bob.id, finish({ summary: "After it" })),
+        ],
+        [edge("Lazy", "After")],
+      ),
+      project,
+    );
+    const blocked = await f.status(run.id, "blocked");
+    expect(blocked.run.state.blocked?.reason).toContain("after a reminder");
+    expect(kinds(blocked).filter((k) => k === "reminded")).toHaveLength(1);
+    const [lazy] = f.children(run.taskId);
+    expect(f.turns(lazy?.id ?? "").map((t) => t.origin)).toEqual(["flow", "reminder"]);
+    expect(f.task(run.taskId).attention?.kind).toBe("failed");
+
+    await f.act(run.id, "retry");
+    await f.until(
+      run.id,
+      (v) => v.run.status === "blocked" && kinds(v).filter((k) => k === "reminded").length === 2,
+    );
+    expect(f.children(run.taskId)).toHaveLength(2);
+
+    await f.act(run.id, "skip");
+    const done = await f.status(run.id, "completed");
+    expect(summaries(done)).toEqual(["After it"]);
+    expect(done.run.state.steps).toBe(2);
+  });
+
+  test("stop ends a running block", async () => {
+    const project = await f.newProject();
+    const run = await f.start(graphOf([agent("Slow", ann.id, "delay: 30000")]), project);
+    const working = await f.until(run.id, (v) => (v.run.state.active[0]?.taskIds.length ?? 0) > 0);
+    const slowId = working.run.state.active[0]?.taskIds[0] ?? "";
+    for (let i = 0; i < 400 && f.turns(slowId).length === 0; i++) await Bun.sleep(25);
+    expect(f.task(run.taskId).status).toBe("working");
+    const stopped = await f.act(run.id, "stop");
+    expect(stopped.status).toBe("stopped");
+    expect(f.task(slowId).status).not.toBe("working");
+    expect(f.task(run.taskId).status).toBe("review");
+    await f.act(run.id, "stop", {}, 409);
+  });
+
+  test("maxSteps bounds a run; retry allows that many more", async () => {
+    const project = await f.newProject();
+    const run = await f.start(
+      graphOf(
+        [
+          agent("One", ann.id, finish({ summary: "1" })),
+          agent("Two", ann.id, finish({ summary: "2" })),
+          agent("Three", ann.id, finish({ summary: "3" })),
+        ],
+        [edge("One", "Two"), edge("Two", "Three")],
+        2,
+      ),
+      project,
+    );
+    const blocked = await f.status(run.id, "blocked");
+    expect(blocked.run.state.blocked).toMatchObject({ kind: "max_steps", blockId: "Three" });
+    expect(summaries(blocked)).toEqual(["1", "2"]);
+    await f.act(run.id, "retry");
+    const done = await f.status(run.id, "completed");
+    expect(summaries(done)).toEqual(["1", "2", "3"]);
+    expect(done.run.state.stepLimit).toBe(4);
+  });
+
+  test("an engine without MCP reports with a <finish> block in its last message", async () => {
+    const project = await f.newProject();
+    const run = await f.start(
+      graphOf([
+        agent(
+          "Text",
+          ann.id,
+          'reply: All done. <finish>{"summary": "Reported in text", "outcome": "ok"}</finish>',
+        ),
+      ]),
+      project,
+    );
+    const done = await f.status(run.id, "completed");
+    expect(done.run.state.handoffs[0]).toMatchObject({
+      summary: "Reported in text",
+      outcome: "ok",
+    });
+  });
+
+  describe("templates", () => {
+    // The goal is in every block's prompt, so every block task reports.
+    const goal = `Do the thing.\n${finish({ summary: "My part is done" })}`;
+
+    const check = (graph: FlowGraph) => {
+      expect(graphProblems(graph)).toEqual([]);
+      return graph;
+    };
+
+    test("plan, build, review", async () => {
+      const project = await f.newProject();
+      const graph = check(planBuildReview({ planner: ann.id, builder: bob.id, reviewer: ann.id }));
+      const run = await f.start(graph, project, goal);
+      const done = await f.status(run.id, "completed");
+      expect(done.run.state.handoffs.map((h) => h.blockId)).toEqual(["plan", "build", "review"]);
+    });
+
+    test("build, check, approve: a failing check goes back to the builder", async () => {
+      const project = await f.newProject();
+      const graph = check(
+        buildCheckApprove(
+          { builder: ann.id },
+          {
+            checkCommand: bunLine(
+              "const fs=require('fs');if(fs.existsSync('checked.txt'))process.exit(0);fs.writeFileSync('checked.txt','x');console.log('not yet');process.exit(1)",
+            ),
+          },
+        ),
+      );
+      const run = await f.start(graph, project, goal);
+      const waiting = await f.status(run.id, "waiting");
+      const commands = waiting.run.state.handoffs.filter((h) => h.source === "command");
+      expect(commands.map((h) => h.exitCode)).toEqual([1, 0]);
+      expect(commands[0]?.summary).toContain("not yet");
+      expect(decided(waiting)).toEqual(["failed", "ok"]);
+      expect(waiting.run.state.handoffs.map((h) => h.blockId)).toEqual([
+        "build",
+        "check",
+        "build",
+        "check",
+      ]);
+
+      await f.act(run.id, "approve", { note: "Looks right" });
+      const done = await f.status(run.id, "completed");
+      expect(done.run.state.handoffs.at(-1)).toMatchObject({
+        source: "gate",
+        summary: "Looks right",
+      });
+      expect(kinds(done)).toContain("approved");
+    });
+
+    test("race two models", async () => {
+      const project = await f.newProject(await makeRepo());
+      const graph = check(raceTwoModels({ first: ann.id, second: bob.id }));
+      const run = await f.start(graph, project, goal);
+      const waiting = await f.status(run.id, "waiting");
+      expect(waiting.run.state.waiting?.kind).toBe("pick");
+      await f.act(run.id, "pick", { taskId: waiting.run.state.waiting?.options?.[1] });
+      const done = await f.status(run.id, "completed");
+      expect(done.run.state.handoffs[0]?.taskId).toBe(waiting.run.state.waiting?.options?.[1]);
+    });
+
+    test("research in parallel", async () => {
+      const project = await f.newProject();
+      const graph = check(researchInParallel({ researchers: [ann.id, bob.id], writer: ann.id }));
+      const run = await f.start(graph, project, goal);
+      const done = await f.status(run.id, "completed");
+      expect(done.run.state.handoffs.map((h) => h.blockId)).toEqual([
+        "research",
+        "research",
+        "write",
+      ]);
+    });
+  });
+});
+
+test("a run survives a restart of the core: the interrupted block blocks the run", async () => {
+  const dataDir = makeTempDir();
+  const dirs: string[] = [];
+  let core = await startTestCore({ dataDir });
+  try {
+    let f = flows(core, dirs);
+    const agentRow = await f.newAgent("Ann");
+    const project = await f.newProject();
+    const run = await f.start(
+      graphOf(
+        [
+          agent("Slow", agentRow.id, "delay: 30000"),
+          agent("After", agentRow.id, finish({ summary: "After" })),
+        ],
+        [edge("Slow", "After")],
+      ),
+      project,
+    );
+    const working = await f.until(run.id, (v) => (v.run.state.active[0]?.taskIds.length ?? 0) > 0);
+    const slowId = working.run.state.active[0]?.taskIds[0] ?? "";
+    for (let i = 0; i < 400 && f.turns(slowId).length === 0; i++) await Bun.sleep(25);
+
+    await core.stop();
+    core = await startTestCore({ dataDir });
+    f = flows(core, dirs);
+    const blocked = await f.status(run.id, "blocked");
+    expect(blocked.run.state.blocked).toMatchObject({ blockId: "Slow", taskId: slowId });
+    await f.act(run.id, "skip");
+    expect(summaries(await f.status(run.id, "completed"))).toEqual(["After"]);
+  } finally {
+    await core.dispose();
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  }
+});
