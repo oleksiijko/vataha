@@ -120,7 +120,7 @@ export class ExecSession implements EngineSession {
     if (specs.length > 0) {
       if (adapter.prepareMcp) {
         mcpDir = mkdtempSync(join(tmpdir(), "vataha-exec-"));
-        mcp = adapter.prepareMcp(specs, mcpDir);
+        mcp = adapter.prepareMcp(specs, mcpDir, options.autonomy);
         if (mcp.problem) notices.push(mcp.problem);
       } else {
         notices.push(

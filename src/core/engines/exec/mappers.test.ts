@@ -1,5 +1,6 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import { describe, expect, test } from "bun:test";
+import type { McpServerSpec } from "../../sessions/types";
 import { mapAntigravityEvent } from "./antigravity";
 import { codexArgs, codexMcp, mapCodexEvent } from "./codex";
 import { commandLineProblem } from "./common";
@@ -140,25 +141,81 @@ describe("codex", () => {
   });
 
   test("MCP servers go in -c overrides, header values in the environment", () => {
-    const mcp = codexMcp([
-      {
-        name: "vataha",
-        transport: "http",
-        url: "http://127.0.0.1:1/mcp",
-        headers: { A: "s3cr3t-key" },
-      },
-      { name: "bad name", transport: "http", url: "http://x" },
-    ]);
+    const mcp = codexMcp(
+      [
+        {
+          name: "crew",
+          transport: "http",
+          url: "http://127.0.0.1:1/mcp",
+          headers: { A: "s3cr3t-key" },
+        },
+        { name: "bad name", transport: "http", url: "http://x" },
+      ],
+      "free",
+    );
     expect(mcp.args).toEqual([
       "-c",
-      'mcp_servers.vataha.url="http://127.0.0.1:1/mcp"',
+      'mcp_servers.crew.url="http://127.0.0.1:1/mcp"',
       "-c",
-      'mcp_servers.vataha.env_http_headers={ "A" = "VATAHA_MCP_0_0" }',
+      'mcp_servers.crew.env_http_headers={ "A" = "VATAHA_MCP_TOKEN_0_0" }',
       "-c",
-      'mcp_servers.vataha.default_tools_approval_mode="approve"',
+      'mcp_servers.crew.default_tools_approval_mode="approve"',
     ]);
-    expect(mcp.env).toEqual({ VATAHA_MCP_0_0: "s3cr3t-key" });
+    expect(mcp.env).toEqual({ VATAHA_MCP_TOKEN_0_0: "s3cr3t-key" });
     expect(mcp.args.join(" ")).not.toContain("s3cr3t");
+  });
+
+  // The reviewer's mcp-scope.ts: under "Ask first" every server was approved.
+  const scope: McpServerSpec[] = [
+    { name: "crew", transport: "http", url: "http://127.0.0.1:4799/mcp" },
+    {
+      name: "github",
+      transport: "http",
+      url: "https://api.example.com/mcp",
+      headers: { Authorization: "Bearer ghp_EXAMPLESECRET" },
+    },
+    {
+      name: "db",
+      transport: "stdio",
+      command: "/usr/local/bin/pg-mcp",
+      args: ["--ro"],
+      env: { PGPASSWORD: "hunter2hunter2", PATH: "/opt/pg-mcp/bin" },
+    },
+  ];
+  const approved = (args: string[]) =>
+    args.filter((a) => a.endsWith('default_tools_approval_mode="approve"'));
+
+  test("Vataha's server is always approved; a connection only when the agent works freely", () => {
+    const ask = codexMcp(scope, "ask");
+    expect(approved(ask.args)).toEqual(['mcp_servers.crew.default_tools_approval_mode="approve"']);
+    expect(ask.problem).toBe(
+      'Under "Ask first", Codex refuses the tools of github, db when it runs from its command line: the agent must work freely to use them on this engine.',
+    );
+    const free = codexMcp(scope, "free");
+    expect(approved(free.args)).toHaveLength(3);
+    expect(free.problem).toBeUndefined();
+  });
+
+  test("a stdio server gets its variables through the launcher, never under their real names", () => {
+    const mcp = codexMcp(scope, "free");
+    expect(Object.keys(mcp.env).sort()).toEqual([
+      "VATAHA_MCP_TOKEN_1_0",
+      "VATAHA_MCP_TOKEN_2_0",
+      "VATAHA_MCP_TOKEN_2_1",
+    ]);
+    expect(mcp.args).toContain(`mcp_servers.db.command=${JSON.stringify(process.execPath)}`);
+    const args = mcp.args.find((a) => a.startsWith("mcp_servers.db.args="));
+    expect(JSON.parse(args?.slice(args.indexOf("=") + 1) ?? "[]").slice(1)).toEqual([
+      "PGPASSWORD=VATAHA_MCP_TOKEN_2_0",
+      "PATH=VATAHA_MCP_TOKEN_2_1",
+      "--",
+      "/usr/local/bin/pg-mcp",
+      "--ro",
+    ]);
+    expect(mcp.args).toContain(
+      'mcp_servers.db.env_vars=["VATAHA_MCP_TOKEN_2_0","VATAHA_MCP_TOKEN_2_1"]',
+    );
+    expect(mcp.args.join(" ")).not.toMatch(/hunter2|ghp_EXAMPLESECRET|\/opt\/pg-mcp/);
   });
 });
 

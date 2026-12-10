@@ -19,6 +19,8 @@
  *   echo-session      replies "session <id> resumed=<true|false>"
  *   echo-prompt       replies with the whole prompt it was given
  *   echo-argv         replies with the arguments as JSON
+ *   echo-env          replies with the environment of a command it runs, as JSON (Codex drops
+ *                     names containing KEY, SECRET or TOKEN from it, as its default policy does)
  *   mcp: <tool> <json>  calls the tool on the MCP server handed over the CLI's own way
  *
  * Outside a turn: `--version` prints a version; `login status` exits 0.
@@ -255,6 +257,7 @@ const MARKERS = new Set([
   "echo-session",
   "echo-prompt",
   "echo-argv",
+  "echo-env",
   "mcp",
 ]);
 
@@ -349,6 +352,16 @@ async function main(): Promise<void> {
       case "echo-prompt":
         replies.push(prompt.trim());
         break;
+      case "echo-env": {
+        const env = Object.fromEntries(
+          Object.entries(process.env).filter(
+            ([name]) => format !== "codex" || !/KEY|SECRET|TOKEN/i.test(name),
+          ),
+        );
+        const command = [process.execPath, "-e", "console.log(JSON.stringify(process.env))"];
+        replies.push(Bun.spawnSync(command, { env, stdout: "pipe" }).stdout.toString().trim());
+        break;
+      }
       case "echo-argv":
         replies.push(JSON.stringify(argv.slice(0, fromStdin ? undefined : -1)));
         break;

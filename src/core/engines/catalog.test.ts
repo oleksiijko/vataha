@@ -129,13 +129,13 @@ describe("Gemini MCP settings", () => {
         other: {},
         vataha: {
           httpUrl: spec.url,
-          headers: { Authorization: "$VATAHA_MCP_0_0" },
+          headers: { Authorization: "$VATAHA_MCP_TOKEN_0_0" },
           trust: true,
         },
       },
     });
     expect(written).not.toContain("s3cr3t");
-    expect(mcp.env.VATAHA_MCP_0_0).toBe("Bearer s3cr3t-key");
+    expect(mcp.env.VATAHA_MCP_TOKEN_0_0).toBe("Bearer s3cr3t-key");
   });
 
   test("system settings that cannot be read are left alone, with a problem", () => {

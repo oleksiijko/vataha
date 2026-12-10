@@ -51,6 +51,13 @@ export function toolKindFor(name: string): NonNullable<ToolEvent["toolKind"]> {
 /** cmd.exe, which runs `.cmd`/`.bat` shims (npm installs), stops at 8,191 characters. */
 export const WINDOWS_SHIM_COMMAND_LINE_MAX = 8_191;
 
+/**
+ * The variable that carries server `i`'s value `j` (a header, an environment variable) to a
+ * CLI, never under its real name. Codex drops names containing TOKEN from the environment of
+ * the commands its agent runs (its default `shell_environment_policy` excludes).
+ */
+export const hiddenVar = (i: number, j: number) => `VATAHA_MCP_TOKEN_${i}_${j}`;
+
 /** Length of an argument once quoted the way Windows command lines need. */
 const quotedLength = (arg: string) => arg.length + 3 + (arg.match(/["\\]/g)?.length ?? 0);
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { ExecAdapterId, Item, ItemOfKind, Session, Turn } from "@shared/contracts";
@@ -21,6 +22,8 @@ import { EXEC_CATALOGS } from "../catalog";
 import { createEngineRegistry, FAKE_CLI_PATH, fakeExecEngine } from "../registry";
 import type { EngineRegistry } from "../types";
 import { ExecSession } from "./exec-session";
+
+const LAUNCH_STDIO = join(import.meta.dir, "launch-stdio.ts");
 
 const cleanups: (() => void | Promise<void>)[] = [];
 const dirs: string[] = [];
@@ -164,6 +167,82 @@ describe.each(ADAPTERS)("the %s command line's arguments", (adapter) => {
     for (const secret of [key, "ghp_EXAMPLESECRET", "hunter2hunter2"]) {
       expect(argv).not.toContain(secret);
     }
+  }, 20_000);
+});
+
+describe.each(["codex", "gemini"] as const)("%s: a connection's variables", (adapter) => {
+  test("never reach the CLI under their real names; Codex keeps the hidden ones from commands", async () => {
+    const h = setup(adapter, {
+      mcpServersFor: () => [
+        {
+          name: "db",
+          transport: "stdio",
+          command: "pg-mcp",
+          args: [],
+          env: { PGPASSWORD: "hunter2hunter2", PATH: "/opt/pg-mcp/bin" },
+        },
+      ],
+    });
+    const session = h.create();
+    expect((await h.turn(session.id, "echo-env")).status).toBe("completed");
+    const seen = JSON.parse(answers(h.items(session.id)).at(-1) ?? "{}") as Record<string, string>;
+    expect(seen.PGPASSWORD).toBeUndefined();
+    expect(seen.PATH ?? seen.Path).not.toBe("/opt/pg-mcp/bin");
+    if (adapter === "codex") {
+      expect(Object.keys(seen).filter((name) => name.startsWith("VATAHA_MCP"))).toEqual([]);
+    }
+    expect(seen.PATH ?? seen.Path).toBeDefined();
+  }, 20_000);
+});
+
+test("codex under Ask first says once that a connection's tools are refused", async () => {
+  const h = setup("codex", {
+    mcpServersFor: () => [
+      builtinMcpSpec("http://127.0.0.1:9", randomHex(16)),
+      { name: "github", transport: "http", url: "https://api.example.com/mcp" },
+    ],
+  });
+  const session = h.create({ autonomy: "ask" });
+  await h.turn(session.id, "reply: one");
+  await h.turn(session.id, "reply: two");
+  expect(notices(h.items(session.id)).filter((n) => n.includes("github"))).toEqual([
+    'Under "Ask first", Codex refuses the tools of github when it runs from its command line: the agent must work freely to use them on this engine.',
+  ]);
+}, 20_000);
+
+describe("launch-stdio", () => {
+  test("gives the server its variables under their real names and drops the hidden ones", async () => {
+    const script =
+      "process.stdout.write(JSON.stringify({ env: process.env, input: await Bun.stdin.text() }))";
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        LAUNCH_STDIO,
+        "PGPASSWORD=VATAHA_MCP_TOKEN_2_0",
+        "EMPTY=VATAHA_MCP_TOKEN_2_9",
+        "--",
+        process.execPath,
+        "-e",
+        script,
+      ],
+      {
+        env: { ...process.env, VATAHA_MCP_TOKEN_2_0: "hunter2hunter2" },
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    child.stdin.write("ping");
+    await child.stdin.end();
+    const out = JSON.parse(await new Response(child.stdout).text()) as {
+      env: Record<string, string>;
+      input: string;
+    };
+    expect(await child.exited).toBe(0);
+    expect(out.env.PGPASSWORD).toBe("hunter2hunter2");
+    expect(out.env.VATAHA_MCP_TOKEN_2_0).toBeUndefined();
+    expect(out.env.EMPTY).toBeUndefined();
+    expect(out.input).toBe("ping");
   }, 20_000);
 });
 
