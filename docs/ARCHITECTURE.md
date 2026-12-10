@@ -236,18 +236,46 @@ There is at most one `plan` item per turn (later plan updates replace it).
 
 ## 5. Engines
 
-An engine is anything that speaks ACP over stdio.
+An engine is an agent CLI Vataha drives through one of two **drivers**:
+
+- `acp`: the engine speaks ACP over stdio; one process per session.
+- `exec`: Vataha runs the engine's own command line once per turn and reads its
+  JSON-lines output (Codex `exec --json`, Gemini/Cursor/Antigravity
+  `stream-json`). Continuity between turns is the CLI's own session id.
 
 ```ts
 interface EngineDefinition {
-  id: string; // "claude-code" | "codex" | "gemini" | "antigravity" | "grok-build" | custom id
+  id: string; // "claude-code" | "codex" | "gemini" | "cursor" | "antigravity" | "grok-build" | custom id
   label: string;
-  launch: { command: string; args: string[]; env?: Record<string, string> };
+  launch: { command: string; args: string[]; env?: Record<string, string> }; // ACP
+  exec: {
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+    adapter: ExecAdapterId;
+  } | null;
+  drivers: ("acp" | "exec")[]; // the default first
   requires: string; // binary that must be on PATH
   installHint: string; // one line shown when it is missing
   builtin: boolean;
 }
 ```
+
+The engine as the UI sees it adds `driver` (the one in use), `asksPermission`
+(false for `exec`), `mcp` (whether Vataha's MCP server reaches it) and
+`modeSupport` (model id → mode ids it takes). Its status adds `loggedIn` and a
+`notice` (signed out, or the CLI is older than the default model needs, with the
+command that fixes it). Where an engine has both drivers the choice is a
+setting, `engines.drivers` (`PUT /api/engines/:id/driver {driver}`).
+
+| Engine      | Drivers (default first) | `mcp` on exec | Notes                                                     |
+| ----------- | ----------------------- | ------------- | --------------------------------------------------------- |
+| Codex       | exec, acp               | yes           | ACP adapter fails on the build machine ("Internal error") |
+| Gemini CLI  | exec, acp               | yes           | both fail for Google AI Pro/Ultra sign-ins (account)      |
+| Cursor      | exec                    | no            | not installed on the build machine: experimental          |
+| Antigravity | acp, exec               | no            |                                                           |
+| Claude Code | acp                     | —             |                                                           |
+| Grok Build  | acp                     | —             |                                                           |
 
 Built-in engines and how they are launched. Each launch line must be verified
 against the installed CLI or adapter before it ships; an engine that could not
@@ -274,9 +302,77 @@ so stopping the launcher would leave the agent running.
 running its version command with a 5 s timeout. Detection
 never blocks a request; results are cached for 60 s and refreshed on demand.
 
-Models and modes are **not** curated in Vataha. They come from what the engine
-reports for a session (ACP session modes and config options) and are cached per
-engine for the pickers. If an engine reports none, the pickers are hidden.
+On ACP, models and modes are **not** curated in Vataha. They come from what the
+engine reports for a session (ACP session modes and config options) and are
+cached per engine for the pickers. If an engine reports none, the pickers are
+hidden. On exec, `engines/catalog.ts` holds a curated list per CLI (current
+models, the efforts each takes, the oldest CLI version each needs); detection
+replaces it with what the account can run when the CLI can say (Codex
+`app-server` `model/list`, `agy models`; 15 s timeout). An exec engine's
+**modes are reasoning efforts** (`ultra` … `none`); `modeSupport` says which a
+model takes, and an effort it does not take falls back to the default with a
+notice. Cursor's effort is part of the model id (`grok-4.7-high`); Antigravity's
+ids already carry it; Gemini has none.
+
+### EngineSession (`engines/engine-session.ts`)
+
+The session manager drives `EngineSession` (`prompt`, `cancel`, `alive`,
+`close`) and opens one with `openEngineSession(engine, options)`, which picks
+`AcpSession` or `ExecSession` from `engine.driver`. Options carry the session's
+autonomy; handlers add `onSessionId`, called when an engine names its session
+after it opened (exec engines do on their first turn), which the manager stores
+as `engine_session_id`.
+
+### ExecSession (`engines/exec/`)
+
+One CLI process per turn, spawned from an argv array through
+`platform/process.ts` in its own process group (no shell, no tmux, no log
+files). Its stdout is read line by line and each JSON line goes through the
+adapter's pure `map…Event` into item updates (assistant text, thoughts, tool
+calls, a plan, usage); consecutive text fragments of one read are joined into
+one event. The turn ends with the CLI's terminal event (completed, or failed
+with the CLI's own message) or, without one, its exit code and the tail of its
+stderr; a cancel stops the process tree and the turn ends `cancelled`. A CLI
+that printed nothing its adapter understands did no work, so that turn fails
+even on exit 0, and its error says what the driver knows: the argv (the message
+and secrets masked), the folder, how the message went (bytes written to stdin
+and whether it was closed, or as an argument) and the first lines of stderr.
+
+| Adapter     | Launch (after the command)                                                                                            | Prompt | Session id                  |
+| ----------- | --------------------------------------------------------------------------------------------------------------------- | ------ | --------------------------- |
+| codex       | `exec --model M [-c model_reasoning_effort=E] --json --color never --skip-git-repo-check --sandbox S [resume ID] -`   | stdin  | `thread.started`            |
+| gemini      | `-m M --output-format stream-json (--session-id \| --resume) ID (--yolo \| --approval-mode plan) --skip-trust`        | stdin  | issued by Vataha (UUID)     |
+| cursor      | `-p --output-format stream-json --model M-E [--force --sandbox disabled] [--resume ID] PROMPT`                        | argv   | `session_id` on every event |
+| antigravity | `--output-format stream-json --model M (--dangerously-skip-permissions \| --mode plan) [--conversation ID] -p PROMPT` | argv   | `conversation_id`           |
+
+An exec engine never stops to ask for permission, so autonomy maps to the CLI's
+own modes: "Work freely" is its write mode, "Ask first" its most restrictive
+non-interactive mode (Codex `--sandbox read-only`, Gemini `--approval-mode
+plan`, Cursor without `--force` (propose only), Antigravity `--mode plan`).
+Codex "Work freely" in a worktree whose git metadata lives outside the folder
+runs `danger-full-access` with `approval_policy="never"`, since the sandbox
+would block commits. Gemini needs `--skip-trust` (headless Gemini refuses tools
+in an untrusted folder). A prompt passed as an argument is checked against the
+platform limit (Windows: 32,767 characters, 8,191 through a `.cmd` shim; one
+POSIX argument: 128 KiB) and refused with a message, never cut. An engine
+installed as a Windows `.cmd`/`.bat` script runs through `cmd.exe`, which may
+read line breaks, `% ! ^ & | < >` and brackets in its arguments as its own
+syntax (a `"` in an argument flips its quoting); a turn whose arguments hold any
+of them is refused with the way out (the ACP driver, or the engine's own
+`.exe`). Quotes alone pass: Codex options carry them every turn. A model whose
+minimum CLI version is newer than the installed CLI is refused before the turn
+starts, with the upgrade command (Homebrew, the CLI's own updater, or its
+installer).
+
+Vataha's MCP server reaches an exec engine for that one invocation only, never
+through the user's configuration: Codex gets `-c mcp_servers.<name>.url=…` with
+the headers in `env_http_headers` (values in environment variables) and
+`default_tools_approval_mode="approve"`; Gemini gets a private system-settings
+file through `GEMINI_CLI_SYSTEM_SETTINGS_PATH` that keeps the machine's own
+system settings and refers to the secrets as `$VAR`. Cursor (unverified) and
+Antigravity (its `--settings` rejects `mcpServers`; servers live only in its
+user `mcp_config.json`) have none, and a session that has MCP servers gets a
+notice saying so.
 
 ### AcpSession (`engines/acp-session.ts`)
 
@@ -321,6 +417,9 @@ session created by an earlier run of the core can start its engine again.
 
 ### Fake engine
 
+`engines/exec/fake-cli.ts` plays each of the four command lines
+(`VATAHA_FAKE_CLI=codex|gemini|cursor|antigravity`; engines `fake-<adapter>`
+with `VATAHA_FAKE_ENGINE=1`), driven by the same kind of prompt markers.
 `engines/fake/agent.ts` is a small ACP agent driven by markers in the prompt
 (reply text, a tool call, a plan, a permission request, a delay, a failure, an
 MCP tool call such as `room_post`). Every automated test and every Playwright
@@ -406,6 +505,17 @@ Rules that keep the system predictable:
   cancelled and failed included. The queue is first-in, first-out; wake digests
   for the same room waiting in the queue are merged into one. `stop` holds the
   queue: held prompts are sent first when the next prompt arrives.
+- **Both drivers follow the same session rules.** Stop holds the queue on an
+  exec engine too; a turn the core left running is `interrupted` after a
+  restart and the next prompt continues the CLI's own session; usage lands on
+  the turn. The preamble goes with every prompt until the engine has named a
+  session: an exec CLI that failed before it started one kept nothing.
+- **Failures read as one sentence where the engine's own text cannot be acted
+  on** (`plainFailure` in `engines/engine-session.ts`). Gemini CLI turning an
+  account away (`IneligibleTierError`, "no longer supported for Gemini Code
+  Assist") becomes "Google no longer serves this account type through Gemini
+  CLI, so switch this agent to the Antigravity engine." Any other failure shows
+  the engine's message.
 - **Session manager extras.** `addNotice` adds a notice item outside a turn;
   `pageItems` pages a session's items including the text still streaming (the
   database holds a streaming message's first chunk until it closes).
@@ -1040,15 +1150,22 @@ Vataha runs on macOS, Windows and Linux. The UI runs in current Chrome, Edge,
 Firefox and Safari. CI runs the checks on all three systems and the end-to-end
 tests in Chromium, Firefox and WebKit.
 
-- Paths are built with `node:path` and compared after `path.resolve`.
-  Temporary files go under `os.tmpdir()`. The data directory is `.vataha` in
-  the user's home directory on every system.
+- Paths are built with `node:path`. Two folders are compared only through
+  `platform/paths.ts` (`samePath`, `isInside`, `isSameOrInside`, `pathKey`):
+  it resolves the part of a path that exists with the native resolver (on-disk
+  case where the file system ignores it, Windows short names such as
+  `RUNNER~1` expanded, the form git reports) and lower-cases on Windows.
+  `inside` means below the folder, so `/a/..b` is inside `/a` and `/a-2` is
+  not. Temporary files go under `os.tmpdir()`. The data directory is `.vataha`
+  in the user's home directory on every system.
 - A process is started from an argv array, never through a shell. The
   executable is resolved with `Bun.which`, which finds `.cmd` and `.exe` on
   Windows.
 - The only commands that go through a shell are the ones the user typed (setup
   and check). `platform/shell.ts` runs them with `sh -c` on macOS and Linux
-  and `cmd.exe /d /s /c` on Windows. The result comes from the shell's exit,
+  and `cmd.exe /d /s /c` on Windows, the shell found on the command's own
+  `PATH` (`ComSpec` on Windows); with none, the run fails saying so instead of
+  guessing a path. The result comes from the shell's exit,
   not from its output closing: after the exit the output is read for at most
   one more second, and what is still running in the command's process group
   is then stopped. "Exited 0 with the output still held" is exit 0. A
@@ -1060,7 +1177,10 @@ tests in Chromium, Firefox and WebKit.
   sends signals.
 - File modes mean nothing on Windows. Nothing relies on them for safety there.
 - `.gitattributes` keeps text files at LF. Tests never call POSIX tools; a
-  helper process in a test is `process.execPath` running a script.
+  helper process in a test is `process.execPath` running a script. Windows
+  refuses to remove a folder a process still runs in, so stopping the core
+  waits for the setup and check commands it killed (up to the halt wait) and
+  for every engine to exit, and a test removes its folders only after that.
 - The UI uses no browser feature that one of the four browsers lacks. Anything
   optional, such as notifications, is feature-tested first.
 

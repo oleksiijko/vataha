@@ -25,13 +25,16 @@ import {
 import type { CreateSessionInput, PermissionPolicy } from "./types";
 
 const cleanups: (() => void | Promise<void>)[] = [];
+const dirs: string[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  // Folders go last: Windows refuses to remove a folder an engine still runs in.
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 function tempDir(): string {
   const dir = makeTempDir();
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  dirs.push(dir);
   return dir;
 }
 
@@ -397,6 +400,16 @@ describe("SessionManager", () => {
       level: "error",
       text: expect.stringContaining("boom"),
     });
+    // Gemini CLI turning the account away reads as one plain sentence over ACP too.
+    const refused = await promptTurn(
+      h,
+      session.id,
+      "fail: IneligibleTierError: This client is no longer supported for Gemini Code Assist for individuals.",
+    );
+    expect(refused.status).toBe("failed");
+    expect(ofKind(h.items(session.id), "notice").at(-1)?.text).toBe(
+      "Google no longer serves this account type through Gemini CLI, so switch this agent to the Antigravity engine.",
+    );
 
     expect((await promptTurn(h, session.id, "reply: before\ncrash")).status).toBe("failed");
     expect(ofKind(h.items(session.id), "notice").at(-1)?.text).toContain("exited with code 3");

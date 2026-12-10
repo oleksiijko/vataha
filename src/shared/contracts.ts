@@ -796,14 +796,32 @@ export type PublicConnection = z.infer<typeof publicConnectionSchema>;
 
 // ─── Engines ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * How Vataha talks to an engine: `acp` keeps one Agent Client Protocol process per session;
+ * `exec` runs the engine's command line once per turn and reads its JSON-lines output.
+ */
+export const engineDriverSchema = z.enum(["acp", "exec"]);
+export type EngineDriver = z.infer<typeof engineDriverSchema>;
+
+/** The JSON-lines dialect an `exec` engine speaks; picks the adapter. */
+export const execAdapterIdSchema = z.enum(["codex", "gemini", "cursor", "antigravity"]);
+export type ExecAdapterId = z.infer<typeof execAdapterIdSchema>;
+
+const launchSchema = z.object({
+  command: z.string(),
+  args: z.array(z.string()),
+  env: z.record(z.string(), z.string()).optional(),
+});
+
 export const engineDefinitionSchema = z.object({
   id: engineIdSchema,
   label: z.string(),
-  launch: z.object({
-    command: z.string(),
-    args: z.array(z.string()),
-    env: z.record(z.string(), z.string()).optional(),
-  }),
+  /** The ACP launch line (unused by an exec-only engine). */
+  launch: launchSchema,
+  /** The command line run once per turn, and its adapter; null when the engine has none. */
+  exec: launchSchema.extend({ adapter: execAdapterIdSchema }).nullable(),
+  /** Drivers this engine has, the default first. */
+  drivers: z.array(engineDriverSchema).min(1),
   /** Binary that must be on PATH. */
   requires: z.string(),
   /** One line shown when the binary is missing. */
@@ -816,6 +834,10 @@ export const engineStatusSchema = z.object({
   installed: z.boolean(),
   version: z.string().nullable(),
   problem: z.string().nullable(),
+  /** null when the engine has no way to ask (or it was not asked). */
+  loggedIn: z.boolean().nullable(),
+  /** Something to fix while installed (signed out, too old for a model), with the fix. */
+  notice: z.string().nullable(),
   checkedAt: timestampSchema,
 });
 export type EngineStatus = z.infer<typeof engineStatusSchema>;
@@ -835,9 +857,21 @@ export const engineSchema = engineDefinitionSchema.extend({
   /** null until detection has run. */
   status: engineStatusSchema.nullable(),
   models: z.array(engineChoiceSchema),
+  /** For an `exec` engine these are reasoning efforts; `modeSupport` says which a model takes. */
   modes: z.array(engineChoiceSchema),
+  /** The driver in use; a setting when `drivers` has more than one. */
+  driver: engineDriverSchema,
+  /** False when the engine never stops to ask: "Ask first" then runs it read-only. */
+  asksPermission: z.boolean(),
+  /** False when Vataha's built-in MCP server cannot be handed to the engine. */
+  mcp: z.boolean(),
+  /** Model id → the mode ids it accepts; a model not listed accepts every mode. */
+  modeSupport: z.record(z.string(), z.array(z.string())),
 });
 export type Engine = z.infer<typeof engineSchema>;
+
+export const engineDriverInputSchema = z.object({ driver: engineDriverSchema });
+export type EngineDriverInput = z.infer<typeof engineDriverInputSchema>;
 
 // ─── Settings ────────────────────────────────────────────────────────────────────────────
 

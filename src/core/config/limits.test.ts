@@ -26,12 +26,12 @@ interface Harness {
   task(id: string): Task;
   /** Waits until the task's session exists. */
   sessionOf(id: string): Promise<string>;
-  restart(): void;
+  restart(): Promise<void>;
 }
 
-const disposers: (() => void)[] = [];
-afterEach(() => {
-  for (const dispose of disposers.splice(0)) dispose();
+const disposers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const dispose of disposers.splice(0)) await dispose();
 });
 
 /** Each task gets its own worktree, so tasks of the project never wait for each other's files. */
@@ -78,7 +78,7 @@ async function harness(): Promise<Harness> {
     const dispose = tasks.dispose;
     tasks.dispose = () => {
       off();
-      dispose();
+      return dispose();
     };
     return tasks;
   };
@@ -106,15 +106,15 @@ async function harness(): Promise<Harness> {
       if (!row) throw new Error(`Task ${id} has no session`);
       return row.id;
     },
-    restart() {
-      h.tasks.dispose();
+    async restart() {
+      await h.tasks.dispose();
       h.tasks = make();
       // main.ts does this once the core listens.
       h.tasks.releaseSlots();
     },
   };
-  disposers.push(() => {
-    h.tasks.dispose();
+  disposers.push(async () => {
+    await h.tasks.dispose();
     db.close();
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(folder, { recursive: true, force: true });
@@ -193,7 +193,7 @@ describe("the limit of working tasks", () => {
     for (const id of [a, c, b, d]) await h.tasks.begin(id).done;
     expect(h.task(a).status).toBe("working");
 
-    h.restart();
+    await h.restart();
     // The running task was interrupted; it holds no slot, so the first waiting one starts.
     expect(h.task(a)).toMatchObject({ status: "needs_you", attention: { kind: "interrupted" } });
     await waitFor(() => h.task(c).status === "working", "c working");

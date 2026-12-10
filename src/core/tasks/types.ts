@@ -87,6 +87,6 @@ export interface TaskRuntime extends TaskService {
   releaseSlots(projectId?: string): void;
   /** GET /api/tasks/:id/changes. */
   changes(taskId: string): Promise<Changes>;
-  /** Stops listening to the bus and kills running setup and check commands. */
-  dispose(): void;
+  /** Stops listening to the bus, kills running setup and check commands and waits for them. */
+  dispose(): Promise<void>;
 }

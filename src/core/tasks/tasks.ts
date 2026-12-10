@@ -1,8 +1,8 @@
 // The task service (docs/ARCHITECTURE.md, sections 4, 6 and 7): task lifecycle, workspaces,
 // the setup command, the check gate, and the one place task status is derived.
 
-import { existsSync, realpathSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { ProjectSettings } from "@shared/config";
 import type {
   Agent,
@@ -43,6 +43,7 @@ import {
   taskToRow,
 } from "../db/rows";
 import { HttpError } from "../http/server";
+import { isInside, isSameOrInside, pathKey, realPath } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
 import type { PromptInput, SessionManager } from "../sessions/types";
 import {
@@ -137,7 +138,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const refuseIfRemoving = (taskId: string) => {
     if (removing.has(taskId)) throw conflict("The task is being deleted.");
   };
-  const worktreesDir = join(realpathSync(deps.dataDir), "worktrees");
+  const worktreesDir = join(realPath(deps.dataDir), "worktrees");
   const lives = new Map<string, Live>();
   const sessionTasks = new Map<string, string | null>();
   const locks = new Map<string, Promise<void>>();
@@ -383,7 +384,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   /** Tasks sharing a key work in the same folder: a flow card's blocks, or one project folder. */
   function workspaceKey(task: Task): string {
-    if (task.isolation === "none") return `dir:${getProject(db, task.projectId)?.path ?? ""}`;
+    if (task.isolation === "none") {
+      const path = getProject(db, task.projectId)?.path;
+      return `dir:${path === undefined ? "" : pathKey(path)}`;
+    }
     return `tree:${task.parentTaskId ?? task.id}`;
   }
 
@@ -393,9 +397,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     return join(worktreesDir, task.parentTaskId ?? task.id);
   }
 
-  const inside = (child: string, parent: string) =>
-    child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
-  const sameOrNested = (a: string, b: string) => a === b || inside(a, b) || inside(b, a);
+  const sameOrNested = (a: string, b: string) => isSameOrInside(a, b) || isInside(b, a);
 
   /**
    * Section 7: one task with write access active per workspace. Workspaces are compared by
@@ -1415,13 +1417,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
     },
 
-    dispose() {
+    async dispose() {
       disposed = true;
       for (const off of unsubscribe) off();
       for (const live of lives.values()) {
         live.run?.abort();
         live.check?.abort();
       }
+      // A killed command still runs in its folder until it exits, and Windows refuses to
+      // remove a folder in use; as in `halt`, a step stuck past the wait does not hold the stop.
+      const work = [...lives.values()].flatMap((live) => [...live.work]);
+      await Promise.race([Promise.all(work), Bun.sleep(haltWaitMs)]);
     },
   };
 }
