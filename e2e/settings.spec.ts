@@ -434,6 +434,21 @@ test.describe("settings, from injected state", () => {
     await expect(page.getByRole("link", { name: /Acme web/ })).toBeVisible();
   });
 
+  test("a saved engine whose argument holds an invisible character says which", async ({
+    page,
+  }) => {
+    const old = sampleEngine("old-agent", {
+      label: "Old agent",
+      builtin: false,
+      launch: { command: "old-agent", args: ["--acp", "--mo\u200bde"] },
+    });
+    await openWithSample(page, "/settings?section=engines", { engines: [...ENGINES, old] });
+    await expect(card(page, "Old agent").getByTestId("engine-args-warning")).toContainText(
+      "Argument 2: Remove the invisible character U+200B (zero width space) at position 5.",
+    );
+    await expect(card(page, "Two-driver CLI").getByTestId("engine-args-warning")).toHaveCount(0);
+  });
+
   test("removing a connection keeps the keyboard's place in the list", async ({ page }) => {
     await page.route("**/api/connections/*", (route) =>
       route.request().method() === "DELETE" ? route.fulfill({ status: 204 }) : route.fallback(),

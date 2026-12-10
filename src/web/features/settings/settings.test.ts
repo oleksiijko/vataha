@@ -19,6 +19,7 @@ import {
   validateConnectionForm,
 } from "./connection-form";
 import {
+  argsWarning,
   engineClashError,
   engineIdFromName,
   toCustomEngine,
@@ -317,6 +318,22 @@ describe("engine form", () => {
       args: ["--acp"],
       env: {},
     });
+  });
+
+  test("an argument with an invisible character is refused, naming it", () => {
+    const form = { name: "Local", command: "agent", args: "--acp\n--mo\u200bde" };
+    expect(validateEngineForm(form).args).toBe(
+      "Argument 2: Remove the invisible character U+200B (zero width space) at position 5.",
+    );
+  });
+
+  test("a saved engine whose argument today's check refuses gets a warning", () => {
+    const custom = (args: string[]) =>
+      sampleEngine("old", { builtin: false, launch: { command: "old", args } });
+    expect(argsWarning(custom(["--acp", "--mo\u202ede"]))).toBe(
+      "Argument 2: Remove the invisible character U+202E (right-to-left override) at position 5.",
+    );
+    expect(argsWarning(custom(["--acp"]))).toBeNull();
   });
 });
 

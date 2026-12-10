@@ -1255,8 +1255,10 @@ Global frames go to every client. Item frames go only to clients that sent
   question, a room post by the user or by the `room_post` tool, all `text`),
   flows (section 10), the project file (`instructions` as
   `text`, globs `line`, branch templates, rule commands and agent launch
-  arguments `command`), imports and the `set_status` tool (`line`, after line
-  breaks fold to a space). Text shown to an engine inside a fence is also
+  arguments `command`), a custom engine's command and each of its arguments
+  (`command`; an engine saved before the argument check still loads, and its
+  Settings card names the character), imports and the `set_status` tool
+  (`line`, after line breaks fold to a space). Text shown to an engine inside a fence is also
   stripped of what a `text` field would refuse (`neutralizeFencedText`, through
   `stripHiddenChars`, so a Persian half-space or an emoji's joiner stays, and a
   quoted room name of what a `line` field would refuse); that strips, it does

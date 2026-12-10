@@ -319,6 +319,39 @@ describe("execReadiness", () => {
 describe("engine routes", () => {
   let core: TestCore;
 
+  test("a new engine's arguments are checked as commands; a saved one still loads", async () => {
+    const zwsp = "--a\u200bcp";
+    const routes = await startTestCore();
+    cleanups.push(() => routes.dispose());
+    // Through the route, the input schema refuses it and names the character.
+    const response = await routes.api("/api/engines/custom", {
+      method: "POST",
+      body: JSON.stringify({ id: "hidden-arg", label: "Hidden", command: "x", args: [zwsp] }),
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain("U+200B (zero width space)");
+    // An engine saved before the check is read back, never dropped.
+    const db = tempDb();
+    db.query("INSERT INTO settings (key, value) VALUES (?1, ?2)").run(
+      "engines.custom",
+      JSON.stringify([{ id: "old", label: "Old", command: "old-agent", args: [zwsp], env: {} }]),
+    );
+    const registry = createEngineRegistry({
+      db,
+      bus: createBus(),
+      builtins: [],
+      detect: async () => ({
+        installed: false,
+        version: null,
+        problem: null,
+        loggedIn: null,
+        notice: null,
+        checkedAt: 0,
+      }),
+    });
+    expect(registry.get("old")?.launch.args).toEqual([zwsp]);
+  });
+
   test("serve the registry", async () => {
     core = await startTestCore();
     cleanups.push(() => core.dispose());

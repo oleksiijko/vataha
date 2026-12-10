@@ -1,4 +1,5 @@
 import type { CustomEngineInput, Engine } from "@shared/contracts";
+import { findHiddenChar, hiddenCharMessage } from "@shared/hidden-chars";
 import { COMMAND_MAX, NAME_MAX } from "@shared/limits";
 
 export type EngineForm = { name: string; command: string; args: string };
@@ -47,6 +48,23 @@ const argList = (text: string) =>
     .map((line) => line.trim())
     .filter((line) => line !== "");
 
+/** The first argument the core's `command` check refuses, as "Argument N: …", or null. */
+function hiddenInArgs(args: readonly string[]): string | null {
+  for (const [index, arg] of args.entries()) {
+    const hit = findHiddenChar(arg, "command");
+    if (hit) return `Argument ${index + 1}: ${hiddenCharMessage(hit)}`;
+  }
+  return null;
+}
+
+/**
+ * For a custom engine saved before arguments were checked: the argument today's check
+ * would refuse, named, or null. The engine still loads; its card says what to fix.
+ */
+export function argsWarning(engine: Engine): string | null {
+  return engine.builtin ? null : hiddenInArgs(engine.launch.args);
+}
+
 /** The rules of `customEngineInputSchema`, checked before sending. */
 export function validateEngineForm(form: EngineForm): EngineErrors {
   const errors: EngineErrors = {};
@@ -60,8 +78,13 @@ export function validateEngineForm(form: EngineForm): EngineErrors {
   else if (command.length > COMMAND_MAX) errors.command = "This command is too long.";
 
   const args = argList(form.args);
-  if (args.length > 50) errors.args = "Use at most 50 arguments.";
-  else if (args.some((arg) => arg.length > COMMAND_MAX)) errors.args = "An argument is too long.";
+  const argsError =
+    args.length > 50
+      ? "Use at most 50 arguments."
+      : args.some((arg) => arg.length > COMMAND_MAX)
+        ? "An argument is too long."
+        : hiddenInArgs(args);
+  if (argsError) errors.args = argsError;
   return errors;
 }
 

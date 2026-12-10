@@ -24,6 +24,7 @@ import { Segmented } from "@/ui/segmented";
 import { ErrorState, ListSkeleton } from "@/ui/states";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import { AddEngineDialog } from "./AddEngineDialog";
+import { argsWarning } from "./engine-form";
 import {
   connectionReach,
   DRIVER_LABEL,
@@ -98,6 +99,7 @@ function EngineCard({ engine }: { engine: Engine }) {
   const health = engineHealth(engine);
   const status = engine.status;
   const titleId = `engine-${engine.id}`;
+  const argsProblem = argsWarning(engine);
   const refresh = useMutation({
     mutationFn: () => api.engines.refresh(engine.id),
     onSuccess: store,
@@ -170,6 +172,14 @@ function EngineCard({ engine }: { engine: Engine }) {
       {status?.notice && (
         <Callout tone="warning" data-testid="engine-notice">
           <CommandText text={status.notice} />
+        </Callout>
+      )}
+      {argsProblem && (
+        <Callout tone="warning" data-testid="engine-args-warning">
+          <p>
+            {argsProblem} Its arguments were saved before Vataha checked them; remove the engine and
+            add it again without that character.
+          </p>
         </Callout>
       )}
       {status?.installed && status.problem && (

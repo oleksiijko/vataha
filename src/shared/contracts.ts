@@ -1321,14 +1321,35 @@ export type Branches = z.infer<typeof branchesSchema>;
 
 // ─── API: engines ────────────────────────────────────────────────────────────────────────
 
+const customEngineEnv = z
+  .record(z.string().min(1).max(200), z.string().max(L.COMMAND_MAX))
+  .default({});
+
+/** A new custom engine: each argument is checked like a command. */
 export const customEngineInputSchema = z.object({
   id: engineIdSchema,
   label: nameInput,
   command: commandInput,
-  args: z.array(z.string().max(L.COMMAND_MAX)).max(50).default([]),
-  env: z.record(z.string().min(1).max(200), z.string().max(L.COMMAND_MAX)).default({}),
+  args: z
+    .array(z.string().max(L.COMMAND_MAX).superRefine(visibleAs("command")))
+    .max(50)
+    .default([]),
+  env: customEngineEnv,
 });
 export type CustomEngineInput = z.infer<typeof customEngineInputSchema>;
+
+/**
+ * A custom engine as stored. It was checked when it was added, by the rules of that day:
+ * read back without the checks added since, so a saved engine is never dropped. Settings
+ * warns about an argument today's check would refuse.
+ */
+export const storedCustomEngineSchema = z.object({
+  id: engineIdSchema,
+  label: z.string().min(1),
+  command: z.string().min(1),
+  args: z.array(z.string()).default([]),
+  env: customEngineEnv,
+});
 
 // ─── API: agents ─────────────────────────────────────────────────────────────────────────
 

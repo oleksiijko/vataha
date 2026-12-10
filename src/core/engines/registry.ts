@@ -14,6 +14,7 @@ import {
   engineDriverInputSchema,
   engineDriverSchema,
   engineIdSchema,
+  storedCustomEngineSchema,
 } from "@shared/contracts";
 import { ENGINE_DETECT_CACHE_MS } from "@shared/limits";
 import { z } from "zod";
@@ -349,7 +350,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   /** Models a command-line engine's account offers, from its last detection. */
   const discovered = new Map<string, CatalogModel[]>();
   const inFlight = new Map<string, Promise<void>>();
-  let customs = readSetting(db, CUSTOM_KEY, z.array(customEngineInputSchema), []);
+  let customs = readSetting(db, CUSTOM_KEY, z.array(storedCustomEngineSchema), []);
   let choices: StoredChoices = readSetting(db, CHOICES_KEY, choicesSchema, {});
   let drivers = readSetting(db, DRIVERS_KEY, driversSchema, {});
 
