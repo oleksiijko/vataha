@@ -16,7 +16,12 @@ function tokens(selector: string): Map<string, string> {
   const start = css.indexOf(`${selector} {`);
   if (start < 0) throw new Error(`no rule for ${selector}`);
   const body = css.slice(start, css.indexOf("}", start));
-  return new Map([...body.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+  return new Map(
+    [...body.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((m): [string, string] => [
+      m[1] ?? "",
+      (m[2] ?? "").trim(),
+    ]),
+  );
 }
 
 type Rgb = [number, number, number];
