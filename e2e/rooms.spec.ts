@@ -335,6 +335,55 @@ test.describe("rooms, the real core with the fake engine", () => {
     expect((await api.getTask(first.id)).status).toBe("todo");
   });
 
+  test("a room you come back to shows what was posted while you were away", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const tag = api.unique();
+    const post = (roomId: string, text: string) =>
+      api.call("POST", `/api/rooms/${roomId}/messages`, { text });
+    const away = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+      name: `Away ${tag}`,
+      taskIds: [],
+    });
+    const other = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+      name: `Other ${tag}`,
+      taskIds: [],
+    });
+    await post(away.id, "first message");
+
+    await openApp(page, `/rooms/${away.id}`, { sample: false });
+    const rooms = page.getByRole("navigation", { name: "Rooms" });
+    const messages = page.getByRole("region", { name: `Messages in Away ${tag}` });
+    await expect(messages.getByText("first message")).toBeVisible();
+
+    // To another room and back.
+    await rooms.getByRole("link", { name: new RegExp(`Other ${tag}`) }).click();
+    await expect(page.getByRole("region", { name: `Messages in Other ${tag}` })).toBeVisible();
+    await post(away.id, "posted while in another room");
+    await rooms.getByRole("link", { name: new RegExp(`Away ${tag}`) }).click();
+    await expect(messages.getByText("posted while in another room")).toBeVisible();
+
+    // To the board and back.
+    await page
+      .getByRole("navigation", { name: "Main" })
+      .getByRole("link", { name: "Board" })
+      .click();
+    await expect(page).toHaveURL(/\/board/);
+    await post(away.id, "posted while on the board");
+    await page.goBack();
+    await expect(messages.getByText("posted while on the board")).toBeVisible();
+    await post(away.id, "posted after coming back");
+    await expect(messages.getByText("posted after coming back")).toBeVisible();
+    await expect(messages.locator("[data-message-id]")).toHaveText([
+      /first message/,
+      /posted while in another room/,
+      /posted while on the board/,
+      /posted after coming back/,
+    ]);
+  });
+
   test("a member whose task is done is not woken, and the room says so", async ({
     page,
     request,

@@ -83,7 +83,8 @@ function useLiveMessages(roomId: string | undefined, key: readonly unknown[], ke
 /**
  * A room's messages, newest page first, kept current by `room.message` frames. `loadOlder`
  * prepends the page before the oldest loaded message. Switching rooms keeps the previous
- * messages on screen until the new ones arrive.
+ * messages on screen until the new ones arrive; a room seen before shows its cached
+ * messages while its newest page is fetched again.
  */
 export function useRoomMessages(roomId: string | undefined) {
   const queryClient = useQueryClient();
@@ -99,6 +100,9 @@ export function useRoomMessages(roomId: string | undefined) {
         ),
       ),
     placeholderData: (previous) => previous,
+    // Frames reach a room only while it is on screen: entering it always fetches the newest
+    // page and merges it into what is cached.
+    refetchOnMount: "always",
   });
   useLiveMessages(roomId, key);
 
@@ -150,6 +154,8 @@ export function useLatestRoomMessage(roomId: string) {
     queryKey: key,
     queryFn: ({ signal }) =>
       loadCatchingUp(roomId, () => api.rooms.messages(roomId, { limit: 1 }, signal)),
+    // As for the room itself: frames missed while the list was not shown.
+    refetchOnMount: "always",
   });
   useLiveMessages(roomId, key, 1);
   return { ...query, message: query.data?.messages.at(-1) ?? null };
