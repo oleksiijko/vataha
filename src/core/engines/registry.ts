@@ -67,6 +67,14 @@ function packageBin(name: string): string {
 }
 
 /**
+ * claude-agent-acp passes `_meta.claudeCode.options` on to the Claude Agent SDK: `tools: []`
+ * is `--tools ""` (no built-in tools; `_meta.disableBuiltInTools` is the older shorthand for
+ * it) and `strictMcpConfig` is `--strict-mcp-config` (no MCP servers from the user's settings
+ * or `.mcp.json`). Read in the published sources of 0.23.1 and 0.117.0.
+ */
+const CLAUDE_TOOLS_OFF = { claudeCode: { options: { tools: [], strictMcpConfig: true } } };
+
+/**
  * The launch lines below were each checked on the build machine with `initialize` and
  * `session/new` (gemini 0.64.0, agy 1.5.28, claude-agent-acp 0.23.1, codex-acp 0.16.0).
  * Grok Build is taken from its documentation and marked experimental.
@@ -93,6 +101,7 @@ export function builtinEngines(
         requires: "claude",
         installHint: "Install Claude Code and sign in by running `claude` once.",
         builtin: true,
+        toolsOff: CLAUDE_TOOLS_OFF,
       },
       versionArgs: ["--version"],
       experimental: false,
@@ -195,6 +204,7 @@ export function fakeEngine(): BuiltinEngine {
       requires: process.execPath,
       installHint: "The fake engine runs with the Bun that runs Vataha.",
       builtin: true,
+      toolsOff: { fakeEngine: { toolsOff: true } },
     },
     versionArgs: ["--version"],
     experimental: false,

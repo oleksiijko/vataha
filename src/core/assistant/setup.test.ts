@@ -11,7 +11,9 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { rmSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -30,6 +32,7 @@ import type {
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { getSessionMcpKey, getTask, getTaskSession } from "../db/rows";
+import { fakeEngine } from "../engines/registry";
 import { BUILTIN_SERVER_NAME, createMcpServersFor } from "../mcp/server";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import type { SetupFlows } from "./plan";
@@ -561,6 +564,33 @@ describe("the setup chat", () => {
     expect(fresh.text).toContain("Builder");
   });
 
+  test("the setup agent has no tools of its own and works in an empty private folder", async () => {
+    await say("tool: cat ../token", "echo-session", "reply: done");
+    await agentSaid((t) => t === "done");
+    const { session, items } = await view();
+    if (!session) throw new Error("No setup session");
+    // Its own read tool is off: nothing ran.
+    expect(items.some((i) => i.kind === "tool_call")).toBe(false);
+    expect(await agentSaid((t) => t.startsWith("no tool"))).toBe("no tool: cat ../token");
+    const seen = JSON.parse(await agentSaid((t) => t.startsWith("{"))) as {
+      cwd: string;
+      toolsOff: boolean;
+      mcpServers: { name: string }[];
+    };
+    expect(seen.toolsOff).toBe(true);
+    expect(seen.mcpServers.map((s) => s.name)).toEqual([BUILTIN_SERVER_NAME]);
+    expect(seen.cwd).toBe(session.cwd);
+    // A fresh folder under the temp folder, not next to the token and the database.
+    expect(session.cwd.startsWith(join(tmpdir(), "vataha-setup-"))).toBe(true);
+    expect(relative(core.config.dataDir, session.cwd).startsWith("..")).toBe(true);
+    expect(readdirSync(session.cwd)).toEqual([]);
+    if (process.platform !== "win32") expect(statSync(session.cwd).mode & 0o777).toBe(0o700);
+    // A reset removes it and starts the next chat in a new one.
+    const after = await call<SetupView>("POST", "/api/setup/reset");
+    expect(existsSync(session.cwd)).toBe(false);
+    expect(after.session?.cwd).not.toBe(session.cwd);
+  });
+
   test("a message sent during a reset goes to the new chat", async () => {
     await say("reply: before");
     await agentSaid((t) => t === "before");
@@ -802,8 +832,28 @@ describe("without flows or engines", () => {
     expect(reset.items).toEqual([]);
   });
 
-  test("with no engine installed the chat says so and stays empty", async () => {
-    const core = await startTestCore({}, { engines: [] });
+  test("with no engine that can run it installed, the chat says which engines can", async () => {
+    // Installed, but its own tools cannot be turned off.
+    const { toolsOff: _, ...plain } = fakeEngine().definition;
+    // Could run it, but is not installed.
+    const missing = fakeEngine();
+    const core = await startTestCore(
+      {},
+      {
+        engines: [
+          { ...fakeEngine(), definition: plain },
+          {
+            ...missing,
+            definition: {
+              ...missing.definition,
+              id: "fake-missing",
+              label: "Missing fake",
+              requires: "definitely-not-installed-xyz",
+            },
+          },
+        ],
+      },
+    );
     cores.push(core);
     const call = clientOf(core);
     const res = await core.api("/api/setup/send", {
@@ -812,7 +862,9 @@ describe("without flows or engines", () => {
       body: JSON.stringify({ text: "hello" }),
     });
     expect(res.status).toBe(409);
-    expect(await res.text()).toContain("No engine is installed");
+    expect(((await res.json()) as { error: string }).error).toBe(
+      "Only Missing fake can run the setup chat (with its own tools turned off), and it is not installed.",
+    );
     expect(await call<SetupView>("GET", "/api/setup")).toEqual({ session: null, items: [] });
     expect(await call<SetupView>("POST", "/api/setup/reset")).toEqual({ session: null, items: [] });
   });
@@ -860,9 +912,19 @@ describe("the setup permission policy", () => {
       request: request(fields),
     });
 
-  test("the setup chat may call its own tools and nothing else", () => {
+  test("the setup chat may call its own tools, by their exact name, and nothing else", () => {
     expect(decide(null)).toBe("allow");
-    expect(decide(null, { title: "list_projects" })).toBe("allow");
+    expect(decide(null, { title: "mcp__crew__list_projects" })).toBe("allow");
+    // Other spellings (Gemini CLI's among them) are refused, never asked.
+    for (const title of [
+      "list_projects",
+      "crew__list_projects",
+      "crew/list_projects",
+      "list_projects (crew MCP Server)",
+      " mcp__crew__list_projects",
+    ]) {
+      expect(decide(null, { title })).toBe("deny");
+    }
     expect(decide(null, { title: "mcp__other__propose_setup" })).toBe("deny");
     expect(decide(null, { kind: "execute", title: "Bash", command: "rm -rf ~" })).toBe("deny");
     expect(decide(null, { command: "propose_setup" })).toBe("deny");

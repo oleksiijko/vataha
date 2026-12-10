@@ -54,12 +54,21 @@ const STOP_REASONS: readonly acp.StopReason[] = [
 interface FakeSession {
   cwd: string;
   mcpServers: acp.McpServer[];
+  /** Opened with `_meta.fakeEngine.toolsOff`: the built-in tool markers are refused. */
+  toolsOff: boolean;
   model: string;
   mode: string;
   abort: AbortController | null;
 }
 
 const sessions = new Map<string, FakeSession>();
+
+/** What the registry's `toolsOff` for this engine sends. */
+const toolsOffIn = (meta: unknown) =>
+  typeof meta === "object" &&
+  meta !== null &&
+  "fakeEngine" in meta &&
+  JSON.stringify(meta.fakeEngine) === JSON.stringify({ toolsOff: true });
 let counter = 0;
 const nextId = (prefix: string) => `${prefix}-${++counter}`;
 
@@ -282,6 +291,7 @@ async function runPrompt(
         );
         const info = {
           cwd: session.cwd,
+          toolsOff: session.toolsOff,
           mcpServers: servers,
           model: session.model,
           mode: session.mode,
@@ -292,6 +302,11 @@ async function runPrompt(
       if (!marker) continue;
       const [, name, arg = ""] = marker;
       acted = true;
+      if (session.toolsOff && (name === "tool" || name === "tool-fail" || name === "permission")) {
+        // Like an engine whose own tools are off: there is no tool to call.
+        await stream("agent_message_chunk", `no tool: ${arg}`);
+        continue;
+      }
       switch (name) {
         case "reply":
           await stream("agent_message_chunk", arg);
@@ -398,6 +413,7 @@ function main(): void {
       const session: FakeSession = {
         cwd: params.cwd,
         mcpServers: params.mcpServers,
+        toolsOff: toolsOffIn(params._meta),
         model: MODELS[0] ?? "",
         mode: MODES[0] ?? "",
         abort: null,
@@ -411,6 +427,7 @@ function main(): void {
       const session: FakeSession = {
         cwd: params.cwd,
         mcpServers: params.mcpServers,
+        toolsOff: toolsOffIn(params._meta),
         model: MODELS[0] ?? "",
         mode: MODES[0] ?? "",
         abort: null,

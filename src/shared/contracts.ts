@@ -908,6 +908,12 @@ export const engineDefinitionSchema = z.object({
   /** One line shown when the binary is missing. */
   installHint: z.string(),
   builtin: z.boolean(),
+  /**
+   * The ACP `_meta` that opens a session with the engine's own tools turned off and no MCP
+   * servers but the ones it is handed. Absent when the engine has no such option; only an
+   * engine that has it can run the setup chat (section 11).
+   */
+  toolsOff: z.record(z.string(), z.json()).optional(),
 });
 export type EngineDefinition = z.infer<typeof engineDefinitionSchema>;
 

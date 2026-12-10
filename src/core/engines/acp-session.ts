@@ -81,6 +81,8 @@ export interface AcpSessionOptions {
   resumeId: string | null;
   model: string | null;
   mode: string | null;
+  /** Sent as `_meta` when the session is opened or continued (the engine's `toolsOff`). */
+  meta?: Record<string, unknown>;
   handlers: AcpSessionHandlers;
   /** Aborting stops the child, which makes a handshake still in progress fail. */
   signal?: AbortSignal;
@@ -390,6 +392,7 @@ export class AcpSession implements EngineSession {
     }
     const caps = init.agentCapabilities;
     const mcpServers = acpMcpServers(options.mcpServers, caps?.mcpCapabilities?.http === true);
+    const meta = options.meta ? { _meta: options.meta } : {};
     const notices: string[] = [];
 
     let opened: acp.NewSessionResponse | null = null;
@@ -404,6 +407,7 @@ export class AcpSession implements EngineSession {
               sessionId: options.resumeId,
               cwd: options.cwd,
               mcpServers,
+              ...meta,
             }),
           );
           opened = { ...loaded, sessionId: options.resumeId };
@@ -424,7 +428,7 @@ export class AcpSession implements EngineSession {
       this.engineSessionId = null;
       opened = await this.call(
         "session/new",
-        this.conn.agent.request("session/new", { cwd: options.cwd, mcpServers }),
+        this.conn.agent.request("session/new", { cwd: options.cwd, mcpServers, ...meta }),
       );
     }
     this.engineSessionId = opened.sessionId;

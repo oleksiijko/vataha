@@ -497,6 +497,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       model: live.launch.model,
       mode: live.launch.engineMode,
       autonomy: live.launch.autonomy,
+      // The setup chat may act only through its own tools (section 11).
+      toolsOff: session.kind === "setup",
       handlers: {
         onEvent: (event) => onEvent(live, event),
         onPermission: (request, signal) => onPermission(live, request, signal),

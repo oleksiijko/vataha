@@ -212,29 +212,21 @@ export function registerSetupTools(registry: McpToolRegistry, deps: SetupToolDep
 
 /**
  * The setup chat may only call its own tools: every other permission request it makes is
- * refused (section 11). Other sessions go to `next`, or are asked as usual.
+ * refused, never asked, since no one in that chat could answer (section 11). Other sessions
+ * go to `next`, or are asked as usual.
  *
- * Engines name an MCP tool call in the request's title; Claude Code names it
- * `mcp__<server>__<tool>`. Only exact names of the setup tools are allowed, and only for a
- * call that runs no command and touches no file.
+ * Only an engine with its own tools off runs the chat (Claude Code, which titles an MCP call
+ * `mcp__<server>__<tool>`), so only that exact form of a setup tool's name is allowed.
  */
 export function setupPermissionPolicy(next: PermissionPolicy | null = null): PermissionPolicy {
-  const allowed = new Set(
-    SETUP_TOOL_NAMES.flatMap((tool) => [
-      tool,
-      `mcp__${BUILTIN_SERVER_NAME}__${tool}`,
-      `${BUILTIN_SERVER_NAME}__${tool}`,
-      `${BUILTIN_SERVER_NAME}.${tool}`,
-      `${BUILTIN_SERVER_NAME}/${tool}`,
-    ]),
-  );
+  const allowed = new Set(SETUP_TOOL_NAMES.map((tool) => `mcp__${BUILTIN_SERVER_NAME}__${tool}`));
   return {
     decide(input) {
       // Only the setup chat runs without a task.
       if (input.taskId !== null) return next ? next.decide(input) : "ask";
       const { kind, title, command, paths } = input.request;
       const ownTool = kind === "other" && command === null && paths.length === 0;
-      return ownTool && allowed.has(title.trim()) ? "allow" : "deny";
+      return ownTool && allowed.has(title) ? "allow" : "deny";
     },
   };
 }

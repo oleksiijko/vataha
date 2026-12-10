@@ -6,10 +6,12 @@
 // call ends first (the engine gave up on it, the user wrote a new message, the core
 // restarted), the plan stays open and the outcome is sent to the chat as a message instead.
 
-import { mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type BreakDownLink,
+  type Engine,
   type ProposalAnswer,
   type ProposalItem,
   type ProposalStatus,
@@ -95,15 +97,30 @@ const ANSWERED: Record<Exclude<ProposalStatus, "pending">, string> = {
   cancelled: "This plan was replaced by a newer one, or the chat was reset.",
 };
 
-const noEngine = () =>
-  new HttpError(
+/** The setup chat acts only through its own tools, so it runs only where the others can be turned off. */
+const canRunSetup = (engine: Engine) => engine.driver === "acp" && engine.toolsOff !== undefined;
+
+const noEngine = (engines: Engine[]) => {
+  const names = engines.filter(canRunSetup).map((e) => e.label);
+  return new HttpError(
     409,
-    "No engine is installed, so the setup chat cannot start. Settings → Engines shows how to install one; everything can also be set up by hand.",
+    names.length > 0
+      ? `Only ${names.join(" or ")} can run the setup chat (with its own tools turned off), and it is not installed.`
+      : "No engine here can run the setup chat with its own tools turned off.",
   );
+};
+
+/** Where setup folders go: each chat gets a fresh, empty one only its owner can open. */
+const SETUP_FOLDER_PREFIX = join(tmpdir(), "vataha-setup-");
+
+function newSetupFolder(): string {
+  const folder = mkdtempSync(SETUP_FOLDER_PREFIX);
+  chmodSync(folder, 0o700);
+  return folder;
+}
 
 export function createSetupService(deps: SetupDeps): SetupService {
   const { db, sessions } = deps;
-  const setupDir = join(deps.dataDir, "setup");
   /** propose_setup calls waiting for the user, by proposal id. */
   const waiting = new Map<string, Waiter>();
   let creating: Promise<Session> | null = null;
@@ -146,33 +163,42 @@ export function createSetupService(deps: SetupDeps): SetupService {
 
   // ─── The session ───────────────────────────────────────────────────────────────────────
 
-  /** The default engine when it is installed, otherwise the first installed one. */
+  /** The engines, every one detected at least once. */
+  async function checkedEngines(): Promise<Engine[]> {
+    const unchecked = deps.engines.list().filter((e) => e.status === null);
+    await Promise.all(unchecked.map((e) => deps.engines.refresh(e.id)));
+    return deps.engines.list();
+  }
+
+  /** The default engine when it can run the chat, otherwise the first installed one that can. */
   async function pickEngine(): Promise<string> {
-    let engines = deps.engines.list();
-    const unchecked = engines.filter((e) => e.status === null);
-    if (unchecked.length > 0) {
-      await Promise.all(unchecked.map((e) => deps.engines.refresh(e.id)));
-      engines = deps.engines.list();
-    }
-    const installed = engines.filter((e) => e.status?.installed === true);
+    const engines = await checkedEngines();
+    const usable = engines.filter((e) => canRunSetup(e) && e.status?.installed === true);
     const preferred = getSetting(db, "defaultEngineId");
-    const chosen = installed.find((e) => e.id === preferred) ?? installed[0];
-    if (!chosen) throw noEngine();
+    const chosen = usable.find((e) => e.id === preferred) ?? usable[0];
+    if (!chosen) throw noEngine(engines);
     return chosen.id;
   }
 
   async function ensureSession(): Promise<Session> {
     const existing = getSetupSession(db);
-    if (existing) return existing;
+    if (existing && existsSync(existing.cwd) && existing.cwd.startsWith(SETUP_FOLDER_PREFIX)) {
+      return existing;
+    }
+    if (existing) {
+      // The temp folder was cleaned away, or the chat predates temp folders: a fresh one.
+      const cwd = newSetupFolder();
+      db.query("UPDATE sessions SET cwd = ?2 WHERE id = ?1").run(existing.id, cwd);
+      return { ...existing, cwd };
+    }
     creating ??= (async () => {
       const engineId = await pickEngine();
-      mkdirSync(setupDir, { recursive: true });
       return sessions.create({
         kind: "setup",
         taskId: null,
         engineId,
-        // An empty folder: the setup agent has nothing to edit.
-        cwd: setupDir,
+        // Empty, outside the data folder (the API token, the database): nothing to read or edit.
+        cwd: newSetupFolder(),
         model: null,
         engineMode: null,
         autonomy: "ask",
@@ -322,9 +348,11 @@ export function createSetupService(deps: SetupDeps): SetupService {
     for (const id of ids) {
       for (const row of pendingRows(id)) cancel(row, RELEASED.reset);
       await sessions.stop(id);
+      const cwd = getSession(db, id)?.cwd;
       // Deleting the session ends it for good: its items go, and its MCP key stops working.
       // Plan rows stay, because a broken-down task links to its parts through them.
       db.query("DELETE FROM sessions WHERE id = ?1").run(id);
+      if (cwd?.startsWith(SETUP_FOLDER_PREFIX)) rmSync(cwd, { recursive: true, force: true });
     }
     try {
       await ensureSession();
