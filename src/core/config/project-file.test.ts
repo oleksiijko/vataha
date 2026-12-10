@@ -2,13 +2,23 @@
 // through the HTTP API with the fake engine and real temporary git repositories.
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { type ConfigReview, DELETED_FILE_HASH, type ProjectConfigView } from "@shared/config";
 import type { Agent, Item, Project, Task } from "@shared/contracts";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { makeRepo } from "../workspaces/test-repo";
-import { copyMatchingFiles } from "./copy-files";
+import { copyMatchingFiles, copyPlanned, planCopies } from "./copy-files";
 import { type Api, agentText, apiOf, settled } from "./test-api";
 
 setDefaultTimeout(60_000);
@@ -273,6 +283,52 @@ describe("copyMatchingFiles", () => {
     expect(result.skipped.map((s) => s.path).sort()).toEqual(["sub/c.env"]);
     expect(readFileSync(join(away, "b.env"), "utf8")).toBe("b");
     expect(existsSync(join(away, "c.env"))).toBe(false);
+  });
+
+  // Review item 8: the reviewer's copyrace.ts swaps a planned file for a link between the
+  // check and the copy; here the swap happens between the two halves.
+  test("a source swapped after planning is not copied", () => {
+    const from = makeTempDir("vataha-copy-from-");
+    const to = makeTempDir("vataha-copy-to-");
+    const away = makeTempDir("vataha-copy-away-");
+    dirs.push(from, to, away);
+    writeFileSync(join(away, "secret.txt"), "SECRET-OUTSIDE-PROJECT");
+    for (const name of ["link.env", "other.env", "kept.env"]) writeFileSync(join(from, name), "x");
+    const plan = planCopies(from, ["*.env"]);
+    symlinkSync(join(away, "secret.txt"), join(from, "swap.lnk"));
+    renameSync(join(from, "swap.lnk"), join(from, "link.env"));
+    writeFileSync(join(from, "new.tmp"), "another file");
+    renameSync(join(from, "new.tmp"), join(from, "other.env"));
+    const result = copyPlanned(plan, to);
+    expect(result.copied).toEqual(["kept.env"]);
+    expect(result.skipped).toEqual([
+      { path: "link.env", reason: "it changed while it was being copied" },
+      { path: "other.env", reason: "it changed while it was being copied" },
+    ]);
+    expect(existsSync(join(to, "link.env"))).toBe(false);
+  });
+
+  test("the size cap holds for the bytes actually read", () => {
+    const from = makeTempDir("vataha-copy-from-");
+    const to = makeTempDir("vataha-copy-to-");
+    dirs.push(from, to);
+    writeFileSync(join(from, "a.env"), "small");
+    writeFileSync(join(from, "b.env"), "small");
+    const plan = planCopies(from, ["*.env"]);
+    appendFileSync(join(from, "b.env"), "x".repeat(200_000));
+    expect(() => copyPlanned(plan, to, 100_000)).toThrow("Narrow the patterns");
+    expect(readFileSync(join(to, "a.env"), "utf8")).toBe("small");
+    expect(existsSync(join(to, "b.env"))).toBe(false);
+  });
+
+  test("a copy keeps the source's permissions", () => {
+    if (process.platform === "win32") return;
+    const from = makeTempDir("vataha-copy-from-");
+    const to = makeTempDir("vataha-copy-to-");
+    dirs.push(from, to);
+    writeFileSync(join(from, ".env"), "TOKEN=1", { mode: 0o600 });
+    copyMatchingFiles(from, to, [".env"]);
+    expect(statSync(join(to, ".env")).mode & 0o777).toBe(0o600);
   });
 
   test("existing files are kept", () => {
