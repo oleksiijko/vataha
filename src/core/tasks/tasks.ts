@@ -149,15 +149,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
    * The one place a task row changes. Saves the change with its history rows in one
    * transaction, then emits `task.updated` — only when something changed, unless forced.
    */
-  function write(taskId: string, change: Partial<Task>, options: WriteOptions = {}): Task {
+  function write(
+    taskId: string,
+    change: Partial<Omit<Task, "roomId">>,
+    options: WriteOptions = {},
+  ): Task {
     const current = mustTask(taskId);
     const next: Task = { ...current, ...change };
     const unchanged = JSON.stringify(next) === JSON.stringify(current);
     if (unchanged && !options.force && !options.check) return current;
     next.updatedAt = Date.now();
     const row = taskToRow(next);
+    // room_id belongs to the room service, which writes it on its own (section 9).
     updateSql ??= `UPDATE tasks SET ${Object.keys(row)
-      .filter((c) => c !== "id")
+      .filter((c) => c !== "id" && c !== "room_id")
       .map((c) => `${c} = $${c}`)
       .join(", ")} WHERE id = $id`;
     const sql = updateSql;
