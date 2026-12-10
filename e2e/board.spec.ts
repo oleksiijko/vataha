@@ -66,6 +66,28 @@ test.describe("board", () => {
     await expect(all).toHaveCount(12);
   });
 
+  test("a filter for an agent whose last task leaves resets to All agents", async ({ page }) => {
+    const base = fresh();
+    const [ada, bart] = base.agents;
+    if (!ada || !bart) throw new Error("sample has fewer than two agents");
+    const tasks = base.tasks.map((t, i) => ({ ...t, agentId: i === 0 ? bart.id : ada.id }));
+    const last = tasks[0];
+    if (!last) throw new Error("sample has no tasks");
+    await page.route(`**/api/tasks/${last.id}/archive`, (route) =>
+      route.fulfill({ json: { ...last, archivedAt: Date.now(), updatedAt: Date.now() } }),
+    );
+    await openApp(page, "/board", { state: { ...base, tasks } });
+    const all = page.getByTestId("task-card");
+    await page.getByRole("combobox", { name: "Filter by agent" }).click();
+    await page.getByRole("option", { name: bart.name }).click();
+    await expect(all).toHaveCount(1);
+
+    await all.first().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Archive" }).click();
+    await expect(all).toHaveCount(tasks.length - 1);
+    await expect(page.getByText("No tasks match")).toBeHidden();
+  });
+
   test("the card menu and arrow keys work from the keyboard", async ({ page }) => {
     await openApp(page, "/board", { state: fresh() });
     const first = cards(page, "needs_you").first();
@@ -77,6 +99,10 @@ test.describe("board", () => {
     await page.keyboard.press("ArrowRight");
     await expect(cards(page, "needs_you").nth(1)).toBeFocused();
 
+    await expect(cards(page, "needs_you").nth(1)).toHaveAttribute(
+      "aria-keyshortcuts",
+      "Shift+F10 . Delete Backspace",
+    );
     await page.keyboard.press("Shift+F10");
     const menu = page.getByRole("menu");
     await expect(menu.getByRole("menuitem", { name: "Open" })).toBeVisible();
@@ -85,6 +111,133 @@ test.describe("board", () => {
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(cards(page, "needs_you").nth(1)).toBeFocused();
+  });
+
+  test("focus stays on the board when a card moves or leaves", async ({ page }) => {
+    const state = fresh();
+    const copy = taskTitled(state, "Write onboarding copy");
+    const runner = taskTitled(state, "Upgrade the test runner");
+    await page.route(`**/api/tasks/${runner.id}/done`, (route) =>
+      route.fulfill({ json: { ...runner, status: "done", updatedAt: Date.now() } }),
+    );
+    await page.route(`**/api/tasks/${copy.id}*`, (route) =>
+      route.request().method() === "DELETE" ? route.fulfill({ status: 204 }) : route.fallback(),
+    );
+    await page.route(`**/api/tasks/${copy.id}/archive`, (route) =>
+      route.fulfill({ json: { ...copy, archivedAt: Date.now() } }),
+    );
+    await openApp(page, "/board", { state });
+
+    // Marked done, the card moves to Done and keeps focus.
+    await cards(page, "review").filter({ hasText: runner.title }).focus();
+    await page.keyboard.press(".");
+    await page.getByRole("menuitem", { name: "Mark done" }).click();
+    await expect(cards(page, "done").filter({ hasText: runner.title })).toBeFocused();
+
+    // Deleted, focus goes to the card now in its place, not the page.
+    const deleted = cards(page, "review").filter({ hasText: copy.title });
+    await deleted.focus();
+    const next = await page.evaluate((id) => {
+      const all = [...document.querySelectorAll("[data-task-card]")];
+      const at = all.findIndex((card) => card.getAttribute("data-task-card") === id);
+      return all[at + 1]?.getAttribute("data-task-card") ?? null;
+    }, copy.id);
+    await page.keyboard.press("Delete");
+    await page
+      .getByTestId("delete-task-dialog")
+      .getByRole("button", { name: "Delete", exact: true })
+      .click();
+    await expect(deleted).toHaveCount(0);
+    await expect(page.locator(`[data-task-card="${next}"]`)).toBeFocused();
+  });
+
+  test("an action that cannot run stays in the menu and says why", async ({ page }) => {
+    const done: string[] = [];
+    await page.route("**/api/tasks/*/done", (route) => {
+      done.push(route.request().url());
+      return route.fallback();
+    });
+    await openApp(page, "/board", { state: fresh() });
+    // Waiting in its turn: it can be stopped, not marked done.
+    await cards(page, "needs_you").nth(1).focus();
+    await page.keyboard.press(".");
+    const item = page.getByRole("menu").getByRole("menuitem", { name: "Mark done" });
+    await expect(item).toBeVisible();
+    await expect(item).toHaveAttribute("aria-disabled", "true");
+    await expect(item).toHaveAccessibleDescription("Stop the task before marking it done");
+    const focused = async () => item.evaluate((el) => el === document.activeElement);
+    for (let i = 0; i < 6 && !(await focused()); i++) await page.keyboard.press("ArrowDown");
+    expect(await focused()).toBe(true);
+    await page.keyboard.press("Enter");
+    await expect(item).toBeVisible();
+    expect(done).toEqual([]);
+  });
+
+  test("each card has a Task actions button that opens the same menu", async ({ page }) => {
+    await openApp(page, "/board", { state: fresh() });
+    const card = cards(page, "review").filter({ hasText: "Write onboarding copy" });
+    const button = column(page, "review")
+      .getByRole("listitem")
+      .filter({ hasText: "Write onboarding copy" })
+      .getByRole("button", { name: "Task actions" });
+    await expect(button).toHaveCSS("opacity", "0");
+    await card.hover();
+    await expect(button).toHaveCSS("opacity", "1");
+    await button.click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitem", { name: "Mark done" })).toBeVisible();
+    // The open menu hides the page from the accessibility tree, so look the button up by label.
+    await expect(
+      column(page, "review").locator('[aria-label="Task actions"][aria-expanded="true"]'),
+    ).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(button).toBeFocused();
+
+    await page.mouse.move(0, 0);
+    await card.focus();
+    await expect(button).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Tab");
+    await expect(button).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(menu.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // The card itself still opens the task.
+    await card.click({ position: { x: 24, y: 24 } });
+    await expect(page).toHaveURL(/\/tasks\//);
+  });
+
+  test("without hover the Task actions button is always shown", async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    await openApp(page, "/board", { state: fresh() });
+    expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
+    const buttons = page.getByTestId("board").getByRole("button", { name: "Task actions" });
+    await expect(buttons.first()).toHaveCSS("opacity", "1");
+    await context.close();
+  });
+
+  test("the hover card shows a branch only when the task has one", async ({ page }) => {
+    const state = fresh();
+    const todo = taskTitled(state, "Draft the Q3 roadmap");
+    const failed = taskTitled(state, "Fix flaky checkout test");
+    const withBranch = { ...failed, branch: "vataha/fix-flaky-checkout" };
+    const tasks = state.tasks.map((t) => (t.id === failed.id ? withBranch : t));
+    await openApp(page, "/board", { state: { ...state, tasks: [...tasks] } });
+    const hoverCard = page.locator("[data-slot=hover-card-content]");
+
+    await cards(page, "todo").filter({ hasText: todo.title }).hover();
+    await expect(hoverCard).toContainText("Project");
+    await expect(hoverCard).not.toContainText("Branch");
+    await expect(hoverCard).not.toContainText("Made when it starts");
+
+    await page.mouse.move(0, 0);
+    await expect(hoverCard).toHaveCount(0);
+    await cards(page, "needs_you").filter({ hasText: failed.title }).hover();
+    await expect(hoverCard).toContainText("vataha/fix-flaky-checkout");
   });
 
   test("actions from the menu reach the core and move the card", async ({ page }) => {
@@ -117,6 +270,58 @@ test.describe("board", () => {
     await page.getByRole("menuitem", { name: "Mark done" }).click();
     await expect(page.getByText("Could not mark the task done")).toBeVisible();
     await expect(page.getByText("Stop the task before marking it done.")).toBeVisible();
+  });
+
+  test("a crash in the core reads as one sentence, the raw text only behind Details", async ({
+    page,
+  }) => {
+    const state = fresh();
+    const failed = taskTitled(state, "Fix flaky checkout test");
+    const review = taskTitled(state, "Upgrade the test runner");
+    const crash = "SqliteError: database is locked (SQLITE_BUSY) at Statement.run (tasks.ts:211)";
+    await page.route(`**/api/tasks/${failed.id}/continue`, (route) =>
+      route.fulfill({ status: 500, contentType: "text/html", body: "<html>Internal</html>" }),
+    );
+    await page.route(`**/api/tasks/${review.id}*`, (route) =>
+      route.request().method() === "DELETE"
+        ? route.fulfill({ status: 500, json: { error: crash } })
+        : route.fallback(),
+    );
+    await page.route("**/api/tasks", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 500, json: { error: crash } })
+        : route.fallback(),
+    );
+    await openApp(page, "/board", { state });
+    const calm = "Vataha hit an error. Try again; if it keeps happening, the terminal running";
+
+    // A failed task's Retry names Retry, not Continue.
+    await cards(page, "needs_you").filter({ hasText: failed.title }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Retry" }).click();
+    const toast = page
+      .locator("[data-sonner-toast]")
+      .filter({ hasText: "Could not retry the task" });
+    await expect(toast).toContainText(calm);
+    await expect(toast.getByText("Internal Server Error")).toBeHidden();
+    await toast.getByText("Details").click();
+    await expect(toast.getByText(/500/)).toBeVisible();
+
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New task" });
+    await dialog.getByLabel("What should the agent do?").fill("Tidy the README");
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByRole("alert")).toContainText(calm);
+    await expect(dialog.getByText(/SQLITE_BUSY/)).toBeHidden();
+    await dialog.getByText("Details").click();
+    await expect(dialog.getByText(/SQLITE_BUSY/)).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await cards(page, "review").filter({ hasText: review.title }).focus();
+    await page.keyboard.press("Delete");
+    const remove = page.getByTestId("delete-task-dialog");
+    await remove.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(remove.getByRole("alert")).toContainText(calm);
+    await expect(remove.getByText(/SQLITE_BUSY/)).toBeHidden();
   });
 
   test("delete asks first, and a refusal offers Delete anyway", async ({ page }) => {
@@ -181,6 +386,28 @@ test.describe("board", () => {
       .getByTestId("board")
       .evaluate((board) => board.scrollWidth > board.clientWidth);
     expect(scrolls).toBe(false);
+  });
+
+  test("while the state loads: five column placeholders, no 'No project'", async ({ page }) => {
+    let release = () => {};
+    const loaded = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const state = fresh();
+    await page.route("**/api/state", async (route) => {
+      await loaded;
+      await route.fulfill({ json: state });
+    });
+    await openApp(page, "/board", { sample: false });
+    const loading = page.getByRole("main").getByRole("status", { name: "Loading" });
+    await expect(loading.locator(":scope > div")).toHaveCount(5);
+    await expect(page.getByRole("status", { name: "Loading projects" })).toBeVisible();
+    await expect(page.getByText("No project")).toHaveCount(0);
+    release();
+    await expect(
+      page.getByRole("button", { name: `Project: ${state.projects[0]?.name}` }),
+    ).toBeVisible();
+    await expect(page.getByTestId("board")).toBeVisible();
   });
 
   test("with no project the board leads to Add project", async ({ page }) => {
@@ -322,14 +549,76 @@ test.describe("new task dialog", () => {
     await page.keyboard.press("Enter");
     await expect(dialog).toHaveCount(0);
     await expect(cards(page, "working")).toContainText("First task");
+    // Focus goes to the new card, and no toast repeats what the board shows.
+    await expect(cards(page, "working").filter({ hasText: "First task" })).toBeFocused();
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
 
     await page.keyboard.press("n");
+    await expect(dialog.getByLabel("What should the agent do?")).toHaveValue("");
     await dialog.getByLabel("What should the agent do?").fill("Second task");
     await page.keyboard.press("ControlOrMeta+Enter");
     await expect(dialog).toHaveCount(0);
     await expect(cards(page, "todo")).toContainText("Second task");
     expect(started).toEqual([created[0]?.id]);
     expect(created.map((t) => t.isolation)).toEqual(["none", "none"]);
+  });
+
+  test("closing keeps the draft until the task is created", async ({ page }) => {
+    await openApp(page, "/board", { state: fresh() });
+    const dialog = page.getByRole("dialog", { name: "New task" });
+    const prompt = dialog.getByLabel("What should the agent do?");
+    const long = "Refactor the billing module so invoices are made per account, with tests.";
+
+    await page.keyboard.press("n");
+    await prompt.fill(long);
+    await dialog.getByRole("switch", { name: "Start now" }).click();
+    await page.mouse.click(20, 450); // outside the dialog
+    await expect(dialog).toHaveCount(0);
+
+    await page.keyboard.press("n");
+    await expect(prompt).toHaveValue(long);
+    await expect(dialog.getByRole("switch", { name: "Start now" })).not.toBeChecked();
+    await page.keyboard.press("Escape");
+    await page.getByRole("link", { name: "Inbox" }).first().click();
+    await page.keyboard.press("n");
+    await expect(prompt).toHaveValue(long);
+  });
+
+  test("a task created for another project says so with Open", async ({ page }) => {
+    const state = fresh();
+    const other = state.projects[1];
+    if (!other) throw new Error("sample has one project");
+    await page.route("**/api/projects/*/branches", (route) =>
+      route.fulfill({ json: { branches: [], current: null } }),
+    );
+    await page.route("**/api/tasks", (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const body = route.request().postDataJSON() as { prompt: string; projectId: string };
+      return route.fulfill({
+        status: 201,
+        json: {
+          ...state.tasks[0],
+          id: "tsk000000077",
+          projectId: body.projectId,
+          title: body.prompt,
+          prompt: body.prompt,
+          status: "todo",
+          attention: null,
+        },
+      });
+    });
+    await openApp(page, "/board", { state });
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New task" });
+    await dialog.getByLabel("What should the agent do?").fill("Ship the mobile build");
+    await dialog.getByRole("combobox", { name: "Project" }).click();
+    await page.getByRole("option", { name: other.name }).click();
+    await dialog.getByLabel("What should the agent do?").press("ControlOrMeta+Enter");
+    await expect(dialog).toHaveCount(0);
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Task created" });
+    await expect(toast).toContainText("Ship the mobile build");
+    await toast.getByRole("button", { name: "Open" }).click();
+    await expect(page).toHaveURL(/\/tasks\/tsk000000077$/);
   });
 
   test("without an agent it says so and links to Agents", async ({ page }) => {
@@ -413,5 +702,42 @@ test.describe("add project dialog", () => {
 
     await dialog.getByRole("button", { name: "Add project" }).click();
     await expect(dialog.getByText('This folder is already the project "Acme web".')).toBeVisible();
+  });
+
+  test("a pasted command with a line break is refused, never joined", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const posts: unknown[] = [];
+    await page.route("**/api/projects", (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      posts.push(route.request().postDataJSON());
+      return route.fulfill({ status: 400, json: { error: "path: stop here" } });
+    });
+    await openApp(page, "/board", { state: fresh() });
+    await page.getByRole("button", { name: /^Project:/ }).click();
+    await page.getByRole("menuitem", { name: "Add project" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add project" });
+    await dialog.getByLabel("Folder").fill("/Users/sample/app");
+
+    for (const label of ["Setup command", "Check command"]) {
+      const field = dialog.getByLabel(label);
+      await page.evaluate(() => navigator.clipboard.writeText("bun install\ncp ../.env ."));
+      await field.focus();
+      await page.keyboard.press("ControlOrMeta+v");
+      await expect(field).toHaveValue("");
+      await expect(field).toHaveAccessibleDescription("Use one line — join the commands with &&");
+      await expect(field).toHaveAttribute("aria-invalid", "true");
+    }
+
+    // One line pastes as it is, and typing clears the refusal.
+    const setup = dialog.getByLabel("Setup command");
+    await page.evaluate(() => navigator.clipboard.writeText("bun install && cp ../.env ."));
+    await setup.focus();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(setup).toHaveValue("bun install && cp ../.env .");
+    await expect(setup).not.toHaveAttribute("aria-invalid", "true");
+    await dialog.getByRole("button", { name: "Add project" }).click();
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0]).toMatchObject({ setupCommand: "bun install && cp ../.env ." });
+    expect(posts[0]).not.toHaveProperty("checkCommand");
   });
 });

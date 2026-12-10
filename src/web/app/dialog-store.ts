@@ -29,3 +29,19 @@ export const useDialogs = () => useSyncExternalStore(subscribe, () => state);
 export const openNewTask = (projectId?: string) =>
   setDialogs({ newTask: projectId ? { projectId } : {} });
 export const openAddProject = () => setDialogs({ addProject: true });
+
+/** What was typed and chosen in "New task", kept from close to reopen until the task exists. */
+export type NewTaskDraft = {
+  prompt: string;
+  projectId: string;
+  agentId: string;
+  isolate: boolean;
+  startNow: boolean;
+};
+
+let newTaskDraft: NewTaskDraft | null = null;
+
+export const getNewTaskDraft = () => newTaskDraft;
+export const saveNewTaskDraft = (draft: NewTaskDraft | null) => {
+  newTaskDraft = draft;
+};

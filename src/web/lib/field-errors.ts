@@ -1,8 +1,11 @@
 import type { z } from "zod";
-import { ApiError } from "./api";
+import { describeFailure } from "./failure";
 
-/** Messages keyed by form field; `form` holds what belongs to no single field. */
-export type FieldErrors<F extends string> = Partial<Record<F | "form", string>>;
+/**
+ * Messages keyed by form field; `form` holds what belongs to no single field, and `details`
+ * the raw text behind a form error that is not the core's own words.
+ */
+export type FieldErrors<F extends string> = Partial<Record<F | "form" | "details", string>>;
 
 /** The first issue of each top-level field, in the words of `rewrite` when it has some. */
 export function fieldErrorsFromIssues<F extends string>(
@@ -29,11 +32,11 @@ export function fieldErrorsFromApi<F extends string>(
   fields: readonly F[],
   place: (message: string) => F | null = () => null,
 ): FieldErrors<F> {
-  const message = error instanceof Error ? error.message : String(error);
-  if (!(error instanceof ApiError) || error.status === 0)
-    return { form: message } as FieldErrors<F>;
+  const failure = describeFailure(error);
+  if (failure.details !== null)
+    return { form: failure.message, details: failure.details } as FieldErrors<F>;
   const errors: FieldErrors<F> = {};
-  for (const part of message.split("; ")) {
+  for (const part of failure.message.split("; ")) {
     const prefixed = /^([A-Za-z]+)(?:\.[\w.]+)?: (.+)$/.exec(part);
     const named = prefixed ? fields.find((field) => field === prefixed[1]) : undefined;
     const key = named ?? place(part) ?? "form";

@@ -20,6 +20,7 @@ import {
 import { IconButton } from "@/ui/icon-button";
 import { Kbd } from "@/ui/kbd";
 import { ScrollArea } from "@/ui/scroll-area";
+import { Skeleton } from "@/ui/skeleton";
 import { ListSkeleton } from "@/ui/states";
 import { needsYouEdge, StatusGlyph } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
@@ -146,8 +147,22 @@ function NavRow({
 }
 
 function ProjectSwitcher({ rail }: { rail: boolean }) {
-  const projects = useProjects().data ?? [];
+  const query = useProjects();
+  const projects = query.data ?? [];
   const current = useCurrentProject();
+  // Not "No project" before the state says so.
+  if (query.isPending) {
+    return (
+      <div
+        role="status"
+        aria-label="Loading projects"
+        className="flex h-9 items-center gap-2 px-1.5"
+      >
+        <Skeleton className="size-6 shrink-0" />
+        {!rail && <Skeleton className="h-3 flex-1" />}
+      </div>
+    );
+  }
   const name = current?.name ?? "No project";
   const initial = Array.from(name)[0]?.toUpperCase() ?? "?";
 

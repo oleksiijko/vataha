@@ -1,16 +1,18 @@
 import type { Item, ItemOfKind, Task } from "@shared/contracts";
 import type * as React from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router";
-import { toast } from "sonner";
 import { runTaskCommand } from "@/features/board/task-actions";
-import { api } from "@/lib/api";
-import { applyLocally } from "@/lib/data";
+import { ApiError, api } from "@/lib/api";
+import { applyLocally, queryClient, STATE_KEY } from "@/lib/data";
 import { INBOX_GROUPS, type InboxEntry, type Proposal, useInbox } from "@/lib/inbox";
 import { useSessionItems } from "@/lib/items";
+import { useKeepFocus } from "@/lib/keep-focus";
 import { relativeTime, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
+import { toastFailure } from "@/ui/failure";
+import { InlineCode } from "@/ui/inline-code";
 import { Input } from "@/ui/input";
 import { PageHeader } from "@/ui/layout";
 import { ErrorState, ListSkeleton } from "@/ui/states";
@@ -19,17 +21,25 @@ import { needsYouEdge, StatusGlyph } from "@/ui/status";
 /** Inbox: everything that waits for the user, most urgent first, answerable in place. */
 export function InboxPage() {
   const { entries, state, setup } = useInbox();
+  const page = useRef<HTMLDivElement>(null);
+  useKeepFocus(page);
+  // One element around every state, so the place kept for the keyboard survives them.
+  const frame = (children: React.ReactNode) => (
+    <div ref={page} className="contents">
+      {children}
+    </div>
+  );
 
   if (state.isPending) {
-    return (
+    return frame(
       <>
         <PageHeader title="Inbox" />
         <ListSkeleton className="p-6" />
-      </>
+      </>,
     );
   }
   if (state.isError) {
-    return (
+    return frame(
       <>
         <PageHeader title="Inbox" />
         <ErrorState
@@ -42,7 +52,7 @@ export function InboxPage() {
             </Button>
           }
         />
-      </>
+      </>,
     );
   }
 
@@ -56,18 +66,18 @@ export function InboxPage() {
   ) : null;
 
   if (entries.length === 0) {
-    return (
+    return frame(
       <>
         <PageHeader title="Inbox" />
         <p className="flex flex-1 items-center justify-center text-body text-muted-foreground">
           Nothing needs you.
         </p>
         {setupFailed}
-      </>
+      </>,
     );
   }
 
-  return (
+  return frame(
     <>
       <PageHeader title="Inbox" />
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -87,7 +97,7 @@ export function InboxPage() {
                 </h2>
                 <ul className="grid gap-px">
                   {rows.map((entry) => (
-                    <li key={entry.key}>
+                    <li key={entry.key} data-focus-row={entry.key}>
                       <InboxRow entry={entry} />
                     </li>
                   ))}
@@ -98,7 +108,7 @@ export function InboxPage() {
         </div>
         {setupFailed}
       </div>
-    </>
+    </>,
   );
 }
 
@@ -175,18 +185,21 @@ const OpenTask = ({
   </Button>
 );
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-/** Runs one answer at a time for a row, and reports a refusal. */
-function useAnswer() {
+/**
+ * Runs one answer at a time for a row, and reports a refusal titled `failure`. `null` is for
+ * actions that report their own failure (the task commands). A 409 means the row is out of
+ * date (answered elsewhere while the live socket missed it): `onConflict` reloads it.
+ */
+function useAnswer(onConflict?: () => void) {
   const [busy, setBusy] = useState(false);
-  const run = async (failure: string, action: () => Promise<unknown>) => {
+  const run = async (failure: string | null, action: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
     try {
       await action();
     } catch (error) {
-      toast.error(failure, { description: message(error) });
+      if (failure !== null) toastFailure(failure, error);
+      if (error instanceof ApiError && error.status === 409) onConflict?.();
     } finally {
       setBusy(false);
     }
@@ -220,6 +233,11 @@ function RequestRow({ task }: { task: Task }) {
     refetchWhileNoSession: task.status,
   });
   const found = pendingRequest(items.items);
+  // The request and the task's status, as the core has them now.
+  const reload = () => {
+    void items.refetch();
+    void queryClient.invalidateQueries({ queryKey: STATE_KEY });
+  };
   const detail = task.attention?.detail ?? "Waiting for your answer";
 
   if (!found) {
@@ -247,7 +265,7 @@ function RequestRow({ task }: { task: Task }) {
         }
         since={task.updatedAt}
       >
-        <PermissionAnswers request={request} task={task} />
+        <PermissionAnswers request={request} task={task} onConflict={reload} />
       </RowFrame>
     );
   }
@@ -258,15 +276,21 @@ function RequestRow({ task }: { task: Task }) {
       need={<span className="whitespace-pre-line text-foreground">{request.text}</span>}
       since={task.updatedAt}
     >
-      <QuestionAnswers request={request} task={task} />
+      <QuestionAnswers request={request} task={task} onConflict={reload} />
     </RowFrame>
   );
 }
 
 const REJECTS = new Set(["reject_once", "reject_always"]);
 
-function PermissionAnswers({ request, task }: { request: ItemOfKind<"permission">; task: Task }) {
-  const { busy, run } = useAnswer();
+type AnswersProps<K extends "permission" | "question"> = {
+  request: ItemOfKind<K>;
+  task: Task;
+  onConflict: () => void;
+};
+
+function PermissionAnswers({ request, task, onConflict }: AnswersProps<"permission">) {
+  const { busy, run } = useAnswer(onConflict);
   const answer = (optionId: string) =>
     run("Could not send the answer", () =>
       api.requests.answerPermission(request.requestId, { optionId }),
@@ -289,9 +313,10 @@ function PermissionAnswers({ request, task }: { request: ItemOfKind<"permission"
   );
 }
 
-function QuestionAnswers({ request, task }: { request: ItemOfKind<"question">; task: Task }) {
-  const { busy, run } = useAnswer();
+function QuestionAnswers({ request, task, onConflict }: AnswersProps<"question">) {
+  const { busy, run } = useAnswer(onConflict);
   const [text, setText] = useState("");
+  const [empty, setEmpty] = useState(false);
   const answer = (value: string) =>
     run("Could not send the answer", () =>
       api.requests.answerQuestion(request.requestId, { answer: value }),
@@ -311,7 +336,7 @@ function QuestionAnswers({ request, task }: { request: ItemOfKind<"question">; t
         </Button>
       ))}
       <form
-        className="flex min-w-60 flex-1 items-center gap-2"
+        className="flex min-w-60 flex-1 flex-wrap items-center gap-x-2 gap-y-1"
         onSubmit={(event) => {
           event.preventDefault();
           if (text.trim() !== "") void answer(text.trim());
@@ -322,10 +347,19 @@ function QuestionAnswers({ request, task }: { request: ItemOfKind<"question">; t
         </label>
         <Input
           id={inputId}
-          className="h-7"
+          className="h-7 w-auto flex-1"
           placeholder={request.options.length > 0 ? "Or write an answer" : "Write an answer"}
           value={text}
-          onChange={(event) => setText(event.target.value)}
+          aria-invalid={empty || undefined}
+          aria-describedby={empty ? `${inputId}-error` : undefined}
+          onChange={(event) => {
+            setText(event.target.value);
+            setEmpty(false);
+          }}
+          // Send is disabled while the field is empty, so Enter would do nothing: say why.
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && text.trim() === "") setEmpty(true);
+          }}
         />
         <Button
           type="submit"
@@ -335,6 +369,11 @@ function QuestionAnswers({ request, task }: { request: ItemOfKind<"question">; t
         >
           Send
         </Button>
+        {empty && (
+          <p id={`${inputId}-error`} className="basis-full text-meta text-danger-foreground">
+            Write an answer first
+          </p>
+        )}
       </form>
       <OpenTask task={task} />
     </>
@@ -355,8 +394,12 @@ function TaskRow({ entry }: { entry: Extract<InboxEntry, { kind: "task" }> }) {
         glyph={glyph}
         title={<TaskTitle task={task} />}
         need={
-          task.checks?.summary ??
-          `The checks still fail after ${rounds} ${rounds === 1 ? "round" : "rounds"} of fixes.`
+          <InlineCode
+            text={
+              task.checks?.summary ??
+              `The checks still fail after ${rounds} ${rounds === 1 ? "round" : "rounds"} of fixes.`
+            }
+          />
         }
         since={entry.since}
       >
@@ -365,9 +408,7 @@ function TaskRow({ entry }: { entry: Extract<InboxEntry, { kind: "task" }> }) {
           size="sm"
           variant="ghost"
           disabled={busy}
-          onClick={() =>
-            void run("Could not mark the task done", () => runTaskCommand(task, "markDone"))
-          }
+          onClick={() => void run(null, () => runTaskCommand(task, "markDone"))}
         >
           Mark done
         </Button>
@@ -394,8 +435,8 @@ function TaskRow({ entry }: { entry: Extract<InboxEntry, { kind: "task" }> }) {
           size="sm"
           disabled={busy}
           onClick={() =>
-            void run(`Could not ${resume.toLowerCase()} the task`, () =>
-              runTaskCommand(task, "resume"),
+            void run(null, () =>
+              runTaskCommand(task, "resume", `Could not ${resume.toLowerCase()} the task`),
             )
           }
         >

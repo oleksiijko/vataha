@@ -37,7 +37,8 @@ test.describe("inbox", () => {
   test("lists what waits, most urgent first, and matches the sidebar count", async ({ page }) => {
     const state = fresh();
     const review = state.tasks.find((t) => t.title === "Upgrade the test runner");
-    if (review) review.checks = { status: "failed", summary: "2 tests still fail", rounds: 3 };
+    if (review)
+      review.checks = { status: "failed", summary: "`bun test`: 2 tests still fail", rounds: 3 };
     await openApp(page, "/inbox", { state });
     await expect(groups(page)).toHaveCount(5);
     await expect(groups(page).getByRole("heading")).toHaveText([
@@ -56,7 +57,8 @@ test.describe("inbox", () => {
     const interrupted = rows(page).filter({ hasText: "Rename the billing module" });
     await expect(interrupted.getByRole("button", { name: "Continue" })).toBeVisible();
     const checks = rows(page).filter({ hasText: "Upgrade the test runner" });
-    await expect(checks).toContainText("2 tests still fail");
+    await expect(checks).toContainText("bun test: 2 tests still fail");
+    await expect(checks.locator("code")).toHaveText("bun test");
     await expect(checks.getByRole("button", { name: "Mark done" })).toBeVisible();
     // Every row links to its task.
     await failed.getByRole("link", { name: "Fix flaky checkout test" }).click();
@@ -102,6 +104,43 @@ test.describe("inbox", () => {
     await expect.poll(() => answers).toEqual([{ optionId: "allow-once" }]);
   });
 
+  test("an answered row hands focus to the row in its place, the last one to the heading", async ({
+    page,
+  }) => {
+    const state = fresh();
+    const ids = ["failed", "interrupted"] as const;
+    const [failed, interrupted] = ids.map((kind) => taskWith(state, kind));
+    if (!failed || !interrupted) throw new Error("sample lacks failed or interrupted tasks");
+    for (const task of [failed, interrupted]) {
+      await page.route(`**/api/tasks/${task.id}/continue`, (route) =>
+        route.fulfill({ json: { ...task, status: "working", attention: null } }),
+      );
+    }
+    // Only these two wait, so the second answer leaves nothing after it.
+    const tasks = state.tasks.map((t) =>
+      t.status === "needs_you" && t !== failed && t !== interrupted
+        ? { ...t, status: "review" as const, attention: null, checks: null }
+        : t,
+    );
+    await openApp(page, "/inbox", { state: { ...state, tasks, rooms: [] } });
+    await expect(rows(page)).toHaveCount(2);
+    const [firstTitle = "", secondTitle = ""] = await rows(page).evaluateAll((all) =>
+      all.map((row) => row.querySelector("a")?.textContent ?? ""),
+    );
+    const first = rows(page).filter({ hasText: firstTitle });
+    const second = rows(page).filter({ hasText: secondTitle });
+
+    await first.getByRole("button", { name: /Retry|Continue/ }).focus();
+    await page.keyboard.press("Enter");
+    await expect(first).toHaveCount(0);
+    await expect(second.getByRole("link", { name: secondTitle })).toBeFocused();
+
+    await second.getByRole("button", { name: /Retry|Continue/ }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Nothing needs you.")).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeFocused();
+  });
+
   test("answers a question with an option or in words", async ({ page }) => {
     const state = fresh();
     const task = taskWith(state, "question");
@@ -127,12 +166,57 @@ test.describe("inbox", () => {
       "aria-disabled",
       "true",
     );
-    await row.getByRole("textbox", { name: "Your answer" }).fill("ISO, but show local time");
+    const field = row.getByRole("textbox", { name: "Your answer" });
+    await field.press("Enter");
+    await expect(field).toHaveAccessibleDescription("Write an answer first");
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+    await field.fill("ISO, but show local time");
+    await expect(field).not.toHaveAttribute("aria-invalid", "true");
     await row.getByRole("button", { name: "Send" }).click();
     await row.getByRole("button", { name: "Locale" }).click();
     await expect
       .poll(() => answers)
       .toEqual([{ answer: "ISO, but show local time" }, { answer: "Locale" }]);
+  });
+
+  test("an answer refused as already given reloads the row, which leaves", async ({ page }) => {
+    const state = fresh();
+    const task = taskWith(state, "question");
+    const question: ItemOfKind<"question"> = {
+      ...base("ses000000002", 1),
+      kind: "question",
+      requestId: "req-2",
+      text: "Ship it on Friday?",
+      options: ["Yes", "No"],
+      status: "pending",
+      answer: null,
+    };
+    let answered = false;
+    await page.route(`**/api/tasks/${task.id}/items**`, (route) =>
+      route.fulfill({
+        json: {
+          items: [answered ? { ...question, status: "answered", answer: "No" } : question],
+          hasMore: false,
+        },
+      }),
+    );
+    await page.route("**/api/questions/req-2/answer", (route) => {
+      answered = true;
+      return route.fulfill({ status: 409, json: { error: "This question is already answered." } });
+    });
+    await openApp(page, "/inbox", { state });
+    // From now on the core has it answered and the task working again.
+    const after = {
+      ...state,
+      tasks: state.tasks.map((t) =>
+        t.id === task.id ? { ...t, status: "working" as const, attention: null } : t,
+      ),
+    };
+    await page.route("**/api/state", (route) => route.fulfill({ json: after }));
+    const row = rows(page).filter({ hasText: "Ship it on Friday?" });
+    await row.getByRole("button", { name: "Yes" }).click();
+    await expect(page.getByText("This question is already answered.")).toBeVisible();
+    await expect(rows(page).filter({ hasText: task.title })).toHaveCount(0);
   });
 
   test("a paused room is one row, resumed in place", async ({ page }) => {

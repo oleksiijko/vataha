@@ -1,18 +1,20 @@
 import type { Agent, Project, Task, TaskStatus } from "@shared/contracts";
 import { Search } from "lucide-react";
 import type * as React from "react";
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router";
 import { openAddProject, openNewTask } from "@/app/dialog-store";
 import { SHORTCUTS } from "@/app/nav";
 import { useCurrentProject } from "@/lib/current-project";
 import { useStateQuery } from "@/lib/data";
+import { useKeepFocus } from "@/lib/keep-focus";
 import { Button } from "@/ui/button";
 import { Input } from "@/ui/input";
 import { Kbd } from "@/ui/kbd";
 import { PageHeader } from "@/ui/layout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
-import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
+import { Skeleton } from "@/ui/skeleton";
+import { EmptyState, ErrorState } from "@/ui/states";
 import {
   BOARD_COLUMNS,
   type BoardFilter,
@@ -47,17 +49,25 @@ const NEW_TASK_LABEL = (
 export function BoardPage() {
   const state = useStateQuery();
   const project = useCurrentProject();
+  const page = useRef<HTMLDivElement>(null);
+  const restoreFocus = useKeepFocus(page);
+  // One element around every state, so the place kept for the keyboard survives them.
+  const frame = (children: React.ReactNode) => (
+    <div ref={page} className="contents">
+      {children}
+    </div>
+  );
 
   if (state.isPending) {
-    return (
+    return frame(
       <>
         <PageHeader title="Board" />
-        <ListSkeleton className="p-6" />
-      </>
+        <BoardSkeleton />
+      </>,
     );
   }
   if (state.isError) {
-    return (
+    return frame(
       <>
         <PageHeader title="Board" />
         <ErrorState
@@ -70,7 +80,7 @@ export function BoardPage() {
             </Button>
           }
         />
-      </>
+      </>,
     );
   }
 
@@ -80,7 +90,7 @@ export function BoardPage() {
     : [];
 
   if (!project) {
-    return (
+    return frame(
       <>
         <PageHeader title="Board" />
         <EmptyState
@@ -92,11 +102,11 @@ export function BoardPage() {
             </Button>,
           ]}
         />
-      </>
+      </>,
     );
   }
   if (projectTasks.length === 0) {
-    return (
+    return frame(
       <>
         <PageHeader title="Board" />
         {agents.length === 0 ? (
@@ -120,29 +130,32 @@ export function BoardPage() {
             ]}
           />
         )}
-      </>
+      </>,
     );
   }
 
-  return (
+  return frame(
     <Board
       key={project.id}
       project={project}
       projects={projects}
       agents={agents}
       tasks={projectTasks}
-    />
+      restoreFocus={restoreFocus}
+    />,
   );
 }
 
 type BoardProps = {
+  /** Puts focus back in the list when a dialog closes after its card went. */
+  restoreFocus: () => boolean;
   project: Project;
   projects: readonly Project[];
   agents: readonly Agent[];
   tasks: readonly Task[];
 };
 
-function Board({ project, projects, agents, tasks }: BoardProps) {
+function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
   const [deleting, setDeleting] = useState<{ task: Task; card: HTMLElement | null } | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<TaskStatus>>(new Set());
@@ -156,6 +169,10 @@ function Board({ project, projects, agents, tasks }: BoardProps) {
     () => agents.filter((agent) => tasks.some((task) => task.agentId === agent.id)),
     [agents, tasks],
   );
+  // A filter for an agent that no longer has tasks here would hide everything: drop it.
+  if (filter.agentId !== null && !filterAgents.some((agent) => agent.id === filter.agentId)) {
+    setFilter((f) => ({ ...f, agentId: null }));
+  }
   const shown = [...columns.values()].reduce((sum, list) => sum + list.length, 0);
   const onDelete = useCallback(
     (task: Task, card: HTMLElement | null) => setDeleting({ task, card }),
@@ -198,7 +215,7 @@ function Board({ project, projects, agents, tasks }: BoardProps) {
             }}
           />
         </div>
-        {filterAgents.length > 1 && (
+        {(filterAgents.length > 1 || filter.agentId !== null) && (
           <Select
             value={filter.agentId ?? "all"}
             onValueChange={(value) =>
@@ -289,7 +306,7 @@ function Board({ project, projects, agents, tasks }: BoardProps) {
               </h2>
               <ul className="-mx-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 pt-1 pb-2">
                 {list.map((task) => (
-                  <li key={task.id}>
+                  <li key={task.id} data-focus-row={task.id}>
                     <TaskCard
                       task={task}
                       agent={task.agentId ? (agentById.get(task.agentId) ?? null) : null}
@@ -306,9 +323,27 @@ function Board({ project, projects, agents, tasks }: BoardProps) {
       <DeleteTaskDialog
         task={deleting?.task ?? null}
         returnFocusTo={deleting?.card ?? null}
+        onFocusLost={restoreFocus}
         onClose={() => setDeleting(null)}
       />
     </>
+  );
+}
+
+/** The board's shape while the state loads: five columns of placeholder cards. */
+function BoardSkeleton() {
+  return (
+    <div role="status" aria-label="Loading" className="flex min-h-0 flex-1 gap-3 p-4 pt-[3.75rem]">
+      {BOARD_COLUMNS.map(({ status }, index) => (
+        <div key={status} className="flex min-w-0 flex-1 flex-col gap-2">
+          <Skeleton className="mx-1 my-2.5 h-3 w-16" />
+          {Array.from({ length: 3 - (index % 2) }, (_, card) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: static placeholder cards
+            <Skeleton key={card} className="h-[4.5rem] rounded-lg" />
+          ))}
+        </div>
+      ))}
+    </div>
   );
 }
 

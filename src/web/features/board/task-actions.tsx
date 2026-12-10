@@ -3,6 +3,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { api, unsavedWorkOf } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
+import { describeFailure, type Failure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -12,6 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog";
+import { FailureMessage, toastFailure } from "@/ui/failure";
 
 export type TaskCommand = "start" | "stop" | "resume" | "markDone" | "archive";
 
@@ -23,10 +25,15 @@ const FAILED: Record<TaskCommand, string> = {
   archive: "Could not archive the task",
 };
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-/** Runs a task action, folds the answer into the store and reports a refusal in a toast. */
-export async function runTaskCommand(task: Task, command: TaskCommand): Promise<boolean> {
+/**
+ * Runs a task action, folds the answer into the store and reports a refusal in a toast.
+ * `failure` names the control that was pressed when it is not the default ("Retry").
+ */
+export async function runTaskCommand(
+  task: Task,
+  command: TaskCommand,
+  failure: string = FAILED[command],
+): Promise<boolean> {
   try {
     const next = await api.tasks[command](task.id);
     applyLocally({ t: "task.updated", task: next });
@@ -35,7 +42,7 @@ export async function runTaskCommand(task: Task, command: TaskCommand): Promise<
     }
     return true;
   } catch (error) {
-    toast.error(FAILED[command], { description: message(error) });
+    toastFailure(failure, error);
     return false;
   }
 }
@@ -62,11 +69,14 @@ const LIST_MAX = 6;
 export function DeleteTaskDialog({
   task,
   returnFocusTo,
+  onFocusLost,
   onClose,
 }: {
   task: Task | null;
   /** Where focus goes when the dialog closes and the task is still there (its card). */
   returnFocusTo?: HTMLElement | null;
+  /** Called when that card is gone; true when it put focus somewhere near it. */
+  onFocusLost?: () => boolean;
   onClose: () => void;
 }) {
   return (
@@ -75,9 +85,12 @@ export function DeleteTaskDialog({
         className="max-w-md"
         data-testid="delete-task-dialog"
         onCloseAutoFocus={(event) => {
-          if (!returnFocusTo?.isConnected) return;
-          event.preventDefault();
-          returnFocusTo.focus();
+          if (returnFocusTo?.isConnected) {
+            event.preventDefault();
+            returnFocusTo.focus();
+          } else if (onFocusLost?.()) {
+            event.preventDefault();
+          }
         }}
       >
         {task && <DeleteSteps key={task.id} task={task} onClose={onClose} />}
@@ -89,7 +102,7 @@ export function DeleteTaskDialog({
 function DeleteSteps({ task, onClose }: { task: Task; onClose: () => void }) {
   const [unsaved, setUnsaved] = useState<UnsavedWork | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Failure | null>(null);
 
   const remove = async (force: boolean) => {
     setDeleting(true);
@@ -102,7 +115,7 @@ function DeleteSteps({ task, onClose }: { task: Task; onClose: () => void }) {
     } catch (caught) {
       const work = force ? null : unsavedWorkOf(caught);
       if (work) setUnsaved(work);
-      else setError(message(caught));
+      else setError(describeFailure(caught));
     } finally {
       setDeleting(false);
     }
@@ -139,9 +152,9 @@ function DeleteSteps({ task, onClose }: { task: Task; onClose: () => void }) {
           )}
         </div>
         {error && (
-          <p role="alert" className="text-ui text-danger-foreground">
-            {error}
-          </p>
+          <div role="alert" className="text-ui text-danger-foreground">
+            <FailureMessage failure={error} />
+          </div>
         )}
         <DialogFooter>
           <Button variant="ghost" size="lg" onClick={onClose}>
@@ -164,9 +177,9 @@ function DeleteSteps({ task, onClose }: { task: Task; onClose: () => void }) {
         </DialogDescription>
       </DialogHeader>
       {error && (
-        <p role="alert" className="text-ui text-danger-foreground">
-          {error}
-        </p>
+        <div role="alert" className="text-ui text-danger-foreground">
+          <FailureMessage failure={error} />
+        </div>
       )}
       <DialogFooter>
         <Button variant="ghost" size="lg" onClick={onClose}>

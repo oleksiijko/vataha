@@ -13,7 +13,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog";
-import { Field, fieldControlProps } from "@/ui/field";
+import { FailureMessage } from "@/ui/failure";
+import { CommandField, Field, fieldControlProps } from "@/ui/field";
 import { Input } from "@/ui/input";
 
 type AddProjectDialogProps = {
@@ -88,11 +89,12 @@ function AddProjectForm({
   const [errors, setErrors] = useState<FieldErrors<ProjectField>>({});
   const [saving, setSaving] = useState(false);
 
-  const change = (field: ProjectField) => (event: React.ChangeEvent<HTMLInputElement>) => {
-    const value = event.target.value;
+  const setValue = (field: ProjectField) => (value: string) => {
     setValues((current) => ({ ...current, [field]: value }));
     setErrors((current) => ({ ...current, [field]: undefined, form: undefined }));
   };
+  const change = (field: ProjectField) => (event: React.ChangeEvent<HTMLInputElement>) =>
+    setValue(field)(event.target.value);
 
   const showErrors = (next: FieldErrors<ProjectField>) => {
     setErrors(next);
@@ -150,52 +152,30 @@ function AddProjectForm({
           onChange={change("name")}
         />
       </Field>
-      <Field
+      <CommandField
         id="project-setup"
         label="Setup command"
         labelNote="optional"
         hint="Runs once in each task's new copy before the agent starts."
         error={errors.setupCommand}
-      >
-        <Input
-          {...fieldControlProps(
-            "project-setup",
-            errors.setupCommand,
-            "Runs once in each task's new copy before the agent starts.",
-          )}
-          spellCheck={false}
-          autoComplete="off"
-          placeholder="bun install"
-          className="font-mono text-mono"
-          value={values.setupCommand}
-          onChange={change("setupCommand")}
-        />
-      </Field>
-      <Field
+        placeholder="bun install"
+        value={values.setupCommand}
+        onChange={setValue("setupCommand")}
+      />
+      <CommandField
         id="project-check"
         label="Check command"
         labelNote="optional"
         hint="Runs when the agent stops; if it fails, the agent gets the output to fix."
         error={errors.checkCommand}
-      >
-        <Input
-          {...fieldControlProps(
-            "project-check",
-            errors.checkCommand,
-            "Runs when the agent stops; if it fails, the agent gets the output to fix.",
-          )}
-          spellCheck={false}
-          autoComplete="off"
-          placeholder="bun test"
-          className="font-mono text-mono"
-          value={values.checkCommand}
-          onChange={change("checkCommand")}
-        />
-      </Field>
+        placeholder="bun test"
+        value={values.checkCommand}
+        onChange={setValue("checkCommand")}
+      />
       {errors.form && (
-        <p role="alert" className="text-ui text-danger-foreground">
-          {errors.form}
-        </p>
+        <div role="alert" className="text-ui text-danger-foreground">
+          <FailureMessage failure={{ message: errors.form, details: errors.details ?? null }} />
+        </div>
       )}
       <DialogFooter>
         <Button variant="ghost" size="lg" onClick={onCancel}>

@@ -1,10 +1,10 @@
 import { type Agent, newTaskSchema, type State } from "@shared/contracts";
 import { useQuery } from "@tanstack/react-query";
 import type * as React from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
-import { openAddProject } from "@/app/dialog-store";
+import { getNewTaskDraft, openAddProject, saveNewTaskDraft } from "@/app/dialog-store";
 import { api } from "@/lib/api";
 import { useCurrentProject } from "@/lib/current-project";
 import { applyLocally, useStateQuery } from "@/lib/data";
@@ -18,6 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog";
+import { FailureMessage, toastFailure } from "@/ui/failure";
 import { Field, fieldControlProps } from "@/ui/field";
 import { AgentAvatar } from "@/ui/identity";
 import { Kbd } from "@/ui/kbd";
@@ -34,17 +35,39 @@ type NewTaskDialogProps = {
 
 /** "New task": the prompt, the agent, the project, whether to isolate it, start now. */
 export function NewTaskDialog({ open, onOpenChange, projectId }: NewTaskDialogProps) {
+  // The new task's card, when it is on the board being looked at: focus goes there on close.
+  const newCard = useRef<string | null>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg" data-testid="new-task-dialog">
+      <DialogContent
+        className="max-w-lg"
+        data-testid="new-task-dialog"
+        onCloseAutoFocus={(event) => {
+          const id = newCard.current;
+          newCard.current = null;
+          const card = id ? document.querySelector<HTMLElement>(`[data-task-card="${id}"]`) : null;
+          if (!card) return;
+          event.preventDefault();
+          card.focus();
+          card.scrollIntoView({ block: "nearest" });
+        }}
+      >
         <DialogHeader>
           <DialogTitle>New task</DialogTitle>
           <DialogDescription className="sr-only">
             Describe the work and choose who does it and where.
           </DialogDescription>
         </DialogHeader>
-        {/* Unmounted on close, so the form starts fresh every time. */}
-        {open && <NewTaskForm projectId={projectId} onClose={() => onOpenChange(false)} />}
+        {/* Unmounted on close; what was typed waits in the dialog store until the task exists. */}
+        {open && (
+          <NewTaskForm
+            projectId={projectId}
+            onCreated={(taskId) => {
+              newCard.current = taskId;
+            }}
+            onClose={() => onOpenChange(false)}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -92,9 +115,12 @@ const NOT_A_REPO = "This folder is not a git repository, so the agent works in i
 
 function NewTaskForm({
   projectId: preselected,
+  onCreated,
   onClose,
 }: {
   projectId?: string;
+  /** The new task's id when its card is on the board being looked at, else null. */
+  onCreated: (taskId: string | null) => void;
   onClose: () => void;
 }) {
   const state = useStateQuery().data;
@@ -104,14 +130,19 @@ function NewTaskForm({
   const navigate = useNavigate();
   const { pathname } = useLocation();
 
-  const [prompt, setPrompt] = useState("");
-  const [projectId, setProjectId] = useState(preselected ?? current?.id ?? "");
-  const [agentId, setAgentId] = useState(() => defaultAgent(state));
-  const [isolate, setIsolate] = useState(true);
-  const [startNow, setStartNow] = useState(true);
+  const [draft] = useState(getNewTaskDraft);
+  const [prompt, setPrompt] = useState(draft?.prompt ?? "");
+  const [projectId, setProjectId] = useState(preselected ?? draft?.projectId ?? current?.id ?? "");
+  const [agentId, setAgentId] = useState(() => draft?.agentId || defaultAgent(state));
+  const [isolate, setIsolate] = useState(draft?.isolate ?? true);
+  const [startNow, setStartNow] = useState(draft?.startNow ?? true);
   const [errors, setErrors] = useState<FieldErrors<TaskField>>({});
   const [saving, setSaving] = useState(false);
 
+  // Closing by any means keeps the draft; creating the task drops it.
+  useEffect(() => {
+    saveNewTaskDraft({ prompt, projectId, agentId, isolate, startNow });
+  }, [prompt, projectId, agentId, isolate, startNow]);
   // A project added from here (stacked "Add project") comes back preselected.
   useEffect(() => {
     if (preselected) setProjectId(preselected);
@@ -177,13 +208,14 @@ function NewTaskForm({
           applyLocally({ t: "task.updated", task: await api.tasks.start(task.id) });
           started = true;
         } catch (error) {
-          toast.error("The task was created but did not start", {
-            description: error instanceof Error ? error.message : String(error),
-          });
+          toastFailure("The task was created but did not start", error);
         }
       }
+      saveNewTaskDraft(null);
+      const onBoard = pathname === "/board" && task.projectId === current?.id;
+      onCreated(onBoard ? task.id : null);
       onClose();
-      if (pathname !== "/board" && (started || !start)) {
+      if (!onBoard && (started || !start)) {
         toast(started ? "Task started" : "Task created", {
           description: task.title,
           action: { label: "Open", onClick: () => navigate(`/tasks/${task.id}`) },
@@ -319,9 +351,9 @@ function NewTaskForm({
       </div>
 
       {errors.form && (
-        <p role="alert" className="text-ui text-danger-foreground">
-          {errors.form}
-        </p>
+        <div role="alert" className="text-ui text-danger-foreground">
+          <FailureMessage failure={{ message: errors.form, details: errors.details ?? null }} />
+        </div>
       )}
 
       <DialogFooter className="items-center justify-between">
