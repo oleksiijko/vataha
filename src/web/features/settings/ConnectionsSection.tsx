@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontalIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { CONNECTIONS_KEY, useConnections, useEngines } from "@/lib/data";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
@@ -40,6 +40,10 @@ export function ConnectionsSection() {
   const edit = (connection: PublicConnection | null) => {
     setEditing({ connection, key: Date.now() });
     setOpen(true);
+  };
+  const removedElsewhere = () => {
+    void client.invalidateQueries({ queryKey: CONNECTIONS_KEY });
+    toast.info("This connection was removed in another window.");
   };
   const saved = (connection: PublicConnection) =>
     client.setQueryData<PublicConnection[]>(CONNECTIONS_KEY, (list = []) =>
@@ -98,6 +102,7 @@ export function ConnectionsSection() {
               connection={connection}
               onEdit={() => edit(connection)}
               onSaved={saved}
+              onRemovedElsewhere={removedElsewhere}
             />
           ))}
         </ul>
@@ -109,6 +114,7 @@ export function ConnectionsSection() {
           open={open}
           onOpenChange={setOpen}
           onSaved={saved}
+          onRemovedElsewhere={removedElsewhere}
         />
       )}
     </section>
@@ -168,18 +174,21 @@ type ConnectionRowProps = {
   connection: PublicConnection;
   onEdit: () => void;
   onSaved: (connection: PublicConnection) => void;
+  onRemovedElsewhere: () => void;
 };
 
-function ConnectionRow({ connection, onEdit, onSaved }: ConnectionRowProps) {
+function ConnectionRow({ connection, onEdit, onSaved, onRemovedElsewhere }: ConnectionRowProps) {
   const client = useQueryClient();
   const [removing, setRemoving] = useState(false);
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => api.connections.update(connection.id, { enabled }),
     onSuccess: onSaved,
     onError: (error, enabled) =>
-      toast.error(`Couldn't turn ${connection.name} ${enabled ? "on" : "off"}`, {
-        description: error.message,
-      }),
+      error instanceof ApiError && error.status === 404
+        ? onRemovedElsewhere()
+        : toast.error(`Couldn't turn ${connection.name} ${enabled ? "on" : "off"}`, {
+            description: error.message,
+          }),
   });
   const secrets = secretNames(connection);
   const switchId = `connection-${connection.id}-enabled`;

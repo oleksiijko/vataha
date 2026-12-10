@@ -48,6 +48,8 @@ type ConnectionDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: (connection: PublicConnection) => void;
+  /** The connection being edited is gone (404): the dialog closes and the list is read again. */
+  onRemovedElsewhere: () => void;
 };
 
 /** Mount with a `key` per connection so the form starts from what is saved. */
@@ -56,6 +58,7 @@ export function ConnectionDialog({
   open,
   onOpenChange,
   onSaved,
+  onRemovedElsewhere,
 }: ConnectionDialogProps) {
   const editing = connection !== null;
   const audience = connectionAudience(useEngines().data ?? []);
@@ -104,6 +107,11 @@ export function ConnectionDialog({
       setBusy(false);
       if (error instanceof ApiError && error.status === 409) {
         setErrors({ name: "A connection with this name already exists. Pick another name." });
+        return;
+      }
+      if (connection && error instanceof ApiError && error.status === 404) {
+        onOpenChange(false);
+        onRemovedElsewhere();
         return;
       }
       const message = error instanceof Error ? error.message : String(error);

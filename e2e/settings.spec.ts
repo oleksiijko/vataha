@@ -680,6 +680,51 @@ test.describe("settings, against the real core", () => {
     }
   });
 
+  test("a connection removed in another window leaves the list, the dialog and the switch", async ({
+    page,
+  }) => {
+    const auth = { headers: { Authorization: `Bearer ${token()}` } };
+    const add = (name: string) =>
+      coreSend<PublicConnection>(page, "POST", "/api/connections", {
+        name,
+        transport: "stdio",
+        config: { command: "npx", args: ["-y", name] },
+      });
+    const removeElsewhere = (connection: PublicConnection) =>
+      page.request.delete(`/api/connections/${connection.id}`, auth);
+    const row = (name: string) => page.getByRole("listitem").filter({ hasText: name });
+
+    const listed = await add("Listed elsewhere");
+    const kept = await add("Kept");
+    await openApp(page, "/settings?section=connections", { sample: false });
+    await expect(row("Listed elsewhere")).toBeVisible();
+    // Opening the section again reads the list again.
+    await removeElsewhere(listed);
+    await page.getByRole("link", { name: "General", exact: true }).click();
+    await page.getByRole("link", { name: "Connections", exact: true }).click();
+    await expect(row("Kept")).toBeVisible();
+    await expect(row("Listed elsewhere")).toHaveCount(0);
+
+    const edited = await add("Edited elsewhere");
+    const toggled = await add("Toggled elsewhere");
+    await page.reload();
+    await expect(row("Toggled elsewhere")).toBeVisible();
+    await removeElsewhere(edited);
+
+    await row("Edited elsewhere").getByRole("button", { name: "Edit", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit Edited elsewhere" });
+    await dialog.getByLabel("Name", { exact: true }).fill("Edited here");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText("This connection was removed in another window.")).toBeVisible();
+    await expect(row("Edited elsewhere")).toHaveCount(0);
+
+    await removeElsewhere(toggled);
+    await row("Toggled elsewhere").getByRole("switch").click();
+    await expect(row("Toggled elsewhere")).toHaveCount(0);
+    await removeElsewhere(kept);
+  });
+
   test("the theme survives a reload", async ({ page }) => {
     await page.emulateMedia({ colorScheme: "light" });
     await openApp(page, "/settings", { sample: false });

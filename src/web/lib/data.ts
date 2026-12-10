@@ -94,8 +94,13 @@ export function applyLocally(frame: BusEventFrame, client: QueryClient = queryCl
 
 /** Connections are not in `/api/state` and have no frame; actions write their answers here. */
 export const CONNECTIONS_KEY = ["connections"] as const;
+/** No live frames carry connections, so the list is read again whenever a screen opens it. */
 export const useConnections = () =>
-  useQuery({ queryKey: CONNECTIONS_KEY, queryFn: ({ signal }) => api.connections.list(signal) });
+  useQuery({
+    queryKey: CONNECTIONS_KEY,
+    queryFn: ({ signal }) => api.connections.list(signal),
+    refetchOnMount: "always",
+  });
 
 /** `GET /api/settings`: the user-editable keys only. `api.settings.set` answers all of them. */
 export const SETTINGS_KEY = ["settings"] as const;
