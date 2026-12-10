@@ -261,7 +261,9 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
       {/* biome-ignore lint/a11y/noStaticElementInteractions: arrow keys move between the cards inside; each card is a link. */}
       <div
         hidden={shown === 0}
-        className="flex min-h-0 flex-1 gap-3 p-4 pt-3"
+        // A phone (the shell stops at 1024 px only from md up) keeps each column readable
+        // and scrolls the board sideways; from md up the columns share the width.
+        className="flex min-h-0 flex-1 gap-3 p-4 pt-3 max-md:overflow-x-auto"
         data-testid="board"
         onKeyDown={moveBetweenCards}
       >
@@ -287,7 +289,7 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
               key={status}
               aria-label={label}
               data-board-column={status}
-              className="flex min-w-0 flex-1 flex-col"
+              className="flex min-w-0 flex-1 flex-col max-md:min-w-60"
             >
               <h2 className="flex h-8 shrink-0 items-center gap-2 px-1 font-medium text-meta text-muted-foreground">
                 {!wide && expanded.has(status) ? (
@@ -333,9 +335,13 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
 /** The board's shape while the state loads: five columns of placeholder cards. */
 function BoardSkeleton() {
   return (
-    <div role="status" aria-label="Loading" className="flex min-h-0 flex-1 gap-3 p-4 pt-[3.75rem]">
+    <div
+      role="status"
+      aria-label="Loading"
+      className="flex min-h-0 flex-1 gap-3 p-4 pt-[3.75rem] max-md:overflow-x-hidden"
+    >
       {BOARD_COLUMNS.map(({ status }, index) => (
-        <div key={status} className="flex min-w-0 flex-1 flex-col gap-2">
+        <div key={status} className="flex min-w-0 flex-1 flex-col gap-2 max-md:min-w-60">
           <Skeleton className="mx-1 my-2.5 h-3 w-16" />
           {Array.from({ length: 3 - (index % 2) }, (_, card) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: static placeholder cards

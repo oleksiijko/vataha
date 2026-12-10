@@ -402,6 +402,21 @@ test.describe("board", () => {
     expect(scrolls).toBe(false);
   });
 
+  test("on a phone the columns keep a readable width and the board scrolls sideways", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openApp(page, "/board", { state: fresh() });
+    const todo = column(page, "todo");
+    await expect(todo.getByText("Draft the Q3 roadmap")).toBeVisible();
+    const width = await todo.evaluate((el) => el.getBoundingClientRect().width);
+    expect(width).toBeGreaterThanOrEqual(180);
+    const scrolls = await page
+      .getByTestId("board")
+      .evaluate((board) => board.scrollWidth > board.clientWidth);
+    expect(scrolls).toBe(true);
+  });
+
   test("while the state loads: five column placeholders, no 'No project'", async ({ page }) => {
     let release = () => {};
     const loaded = new Promise<void>((resolve) => {
