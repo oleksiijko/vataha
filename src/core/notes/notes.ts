@@ -22,7 +22,8 @@ import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { getProject, getTask, insertRow } from "../db/rows";
 import { HttpError } from "../http/server";
-import { checkRefs, freshnessOf, ignoresCase } from "./files";
+import { ignoresCase } from "../platform/paths";
+import { checkRefs, freshnessOf } from "./files";
 import { composeNotesSection, normalizeRefPath } from "./prompt";
 
 export interface NoteFilter {

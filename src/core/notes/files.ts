@@ -6,7 +6,7 @@
 
 import { type BigIntStats, constants, realpathSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import {
   isVisibleText,
   type NoteFreshness,
@@ -284,33 +284,4 @@ export async function freshnessOf(
     result.set(note.id, freshness);
   }
   return result;
-}
-
-const caseFolding = new Map<string, boolean>();
-
-/**
- * Whether paths in `folder` compare case-insensitively: the folder is looked up again with
- * the case of its own name flipped. A name without letters falls back to what Windows and
- * macOS do by default.
- */
-export function ignoresCase(folder: string): boolean {
-  const cached = caseFolding.get(folder);
-  if (cached !== undefined) return cached;
-  let folds = process.platform === "win32" || process.platform === "darwin";
-  try {
-    const real = realpathSync.native(folder);
-    const name = basename(real);
-    const flipped = [...name]
-      .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()))
-      .join("");
-    if (flipped !== name) {
-      const own = statSync(real, { bigint: true });
-      const other = statSync(join(dirname(real), flipped), { bigint: true, throwIfNoEntry: false });
-      folds = other !== undefined && other.ino === own.ino && other.dev === own.dev;
-    }
-  } catch (error) {
-    console.error(`[notes] could not tell how paths compare in ${folder}:`, error);
-  }
-  caseFolding.set(folder, folds);
-  return folds;
 }
