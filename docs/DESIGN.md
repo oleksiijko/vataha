@@ -308,9 +308,18 @@ As built (ui-rooms), and why it differs:
 
 - `/rooms` with no room open is a full-width list: members, "Live" with how
   many members work or need you (or "Paused" with the reason), the latest
-  line and its time. The 240 px list sits beside a room once one is open. A
-  narrow list beside an empty channel could not show who is in each room or
-  why it stopped.
+  line and its time. "No members" or "Everyone is done" replaces "Live" when
+  naming anyone would wake nobody. The member stack is at least three avatars
+  wide, so names line up, and grows with "+N" up to 7 rem; it never runs into
+  the name. The 240 px list sits beside a room once one is open. A narrow
+  list beside an empty channel could not show who is in each room or why it
+  stopped.
+- A title or room name that does not fit is cut with an ellipsis and shows in
+  full in a tooltip on hover, only when it is cut (`Truncated` in
+  `ui/layout.tsx`, used by the shared page header too).
+- Names and titles inside a line are isolated (`<bdi>`, `NameList` in
+  `ui/identity.tsx`), so a right-to-left mark in a name cannot reorder the
+  text around it. An avatar's initial is the name's first letter or digit.
 - The empty state says what a room is in two sentences under "No rooms yet"
   instead of a `?`, so the first screen explains itself before anyone clicks.
 - Each agent row names the task it speaks for beside the agent's name: one
@@ -319,18 +328,32 @@ As built (ui-rooms), and why it differs:
   "@Ada hasn't read it yet", from the read marks the core reports. The core's
   post route answers with the message only, not with who woke; a done member
   and a failed wake arrive as the core's own system lines.
-- The pause banner says which kind of pause it is. When the room stopped
-  itself: "The room paused itself", the core's reason, and that resuming lets
-  the agents wake each other again with the count starting from zero.
-  Otherwise: messages still arrive, but naming a member wakes nobody.
+- The pause banner says which kind of pause it is, judged from the room's
+  pause reason (the core's two self-pause sentences), not from the last
+  message. When the room stopped itself: "The room paused itself", the core's
+  reason, and that resuming lets the agents wake each other again with the
+  count starting from zero. Otherwise: messages still arrive, but naming a
+  member wakes nobody. The header button only changes its label ("Pause the
+  room" / "Resume the room"); it is not also a pressed toggle.
 - Members panel: Add lists open tasks; a task already in another room is
   shown but cannot be picked (a task joins one room). Remove is shown
   disabled with "Taking a task out of a room isn't available yet.": the core
   has no route for it.
 - A long room loads 50 messages at a time; older ones load when you scroll to
   the top or with "Load earlier messages". The view follows new messages only
-  while you are at the bottom; otherwise "N new · Jump to latest" appears.
-- A draft in the composer is kept per room until the page is reloaded.
+  while you are at the bottom; otherwise "N new · Jump to latest" appears. A
+  message you send from this window always brings you to the bottom; one
+  posted from another window while you read history only counts in "N new".
+- Live frames reach a room only while it is on screen, so a room's messages
+  and the list's latest line are read again each time they come on screen.
+- A draft in the composer is kept per room until the page is reloaded. Text
+  typed while a message is sending stays in the composer.
+- The `@` list puts an exact handle first, then handles that start with what
+  you typed, shortest first, then the rest.
+- A message whose agent's task was deleted (the core keeps it with no sender)
+  is signed "A removed agent" and never grouped with the next one.
+- In the members panel the handle truncates too and takes at most half the
+  line, so a long handle never hides the name.
 - The list's latest line is one request per room, because the state carries
   no last message.
 
@@ -455,10 +478,13 @@ As built (ui-rooms), and why it differs:
 
 - No Record section: it needs the Advisor, which lands in a later stream.
   The sheet ends after the fields; nothing stands in for it.
-- No effort field and no sign-in state: engines on main report neither. The
-  editor shows an engine that is not installed, or that reported a problem,
-  in the engine list (" — not installed") and in a notice under it with the
-  fix and "Check again".
+- No effort field and no sign-in state yet. Main now reports both (an
+  engine's `status.loggedIn` and `notice`; efforts as `modes` with
+  `modeSupport` for exec engines), but the editor does not show them: a
+  follow-up for this screen. The editor shows an engine that is not
+  installed, or that reported a problem, in the engine list
+  (" — not installed") and in a notice under it with the fix and "Check
+  again".
 - A card's third line says how freely the agent works ("Asks first" /
   "Works freely") and how many tasks it has, and warns when its engine is not
   set up.
@@ -466,10 +492,17 @@ As built (ui-rooms), and why it differs:
   field reads "The engine's default" and says so. A stored model the engine
   no longer lists stays selectable, marked "(no longer listed)". Mode, under
   Advanced, appears only when the engine lists modes.
-- Delete asks first and says what the core does: the tasks keep their history
-  and show no agent, and a task that has not started needs another agent
-  before it can start.
-- Closing the sheet discards unsaved edits without asking.
+- Delete asks first and says what the core does: "Its tasks keep their
+  history. To start one again, choose another agent on the task's page.", and
+  "It is the default agent; new tasks will need another one." when it is.
+- Closing the sheet with unsaved edits asks "Discard changes?" first (the
+  shared `ConfirmDialog` in `ui/confirm-dialog.tsx`).
+- If the agent is changed in another window while the sheet is open, a bar
+  says so with Reload, which keeps the fields you changed. Saving sends only
+  the fields you changed, so it never overwrites the other window's edits.
+- A name clash is the core's to judge (its 409 is shown on the field): the
+  core folds case for ASCII only, so a client check would refuse names the
+  core accepts.
 - The palette has "New room" and "New agent"; an agent in the palette opens
   its editor (`/agents?agent=<id>`). `/agents?new=1` opens a new agent, for
   the Board's New task dialog to link to.
