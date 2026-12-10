@@ -1,0 +1,131 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { makeTempDir } from "../testing";
+import { type Db, migrate, openDatabase, readMigrations, resolveDataDir, transaction } from "./db";
+
+const dirs: string[] = [];
+const dbs: Db[] = [];
+afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+  const dir = makeTempDir();
+  dirs.push(dir);
+  return dir;
+}
+
+function open(dataDir: string, migrationsDir?: string): Db {
+  const db = openDatabase(dataDir, migrationsDir);
+  dbs.push(db);
+  return db;
+}
+
+const tableNames = (db: Db) =>
+  db
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+    )
+    .all()
+    .map((row) => row.name);
+
+describe("migrations", () => {
+  test("a fresh database gets every table and records the migration once", () => {
+    const db = open(tempDir());
+    expect(tableNames(db)).toEqual(
+      expect.arrayContaining(["projects", "agents", "tasks", "sessions", "turns", "items"]),
+    );
+    const applied = db.query<{ name: string }, []>("SELECT name FROM _migrations").all();
+    expect(applied.map((row) => row.name)).toEqual(["001_init.sql"]);
+  });
+
+  test("reopening applies nothing new", () => {
+    const dir = tempDir();
+    open(dir).close();
+    const db = open(dir);
+    expect(migrate(db)).toEqual([]);
+    expect(db.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({ n: 1 });
+  });
+
+  test("migrations run in number order and only once", () => {
+    const migrations = tempDir();
+    writeFileSync(join(migrations, "002_second.sql"), "ALTER TABLE things ADD COLUMN b TEXT;");
+    writeFileSync(join(migrations, "001_first.sql"), "CREATE TABLE things (a TEXT);");
+    const db = open(tempDir(), migrations);
+    expect(db.query("SELECT name FROM pragma_table_info('things')").all()).toEqual([
+      { name: "a" },
+      { name: "b" },
+    ]);
+    expect(migrate(db, migrations)).toEqual([]);
+  });
+
+  test("a failing migration rolls back entirely and names the file", () => {
+    const migrations = tempDir();
+    writeFileSync(join(migrations, "001_ok.sql"), "CREATE TABLE ok (a TEXT);");
+    writeFileSync(
+      join(migrations, "002_broken.sql"),
+      "CREATE TABLE half (a TEXT);\nTHIS IS NOT SQL;",
+    );
+    const dataDir = tempDir();
+    expect(() => open(dataDir, migrations)).toThrow(/Migration 002_broken\.sql failed/);
+
+    writeFileSync(join(migrations, "002_broken.sql"), "CREATE TABLE half (a TEXT);");
+    const db = open(dataDir, migrations);
+    expect(tableNames(db)).toEqual(expect.arrayContaining(["ok", "half"]));
+  });
+
+  test("two files with one number, or a badly named file, are refused", () => {
+    const dup = tempDir();
+    writeFileSync(join(dup, "001_a.sql"), "");
+    writeFileSync(join(dup, "001_b.sql"), "");
+    expect(() => readMigrations(dup)).toThrow(/share number 1/);
+
+    const badName = tempDir();
+    writeFileSync(join(badName, "1_a.sql"), "");
+    expect(() => readMigrations(badName)).toThrow(/must be named like/);
+  });
+
+  test("foreign keys are enforced", () => {
+    const db = open(tempDir());
+    expect(() =>
+      db.run(
+        "INSERT INTO sessions (id, kind, task_id, engine_id, cwd, mcp_key, created_at) VALUES ('s', 'task', 'missing', 'e', '/', 'k', 0)",
+      ),
+    ).toThrow(/FOREIGN KEY/);
+  });
+});
+
+describe("transaction", () => {
+  test("commits on return and rolls back on throw", () => {
+    const db = open(tempDir());
+    db.run("CREATE TABLE t (v INTEGER)");
+    const result = transaction(db, () => {
+      db.run("INSERT INTO t VALUES (1)");
+      return "done";
+    });
+    expect(result).toBe("done");
+    expect(() =>
+      transaction(db, () => {
+        db.run("INSERT INTO t VALUES (2)");
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    expect(db.query("SELECT v FROM t").all()).toEqual([{ v: 1 }]);
+  });
+});
+
+describe("resolveDataDir", () => {
+  test("uses VATAHA_DATA_DIR, else the fallback", () => {
+    const dir = tempDir();
+    expect(resolveDataDir({ VATAHA_DATA_DIR: dir }, "/fallback")).toBe(dir);
+    expect(resolveDataDir({ VATAHA_DATA_DIR: "  " }, "/fallback")).toBe("/fallback");
+  });
+
+  test("creates a missing data folder", () => {
+    const dataDir = join(tempDir(), "nested", "data");
+    open(dataDir);
+    expect(Bun.file(join(dataDir, "vataha.sqlite")).size).toBeGreaterThan(0);
+  });
+});

@@ -1,0 +1,52 @@
+import type { NewTask, Task, TaskKind, TaskPatch } from "@shared/contracts";
+
+/** What `TaskService.create` accepts: the API body plus fields only the core may set. */
+export interface CreateTaskInput extends NewTask {
+  /** "single" when omitted; the flow runner creates flow cards. */
+  kind?: TaskKind;
+  /** Hidden block tasks of a flow point at their flow card. */
+  parentTaskId?: string | null;
+  roomId?: string | null;
+  flowBlockId?: string | null;
+}
+
+/** A batch of room messages for one member, already fenced as information (section 9). */
+export interface WakeDigest {
+  roomId: string;
+  text: string;
+  messageIds: number[];
+  /** Wake depth of the turn this digest starts: max(depth of its messages) + 1. */
+  depth: number;
+}
+
+/**
+ * Owns tasks, their workspaces (section 7) and their status. Status is derived here and
+ * only here, from session events on the bus (see SessionManager) and from `room.updated`
+ * (a paused room sets its member tasks to `needs_you` with attention `room_paused`).
+ * Every change emits `task.updated` (or `task.removed`).
+ */
+export interface TaskService {
+  /**
+   * Validates the project and agent, resolves `baseRef` to a sha in a git repository
+   * (a bad ref throws), and stores the task as `todo`. Nothing runs yet.
+   */
+  create(input: CreateTaskInput): Promise<Task>;
+  update(taskId: string, patch: TaskPatch): Task;
+  /** Prepares the workspace, runs the setup command once, creates the session and sends the prompt. */
+  start(taskId: string): Promise<void>;
+  /** A follow-up from the user; queued while a turn runs. */
+  send(taskId: string, text: string): Promise<void>;
+  /** Delivers a room digest: a new turn when idle, otherwise queued (section 9). */
+  wake(taskId: string, digest: WakeDigest): Promise<void>;
+  /** After an interrupted or failed turn: loads the engine session again and carries on. */
+  resume(taskId: string): Promise<void>;
+  /** The `set_status` MCP tool: one live line on the card until the turn ends. */
+  setStatus(taskId: string, text: string): void;
+  /** Cancels the running turn and any running setup or check command. */
+  stop(taskId: string): Promise<void>;
+  markDone(taskId: string): void;
+  /** Stops the session and hides the task; the worktree stays until `remove`. */
+  archive(taskId: string): Promise<void>;
+  /** Stops the session, deletes the worktree and the branch Vataha created, then the task. */
+  remove(taskId: string): Promise<void>;
+}

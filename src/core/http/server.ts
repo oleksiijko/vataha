@@ -1,0 +1,199 @@
+import { existsSync, statSync } from "node:fs";
+import { extname, resolve, sep } from "node:path";
+import type { BunRequest, Server } from "bun";
+import type { z } from "zod";
+import { allowedFor, checkOrigin, hasValidToken } from "./auth";
+import type { SocketData, WsHub } from "./ws";
+
+export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export interface RouteContext {
+  req: Request;
+  /** Path parameters, e.g. `{ id }` for "/api/tasks/:id". */
+  params: Record<string, string>;
+  url: URL;
+}
+
+export interface Route {
+  method: Method;
+  /** A Bun route pattern under /api or /mcp, e.g. "/api/tasks/:id". */
+  path: string;
+  /** "token" (the default) requires the bearer token. "none" is for /api/health and /mcp, which its key authorises. */
+  auth?: "token" | "none";
+  handler: (ctx: RouteContext) => Response | Promise<Response>;
+}
+
+/**
+ * The routes of one feature area. Each area exports a function that takes its
+ * dependencies and returns its routes; `main.ts` spreads them into one list.
+ */
+export type RouteModule = readonly Route[];
+
+/** Throw from a handler to answer `{ error: message }` with this status. */
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export const json = (data: unknown, status = 200) => Response.json(data, { status });
+
+const errorResponse = (status: number, error: string) => json({ error }, status);
+
+function describeIssues(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => (issue.path.length > 0 ? `${issue.path.join(".")}: ` : "") + issue.message)
+    .join("; ");
+}
+
+/** Parses the JSON body with a schema; answers 400 with the reason when it does not fit. */
+export async function readBody<S extends z.ZodType>(req: Request, schema: S): Promise<z.infer<S>> {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    throw new HttpError(400, "The request body must be JSON");
+  }
+  const result = schema.safeParse(body);
+  if (!result.success) throw new HttpError(400, describeIssues(result.error));
+  return result.data;
+}
+
+/** Parses the query string with a schema (values arrive as strings; use z.coerce). */
+export function readQuery<S extends z.ZodType>(url: URL, schema: S): z.infer<S> {
+  const result = schema.safeParse(Object.fromEntries(url.searchParams));
+  if (!result.success) throw new HttpError(400, describeIssues(result.error));
+  return result.data;
+}
+
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+// Applied to the UI's HTML; the app needs nothing outside its own origin.
+const UI_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+};
+
+export interface ServerOptions {
+  /** 0 picks a free port. */
+  port: number;
+  token: string;
+  routes: readonly Route[];
+  hub: WsHub;
+  /** Folder of the built UI to serve, or null when Vite serves it (development). */
+  uiDir: string | null;
+  /** Origin of the Vite dev server, allowed to call the core in development. */
+  devUiOrigin: string | null;
+}
+
+/** Starts the HTTP server on 127.0.0.1. Throws when the port is taken. */
+export function startServer(options: ServerOptions): Server<SocketData> {
+  let allowed = allowedFor(options.port, options.devUiOrigin);
+  const guard = (req: Request): Response | null => {
+    const problem = checkOrigin(req, allowed);
+    return problem ? errorResponse(403, problem) : null;
+  };
+
+  const table: Record<string, Partial<Record<Method, (req: BunRequest) => Promise<Response>>>> = {};
+  for (const route of options.routes) {
+    if (!/^\/(api|mcp)(\/|$)/.test(route.path)) {
+      throw new Error(`Route ${route.path} must live under /api or /mcp`);
+    }
+    const methods = table[route.path] ?? {};
+    if (methods[route.method])
+      throw new Error(`Route ${route.method} ${route.path} is registered twice`);
+    methods[route.method] = async (req) => {
+      const blocked = guard(req);
+      if (blocked) return blocked;
+      if (route.auth !== "none" && !hasValidToken(req, options.token)) {
+        return errorResponse(401, "Missing or wrong token. Open Vataha from the link it printed.");
+      }
+      try {
+        return await route.handler({ req, params: req.params, url: new URL(req.url) });
+      } catch (error) {
+        if (error instanceof HttpError) return errorResponse(error.status, error.message);
+        console.error(`[http] ${route.method} ${route.path} failed:`, error);
+        return errorResponse(
+          500,
+          "Something went wrong in the core. Its terminal output has the details.",
+        );
+      }
+    };
+    table[route.path] = methods;
+  }
+
+  let server: Server<SocketData>;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: options.port,
+      maxRequestBodySize: MAX_BODY_BYTES,
+      routes: table,
+      websocket: options.hub.websocket,
+      fetch(req, srv) {
+        const blocked = guard(req);
+        if (blocked) return blocked;
+        const url = new URL(req.url);
+        if (url.pathname === "/ws") {
+          if (options.hub.upgrade(req, srv)) return undefined;
+          return errorResponse(400, "Expected a WebSocket upgrade");
+        }
+        if (/^\/(api|mcp)(\/|$)/.test(url.pathname)) {
+          return errorResponse(404, `No route for ${req.method} ${url.pathname}`);
+        }
+        return serveUi(options.uiDir, url.pathname);
+      },
+    });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") {
+      throw new Error(`Port ${options.port} is in use. Stop the other process or set VATAHA_PORT.`);
+    }
+    throw error;
+  }
+  options.hub.attach(server);
+  // With port 0 the real port is known only now.
+  allowed = allowedFor(server.port ?? options.port, options.devUiOrigin);
+  return server;
+}
+
+/** Serves the built UI: files as they are, any other path the single-page app's index. */
+async function serveUi(uiDir: string | null, pathname: string): Promise<Response> {
+  if (uiDir === null) return new Response("Not found", { status: 404 });
+  const index = resolve(uiDir, "index.html");
+  if (!existsSync(index)) {
+    return new Response("The UI is not built yet. Run `bun run build`, then reload.", {
+      status: 503,
+    });
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return new Response("Bad path", { status: 400 });
+  }
+  const file = resolve(uiDir, `.${decoded}`);
+  const inside = file.startsWith(resolve(uiDir) + sep);
+  if (inside && file !== index && existsSync(file) && statSync(file).isFile()) {
+    const immutable = file.includes(`${sep}assets${sep}`);
+    return new Response(Bun.file(file), {
+      headers: {
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+      },
+    });
+  }
+  // A missing asset is a 404; only page paths fall back to the app.
+  if (file !== index && extname(decoded) !== "") return new Response("Not found", { status: 404 });
+  return new Response(Bun.file(index), {
+    headers: {
+      ...UI_HEADERS,
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-cache",
+    },
+  });
+}

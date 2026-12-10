@@ -1,0 +1,116 @@
+import {
+  type BusEventFrame,
+  clientFrameSchema,
+  type ServerFrame,
+  WS_UNAUTHORIZED,
+} from "@shared/contracts";
+import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
+import type { Bus } from "../bus";
+import { tokensEqual } from "./auth";
+
+export const WS_AUTH_TIMEOUT_MS = 5_000;
+const MAX_CLIENT_FRAME_BYTES = 64 * 1024;
+const GLOBAL_TOPIC = "global";
+const sessionTopic = (sessionId: string) => `session:${sessionId}`;
+
+export interface SocketData {
+  authed: boolean;
+  authTimer: ReturnType<typeof setTimeout> | null;
+}
+
+export interface WsHub {
+  websocket: WebSocketHandler<SocketData>;
+  /** Upgrades a /ws request; false when it is not a WebSocket handshake. */
+  upgrade(req: Request, server: Server<SocketData>): boolean;
+  /** Gives the hub the server it publishes through; called once after Bun.serve. */
+  attach(server: Server<SocketData>): void;
+  /** Stops forwarding bus events. */
+  close(): void;
+}
+
+/** The session a frame belongs to; null for frames every client gets. */
+function sessionOf(frame: BusEventFrame): string | null {
+  switch (frame.t) {
+    case "item.upsert":
+      return frame.item.sessionId;
+    case "item.delta":
+      return frame.sessionId;
+    case "turn.updated":
+      return frame.turn.sessionId;
+    default:
+      return null;
+  }
+}
+
+/**
+ * The single WebSocket at /ws. A client authenticates with its first frame, then receives
+ * every global bus event, plus the events of the sessions it watches.
+ */
+export function createWsHub(options: { bus: Bus; token: string }): WsHub {
+  let server: Server<SocketData> | null = null;
+
+  const unsubscribe = options.bus.onAny((frame) => {
+    const sessionId = sessionOf(frame);
+    server?.publish(sessionId ? sessionTopic(sessionId) : GLOBAL_TOPIC, JSON.stringify(frame));
+  });
+
+  const send = (ws: ServerWebSocket<SocketData>, frame: ServerFrame) =>
+    ws.send(JSON.stringify(frame));
+  const refuse = (ws: ServerWebSocket<SocketData>, error: string) => {
+    send(ws, { t: "error", error });
+    ws.close(WS_UNAUTHORIZED, "Unauthorized");
+  };
+
+  return {
+    websocket: {
+      maxPayloadLength: MAX_CLIENT_FRAME_BYTES,
+      open(ws) {
+        ws.data.authTimer = setTimeout(() => refuse(ws, "No auth frame"), WS_AUTH_TIMEOUT_MS);
+      },
+      message(ws, raw) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"));
+        } catch {
+          parsed = undefined;
+        }
+        const result = clientFrameSchema.safeParse(parsed);
+        if (!ws.data.authed) {
+          if (
+            result.success &&
+            result.data.t === "auth" &&
+            tokensEqual(result.data.token, options.token)
+          ) {
+            ws.data.authed = true;
+            if (ws.data.authTimer) clearTimeout(ws.data.authTimer);
+            ws.data.authTimer = null;
+            ws.subscribe(GLOBAL_TOPIC);
+            send(ws, { t: "ready" });
+          } else {
+            refuse(ws, "Missing or wrong token");
+          }
+          return;
+        }
+        if (!result.success) {
+          send(ws, { t: "error", error: "Unreadable frame" });
+          return;
+        }
+        const frame = result.data;
+        if (frame.t === "watch") ws.subscribe(sessionTopic(frame.sessionId));
+        if (frame.t === "unwatch") ws.unsubscribe(sessionTopic(frame.sessionId));
+      },
+      close(ws) {
+        if (ws.data.authTimer) clearTimeout(ws.data.authTimer);
+      },
+    },
+    upgrade(req, srv) {
+      return srv.upgrade(req, { data: { authed: false, authTimer: null } });
+    },
+    attach(srv) {
+      server = srv;
+    },
+    close() {
+      unsubscribe();
+    },
+  };
+}

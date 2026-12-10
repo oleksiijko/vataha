@@ -95,12 +95,13 @@ src/
     main.ts      boot: open db, migrate, start services, serve
     bus.ts       typed in-process event bus
     db/          migrations/*.sql  db.ts (typed queries)
-    http/        server.ts (routes)  ws.ts (hub)  auth.ts
-    engines/     registry.ts  detect.ts  acp-session.ts  fake/
+    http/        server.ts (routes)  ws.ts (hub)  auth.ts  meta.ts (health, state)
+    testing.ts   test helpers: temp data dir, a real core on a free port
+    engines/     registry.ts  detect.ts  acp-session.ts  fake/  types.ts
     sessions/    session-manager.ts  items.ts  types.ts
-    tasks/       tasks.ts  projects.ts  agents.ts
+    tasks/       tasks.ts  projects.ts  agents.ts  types.ts
     workspaces/  git.ts
-    rooms/       rooms.ts  wake.ts
+    rooms/       rooms.ts  wake.ts  types.ts
     mcp/         server.ts  tools-crew.ts  tools-setup.ts  shim.ts
     flows/       graph.ts  runner.ts
     assistant/   setup.ts
@@ -123,8 +124,8 @@ into each other's tables.
 
 ## 4. Data model
 
-SQLite at `$VATAHA_DATA_DIR/vataha.sqlite` (default `~/.vataha`), WAL,
-foreign keys on. Migrations are numbered `.sql` files applied in order and
+SQLite at `$VATAHA_DATA_DIR/vataha.sqlite` (default `~/.vataha`; `bun run dev`
+defaults to `~/.vataha-dev`), WAL, foreign keys on. Migrations are numbered `.sql` files applied in order and
 recorded in `_migrations`; an applied migration is never edited.
 
 | Table           | Columns (keys first)                                                                                                                                                                                                                                                                                                                                             |
@@ -202,6 +203,14 @@ type Item = { id; sessionId; turnId; seq; createdAt; updatedAt } & (
     }
   | { kind: "room_digest"; roomId; messageIds: number[] }
   | { kind: "notice"; level: "info" | "warning" | "error"; text }
+  | {
+      kind: "proposal"; // a propose_setup plan card (section 11)
+      proposalId;
+      summary;
+      items: SetupOperation[];
+      status: "pending" | "accepted" | "declined" | "cancelled";
+      results: SetupResult[] | null;
+    }
 );
 ```
 
@@ -296,20 +305,30 @@ interface SessionManager {
   }): Session;
   prompt(
     sessionId: string,
-    input: { text: string; origin: TurnOrigin; wakeDepth?: number },
+    input: {
+      text: string;
+      origin: TurnOrigin;
+      wakeDepth?: number;
+      digest?: { roomId: string; messageIds: number[] }; // shown as one room_digest item
+    },
   ): Promise<{ turnId: string } | { queued: true }>;
   cancel(sessionId: string): Promise<void>;
   answerPermission(requestId: string, optionId: string | null): void; // null = reject
   answerQuestion(requestId: string, answer: string): void;
+  askUser(sessionId: string, input: { text: string; options: string[] }): Promise<string>; // ask_user
   isBusy(sessionId: string): boolean;
   stop(sessionId: string): Promise<void>; // stop the child, keep history
+  stopAll(): Promise<void>; // core shutdown
 }
 
 interface TaskService {
-  create(input: NewTask): Task;
+  create(input: CreateTaskInput): Promise<Task>; // resolves baseRef with git, so async
+  update(taskId: string, patch: TaskPatch): Task;
   start(taskId: string): Promise<void>; // prepare workspace, create session, send the prompt
   send(taskId: string, text: string): Promise<void>; // follow-up from the user
   wake(taskId: string, digest: WakeDigest): Promise<void>;
+  resume(taskId: string): Promise<void>; // POST /tasks/:id/continue after a failed or interrupted turn
+  setStatus(taskId: string, text: string): void; // set_status
   stop(taskId: string): Promise<void>;
   markDone(taskId: string): void;
   archive(taskId: string): Promise<void>;
@@ -335,6 +354,9 @@ interface RoomService {
 }
 ```
 
+The exact interfaces, with their contracts documented, live in
+`src/core/{sessions,tasks,rooms,engines}/types.ts`.
+
 Rules that keep the system predictable:
 
 - **One turn at a time per session.** A prompt sent while a turn runs is queued
@@ -344,8 +366,10 @@ Rules that keep the system predictable:
   started → `working`; permission or question pending → `needs_you`; turn
   failed → `needs_you`; turn completed with an empty queue → `review`.
 - **Bus events**: `task.updated`, `task.removed`, `item.upsert`, `item.delta`,
-  `turn.updated`, `room.updated`, `room.message`, `flow.updated`,
-  `engine.updated`, `project.updated`, `agent.updated`.
+  `turn.updated`, `room.updated`, `room.message`, `flow.updated`, `flow.removed`,
+  `flow_run.updated`, `engine.updated`, `engine.removed`, `project.updated`,
+  `project.removed`, `agent.updated`, `agent.removed`. `item.upsert`,
+  `item.delta` and `turn.updated` belong to a session; the rest are global.
 
 ## 7. Workspaces
 
@@ -557,7 +581,7 @@ WebSocket, `/ws`.
 | Area        | Routes                                                                                                                                                                                       |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Meta        | `GET /api/health` (no auth), `GET /api/state` (projects, agents, tasks, rooms, flows, engines in one call)                                                                                   |
-| Projects    | `GET/POST /api/projects`, `DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                       |
+| Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                 |
 | Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                          |
 | Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                       |
 | Tasks       | `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id`, `POST /api/tasks/:id/{start,stop,send,done,archive,continue}`, `GET /api/tasks/:id/items?before=&limit=`, `GET /api/tasks/:id/changes` |
@@ -583,7 +607,10 @@ Global frames go to every client. Item frames go only to clients that sent
   removes it from the address bar. Every `/api` request carries
   `Authorization: Bearer …`; the WebSocket sends it in its first frame. Tokens
   are compared in constant time.
-- Requests with an `Origin` that is not the core's own origin are refused.
+- Requests with an `Origin` that is not the core's own origin are refused, and
+  so are requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`
+  (DNS rebinding). In development the Vite origin (`VATAHA_DEV_UI`) is also
+  allowed.
 - MCP keys are per-session secrets and only grant that session's tools.
 - Engines run with the user's full privileges in the task folder. Vataha does
   not sandbox them and says so in the README.
