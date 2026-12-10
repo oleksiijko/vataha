@@ -848,6 +848,29 @@ describe("changes, archive and remove", () => {
     await expectHttp(() => h.tasks.begin(task.id), 409);
   });
 
+  test("archive never changes a status of its own; stopping the work follows the stop rules", async () => {
+    const h = await harness({ setupCommand: SLEEP_30 });
+    const starting = await h.create();
+    const begun = h.tasks.begin(starting.id);
+    await waitFor(() => h.task(starting.id).activity === "Running setup", "setup to start");
+    await h.tasks.archive(starting.id);
+    await begun.done;
+    // Stopped before anything reached the agent: back to todo, as Stop does.
+    expect(h.task(starting.id)).toMatchObject({ status: "todo", activity: null });
+
+    h.db.query("UPDATE projects SET setup_command = NULL").run();
+    const finished = await h.create();
+    await h.start(finished.id);
+    h.sessions.finish(h.sessionOf(finished.id), "failed");
+    const before = h.task(finished.id);
+    expect(before.status).toBe("needs_you");
+    await h.tasks.archive(finished.id);
+    expect(h.task(finished.id)).toMatchObject({
+      status: before.status,
+      attention: before.attention,
+    });
+  });
+
   test("remove deletes the worktree and the branch, never a shared one", async () => {
     const h = await harness();
     const task = await h.create();

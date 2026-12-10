@@ -160,17 +160,18 @@ recorded in `_migrations`; an applied migration is never edited.
 
 | Status      | Meaning                                             | Set when                                                                                                            |
 | ----------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `todo`      | Not started                                         | created                                                                                                             |
+| `todo`      | Not started                                         | created, or a start is stopped before the prompt reached the agent                                                  |
 | `working`   | A turn is running or queued                         | a turn starts                                                                                                       |
 | `needs_you` | Blocked on the user                                 | a permission request or question is pending, a turn failed or was interrupted, a room was paused, a gate is waiting |
-| `review`    | The agent stopped and there is something to look at | a turn completes with nothing queued and the check gate has run                                                     |
+| `review`    | The agent stopped and there is something to look at | a turn completes with nothing queued and the check gate has run, or a turn ends `cancelled`                         |
 | `done`      | Accepted by the user                                | the user marks it done                                                                                              |
 
 **Stop** (`POST /api/tasks/:id/stop`) means stop: it ends the running turn
 through the session manager's `stop`, which holds the queue. Held messages stay
 visible as queued and go out first when the user writes again. A stop before
 the prompt reached the agent takes the task back to `todo`; a turn that ends
-`cancelled` takes it to `review`.
+`cancelled` takes it to `review`. Archiving changes no status of its own; it
+stops the work, and these same rules apply.
 
 `attention` says why a task needs the user:
 `{ kind: "permission" | "question" | "failed" | "interrupted" | "room_paused" | "gate", detail }`.

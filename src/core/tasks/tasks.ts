@@ -837,9 +837,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
    * them can still touch the workspace (a worktree being created, a command running in it).
    * History stays.
    */
+  /** Aborts the start steps; stopped before the prompt reached the agent, the task is todo. */
+  function abortStart(taskId: string, live: Live): void {
+    if (!live.run) return;
+    live.run.abort();
+    const session = getTaskSession(db, taskId);
+    if (session === null || !prompted(session.id)) {
+      write(taskId, { status: "todo", attention: null, activity: null });
+    }
+  }
+
   async function halt(taskId: string): Promise<void> {
     const live = liveOf(taskId);
-    live.run?.abort();
+    abortStart(taskId, live);
     live.check?.abort();
     live.check = null;
     // Aborted work ends within a command's kill grace; a step stuck past that (an engine
@@ -1035,13 +1045,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const session = getTaskSession(db, taskId);
       const running = session !== null && sessions.isBusy(session.id);
       if (!live.run && !live.check && !running) throw conflict("Nothing is running.");
-      if (live.run) {
-        live.run.abort();
-        // Stopped before the prompt reached the agent: the task is as good as not started.
-        if (session === null || !prompted(session.id)) {
-          write(taskId, { status: "todo", attention: null, activity: null });
-        }
-      }
+      abortStart(taskId, live);
       if (live.check) {
         live.check.abort();
         live.check = null;
@@ -1073,19 +1077,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (task.archivedAt !== null) return;
       const family = [taskId, ...childIds(taskId)];
       for (const id of family) await halt(id);
+      // Archiving changes no status of its own: stopping the work above follows the stop
+      // rules (a cancelled turn ends in review, a start stopped early goes back to todo).
       const now = Date.now();
-      for (const id of family) {
-        const current = mustTask(id);
-        const waiting =
-          current.attention?.kind === "permission" || current.attention?.kind === "question";
-        write(id, {
-          archivedAt: now,
-          activity: null,
-          ...(current.status === "working" || waiting
-            ? { status: "review" as const, attention: null }
-            : {}),
-        });
-      }
+      for (const id of family) write(id, { archivedAt: now, activity: null });
     },
 
     async remove(taskId, options = {}) {
