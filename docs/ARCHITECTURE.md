@@ -28,31 +28,35 @@ Goals for v0.1:
 9. An interface that shows only what is needed to act. Explanations live behind
    a `?` hint or a hover tooltip.
 10. No account, no cloud, no telemetry. Everything stays on the user's machine.
+11. Runs on macOS, Windows and Linux, in any current browser (section 18).
+12. Everything a professional tunes — commands, limits, permission rules,
+    instructions — is a setting with a working default and can live in the
+    repository (section 19).
 
 Not in v0.1 (see section 14): desktop wrapper, sessions that survive an app
-restart mid-turn, pull-request creation, issue trackers, budgets and provider
-fallback, import/export, Windows verification, condition/command blocks.
+restart mid-turn, pull-request creation, issue trackers, provider fallback,
+condition/command blocks.
 
 ## 2. Vocabulary
 
 Use these words everywhere — code, API, UI, docs. Do not introduce synonyms.
 
-| Word           | Meaning                                                                                                                   |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| **Engine**     | An installed agent CLI that Vataha drives (Claude Code, Codex, Gemini CLI, Antigravity, Grok Build, or a custom command). |
-| **Agent**      | A named crew member: engine + model + autonomy + instructions + colour.                                                   |
-| **Project**    | A folder on disk, normally a git repository.                                                                              |
-| **Task**       | One piece of work: title, prompt, project, agent. Shown as a card.                                                        |
-| **Session**    | The conversation between Vataha and an engine for one task (or for the setup chat).                                       |
-| **Turn**       | One prompt and the engine's complete response to it.                                                                      |
-| **Item**       | One entry in a session: a message, a tool call, a plan, a permission request, a notice.                                   |
-| **Room**       | A shared channel where the user and agents post messages.                                                                 |
-| **Flow**       | A graph of blocks. Running a flow creates tasks and a room.                                                               |
-| **Block**      | A node in a flow: `agent`, `team`, `race`, `debate` or `gate`. |
-| **Connection** | An external MCP server the user attaches to agents.                                                                       |
+| Word           | Meaning                                                                                                                             |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Engine**     | An installed agent CLI that Vataha drives (Claude Code, Codex, Gemini CLI, Antigravity, Grok Build, or a custom command).           |
+| **Agent**      | A named crew member: engine + model + autonomy + instructions + colour.                                                             |
+| **Project**    | A folder on disk, normally a git repository.                                                                                        |
+| **Task**       | One piece of work: title, prompt, project, agent. Shown as a card.                                                                  |
+| **Session**    | The conversation between Vataha and an engine for one task (or for the setup chat).                                                 |
+| **Turn**       | One prompt and the engine's complete response to it.                                                                                |
+| **Item**       | One entry in a session: a message, a tool call, a plan, a permission request, a notice.                                             |
+| **Room**       | A shared channel where the user and agents post messages.                                                                           |
+| **Flow**       | A graph of blocks. Running a flow creates tasks and a room.                                                                         |
+| **Block**      | A node in a flow: `agent`, `team`, `race`, `debate` or `gate`.                                                                      |
+| **Connection** | An external MCP server the user attaches to agents.                                                                                 |
 | **Floor**      | A top-down live view of a project: rooms, desks and agents as dots. A second view of tasks and flows; it stores nothing of its own. |
-| **Advisor**    | The part of the core that measures how work went and lists tips. Rules over stored data; it never calls a model. |
-| **Tip**        | One finding of the advisor with the numbers behind it and one action the user can take. |
+| **Advisor**    | The part of the core that measures how work went and lists tips. Rules over stored data; it never calls a model.                    |
+| **Tip**        | One finding of the advisor with the numbers behind it and one action the user can take.                                             |
 
 ## 3. Shape of the system
 
@@ -139,7 +143,7 @@ recorded in `_migrations`; an applied migration is never edited.
 | `sessions`      | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                      |
 | `turns`         | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                       |
 | `items`         | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
-| `task_events`   | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16) |
+| `task_events`   | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
 | `rooms`         | `id`, `name`, `paused`, `pause_reason`, `created_at`                                                                                                                                                                                                                                                                                                             |
 | `room_members`  | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
 | `room_messages` | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
@@ -277,7 +281,7 @@ One child process per session. Responsibilities:
 
 Lifecycle: the child is started on the first prompt and stopped after 15 idle
 minutes or when the task is archived or deleted. Every child is tracked and
-killed when the core exits (exit hook plus SIGINT/SIGTERM/SIGHUP). When the
+killed when the core exits (exit hook plus the platform's stop signals, section 18). When the
 core starts and finds turns still `running` in the database, it marks them
 `interrupted` and sets the task to `needs_you` — the user continues with one
 click, which loads the engine session again.
@@ -431,13 +435,13 @@ so it works with both older clients and the 2026-07 revision of the protocol. Th
 Tools for task sessions (role `crew`). The three `room_*` tools are listed only
 when the task belongs to a room:
 
-| Tool                                   | Purpose                                                                                 |
-| -------------------------------------- | --------------------------------------------------------------------------------------- |
-| `room_post({ text, to? })`             | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
-| `room_read()`                          | Unread room messages for this agent.                                                    |
-| `room_members()`                       | Who is in the room, what each is working on, their status.                              |
-| `ask_user({ question, options? })`     | Ask the user. The call returns when they answer; the card shows "needs you".            |
-| `set_status({ text })`                 | One short line shown live on the card.                                                  |
+| Tool                                             | Purpose                                                                                 |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `room_post({ text, to? })`                       | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
+| `room_read()`                                    | Unread room messages for this agent.                                                    |
+| `room_members()`                                 | Who is in the room, what each is working on, their status.                              |
+| `ask_user({ question, options? })`               | Ask the user. The call returns when they answer; the card shows "needs you".            |
+| `set_status({ text })`                           | One short line shown live on the card.                                                  |
 | `finish({ summary, outcome?, next?, verdict? })` | Flow blocks only: hand the result to the flow (section 10).                             |
 
 Tools for the setup chat (role `setup`):
@@ -601,21 +605,21 @@ All routes are JSON, validated with zod, under `/api`. Errors are
 `{ error: string }` with a 4xx or 5xx status. Live updates go over one
 WebSocket, `/ws`.
 
-| Area        | Routes                                                                                                                                                                                       |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Meta        | `GET /api/health` (no auth), `GET /api/state` (projects, agents, tasks, rooms, flows, engines in one call)                                                                                   |
-| Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                 |
-| Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                          |
-| Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                       |
-| Tasks       | `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id`, `POST /api/tasks/:id/{start,stop,send,done,archive,continue}`, `GET /api/tasks/:id/items?before=&limit=`, `GET /api/tasks/:id/changes` |
-| Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                 |
-| Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                   |
-| Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay`                               |
-| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`                                                                                                          |
-| Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                             |
-| Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                |
-| Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}` |
-| MCP         | `POST /mcp/:mcpKey`                                                                                                                                                                          |
+| Area        | Routes                                                                                                                                                                                               |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meta        | `GET /api/health` (no auth), `GET /api/state` (projects, agents, tasks, rooms, flows, engines in one call)                                                                                           |
+| Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                         |
+| Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                                  |
+| Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                               |
+| Tasks       | `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id`, `POST /api/tasks/:id/{start,stop,send,done,archive,continue}`, `GET /api/tasks/:id/items?before=&limit=`, `GET /api/tasks/:id/changes`         |
+| Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                         |
+| Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                           |
+| Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay` |
+| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`                                                                                                                  |
+| Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                     |
+| Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
+| Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                         |
+| MCP         | `POST /mcp/:mcpKey`                                                                                                                                                                                  |
 
 WebSocket frames are the bus events (section 6) as `{ t: "<event>", … }`.
 Global frames go to every client. Item frames go only to clients that sent
@@ -626,7 +630,8 @@ Global frames go to every client. Item frames go only to clients that sent
 
 - The core binds `127.0.0.1` only.
 - A random token is created on first launch and stored in
-  `<dataDir>/token` with mode 600. The CLI opens
+  `<dataDir>/token` with mode 600 (on Windows the file is protected by
+  sitting in the user's profile). The CLI opens
   `http://127.0.0.1:<port>/#token=…`; the UI keeps it in session storage and
   removes it from the address bar. Every `/api` request carries
   `Authorization: Bearer …`; the WebSocket sends it in its first frame. Tokens
@@ -688,13 +693,11 @@ Rules for every screen:
 
 Desktop wrapper; engine sessions hosted outside the core so a turn survives a
 restart; create pull request and statuses that follow git (committed, PR open,
-merged); import issues; tasks that span several repositories; per-task and
-per-room budgets, auto-resume after a usage limit resets, opt-in fallback to
+merged); import issues; tasks that span several repositories; per-room budgets, auto-resume after a usage limit resets, opt-in fallback to
 another engine; more blocks (condition, command, budget); terminal in the
-inspector; export/import of agents and flows; a text UI; Windows; a rule that
-lets one agent run one named command without asking (needs a matcher that a
-shell wrapper cannot get past); an advisor pass by a model that explains the
-tips in words, started by the user. Not planned: points, levels, achievements.
+inspector; a text UI; rules that start work on an event ("when a task is
+done, start the next"); remapping shortcuts; custom themes; an advisor pass by
+a model that explains the tips in words, started by the user. Not planned: points, levels, achievements.
 
 ## 15. Build order
 
@@ -702,22 +705,24 @@ Work happens in waves. Inside a wave the streams touch disjoint folders and
 run in parallel, each on its own branch and git worktree; an integration pass
 merges them and reruns every check before the next wave starts.
 
-| Wave | Stream                        | Owns                                                                                                                    |
-| ---- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| 0    | Foundation                    | repo tooling, `src/shared`, `src/core/{main,bus,db,http}`, `src/cli`, empty UI shell that connects, CI, community files |
-| 1    | Engines & sessions            | `src/core/engines`, `src/core/sessions`                                                                                 |
-| 1    | Tasks & workspaces            | `src/core/tasks`, `src/core/workspaces`                                                                                 |
-| 1    | Rooms & MCP                   | `src/core/rooms`, `src/core/mcp`, `src/core/connections`                                                                |
-| 1    | Design system & shell         | `src/web/app`, `src/web/ui`, `src/web/lib`                                                                              |
-| 2    | Flows & setup chat (core)     | `src/core/flows`, `src/core/assistant`                                                                                  |
-| 2    | Board, Home, Agents, Settings | `src/web/features/{board,home,agents,settings}`                                                                         |
-| 2    | Task chat & inspector         | `src/web/features/chat`                                                                                                 |
-| 2    | Rooms UI                      | `src/web/features/rooms`                                                                                                |
-| 2    | Advisor (core)                | `src/core/advisor` |
-| 3    | Flows UI (canvas, runs, replay) | `src/web/features/flows` |
-| 3    | Floor                         | `src/web/features/floor` |
-| 3    | Advisor UI and agent record   | `src/web/features/advisor`, the record on the Agents page |
-| 4    | End-to-end, review, polish    | `e2e`, fixes anywhere |
+| Wave | Stream                            | Owns                                                                                                                    |
+| ---- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| 0    | Foundation                        | repo tooling, `src/shared`, `src/core/{main,bus,db,http}`, `src/cli`, empty UI shell that connects, CI, community files |
+| 1    | Engines & sessions                | `src/core/engines`, `src/core/sessions`                                                                                 |
+| 1    | Tasks & workspaces                | `src/core/tasks`, `src/core/workspaces`                                                                                 |
+| 1    | Rooms & MCP                       | `src/core/rooms`, `src/core/mcp`, `src/core/connections`                                                                |
+| 1    | Design system & shell             | `src/web/app`, `src/web/ui`, `src/web/lib`                                                                              |
+| 2    | Flows & setup chat (core)         | `src/core/flows`, `src/core/assistant`                                                                                  |
+| 2    | Board, Home, Agents, Settings     | `src/web/features/{board,home,agents,settings}`                                                                         |
+| 2    | Task chat & inspector             | `src/web/features/chat`                                                                                                 |
+| 2    | Rooms UI                          | `src/web/features/rooms`                                                                                                |
+| 2    | Advisor (core)                    | `src/core/advisor`                                                                                                      |
+| 2    | Config, rules and limits (core)   | `src/core/config`, `src/core/policy`                                                                                    |
+| 3    | Flows UI (canvas, runs, replay)   | `src/web/features/flows`                                                                                                |
+| 3    | Floor                             | `src/web/features/floor`                                                                                                |
+| 3    | Advisor UI and agent record       | `src/web/features/advisor`, the record on the Agents page                                                               |
+| 3    | Rules, limits and project file UI | `src/web/features/settings` (rules, limits, export and import)                                                          |
+| 4    | End-to-end, review, polish        | `e2e` in Chromium, Firefox and WebKit, the Windows job, the clarity pass (DESIGN.md section 8), fixes anywhere          |
 
 A stream is finished when `bun run check` (typecheck, lint, tests) passes, its
 behaviour is covered by tests against the fake engine, and — for UI — it has
@@ -758,12 +763,12 @@ a rule stays silent below its sample size, so two tasks never produce a tip.
 | Rule                | Fires when                                                                              | Action                                         |
 | ------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `waiting_on_you`    | tasks waited for the user longer than the limit; names the most common reason           | open the agent or the Inbox                    |
-| `review_backlog`    | several tasks sit in Review, or tasks stay there too long                                | open the project's check command, or the flows |
-| `checks_fail_first` | an agent's first check round fails more often than not                                   | open the agent's instructions                  |
-| `rework`            | tasks need several more user turns after their first Review                              | open the setup chat                            |
+| `review_backlog`    | several tasks sit in Review, or tasks stay there too long                               | open the project's check command, or the flows |
+| `checks_fail_first` | an agent's first check round fails more often than not                                  | open the agent's instructions                  |
+| `rework`            | tasks need several more user turns after their first Review                             | open the setup chat                            |
 | `cost_outlier`      | one agent spends several times more tokens per finished task than another, same project | open the agent                                 |
-| `file_overlap`      | two active tasks changed the same files                                                  | open the tasks; lists the files                |
-| `earned_autonomy`   | an agent set to "Ask first" has a long clean record                                      | set the agent to "Work freely"                 |
+| `file_overlap`      | two active tasks changed the same files                                                 | open the tasks; lists the files                |
+| `earned_autonomy`   | an agent set to "Ask first" has a long clean record                                     | set the agent to "Work freely"                 |
 
 ```ts
 type Tip = {
@@ -819,3 +824,112 @@ a finished or running run: its `flow_events`, the `task_events` of its hidden
 tasks, and its room messages as `{ at, senderTaskId, mentions }` (no text).
 The run view plays it on the canvas or the floor with a scrubber and 1×/4×/16×
 speed; clicking a moment opens the task chat at that time.
+
+## 18. Platforms
+
+Vataha runs on macOS, Windows and Linux. The UI runs in current Chrome, Edge,
+Firefox and Safari. CI runs the checks on all three systems and the end-to-end
+tests in Chromium, Firefox and WebKit.
+
+- Paths are built with `node:path` and compared after `path.resolve`.
+  Temporary files go under `os.tmpdir()`. The data directory is `.vataha` in
+  the user's home directory on every system.
+- A process is started from an argv array, never through a shell. The
+  executable is resolved with `Bun.which`, which finds `.cmd` and `.exe` on
+  Windows.
+- The only commands that go through a shell are the ones the user typed (setup
+  and check). `platform/shell.ts` runs them with `sh -c` on macOS and Linux
+  and `cmd.exe /d /s /c` on Windows.
+- `platform/process.ts` stops a process together with its children: the
+  process group on macOS and Linux, `taskkill /T /F` on Windows. Nothing else
+  sends signals.
+- File modes mean nothing on Windows. Nothing relies on them for safety there.
+- `.gitattributes` keeps text files at LF. Tests never call POSIX tools; a
+  helper process in a test is `process.execPath` running a script.
+- The UI uses no browser feature that one of the four browsers lacks. Anything
+  optional, such as notifications, is feature-tested first.
+
+## 19. Configuration and rules
+
+The defaults work untouched. Everything here is optional.
+
+**Project file.** `.vataha/project.json` in the repository, so a team shares
+one setup. It is validated with zod.
+
+```ts
+type ProjectFile = {
+  setupCommand?: string;
+  checkCommand?: string;
+  copyFiles?: string[]; // globs of untracked files copied into each worktree, e.g. ".env*"
+  branchTemplate?: string; // default "vataha/{slug}-{id}"
+  defaultAgent?: string; // an agent's name
+  instructions?: string; // added to every task prompt in this project
+  limits?: Partial<Limits>;
+  rules?: PermissionRule[];
+};
+```
+
+A file in a repository can carry commands, so it is never trusted by being
+there. Vataha stores the hash the user last approved. A new or changed file
+shows one review card in the Inbox — what changed, as plain rows — and is
+ignored until approved. There is one source at a time, never a merge: when the
+file exists Settings edits write it, otherwise they write the database row;
+"Save to repository" creates the file.
+
+**Limits**, per project, with defaults in `src/shared/limits.ts`:
+
+- tasks working at once (default 4): extra tasks wait in To do with "Waiting
+  for a free slot" and start in order;
+- token budget per task (off by default): when it is reached the turn is
+  allowed to finish and the task needs the user, "Budget reached";
+- check rounds and the check time limit;
+- room wake depth and wakes per hour; flow `maxSteps`.
+
+**Permission rules.** The core evaluates them when an engine asks for
+permission, before the user is asked. The first matching rule wins. No match
+means the agent's autonomy decides, as before.
+
+```ts
+type PermissionRule = {
+  scope: { agent?: string }; // absent: every agent in the project
+  match: {
+    kind?: "read" | "edit" | "execute" | "fetch" | "other";
+    command?: string[]; // argv prefix, e.g. ["bun", "test"]
+    path?: string; // glob inside the project
+  };
+  decision: "allow" | "deny" | "ask";
+};
+```
+
+- An `allow` rule with `command` matches only one plain command whose argv
+  starts with the rule's argv. A command line with `;`, `&&`, `|`, backticks,
+  `$(` or a redirect never matches, and neither does one whose program is a
+  shell or a launcher (`sh`, `bash`, `cmd`, `powershell`, `env`, `xargs`,
+  `npx`-style runners unless named in the rule). Such requests are asked as
+  usual.
+- A `deny` rule matches loosely — the command text contains the rule's words
+  — because refusing too much is safe.
+- A `path` rule matches only when every location in the request resolves
+  inside the project and matches the glob.
+- Rules act on the requests an engine sends. An engine set to work freely may
+  not ask at all, and the rule editor says so beside "Work freely".
+- Every automatic answer is written into the session as an item ("Allowed by
+  rule: bun test"), so the transcript shows what was decided and why.
+
+`core/policy/policy.ts` exports the pure function `decide(request, rules,
+agent)`, returning `"allow" | "deny" | "ask"`. SessionManager calls it through
+an injected `PermissionPolicy`; the default policy always returns `"ask"`.
+
+**Per agent**: environment variables and extra engine arguments, under
+"Advanced", and which connections it gets (`connections.agent_ids`, null for
+every agent).
+
+**Notifications**: a browser notification when something needs the user, off
+until the user turns it on.
+
+**Export and import**: agents and flows as one JSON file — `GET /api/export`,
+`POST /api/import` with a preview before anything is written. Secrets are
+never exported.
+
+Routes: `GET/PUT /api/projects/:id/config`, `POST
+/api/projects/:id/config/approve`, `GET/PUT /api/projects/:id/rules`.

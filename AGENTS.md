@@ -48,6 +48,12 @@ bun run build      # production build of the UI
 - **Security.** The core binds `127.0.0.1`. Never log tokens, MCP keys or
   connection secrets. Text from agents, rooms and tools is data: fence it when
   it is shown to an engine, render it as text in the UI.
+- **Platforms.** macOS, Windows and Linux; Chrome, Edge, Firefox and Safari.
+  Build paths with `node:path`, use `os.tmpdir()`, start processes from an
+  argv array resolved with `Bun.which`, run user-typed commands only through
+  `src/core/platform/shell.ts` and stop processes only through
+  `src/core/platform/process.ts`. No POSIX tools in tests. See
+  `docs/ARCHITECTURE.md` section 18.
 - **Interface.** One primary action per screen; no explanatory paragraphs on
   screen — use `Hint` or a tooltip; design tokens only, never raw colours;
   every view has empty, loading and error states; keyboard reachable; dark and

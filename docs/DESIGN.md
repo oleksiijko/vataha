@@ -371,6 +371,13 @@ place of its live line.
 - Settings is a page, not a dialog. One concern per section; preferences and
   maintenance tools are never mixed. Each kind of thing (agents, flows,
   projects) has exactly one list in the app.
+- **Rules and limits** (per project). Limits are a short list of numbers, the
+  default shown as the placeholder. A permission rule is a row that reads as a
+  sentence — "Mira · may run · bun test · without asking" — built from three
+  pickers; there is no syntax to learn. A line at the top says whether the
+  project file in the repository is the source and offers "Save to
+  repository" when it is not. A changed project file is reviewed in the Inbox
+  as plain rows: what was, what will be.
 
 ## 6. Help system
 
@@ -403,3 +410,11 @@ the raw message available under "Details".
   topmost layer and returns focus.
 - Reduced motion respected.
 - Empty, loading and error states present.
+- **Clarity test.** Someone who has never seen the app looks at the screen for
+  five seconds and can say what it is for and what the main button does.
+  Before a wave is accepted, a reviewer who has not read this document is
+  shown a screenshot of every screen with real-looking data and asked those
+  two questions. A screen that fails is reworked, not explained with more
+  text.
+- The component preview (`/preview`, development builds only) is a parts
+  shelf for contributors. It is not a screen of the product.
