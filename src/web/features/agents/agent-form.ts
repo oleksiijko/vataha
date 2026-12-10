@@ -112,21 +112,19 @@ export function withEngine(draft: AgentDraft, engine: Engine | undefined): Agent
   };
 }
 
-/** Field errors, in the user's words. An engine that is not installed is a warning, not an error. */
+/**
+ * Field errors, in the user's words. An engine that is not installed is a warning, not an
+ * error. A name another agent has is left to the core, whose rule it is; its refusal shows
+ * under the field.
+ */
 export function validateDraft(
   draft: AgentDraft,
-  context: { agents: readonly Agent[]; engines: readonly Engine[]; editingId: string | null },
+  context: { engines: readonly Engine[] },
 ): DraftErrors {
   const errors: DraftErrors = {};
   const name = draft.name.trim();
   if (name === "") errors.name = "Give the agent a name.";
   else if ([...name].length > NAME_MAX) errors.name = `Use at most ${NAME_MAX} characters.`;
-  else {
-    const clash = context.agents.find(
-      (a) => a.id !== context.editingId && a.name.trim().toLowerCase() === name.toLowerCase(),
-    );
-    if (clash) errors.name = `An agent named "${clash.name}" already exists.`;
-  }
 
   if (draft.engineId === "") errors.engineId = "Choose an engine.";
   else if (!context.engines.some((e) => e.id === draft.engineId)) {

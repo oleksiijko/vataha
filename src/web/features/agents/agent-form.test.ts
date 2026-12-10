@@ -70,24 +70,21 @@ const draft = (patch: Partial<AgentDraft> = {}): AgentDraft => ({
   name: "Mira",
   ...patch,
 });
-const context = { agents: [agent("agt000000001", { name: "Ada" })], engines, editingId: null };
+const context = { engines };
 
 describe("validateDraft", () => {
   test("a named agent on a set-up engine is valid", () => {
     expect(validateDraft(draft(), context)).toEqual({});
   });
 
-  test("the name is required, capped, and unique ignoring case and spaces", () => {
+  test("the name is required and capped; a clash is the core's to judge", () => {
     expect(validateDraft(draft({ name: "   " }), context).name).toBe("Give the agent a name.");
     expect(validateDraft(draft({ name: "x".repeat(NAME_MAX + 1) }), context).name).toBe(
       `Use at most ${NAME_MAX} characters.`,
     );
-    expect(validateDraft(draft({ name: " ada " }), context).name).toBe(
-      'An agent named "Ada" already exists.',
-    );
-    expect(
-      validateDraft(draft({ name: "Ada" }), { ...context, editingId: "agt000000001" }),
-    ).toEqual({});
+    // No list to check against: the core folds ASCII case only, so "ярина" and "Ярина"
+    // are two names there, and only its 409 is the rule.
+    expect(validateDraft(draft({ name: "ярина" }), context)).toEqual({});
   });
 
   test("the engine must be chosen and still set up", () => {

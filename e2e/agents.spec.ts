@@ -108,14 +108,16 @@ test.describe("agents, injected states", () => {
     await expect(page).toHaveURL(/\/agents$/);
   });
 
-  test("a new agent needs a free name", async ({ page }) => {
+  test("a new agent needs a name", async ({ page }) => {
     await openWithDialog(page, "/agents?new=1", { state: crewState() });
     const sheet = editor(page);
     await sheet.getByRole("button", { name: "Create agent" }).click();
     await expect(sheet.getByText("Give the agent a name.")).toBeVisible();
     await expect(sheet.getByLabel("Name", { exact: true })).toBeFocused();
+    // A name another agent has is the core's to refuse, not guessed here.
     await sheet.getByLabel("Name", { exact: true }).fill("ada ");
-    await expect(sheet.getByText('An agent named "Ada" already exists.')).toBeVisible();
+    await expect(sheet.getByText("Give the agent a name.")).toBeHidden();
+    await expect(sheet.getByText("already exists")).toHaveCount(0);
     await sheet.getByRole("radio", { name: "Work freely" }).click();
     await expect(sheet.getByText("Allows its engine's requests")).toBeVisible();
     await shoot(page, "agent-new-invalid");
@@ -328,5 +330,32 @@ test.describe("agents, the real core with the fake engine", () => {
       autonomy: "free",
       instructions: "only this",
     });
+  });
+
+  test("names that differ only in non-Latin case can be made and edited", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const tag = api.unique();
+    await api.agent(`Ярина${tag}`);
+    await openWithDialog(page, "/agents?new=1", { sample: false });
+    const sheet = editor(page);
+    await sheet.getByLabel("Name", { exact: true }).fill(`ярина${tag}`);
+    await sheet.getByLabel("Engine").click();
+    await page.getByRole("option", { name: /Fake engine/ }).click();
+    await sheet.getByRole("button", { name: "Create agent" }).click();
+    await expect(sheet).toBeHidden();
+
+    await card(page, `ярина${tag}`)
+      .getByRole("button", { name: new RegExp(`^ярина${tag}`) })
+      .click();
+    await sheet.getByLabel("Instructions").fill("Answer in Ukrainian.");
+    await sheet.getByRole("button", { name: "Save changes" }).click();
+    await expect(sheet).toBeHidden();
+    const saved = (
+      await api.call<{ name: string; instructions: string }[]>("GET", "/api/agents")
+    ).find((agent) => agent.name === `ярина${tag}`);
+    expect(saved?.instructions).toBe("Answer in Ukrainian.");
   });
 });

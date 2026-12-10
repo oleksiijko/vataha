@@ -141,7 +141,7 @@ function EditorForm({
     setDraft(rebaseDraft(start.draft, draft, agent));
     setStart({ updatedAt: agent.updatedAt, draft: draftFrom(agent) });
   };
-  const all = validateDraft(draft, { agents, engines, editingId: agent?.id ?? null });
+  const all = validateDraft(draft, { engines });
   const shown = (field: DraftField) =>
     serverErrors[field] ?? (submitted || touched.has(field) ? all[field] : undefined);
   const touch = (field: DraftField) => setTouched((current) => new Set(current).add(field));
