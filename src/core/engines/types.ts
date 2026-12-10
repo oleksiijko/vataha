@@ -1,4 +1,4 @@
-import type { CustomEngineInput, Engine, EngineChoice } from "@shared/contracts";
+import type { CustomEngineInput, Engine, EngineChoice, EngineDriver } from "@shared/contracts";
 
 /**
  * Built-in and custom engine definitions, their detection status and the models and modes
@@ -15,6 +15,8 @@ export interface EngineRegistry {
   addCustom(input: CustomEngineInput): Engine;
   /** Throws for built-in engines and unknown ids. */
   removeCustom(engineId: string): void;
+  /** Switches an engine between its drivers (stored in settings); throws for one it lacks. */
+  setDriver(engineId: string, driver: EngineDriver): Engine;
   /** Caches what an engine reported for a session, for the pickers. */
   rememberChoices(
     engineId: string,
