@@ -208,6 +208,10 @@ place of its live line.
   the project. "Options" expands agent, branch to start from, isolation and
   autonomy. Enter creates and starts; `⌘Enter` creates without starting.
 - Empty state: "No tasks yet" with "New task" and "Describe it in chat".
+- **Break down** (card menu on a To do task, and in the setup chat): the
+  proposal is the same plan card as in the setup chat — rows of small tasks
+  the user can edit, reorder and remove, one switch "Run in order", and
+  Create. Nothing is created before Create.
 - The page title is a two-way switch, Board | Floor. The choice is remembered
   per project; Board is the default and is never replaced.
 
@@ -286,6 +290,15 @@ place of its live line.
   active pulsing info, done success check, blocked warning, failed danger).
   The right panel has Timeline and Room tabs. Clicking a block opens that
   task's chat in a side sheet.
+- **Control blocks** — condition, loop, command — use the same 240 × 56 block
+  with a control glyph and a summary that reads as a sentence: "If tests
+  passed", "Until approved, at most 3 times", "Run bun test". Their outgoing
+  edges always show their labels (yes / no, again / done, ok / failed). A
+  condition is built from three pickers — what, comparison, value — not typed
+  as an expression.
+- **New flow** offers "Blank" and four templates as cards with a small
+  diagram each. Choosing a template asks one thing: which agent plays each
+  role.
 - **Race and debate blocks.** Summary lines: "3 agents, one wins" and
   "Author and critic". A flow with a race says "Runs up to N agents on the
   same job" in the run dialog. When a race waits for the user, the run view
@@ -330,6 +343,19 @@ place of its live line.
 - Empty state: "Nobody is working" with "New task".
 - No scores, levels or decoration. Every mark on the plan is a state the core
   reported.
+
+### Project
+
+- Opened from the project switcher ("Project notes") and the palette. One
+  720 px column with the project name as the title.
+- **Notes** are rows grouped by kind: Facts, Decisions, Cautions, Parts. A row
+  shows the title, the first file it refers to and, when stale, a muted "may
+  be outdated" — never a warning colour. Clicking opens the note in a sheet:
+  the text, its files as links, which task wrote it, and Edit and Delete.
+- The primary action is "Add note". Search is the only filter.
+- Empty state: "No notes yet. Agents add them as they work." with "Add note".
+- The map of the project will be a second view here (Notes | Map); until it
+  exists there is no switch.
 
 ### Advisor
 

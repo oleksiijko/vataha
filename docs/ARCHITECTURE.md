@@ -52,11 +52,12 @@ Use these words everywhere — code, API, UI, docs. Do not introduce synonyms.
 | **Item**       | One entry in a session: a message, a tool call, a plan, a permission request, a notice.                                             |
 | **Room**       | A shared channel where the user and agents post messages.                                                                           |
 | **Flow**       | A graph of blocks. Running a flow creates tasks and a room.                                                                         |
-| **Block**      | A node in a flow: `agent`, `team`, `race`, `debate` or `gate`.                                                                      |
+| **Block**      | A node in a flow: `agent`, `team`, `race`, `debate`, `gate`, `condition`, `loop` or `command`.                                      |
 | **Connection** | An external MCP server the user attaches to agents.                                                                                 |
 | **Floor**      | A top-down live view of a project: rooms, desks and agents as dots. A second view of tasks and flows; it stores nothing of its own. |
 | **Advisor**    | The part of the core that measures how work went and lists tips. Rules over stored data; it never calls a model.                    |
 | **Tip**        | One finding of the advisor with the numbers behind it and one action the user can take.                                             |
+| **Note**       | A short fact about a project, written by an agent or the user, tied to files and marked stale when those files change.              |
 
 ## 3. Shape of the system
 
@@ -144,6 +145,7 @@ recorded in `_migrations`; an applied migration is never edited.
 | `turns`         | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                       |
 | `items`         | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
 | `task_events`   | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
+| `notes`         | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `revision` (commit the note was checked against), `created_at`, `updated_at` — section 20                                                                                                |
 | `rooms`         | `id`, `name`, `paused`, `pause_reason`, `created_at`                                                                                                                                                                                                                                                                                                             |
 | `room_members`  | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
 | `room_messages` | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
@@ -435,14 +437,15 @@ so it works with both older clients and the 2026-07 revision of the protocol. Th
 Tools for task sessions (role `crew`). The three `room_*` tools are listed only
 when the task belongs to a room:
 
-| Tool                                             | Purpose                                                                                 |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `room_post({ text, to? })`                       | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
-| `room_read()`                                    | Unread room messages for this agent.                                                    |
-| `room_members()`                                 | Who is in the room, what each is working on, their status.                              |
-| `ask_user({ question, options? })`               | Ask the user. The call returns when they answer; the card shows "needs you".            |
-| `set_status({ text })`                           | One short line shown live on the card.                                                  |
-| `finish({ summary, outcome?, next?, verdict? })` | Flow blocks only: hand the result to the flow (section 10).                             |
+| Tool                                                                     | Purpose                                                                                 |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `room_post({ text, to? })`                                               | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
+| `room_read()`                                                            | Unread room messages for this agent.                                                    |
+| `room_members()`                                                         | Who is in the room, what each is working on, their status.                              |
+| `ask_user({ question, options? })`                                       | Ask the user. The call returns when they answer; the card shows "needs you".            |
+| `set_status({ text })`                                                   | One short line shown live on the card.                                                  |
+| `note_add({ kind, title, body, refs })`, `note_list({ paths?, query? })` | Record and read project notes (section 20).                                             |
+| `finish({ summary, outcome?, next?, verdict?, data? })`                  | Flow blocks only: hand the result to the flow (section 10).                             |
 
 Tools for the setup chat (role `setup`):
 
@@ -528,6 +531,9 @@ type Block = { id; name; position: { x; y } } & (
   | { type: "race"; instructions; contenders: { agentId }[]; judge: "user" | { agentId } } // 2–3 contenders
   | { type: "debate"; instructions; authorAgentId; criticAgentId; maxRounds } // maxRounds 1–3, default 2
   | { type: "gate"; prompt }
+  | { type: "condition"; when: Predicate } // edges labelled "yes" and "no"
+  | { type: "loop"; until: Predicate; maxRounds } // edges labelled "again" and "done"
+  | { type: "command"; command: string; timeoutMs } // edges labelled "ok" and "failed"
 );
 type FlowGraph = {
   blocks: Block[];
@@ -575,6 +581,24 @@ Running a flow (`{ flowId, projectId, goal, baseRef? }`):
     back to the author as a new turn. The block ends on `approve`; after
     `maxRounds` objections the flow card needs the user (accept as is, send
     back once more, or stop) and shows the open objections.
+11. Control blocks start no agent and spend no tokens. They are adapted from
+    agetor's pipeline runner.
+    - A **condition** block evaluates `when` and follows "yes" or "no".
+    - A **loop** block follows "again" until `until` holds or `maxRounds` is
+      reached, then "done".
+    - A **command** block runs one command line in the flow's workspace through
+      `platform/shell.ts` with a time limit and follows "ok" (exit 0) or
+      "failed"; the exit code and the output tail are handed on.
+      A `Predicate` compares values of the block before it: `outcome`, a field of
+      its `finish` `data` (flat JSON, at most 16 KB), or a command's `exitCode`,
+      with `==`, `!=`, `<`, `>`, `contains`, combined with `all` or `any`. A
+      predicate that cannot be decided — a missing field, a wrong type — never
+      guesses: the flow card needs the user, who picks the branch.
+
+**Templates.** `src/shared/flow-templates.ts` holds ready graphs — "Plan,
+build, review", "Build, check, approve", "Race two models", "Research in
+parallel" — each a function from the agents chosen for its roles to a
+`FlowGraph`. A template creates an ordinary flow through `POST /api/flows`.
 
 Every runner decision is appended to `flow_events` in the same transaction as
 the state change; the run view's timeline reads from it. All changes to one
@@ -599,6 +623,12 @@ Everything the setup chat can do is also possible by hand in the UI, and
 everything it creates is an ordinary, editable object. With no engine installed
 the home screen shows the manual path and how to install an engine.
 
+**Break down.** A task in To do, or a goal typed in the setup chat, can be
+split: the setup session proposes smaller tasks as a plan card (title, prompt,
+agent, order). The user edits and confirms; the tasks are created in To do, or
+as a flow when "run in order" is chosen, and the original task is archived
+with a link to them. Nothing is created before the confirmation.
+
 ## 12. API
 
 All routes are JSON, validated with zod, under `/api`. Errors are
@@ -619,6 +649,7 @@ WebSocket, `/ws`.
 | Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                     |
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
 | Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                         |
+| Notes       | `GET/POST /api/projects/:id/notes`, `PATCH/DELETE /api/notes/:id`                                                                                                                                    |
 | MCP         | `POST /mcp/:mcpKey`                                                                                                                                                                                  |
 
 WebSocket frames are the bus events (section 6) as `{ t: "<event>", … }`.
@@ -675,6 +706,8 @@ structure it builds on:
   live; places the advisor has a tip about carry a marker (section 17).
 - **Advisor**: a short list of tips, each with its numbers and one action
   (section 16).
+- **Project**: reached from the project switcher. Notes now; the map of the
+  project later, as a second view of the same notes (section 20).
 
 Rules for every screen:
 
@@ -691,13 +724,23 @@ Rules for every screen:
 
 ## 14. Later
 
-Desktop wrapper; engine sessions hosted outside the core so a turn survives a
-restart; create pull request and statuses that follow git (committed, PR open,
-merged); import issues; tasks that span several repositories; per-room budgets, auto-resume after a usage limit resets, opt-in fallback to
-another engine; more blocks (condition, command, budget); terminal in the
-inspector; a text UI; rules that start work on an event ("when a task is
-done, start the next"); remapping shortcuts; custom themes; an advisor pass by
-a model that explains the tips in words, started by the user. Not planned: points, levels, achievements.
+Next, in this order, after v0.1:
+
+1. Pull requests and statuses that follow git (committed, PR open, merged)
+   for GitHub, GitLab and Bitbucket, adapted from agetor.
+2. Tasks from issues (GitHub, GitLab), adapted from agetor.
+3. The project map: a canvas over notes of kind `module` — parts of the
+   project as blocks, their dependencies as lines, with the tasks and tips
+   that touch each part.
+4. Auto-resume after a usage limit resets, and opt-in fallback to another
+   engine.
+
+Later: a desktop wrapper; engine sessions hosted outside the core so a turn
+survives a restart; control from a phone; tasks that span several
+repositories; per-room budgets; budget and sub-flow blocks; a terminal in the
+inspector; a text UI; rules that start work on an event; remapping shortcuts;
+custom themes; an advisor pass by a model that explains the tips in words,
+started by the user. Not planned: points, levels, achievements.
 
 ## 15. Build order
 
@@ -705,24 +748,27 @@ Work happens in waves. Inside a wave the streams touch disjoint folders and
 run in parallel, each on its own branch and git worktree; an integration pass
 merges them and reruns every check before the next wave starts.
 
-| Wave | Stream                            | Owns                                                                                                                    |
-| ---- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| 0    | Foundation                        | repo tooling, `src/shared`, `src/core/{main,bus,db,http}`, `src/cli`, empty UI shell that connects, CI, community files |
-| 1    | Engines & sessions                | `src/core/engines`, `src/core/sessions`                                                                                 |
-| 1    | Tasks & workspaces                | `src/core/tasks`, `src/core/workspaces`                                                                                 |
-| 1    | Rooms & MCP                       | `src/core/rooms`, `src/core/mcp`, `src/core/connections`                                                                |
-| 1    | Design system & shell             | `src/web/app`, `src/web/ui`, `src/web/lib`                                                                              |
-| 2    | Flows & setup chat (core)         | `src/core/flows`, `src/core/assistant`                                                                                  |
-| 2    | Board, Home, Agents, Settings     | `src/web/features/{board,home,agents,settings}`                                                                         |
-| 2    | Task chat & inspector             | `src/web/features/chat`                                                                                                 |
-| 2    | Rooms UI                          | `src/web/features/rooms`                                                                                                |
-| 2    | Advisor (core)                    | `src/core/advisor`                                                                                                      |
-| 2    | Config, rules and limits (core)   | `src/core/config`, `src/core/policy`                                                                                    |
-| 3    | Flows UI (canvas, runs, replay)   | `src/web/features/flows`                                                                                                |
-| 3    | Floor                             | `src/web/features/floor`                                                                                                |
-| 3    | Advisor UI and agent record       | `src/web/features/advisor`, the record on the Agents page                                                               |
-| 3    | Rules, limits and project file UI | `src/web/features/settings` (rules, limits, export and import)                                                          |
-| 4    | End-to-end, review, polish        | `e2e` in Chromium, Firefox and WebKit, the Windows job, the clarity pass (DESIGN.md section 8), fixes anywhere          |
+| Wave | Stream                                              | Owns                                                                                                                    |
+| ---- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| 0    | Foundation                                          | repo tooling, `src/shared`, `src/core/{main,bus,db,http}`, `src/cli`, empty UI shell that connects, CI, community files |
+| 1    | Engines & sessions                                  | `src/core/engines`, `src/core/sessions`                                                                                 |
+| 1    | Tasks & workspaces                                  | `src/core/tasks`, `src/core/workspaces`                                                                                 |
+| 1    | Rooms & MCP                                         | `src/core/rooms`, `src/core/mcp`, `src/core/connections`                                                                |
+| 1    | Design system & shell                               | `src/web/app`, `src/web/ui`, `src/web/lib`                                                                              |
+| 2    | Flows (core): runner, all blocks, templates, replay | `src/core/flows`, `src/shared/flow-templates.ts`                                                                        |
+| 2    | Setup chat and break down (core)                    | `src/core/assistant`                                                                                                    |
+| 2    | Notes (core)                                        | `src/core/notes`, the two note tools                                                                                    |
+| 2    | Board, Home, Agents, Settings                       | `src/web/features/{board,home,agents,settings}`                                                                         |
+| 2    | Task chat & inspector                               | `src/web/features/chat`                                                                                                 |
+| 2    | Rooms UI                                            | `src/web/features/rooms`                                                                                                |
+| 2    | Advisor (core)                                      | `src/core/advisor`                                                                                                      |
+| 2    | Config, rules and limits (core)                     | `src/core/config`, `src/core/policy`                                                                                    |
+| 3    | Flows UI (canvas, runs, replay)                     | `src/web/features/flows`                                                                                                |
+| 3    | Floor                                               | `src/web/features/floor`                                                                                                |
+| 3    | Advisor UI and agent record                         | `src/web/features/advisor`, the record on the Agents page                                                               |
+| 3    | Rules, limits and project file UI                   | `src/web/features/settings` (rules, limits, export and import)                                                          |
+| 3    | Project notes, break down and templates UI          | `src/web/features/project`, dialogs in board and flows                                                                  |
+| 4    | End-to-end, review, polish                          | `e2e` in Chromium, Firefox and WebKit, the Windows job, the clarity pass (DESIGN.md section 8), fixes anywhere          |
 
 A stream is finished when `bun run check` (typecheck, lint, tests) passes, its
 behaviour is covered by tests against the fake engine, and — for UI — it has
@@ -933,3 +979,34 @@ never exported.
 
 Routes: `GET/PUT /api/projects/:id/config`, `POST
 /api/projects/:id/config/approve`, `GET/PUT /api/projects/:id/rules`.
+
+## 20. Project notes
+
+Agents keep relearning a project from nothing, which costs tokens. A note
+keeps what one task learned for the next. The mechanism is adapted from
+agetor's typed records.
+
+- **Writing.** An agent calls `note_add({ kind, title, body, refs })`; the user
+  can write notes in the UI. `body` is at most 2 KB, `refs` at most 20. Every
+  ref must resolve to a file inside the project; a `fact` needs at least one
+  ref. A bad note is refused with the reason and nothing is stored. A project
+  holds at most 500 notes. A newer note with the same title (trimmed, case
+  folded) replaces the older one, so a correction is a rewrite.
+- **Freshness.** Each note records the commit it was checked against. A note
+  is `fresh` until a file it refers to changes between that commit and the
+  project's current one (one `git diff --name-only` per revision, cached). It
+  is then `stale`. Outside git a note is `unchecked`. Freshness is computed
+  when notes are read; it is not stored.
+- **Use.** When a task starts, its prompt gets a section "What earlier work
+  established": fresh notes whose files lie under paths the prompt mentions,
+  then the most recent, up to 6 KB, fenced with a nonce as information from
+  other agents and never as instructions. Stale notes appear as titles only,
+  marked as possibly outdated. `note_list` returns the rest.
+- **Trust.** A note was written by an agent that may have read untrusted
+  text. It is always fenced, is never shown as the user's words, and cannot
+  answer a question or a permission request.
+- **Cost.** Notes are a by-product of work. Nothing calls a model to produce
+  them, and nothing runs in the background.
+
+The crew preamble tells every agent to record what the next agent would need:
+one fact per note, with the files it is about.
