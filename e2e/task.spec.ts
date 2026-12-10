@@ -417,6 +417,23 @@ test.describe("task page: long chats", () => {
       .poll(() => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
       .toBeLessThan(80);
 
+    // A page loaded above keeps what is on screen in place, even if one loaded on its own.
+    const anchor = log.getByText("Step 80: tidy module 80.");
+    await anchor.scrollIntoViewIfNeeded();
+    await expect(log).not.toHaveAttribute("aria-busy", "true");
+    await page.waitForTimeout(300);
+    const bubbles = log.locator("[data-item-kind=user_message]");
+    const shown = await bubbles.count();
+    const topBefore = (await anchor.boundingBox())?.y ?? 0;
+    // A DOM click: Playwright's own would first scroll the button into view.
+    await log.getByRole("button", { name: "Load earlier messages" }).evaluate((b) => {
+      if (b instanceof HTMLButtonElement) b.click();
+    });
+    await expect.poll(() => bubbles.count()).toBeGreaterThan(shown);
+    await expect
+      .poll(async () => Math.abs(((await anchor.boundingBox())?.y ?? 0) - topBefore))
+      .toBeLessThan(2);
+
     // Scrolling to the top loads the pages before, keeping the view where it was.
     // (Back over the middle of the chat: the pill under the pointer would take the wheel.)
     await log.hover();

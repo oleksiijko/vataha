@@ -40,7 +40,22 @@ export function mergeNewestPage(current: ItemsView | undefined, page: ItemsPage)
   const newestLoaded = current.items.at(-1)?.seq ?? -1;
   const oldestFetched = page.items[0]?.seq ?? Number.POSITIVE_INFINITY;
   if (page.hasMore && oldestFetched > newestLoaded + 1) return page;
-  return { items: upsertItems(current.items, page.items), hasMore: current.hasMore };
+  return {
+    items: upsertItems(current.items, keepStreamedText(current.items, page.items)),
+    hasMore: current.hasMore,
+  };
+}
+
+/** A message still streaming may have had deltas folded in after the page was read. */
+function keepStreamedText(current: Item[], incoming: Item[]): Item[] {
+  const byId = new Map(current.map((item) => [item.id, item]));
+  return incoming.map((item) => {
+    const cached = byId.get(item.id);
+    if (item.kind !== "agent_message" && item.kind !== "agent_thought") return item;
+    if (cached?.kind !== item.kind) return item;
+    const longer = cached.text.length > item.text.length && cached.text.startsWith(item.text);
+    return longer ? { ...item, text: cached.text } : item;
+  });
 }
 
 /** Prepends an older page. */

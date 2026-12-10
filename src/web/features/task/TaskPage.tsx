@@ -22,7 +22,7 @@ import { toast } from "sonner";
 import { type PageCommand, usePageCommands } from "@/app/page-commands";
 import { insideLayer, isTyping } from "@/app/shortcuts";
 import { api } from "@/lib/api";
-import { useAgent, useEngines, useProjects, useTask } from "@/lib/data";
+import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/data";
 import { useSessionItems } from "@/lib/items";
 import { Button } from "@/ui/button";
 import { PageHeader } from "@/ui/layout";
@@ -374,6 +374,18 @@ function TaskView({ task }: { task: Task }) {
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           {body}
+          {session.error && items.length > 0 && (
+            <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
+              <p role="alert" className="flex items-center gap-2 text-meta text-danger-foreground">
+                <span className="min-w-0 truncate">
+                  Could not refresh the chat: {errorText(session.error)}
+                </span>
+                <Button variant="ghost" size="sm" onClick={() => void session.refetch()}>
+                  Try again
+                </Button>
+              </p>
+            </div>
+          )}
           {task.archivedAt === null &&
             !failedStart &&
             engineProblem(engine) &&
@@ -437,13 +449,28 @@ const FORWARD_COMMAND = {
 // ─── States inside the chat ──────────────────────────────────────────────────────────────
 
 function FirstPrompt({ task, agentName }: { task: Task; agentName: string | null }) {
+  const anyAgent = (useAgents().data ?? []).length > 0;
   return (
     <div className="flex flex-col items-end gap-2 pt-6" data-testid="first-prompt">
       <div className="max-w-full rounded-xl rounded-br-sm border border-dashed border-border bg-surface-2 px-3.5 py-2 text-body whitespace-pre-wrap break-words">
         {task.prompt}
       </div>
       <p className="text-meta text-muted-foreground">
-        {agentName ? `Start sends this to ${agentName}.` : "Choose an agent below, then start."}
+        {agentName ? (
+          `Start sends this to ${agentName}.`
+        ) : task.kind === "flow" ? (
+          "A flow card starts when its flow runs."
+        ) : anyAgent ? (
+          "Choose an agent below, then start."
+        ) : (
+          <>
+            There is no agent yet.{" "}
+            <Link to="/agents" className="underline underline-offset-2">
+              Make one
+            </Link>
+            , then choose it here.
+          </>
+        )}
       </p>
     </div>
   );
@@ -512,9 +539,14 @@ function EngineProblem({ engine }: { engine: Engine }) {
 function useAnnouncer(): [string, (text: string) => void] {
   const [text, setText] = useState("");
   const flip = useRef(false);
+  /** Announcements made in the same commit (a turn ending says two things), read together. */
+  const batch = useRef<string[]>([]);
   const announce = useCallback((next: string) => {
+    if (batch.current.length === 0) queueMicrotask(() => (batch.current = []));
+    batch.current.push(next);
+    const joined = batch.current.join(" ");
     flip.current = !flip.current;
-    setText(flip.current ? next : `${next} `);
+    setText(flip.current ? joined : `${joined} `);
   }, []);
   return [text, announce];
 }

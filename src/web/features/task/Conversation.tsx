@@ -62,8 +62,12 @@ export function Conversation({
   const [pin, dispatch] = useReducer(pinReducer, INITIAL_PIN);
   const stuck = useRef(pin.stuck);
   stuck.current = pin.stuck;
-  /** Where the view was before an older page was prepended. */
-  const restore = useRef<{ height: number; top: number } | null>(null);
+  /**
+   * Where the view was when an older page was asked for: a block to keep in place, and the
+   * scroll height as a fallback for when that block is merged away (a work group that
+   * continues across the page boundary).
+   */
+  const restore = useRef<{ node: HTMLElement | null; offset: number; height: number } | null>(null);
 
   const toBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -86,7 +90,8 @@ export function Conversation({
     const el = scrollRef.current;
     // One page at a time: the next waits until this one is on screen.
     if (!el || !hasMore || loadingOlder || restore.current) return;
-    restore.current = { height: el.scrollHeight, top: el.scrollTop };
+    const node = contentRef.current?.querySelector<HTMLElement>("[data-block]") ?? null;
+    restore.current = { node, offset: node?.offsetTop ?? 0, height: el.scrollHeight };
     void loadOlder();
   }, [hasMore, loadOlder, loadingOlder]);
   const requestOlderRef = useRef(requestOlder);
@@ -104,8 +109,11 @@ export function Conversation({
     previous.current = { firstKey, lastKey };
     if (!el) return;
     if (restore.current && firstKey !== before.firstKey) {
-      el.scrollTop = restore.current.top + (el.scrollHeight - restore.current.height);
+      // Relative to where the user is now: they may have scrolled while the page loaded.
+      const { node, offset, height } = restore.current;
       restore.current = null;
+      el.scrollTop +=
+        node?.isConnected === true ? node.offsetTop - offset : el.scrollHeight - height;
       // A short page leaves the top in reach; the observer will not fire again for it.
       if (el.scrollTop < OLDER_MARGIN_PX) requestOlderRef.current();
       return;

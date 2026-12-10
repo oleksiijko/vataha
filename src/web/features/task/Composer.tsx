@@ -6,6 +6,7 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -313,6 +314,17 @@ function MessageBox({
   const [text, setText] = useState(() => loadDraft(storage, task.id));
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const latest = useRef(text);
+  latest.current = text;
+
+  // Browsers without `field-sizing` (Firefox) grow the box here; CSS caps it at 8 lines.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the text is the trigger; the height is read from the element
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || CSS.supports("field-sizing", "content")) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [text]);
   const hintId = useId();
 
   useImperativeHandle(handle, () => ({ focus: () => textareaRef.current?.focus() }), []);
@@ -346,7 +358,9 @@ function MessageBox({
       else await api.tasks.send(taskId, { text: message });
       onSent();
     } catch (error) {
-      update(text);
+      // Put the message back above anything typed while it was in flight.
+      const typed = latest.current;
+      update(typed.trim() === "" ? text : `${text}\n${typed}`);
       toast.error(question ? "Could not send the answer" : "Could not send the message", {
         description: errorText(error),
       });

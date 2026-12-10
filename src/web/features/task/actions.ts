@@ -1,5 +1,5 @@
 import type { Task, UnsavedWork } from "@shared/contracts";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { ApiError, api, unsavedWorkOf } from "@/lib/api";
@@ -116,20 +116,36 @@ export function useTaskActions(task: Task | null) {
     [navigate, taskId],
   );
 
-  return {
-    busy,
-    start,
-    stop,
-    resume,
-    markDone,
-    archive,
-    resumeRoom,
-    rename,
-    remove,
-    deleteState,
-    setDeleteState,
-    perform,
-  };
+  // Stable while nothing changes, so page commands built from it are not rebuilt per delta.
+  return useMemo(
+    () => ({
+      busy,
+      start,
+      stop,
+      resume,
+      markDone,
+      archive,
+      resumeRoom,
+      rename,
+      remove,
+      deleteState,
+      setDeleteState,
+      perform,
+    }),
+    [
+      busy,
+      start,
+      stop,
+      resume,
+      markDone,
+      archive,
+      resumeRoom,
+      rename,
+      remove,
+      deleteState,
+      perform,
+    ],
+  );
 }
 
 export type TaskActions = ReturnType<typeof useTaskActions>;
