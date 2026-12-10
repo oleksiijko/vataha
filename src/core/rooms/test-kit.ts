@@ -218,10 +218,22 @@ export interface Served {
 }
 
 /** Serves these routes on a free port, as the core would. */
-export function serve(bus: Bus, routes: RouteModule): Served {
+export function serve(
+  bus: Bus,
+  routes: RouteModule,
+  options: { idleTimeoutSeconds?: number } = {},
+): Served {
   const token = randomHex();
   const hub = createWsHub({ bus, token });
-  const server = startServer({ port: 0, token, routes, hub, uiDir: null, devUiOrigin: null });
+  const server = startServer({
+    port: 0,
+    token,
+    routes,
+    hub,
+    uiDir: null,
+    devUiOrigin: null,
+    ...options,
+  });
   const url = `http://127.0.0.1:${server.port}`;
   return {
     url,

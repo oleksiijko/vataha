@@ -20,6 +20,11 @@ export interface Route {
   path: string;
   /** "token" (the default) requires the bearer token. "none" is for /api/health and /mcp, which its key authorises. */
   auth?: "token" | "none";
+  /**
+   * The answer may legitimately take longer than the idle timeout (an MCP tool call that
+   * waits for the user, a stop that waits for a process): the request never times out.
+   */
+  waits?: true;
   handler: (ctx: RouteContext) => Response | Promise<Response>;
 }
 
@@ -92,6 +97,8 @@ export interface ServerOptions {
   uiDir: string | null;
   /** Origin of the Vite dev server, allowed to call the core in development. */
   devUiOrigin: string | null;
+  /** Seconds a connection may stay silent; Bun's default (10) when omitted. */
+  idleTimeoutSeconds?: number;
 }
 
 /** Starts the HTTP server on 127.0.0.1. Throws when the port is taken. */
@@ -102,7 +109,10 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     return problem ? errorResponse(403, problem) : null;
   };
 
-  const table: Record<string, Partial<Record<Method, (req: BunRequest) => Promise<Response>>>> = {};
+  const table: Record<
+    string,
+    Partial<Record<Method, (req: BunRequest, srv: Server<SocketData>) => Promise<Response>>>
+  > = {};
   for (const route of options.routes) {
     if (!/^\/(api|mcp)(\/|$)/.test(route.path)) {
       throw new Error(`Route ${route.path} must live under /api or /mcp`);
@@ -110,7 +120,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
     const methods = table[route.path] ?? {};
     if (methods[route.method])
       throw new Error(`Route ${route.method} ${route.path} is registered twice`);
-    methods[route.method] = async (req) => {
+    methods[route.method] = async (req, srv) => {
+      if (route.waits) srv.timeout(req, 0);
       const blocked = guard(req);
       if (blocked) return blocked;
       if (route.auth !== "none" && !hasValidToken(req, options.token)) {
@@ -138,6 +149,9 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       hostname: "127.0.0.1",
       port: options.port,
       maxRequestBodySize: MAX_BODY_BYTES,
+      ...(options.idleTimeoutSeconds === undefined
+        ? {}
+        : { idleTimeout: options.idleTimeoutSeconds }),
       routes: table,
       websocket: options.hub.websocket,
       fetch(req, srv) {

@@ -337,6 +337,8 @@ export function engineRoutes(deps: { engines: EngineRegistry }): RouteModule {
     {
       method: "POST",
       path: "/api/engines/refresh",
+      // Detection runs each engine's version command.
+      waits: true,
       async handler({ url }) {
         const { engineId } = readQuery(url, refreshQuerySchema);
         await deps.engines.refresh(engineId);

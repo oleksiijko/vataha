@@ -47,6 +47,8 @@ export function taskRoutes(deps: {
     {
       method: "DELETE",
       path: "/api/tasks/:id",
+      // Stopping the agent and removing the worktree can take a while.
+      waits: true,
       handler: async ({ params, url }) => {
         const { force } = readQuery(url, deleteTaskQuerySchema);
         await tasks.remove(current(params.id).id, { force });
@@ -84,6 +86,7 @@ export function taskRoutes(deps: {
     {
       method: "POST",
       path: "/api/tasks/:id/stop",
+      waits: true,
       handler: async ({ params }) => {
         const id = current(params.id).id;
         await tasks.stop(id);
@@ -102,6 +105,7 @@ export function taskRoutes(deps: {
     {
       method: "POST",
       path: "/api/tasks/:id/archive",
+      waits: true,
       handler: async ({ params }) => {
         const id = current(params.id).id;
         await tasks.archive(id);

@@ -156,6 +156,49 @@ describe("route helpers", () => {
   });
 });
 
+describe("idle timeout", () => {
+  // The server's idle timeout is 1 s here instead of Bun's default 10 s; Bun checks it
+  // every 4 s, so a route that waits 5.5 s is past it.
+  const token = "c".repeat(64);
+  const slow = async () => {
+    await Bun.sleep(5_500);
+    return json({ ok: true });
+  };
+  const server = startServer({
+    port: 0,
+    token,
+    routes: [
+      { method: "POST", path: "/api/slow", handler: slow },
+      { method: "POST", path: "/mcp/:key", auth: "none", waits: true, handler: slow },
+    ],
+    hub: createWsHub({ bus: createBus(), token }),
+    uiDir: null,
+    devUiOrigin: null,
+    idleTimeoutSeconds: 1,
+  });
+  afterAll(() => server.stop(true));
+  const post = (path: string) =>
+    fetch(`http://127.0.0.1:${server.port}${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+  test("a route that waits is never cut, however long it takes", async () => {
+    const res = await post("/mcp/some-key");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+  }, 20_000);
+
+  test("other routes keep the idle timeout", async () => {
+    expect(
+      await post("/api/slow").then(
+        () => "answered",
+        () => "cut",
+      ),
+    ).toBe("cut");
+  });
+});
+
 describe("built UI", () => {
   const uiDir = makeTempDir();
   const outside = makeTempDir();

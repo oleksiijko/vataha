@@ -106,6 +106,8 @@ export function mcpRoutes(deps: { db: Db; registry: McpToolRegistry }): RouteMod
       method: "POST",
       path: "/mcp/:mcpKey",
       auth: "none",
+      // ask_user waits for the user, for as long as they take.
+      waits: true,
       async handler({ req, params }) {
         const session = getSessionByMcpKey(deps.db, params.mcpKey ?? "");
         if (!session) return unknownKey();

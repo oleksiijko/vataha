@@ -33,7 +33,8 @@ beforeEach(() => {
   connections = createConnections(kit.db);
   registry = createMcpToolRegistry();
   registerCrewTools(registry, { db: kit.db, rooms, tasks, sessions });
-  served = serve(kit.bus, mcpRoutes({ db: kit.db, registry }));
+  // A short idle timeout, so a tool call that outlives it shows up in a quick test.
+  served = serve(kit.bus, mcpRoutes({ db: kit.db, registry }), { idleTimeoutSeconds: 1 });
 });
 
 afterEach(async () => {
@@ -249,7 +250,7 @@ describe("room_read and room_members", () => {
 });
 
 describe("ask_user and set_status", () => {
-  test("ask_user waits for the user's answer", async () => {
+  test("ask_user waits for the user's answer, past the idle timeout", async () => {
     const solo = kit.task("Solo");
     const client = await connect(keyOf(solo.id));
     const pending = call(client, "ask_user", {
@@ -258,6 +259,9 @@ describe("ask_user and set_status", () => {
     });
     while (sessions.questions.length === 0) await Bun.sleep(5);
     const [question] = sessions.questions;
+    // Longer than the server's idle timeout (1 s, checked every 4 s by Bun): the call must
+    // still get its answer.
+    await Bun.sleep(5_500);
     expect(question).toMatchObject({
       sessionId: kit.sessionOf(solo.id).session.id,
       text: "Which branch?",
@@ -265,7 +269,7 @@ describe("ask_user and set_status", () => {
     });
     question?.answer("dev, please");
     expect(await pending).toEqual({ text: "The user answered: dev, please", isError: false });
-  });
+  }, 20_000);
 
   test("ask_user reports a withdrawn question and bad input", async () => {
     const solo = kit.task("Solo");
