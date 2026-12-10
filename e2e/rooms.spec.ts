@@ -384,6 +384,32 @@ test.describe("rooms, the real core with the fake engine", () => {
     ]);
   });
 
+  test("text typed while a message is sending stays in the composer", async ({ page, request }) => {
+    const api = core(request);
+    const tag = api.unique();
+    const made = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+      name: `Slow ${tag}`,
+      taskIds: [],
+    });
+    await openApp(page, `/rooms/${made.id}`, { sample: false });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(/\/api\/rooms\/[^/]+\/messages$/, async (route) => {
+      if (route.request().method() === "POST") await held;
+      await route.continue();
+    });
+    const field = composer(page);
+    await field.fill("the first thought");
+    await page.keyboard.press("Enter");
+    await field.pressSequentially(" and a second one");
+    release();
+    const messages = page.getByRole("region", { name: `Messages in Slow ${tag}` });
+    await expect(messages.getByText("the first thought")).toBeVisible();
+    await expect(field).toHaveValue("and a second one");
+  });
+
   test("a member whose task is done is not woken, and the room says so", async ({
     page,
     request,

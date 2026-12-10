@@ -44,8 +44,11 @@ export function Composer({ room, directory }: { room: RoomWithMembers; directory
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const pendingCaret = useRef<number | null>(null);
+  // The text as typed, for a send that finishes after the user typed more.
+  const latest = useRef(text);
 
   const setText = (value: string) => {
+    latest.current = value;
     setTextState(value);
     if (value) drafts.set(room.id, value);
     else drafts.delete(room.id);
@@ -91,13 +94,19 @@ export function Composer({ room, directory }: { room: RoomWithMembers; directory
 
   const send = async () => {
     if (blocked) return;
+    const sent = text;
     setSending(true);
     setFailure(null);
     try {
-      const message = await api.rooms.post(room.id, { text: text.trim() });
+      const message = await api.rooms.post(room.id, { text: sent.trim() });
       rememberMessage(queryClient, message);
-      setText("");
-      setCaret(0);
+      // Remove only what was sent: anything typed meanwhile stays.
+      const rest = latest.current.startsWith(sent)
+        ? latest.current.slice(sent.length).trimStart()
+        : latest.current;
+      setText(rest);
+      setCaret(rest.length);
+      pendingCaret.current = rest.length;
     } catch (error) {
       setFailure(error instanceof Error ? error.message : "The message was not sent.");
     } finally {
