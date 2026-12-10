@@ -9,8 +9,9 @@ import { openApp, token } from "./support";
 /**
  * The task page against the real core and the scripted fake engine (VATAHA_FAKE_ENGINE=1,
  * set in playwright.config.ts). Each line of a prompt is a step of the engine's script; see
- * src/core/engines/fake/agent.ts. Runs after the injected-state specs: these tasks emit live
- * frames that every open page receives.
+ * src/core/engines/fake/agent.ts. This group has its own core (project "core-task"), so its
+ * live frames reach no other spec's pages. Names carry a suffix per run: projects and agents
+ * keep their names unique, and `--repeat-each` runs the file again on the same core.
  */
 
 test.describe.configure({ mode: "serial" });
@@ -83,26 +84,29 @@ async function waitForStatus(request: APIRequestContext, taskId: string, status:
     .toBe(status);
 }
 
+/** Unique per run of this file. */
+const RUN = Date.now().toString(36).slice(-5);
+
 test.beforeAll(async ({ request }) => {
   const flag = join(mkdtempSync(join(tmpdir(), "vataha-e2e-flag-")), "ran");
   plain = await api<Project>(request, "POST", "/api/projects", {
     path: gitRepo(),
-    name: "Live plain",
+    name: `Live plain ${RUN}`,
   });
   checked = await api<Project>(request, "POST", "/api/projects", {
     path: gitRepo(),
-    name: "Live checked",
+    name: `Live checked ${RUN}`,
     // Fails the first time, passes after: one fix round.
     checkCommand: `test -f ${flag} || (touch ${flag} && echo '1 fail: pages' && exit 1)`,
   });
   // A setup command widens the window in which the task is starting.
   slow = await api<Project>(request, "POST", "/api/projects", {
     path: gitRepo(),
-    name: "Live slow setup",
+    name: `Live slow setup ${RUN}`,
     setupCommand: "sleep 2",
   });
   agent = await api<Agent>(request, "POST", "/api/agents", {
-    name: "Faye",
+    name: `Faye ${RUN}`,
     engineId: "fake",
     autonomy: "ask",
     model: "fake-large",
@@ -128,7 +132,9 @@ test("a turn streams to Review and opens the changes", async ({ page, request })
     "Stream a turn",
   );
   await openApp(page, `/tasks/${task.id}`, { sample: false });
-  await expect(page.getByTestId("first-prompt")).toContainText("Start sends this to Faye.");
+  await expect(page.getByTestId("first-prompt")).toContainText(
+    `Start sends this to ${agent.name}.`,
+  );
   await header(page).getByRole("button", { name: "Start", exact: true }).click();
   // The first reply shows while the turn still runs.
   await expect(agentText(page, "Halfway there.")).toBeVisible({ timeout: 20_000 });
@@ -271,7 +277,7 @@ test("a message sent while the task starts goes out when the first turn begins",
 
 test("a task whose agent was deleted chooses another one", async ({ page, request }) => {
   const gone = await api<Agent>(request, "POST", "/api/agents", {
-    name: "Gus",
+    name: `Gus ${RUN}`,
     engineId: "fake",
     autonomy: "ask",
     model: "fake-large",
@@ -289,7 +295,7 @@ test("a task whose agent was deleted chooses another one", async ({ page, reques
 
   await openApp(page, `/tasks/${task.id}`, { sample: false });
   await page.getByRole("combobox", { name: "Agent" }).click();
-  await page.getByRole("option", { name: "Faye" }).click();
+  await page.getByRole("option", { name: agent.name }).click();
   await expect
     .poll(
       async () =>
@@ -304,7 +310,7 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
   request,
 }) => {
   const hal = await api<Agent>(request, "POST", "/api/agents", {
-    name: "Hal",
+    name: `Hal ${RUN}`,
     engineId: "fake",
     autonomy: "ask",
     model: "fake-small",
@@ -323,7 +329,7 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
   await openApp(page, `/tasks/${task.id}`, { sample: false });
   await expect(agentText(page, "Old agent answer.")).toHaveCount(1);
   await page.getByRole("combobox", { name: "Agent" }).click();
-  await page.getByRole("option", { name: "Faye" }).click();
+  await page.getByRole("option", { name: agent.name }).click();
   const box = page.getByRole("textbox", { name: "Message" });
   await box.fill("echo-session");
   await box.press("Enter");
@@ -334,7 +340,7 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
   expect(await bubbleTexts(page)).toEqual(["reply: Old agent answer.", "echo-session"]);
   await expect(
     chat(page).getByText(
-      "Sent to Faye with the task's prompt; Faye was told another agent worked here before.",
+      `Sent to ${agent.name} with the task's prompt; ${agent.name} was told another agent worked here before.`,
       { exact: true },
     ),
   ).toHaveCount(1);
@@ -347,7 +353,7 @@ test("messages held by the old agent go to the new one with the next message", a
   request,
 }) => {
   const ivy = await api<Agent>(request, "POST", "/api/agents", {
-    name: "Ivy",
+    name: `Ivy ${RUN}`,
     engineId: "fake",
     autonomy: "ask",
     model: "fake-small",
@@ -372,7 +378,7 @@ test("messages held by the old agent go to the new one with the next message", a
 
   await api(request, "DELETE", `/api/agents/${ivy.id}`);
   await page.getByRole("combobox", { name: "Agent" }).click();
-  await page.getByRole("option", { name: "Faye" }).click();
+  await page.getByRole("option", { name: agent.name }).click();
   await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
   const box = page.getByPlaceholder("Message the agent");
   await box.fill("reply: Fresh one.");
@@ -384,7 +390,7 @@ test("messages held by the old agent go to the new one with the next message", a
   expect(await bubbleTexts(page)).toEqual(["delay: 4000", "reply: Held one.", "reply: Fresh one."]);
   await expect(
     chat(page).getByText(
-      "Sent to Faye with the task's prompt and 1 earlier message; Faye was told another agent worked here before.",
+      `Sent to ${agent.name} with the task's prompt and 1 earlier message; ${agent.name} was told another agent worked here before.`,
       { exact: true },
     ),
   ).toHaveCount(1);

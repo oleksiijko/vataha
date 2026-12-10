@@ -8,7 +8,7 @@ import { openApp, token } from "./support";
 
 /*
  * Against the real core with the fake engine (VATAHA_FAKE_ENGINE=1 in playwright.config.ts).
- * These specs change the core's data, so they run after every other spec (project "core").
+ * This group has its own core (project "core-board"), one test at a time.
  */
 
 const auth = () => ({ Authorization: `Bearer ${token()}` });
@@ -23,6 +23,25 @@ async function listTasks(request: APIRequestContext): Promise<Task[]> {
 
 async function getTask(request: APIRequestContext, id: string): Promise<Task | undefined> {
   return (await listTasks(request)).find((t) => t.id === id);
+}
+
+/**
+ * Empties this group's core, so the first-run screens show even when the specs run again
+ * (`--repeat-each`): every task (forced past unsaved work), then projects and agents.
+ */
+async function emptyCore(request: APIRequestContext): Promise<void> {
+  const remove = async (path: string) => {
+    const response = await request.delete(path, { headers: auth() });
+    expect(response.status(), path).toBe(204);
+  };
+  for (const task of await listTasks(request)) await remove(`/api/tasks/${task.id}?force=true`);
+  for (const kind of ["projects", "agents"] as const) {
+    const response = await request.get(`/api/${kind}`, { headers: auth() });
+    expect(response.ok()).toBe(true);
+    for (const { id } of (await response.json()) as { id: string }[]) {
+      await remove(`/api/${kind}/${id}`);
+    }
+  }
 }
 
 async function taskTitled(request: APIRequestContext, title: string): Promise<Task> {
@@ -60,6 +79,7 @@ test.describe("board against the core", () => {
     page,
     request,
   }) => {
+    await emptyCore(request);
     await openApp(page, "/board", { sample: false });
     await expect(page.getByRole("heading", { name: "Add a project first" })).toBeVisible();
     await page.getByRole("button", { name: "Add project" }).click();

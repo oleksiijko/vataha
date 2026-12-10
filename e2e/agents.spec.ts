@@ -187,7 +187,7 @@ test.describe("agents, injected states", () => {
   });
 });
 
-test.describe("agents, the real core with the fake engine", () => {
+test.describe("agents, the real core with the fake engine", { tag: "@core" }, () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test("create, edit and delete an agent", async ({ page, request }) => {

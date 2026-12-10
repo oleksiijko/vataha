@@ -477,7 +477,7 @@ test.describe("settings, from injected state", () => {
   });
 });
 
-test.describe("settings, against the real core", () => {
+test.describe("settings, against the real core", { tag: "@core" }, () => {
   test.describe.configure({ mode: "serial" });
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -659,7 +659,9 @@ test.describe("settings, against the real core", () => {
       const dialog = page.getByRole("dialog", { name: "Add project" });
       await dialog.getByLabel("Folder").fill("code/app");
       await dialog.getByRole("button", { name: "Add project" }).click();
-      await expect(dialog.getByText("Use the full path, starting with / or ~/.")).toBeVisible();
+      await expect(
+        dialog.getByText("Paste the full path of a folder, starting with / or a drive letter."),
+      ).toBeVisible();
 
       const nowhere = join(root, "not-here");
       await dialog.getByLabel("Folder").fill(nowhere);
@@ -873,7 +875,7 @@ test.describe("settings, against the real core", () => {
 
   test("General shows the data folder the core uses", async ({ page }) => {
     await openApp(page, "/settings", { sample: false });
-    const dataDir = process.env.VATAHA_E2E_DATA_DIR ?? "";
+    const dataDir = String(test.info().project.metadata.dataDir);
     await expect(page.getByTestId("data-folder")).toHaveText(dataDir);
     await expect(page.getByRole("button", { name: "Copy the data folder's path" })).toBeVisible();
     await page.getByRole("button", { name: "About the data folder" }).click();

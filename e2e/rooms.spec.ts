@@ -444,7 +444,7 @@ test.describe("rooms, injected states", () => {
   });
 });
 
-test.describe("rooms, the real core with the fake engine", () => {
+test.describe("rooms, the real core with the fake engine", { tag: "@core" }, () => {
   test.use({ viewport: { width: 1440, height: 900 } });
   test.setTimeout(90_000);
 
