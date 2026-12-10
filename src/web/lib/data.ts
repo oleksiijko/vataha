@@ -1,4 +1,4 @@
-import type { FlowRunView, State, Task } from "@shared/contracts";
+import type { BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "./api";
 import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
@@ -83,6 +83,33 @@ export const useEngines = () => useAppState((s) => s.engines);
 /** How many open tasks need the user: the inbox count and the tab-title count. */
 export const useInboxCount = () =>
   useAppState((s) => s.tasks.filter((task) => isOpen(task) && task.status === "needs_you").length);
+
+/**
+ * Folds an action's answer into the cache right away, as the matching live frame would, so
+ * the screen follows the action even while the socket is slow. The frame still arrives too.
+ */
+export function applyLocally(frame: BusEventFrame, client: QueryClient = queryClient): void {
+  client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
+}
+
+/** Connections are not in `/api/state` and have no frame; actions write their answers here. */
+export const CONNECTIONS_KEY = ["connections"] as const;
+/** No live frames carry connections, so the list is read again whenever a screen opens it. */
+export const useConnections = () =>
+  useQuery({
+    queryKey: CONNECTIONS_KEY,
+    queryFn: ({ signal }) => api.connections.list(signal),
+    refetchOnMount: "always",
+  });
+
+/** `GET /api/settings`: the user-editable keys only. `api.settings.set` answers all of them. */
+export const SETTINGS_KEY = ["settings"] as const;
+export const useSettings = () =>
+  useQuery({ queryKey: SETTINGS_KEY, queryFn: ({ signal }) => api.settings.get(signal) });
+
+/** The core's name and version. */
+export const useHealth = () =>
+  useQuery({ queryKey: ["health"], queryFn: ({ signal }) => api.health(signal) });
 
 /** A flow run with its events; kept current by `flow_run.updated` frames. */
 export const useFlowRun = (id: string | undefined) =>

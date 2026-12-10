@@ -20,7 +20,12 @@ export default defineConfig({
     command: "bun src/cli/index.ts --no-open",
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
-    env: { VATAHA_PORT: String(port), VATAHA_DATA_DIR: process.env.VATAHA_E2E_DATA_DIR },
+    env: {
+      VATAHA_PORT: String(port),
+      VATAHA_DATA_DIR: process.env.VATAHA_E2E_DATA_DIR,
+      // The test engines, so specs can run tasks without a real coding agent.
+      VATAHA_FAKE_ENGINE: "1",
+    },
     gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
     stdout: "pipe",
   },

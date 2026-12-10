@@ -12,6 +12,9 @@ type SegmentedProps<V extends string> = {
   label: string;
   /** `title` doubles as the page title (text-title); `default` sits in a toolbar. */
   size?: "default" | "title";
+  /** Locks every option; say why in the element `aria-describedby` names. */
+  disabled?: boolean;
+  "aria-describedby"?: string;
   className?: string;
 };
 
@@ -26,6 +29,8 @@ export function Segmented<V extends string>({
   onValueChange,
   label,
   size = "default",
+  disabled = false,
+  "aria-describedby": describedBy,
   className,
 }: SegmentedProps<V>) {
   return (
@@ -37,6 +42,8 @@ export function Segmented<V extends string>({
         if (option) onValueChange(option.value);
       }}
       aria-label={label}
+      aria-describedby={describedBy}
+      disabled={disabled}
       className={cn(
         "inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface-2 p-0.5",
         className,
@@ -47,7 +54,7 @@ export function Segmented<V extends string>({
           key={option.value}
           value={option.value}
           className={cn(
-            "cursor-pointer rounded-md px-2.5 text-muted-foreground transition-colors hover:text-foreground data-[state=on]:bg-raised data-[state=on]:text-foreground data-[state=on]:shadow-xs data-[state=on]:ring-1 data-[state=on]:ring-border",
+            "cursor-pointer rounded-md px-2.5 text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60 data-[state=on]:bg-raised data-[state=on]:text-foreground data-[state=on]:shadow-xs data-[state=on]:ring-1 data-[state=on]:ring-border",
             size === "title" ? "h-8 text-title-sm" : "h-7 font-medium text-ui",
           )}
         >

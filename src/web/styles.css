@@ -23,6 +23,8 @@
   /* Row hover and the selected row in the sidebar, menus and lists. */
   --accent: hsl(240 5% 93%);
   --border: hsl(240 6% 90%);
+  /* The track of a control that is off (a switch): 3:1 against every surface, unlike --border. */
+  --control-off: hsl(240 4% 52%);
 
   /* Ink */
   --foreground: hsl(240 10% 10%);
@@ -72,6 +74,7 @@
   --raised: hsl(240 5% 14%);
   --accent: hsl(240 5% 18%);
   --border: hsl(240 4% 17%);
+  --control-off: hsl(240 4% 46%);
 
   --foreground: hsl(0 0% 95%);
   --muted-foreground: hsl(240 5% 62%);
@@ -119,6 +122,7 @@
   --color-surface-2: var(--surface-2);
   --color-raised: var(--raised);
   --color-border: var(--border);
+  --color-control-off: var(--control-off);
   --color-foreground: var(--foreground);
   --color-muted-foreground: var(--muted-foreground);
   --color-primary: var(--primary);

@@ -1244,6 +1244,8 @@ export const healthSchema = z.object({ name: z.literal("vataha"), version: z.str
 export type Health = z.infer<typeof healthSchema>;
 
 export const stateSchema = z.object({
+  /** The folder this core keeps its data in (VATAHA_DATA_DIR, or its default). */
+  dataDir: z.string(),
   projects: z.array(projectSchema),
   agents: z.array(agentSchema),
   tasks: z.array(taskSchema),
