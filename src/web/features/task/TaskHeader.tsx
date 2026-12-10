@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { MOD } from "@/app/nav";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
+import { copyText } from "@/ui/copy-button";
 import {
   Dialog,
   DialogContent,
@@ -132,13 +133,7 @@ export function TaskHeader({
             disabled={task.branch === null}
             onSelect={() => {
               if (!task.branch) return;
-              navigator.clipboard.writeText(task.branch).then(
-                () => toast("Branch name copied"),
-                () =>
-                  toast.error("Could not copy", {
-                    description: "The browser refused the clipboard.",
-                  }),
-              );
+              void copyText(task.branch).then((ok) => ok && toast("Branch name copied"));
             }}
           >
             <CopyIcon />

@@ -25,6 +25,7 @@ import { api } from "@/lib/api";
 import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/data";
 import { useSessionItems } from "@/lib/items";
 import { Button } from "@/ui/button";
+import { copyText } from "@/ui/copy-button";
 import { PageHeader } from "@/ui/layout";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { Skeleton } from "@/ui/skeleton";
@@ -268,12 +269,7 @@ function TaskView({ task }: { task: Task }) {
         group,
         label: "Copy branch name",
         icon: CopyIcon,
-        run: () =>
-          void navigator.clipboard.writeText(branch).then(
-            () => toast("Branch name copied"),
-            () =>
-              toast.error("Could not copy", { description: "The browser refused the clipboard." }),
-          ),
+        run: () => void copyText(branch).then((ok) => ok && toast("Branch name copied")),
       });
     }
     if (task.archivedAt === null) {

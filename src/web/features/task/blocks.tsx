@@ -813,7 +813,7 @@ function SetupLine({
 }
 
 /** What to do after an error the core wrote into the chat. */
-export function errorNextStep(text: string): string {
+function errorNextStep(text: string): string {
   if (text.startsWith("The turn failed:")) {
     return "Continue to try again, or send a message that changes the approach.";
   }

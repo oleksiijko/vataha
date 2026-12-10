@@ -10,6 +10,17 @@ type CopyButtonProps = Omit<IconButtonProps, "children" | "onClick" | "label"> &
   label: string;
 };
 
+/** Copies `text`; says so when the browser refuses. True when it was copied. */
+export function copyText(text: string): Promise<boolean> {
+  return navigator.clipboard.writeText(text).then(
+    () => true,
+    () => {
+      toast.error("Could not copy", { description: "The browser refused the clipboard." });
+      return false;
+    },
+  );
+}
+
 /** Copies `text` to the clipboard; the icon turns into a check for a moment. */
 export function CopyButton({ text, label, size = "icon-sm", ...props }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
@@ -25,11 +36,7 @@ export function CopyButton({ text, label, size = "icon-sm", ...props }: CopyButt
       size={size}
       label={copied ? "Copied" : label}
       onClick={() => {
-        navigator.clipboard.writeText(text).then(
-          () => setCopied(true),
-          () =>
-            toast.error("Could not copy", { description: "The browser refused the clipboard." }),
-        );
+        void copyText(text).then(setCopied);
       }}
     >
       {copied ? <CheckIcon /> : <CopyIcon />}

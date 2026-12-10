@@ -331,13 +331,6 @@ function MessageBox({
 
   // Another task: its own draft.
   const taskId = task.id;
-  const loadedFor = useRef(taskId);
-  useEffect(() => {
-    if (loadedFor.current === taskId) return;
-    loadedFor.current = taskId;
-    setText(loadDraft(storage, taskId));
-  }, [storage, taskId]);
-
   const update = (value: string) => {
     setText(value);
     saveDraft(storage, taskId, value);
