@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Agent, Project, Room, Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
@@ -18,7 +18,7 @@ import {
 } from "../db/rows";
 import { HttpError } from "../http/server";
 import { makeTempDir } from "../testing";
-import { gitOk } from "../workspaces/git";
+import { gitOk, listBranches } from "../workspaces/git";
 import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
 import { createFakeSessions, type FakeSessions } from "./fake-sessions";
 import { createTaskService } from "./tasks";
@@ -920,6 +920,27 @@ describe("changes, archive and remove", () => {
     expect(Date.now() - archiving).toBeLessThan(3_000);
     expect(h.task(second.id).archivedAt).not.toBeNull();
   });
+
+  test("delete racing start leaves no worktree or branch behind", async () => {
+    // The start is at a different step each round when the delete arrives; the halt limit is
+    // tiny so the delete can finish while the worktree is still being made.
+    for (const delayMs of [0, 5, 20, 60]) {
+      const h = await harness({ haltWaitMs: 1 });
+      const task = await h.create();
+      const begun = h.tasks.begin(task.id);
+      if (delayMs > 0) await Bun.sleep(delayMs);
+      const removing = h.tasks.remove(task.id, { force: true });
+      expect(await expectHttp(() => h.tasks.begin(task.id), 409)).toContain("being deleted");
+      expect(await expectHttp(h.tasks.send(task.id, "hi"), 409)).toContain("being deleted");
+      await removing;
+      await begun.done.catch(() => {});
+      expect(h.removed).toContain(task.id);
+      const worktrees = join(h.dataDir, "worktrees");
+      expect(existsSync(worktrees) ? readdirSync(worktrees) : []).toEqual([]);
+      const { branches } = await listBranches(h.project.path);
+      expect(branches.filter((b) => b.startsWith("vataha/"))).toEqual([]);
+    }
+  }, 30_000);
 
   test("a done task is never woken by a room", async () => {
     const h = await harness();

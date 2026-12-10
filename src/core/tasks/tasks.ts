@@ -121,6 +121,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const setupTimeoutMs = deps.setupTimeoutMs ?? L.SETUP_COMMAND_TIMEOUT_MS;
   const checkTimeoutMs = deps.checkTimeoutMs ?? L.CHECK_COMMAND_TIMEOUT_MS;
   const haltWaitMs = deps.haltWaitMs ?? L.HALT_WAIT_MS;
+  /** Tasks a delete is working on: nothing may start or reach their agent meanwhile. */
+  const removing = new Set<string>();
+  const refuseIfRemoving = (taskId: string) => {
+    if (removing.has(taskId)) throw conflict("The task is being deleted.");
+  };
   const worktreesDir = join(realpathSync(deps.dataDir), "worktrees");
   const lives = new Map<string, Live>();
   const sessionTasks = new Map<string, string | null>();
@@ -323,6 +328,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const path = owner.worktreePath ?? join(worktreesDir, owner.id);
     const branch = owner.branch ?? branchName(owner.title, owner.id);
     if (await ensureWorktree(repo.root, path, branch, owner.baseSha)) setSetupDone(owner.id, false);
+    if (!getTask(db, owner.id)) {
+      // A delete finished while the worktree was being made: nothing else will remove it.
+      await removeWorkspace({ ...owner, worktreePath: path, branch }, new Set([owner.id]));
+      throw new Error("The task was deleted while it was starting.");
+    }
     write(owner.id, { worktreePath: path, branch });
     if (owner.id !== task.id) write(task.id, { worktreePath: path, branch });
     return {
@@ -444,6 +454,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   }
 
   function begin(taskId: string, mode: "start" | "resume"): { task: Task; done: Promise<void> } {
+    refuseIfRemoving(taskId);
     const task = mustTask(taskId);
     if (task.archivedAt !== null) throw conflict("The task is archived.");
     if (task.kind === "flow") throw conflict("A flow card runs through its flow.");
@@ -801,6 +812,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   }
 
   async function deliver(taskId: string, input: PromptInput): Promise<void> {
+    refuseIfRemoving(taskId);
     const task = mustTask(taskId);
     if (task.archivedAt !== null) throw conflict("The task is archived.");
     if (liveOf(taskId).run) throw conflict("The task is still starting. Try again in a moment.");
@@ -1077,25 +1089,34 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     async remove(taskId, options = {}) {
       const task = mustTask(taskId);
       const family = [taskId, ...childIds(taskId)];
-      // Checked before anything stops, so a refusal changes nothing.
-      if (!options.force) {
-        const unsaved = await unsavedWork(task, new Set(family));
-        if (unsaved.unmergedCommits.length > 0 || unsaved.uncommittedFiles.length > 0) {
-          throw new HttpError(
-            409,
-            "Deleting this task would lose work that is not saved anywhere else. Merge or keep it first, or delete anyway.",
-            unsaved,
-          );
-        }
+      if (family.some((id) => removing.has(id))) {
+        throw conflict("The task is already being deleted.");
       }
-      for (const id of family) await halt(id);
-      // A block task works in its flow card's worktree; only the owner removes it. Read
-      // again: a start that was in flight may have just created the worktree.
-      if (task.parentTaskId === null) await removeWorkspace(mustTask(taskId), new Set(family));
-      db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
-      for (const id of family) {
-        lives.delete(id);
-        bus.emit("task.removed", { taskId: id });
+      // Marked first, so no start, message or wake slips in while the delete runs.
+      for (const id of family) removing.add(id);
+      try {
+        // Checked before anything stops, so a refusal changes nothing.
+        if (!options.force) {
+          const unsaved = await unsavedWork(task, new Set(family));
+          if (unsaved.unmergedCommits.length > 0 || unsaved.uncommittedFiles.length > 0) {
+            throw new HttpError(
+              409,
+              "Deleting this task would lose work that is not saved anywhere else. Merge or keep it first, or delete anyway.",
+              unsaved,
+            );
+          }
+        }
+        for (const id of family) await halt(id);
+        // A block task works in its flow card's worktree; only the owner removes it. Read
+        // again: a start that was in flight may have just created the worktree.
+        if (task.parentTaskId === null) await removeWorkspace(mustTask(taskId), new Set(family));
+        db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
+        for (const id of family) {
+          lives.delete(id);
+          bus.emit("task.removed", { taskId: id });
+        }
+      } finally {
+        for (const id of family) removing.delete(id);
       }
     },
 

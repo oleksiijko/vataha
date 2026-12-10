@@ -426,6 +426,9 @@ For a task with `isolation: "worktree"` in a git repository:
   branch (or the worktree's HEAD) has commits no other local branch, remote
   branch or tag contains, or the worktree has uncommitted files. Nothing is
   stopped before the check. Archiving never deletes a worktree or a branch.
+  A task being deleted is marked first: start, continue, send and room wakes
+  are refused (409) until the delete ends, and a worktree that a start in
+  flight creates after the row is gone is removed by that start.
 - A session that never got its prompt (a start stopped during setup) is reused
   on the next start only while it was made for the task's current agent and
   that agent was not edited since; otherwise a new session is made, so the
