@@ -35,7 +35,7 @@ import {
 import type { EngineEvent, PermissionRequest, ToolEvent } from "../engines/acp-session";
 import { messageOf } from "../engines/detect";
 import { type EngineSession, openEngineSession, plainFailure } from "../engines/engine-session";
-import { SessionLostError } from "../engines/turn-failure";
+import { SessionLostError, TurnFailedError } from "../engines/turn-failure";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type {
@@ -662,7 +662,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       ...running.turn,
       status,
       stopReason: result?.stopReason ?? (cancelled ? "cancelled" : null),
-      usage: result?.usage ?? null,
+      usage: result?.usage ?? (failure instanceof TurnFailedError ? failure.usage : null),
       endedAt: Date.now(),
     };
     const row = turnToRow(turn);

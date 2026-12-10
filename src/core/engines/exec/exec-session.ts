@@ -22,7 +22,7 @@ import type {
   OpenedEngineSession,
   TurnResult,
 } from "../engine-session";
-import { SessionLostError } from "../turn-failure";
+import { SessionLostError, TurnFailedError } from "../turn-failure";
 import { EXEC_ADAPTERS } from "./adapters";
 import { commandLineProblem } from "./common";
 import type { ExecAdapter, ExecEvent, McpForTurn } from "./types";
@@ -335,9 +335,12 @@ export class ExecSession implements EngineSession {
 
     if (this.cancelled) return { stopReason: "cancelled", usage };
     if (finished?.ok) return { stopReason: "end_turn", usage };
+    // What a failed turn spent is still spent.
+    const failed = (message: string) =>
+      usage ? new TurnFailedError(message, usage) : new Error(message);
     if (finished && !finished.ok) {
       // A session the CLI never created cannot be resumed.
-      throw new Error(this.scrub(finished.message));
+      throw failed(this.scrub(finished.message));
     }
     // A CLI that printed nothing it understood did no work, even if it exited 0.
     if (code === 0 && events > 0) return { stopReason: "end_turn", usage };
@@ -367,7 +370,7 @@ export class ExecSession implements EngineSession {
       throw new Error(message);
     }
     const detail = lastError ?? lastLines(tail) ?? lastLines(plainTail);
-    throw new Error(this.scrub(`${this.options.label} ${how}${detail ? `: ${detail}` : ""}`));
+    throw failed(this.scrub(`${this.options.label} ${how}${detail ? `: ${detail}` : ""}`));
   }
 
   /** Hands the joined text on. */

@@ -299,6 +299,10 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
     const turn = await h.turn(session.id, "fail: quota is gone");
     expect(turn.status).toBe("failed");
     expect(notices(h.items(session.id)).join("\n")).toContain("quota is gone");
+    // What the CLI reported it spent before failing is kept (Gemini and Antigravity say).
+    if (adapter === "gemini" || adapter === "antigravity") {
+      expect(turn.usage?.inputTokens).toBe(10);
+    }
   }, 20_000);
 
   test("a CLI that dies without a result reports its exit and stderr", async () => {

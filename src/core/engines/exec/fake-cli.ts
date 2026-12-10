@@ -175,7 +175,13 @@ const DIALECTS: Record<string, Dialect> = {
         status: "success",
         stats: { total_tokens: 15, input_tokens: 10, output_tokens: 5 },
       }),
-    fail: (_, message) => out({ type: "result", status: "error", error: { message } }),
+    fail: (_, message) =>
+      out({
+        type: "result",
+        status: "error",
+        error: { message },
+        stats: { total_tokens: 15, input_tokens: 10, output_tokens: 5 },
+      }),
   },
   cursor: {
     start: (id) => out({ type: "system", subtype: "init", session_id: id }),
@@ -244,7 +250,15 @@ const DIALECTS: Record<string, Dialect> = {
         },
       }),
     fail: (id, message) =>
-      out({ event: "result", result: { conversation_id: id, status: "ERROR", error: message } }),
+      out({
+        event: "result",
+        result: {
+          conversation_id: id,
+          status: "ERROR",
+          error: message,
+          usage: { input_tokens: 10, output_tokens: 4, thinking_tokens: 1 },
+        },
+      }),
   },
 };
 
