@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { api } from "@/lib/api";
+import { describeFailure } from "@/lib/failure";
 import { rememberMessage } from "@/lib/room-messages";
 import { cn } from "@/lib/utils";
 import { Hint } from "@/ui/help";
@@ -119,7 +120,7 @@ export function Composer({
       setCaret(rest.length);
       pendingCaret.current = rest.length;
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : "The message was not sent.");
+      setFailure(describeFailure(error).message);
     } finally {
       setSending(false);
     }

@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useId, useMemo, useState, useSyncExternalSto
 import { Link } from "react-router";
 import { api } from "@/lib/api";
 import { useRoom } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { subscribe } from "@/lib/live";
 import { relativeTime, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -16,7 +17,6 @@ import { EngineGlyph } from "@/ui/identity";
 import { PropertyRow } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/ui/tabs";
-import { errorText } from "./actions";
 import { senderName } from "./blocks";
 import { DiffView } from "./DiffView";
 import { parseFileDiff, splitDiffByFile } from "./diff";
@@ -136,7 +136,7 @@ function ChangesTab({ task }: { task: Task }) {
       <TabMessage
         tone="danger"
         title="The changes could not be read"
-        detail={errorText(query.error)}
+        detail={describeFailure(query.error).message}
         action={
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
             Try again
@@ -534,7 +534,7 @@ function RoomTab({ roomId }: { roomId: string }) {
         <TabMessage
           tone="danger"
           title="The room's messages could not be read"
-          detail={errorText(query.error)}
+          detail={describeFailure(query.error).message}
           action={
             <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
               Try again

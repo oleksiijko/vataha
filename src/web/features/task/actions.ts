@@ -2,7 +2,8 @@ import type { Task, UnsavedWork } from "@shared/contracts";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
-import { ApiError, api, unsavedWorkOf } from "@/lib/api";
+import { api, unsavedWorkOf } from "@/lib/api";
+import { toastFailure } from "@/ui/failure";
 
 export type TaskAction =
   | "start"
@@ -15,13 +16,6 @@ export type TaskAction =
   | "resume-room"
   | "send"
   | "answer";
-
-/** The core's reason, or a plain line when the core could not be reached. */
-export function errorText(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
-  if (error instanceof TypeError) return "Vataha's core could not be reached.";
-  return error instanceof Error ? error.message : String(error);
-}
 
 /** Why a task cannot be deleted without losing work, as the dialog shows it. */
 export type DeleteState = { step: "confirm" } | { step: "refused"; work: UnsavedWork } | null;
@@ -45,7 +39,7 @@ export function useTaskActions(task: Task | null) {
         await call();
         return true;
       } catch (error) {
-        toast.error(failure, { description: errorText(error) });
+        toastFailure(failure, error);
         return false;
       } finally {
         busyRef.current = null;
@@ -107,7 +101,7 @@ export function useTaskActions(task: Task | null) {
       } catch (error) {
         const work = force ? null : unsavedWorkOf(error);
         if (work) setDeleteState({ step: "refused", work });
-        else toast.error("Could not delete the task", { description: errorText(error) });
+        else toastFailure("Could not delete the task", error);
       } finally {
         busyRef.current = null;
         setBusy(null);

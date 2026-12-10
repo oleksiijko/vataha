@@ -22,15 +22,15 @@ import {
 } from "lucide-react";
 import { createContext, memo, type ReactNode, use, useId, useMemo, useState } from "react";
 import { Link } from "react-router";
-import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useRoom } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { relativeTime, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
+import { toastFailure } from "@/ui/failure";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
-import { errorText } from "./actions";
 import { DiffView } from "./DiffView";
 import { type DiffRow, diffCounts, lineDiff } from "./diff";
 import { CodeSpans, Markdown } from "./Markdown";
@@ -628,7 +628,7 @@ function DigestMessages({
       {query.isLoading && <p className="text-meta text-muted-foreground">Loading the messages…</p>}
       {query.error && (
         <p className="text-meta text-danger-foreground">
-          Could not load the messages: {errorText(query.error)}{" "}
+          Could not load the messages: {describeFailure(query.error).message}{" "}
           <Button variant="link" size="sm" onClick={() => void query.refetch()}>
             Try again
           </Button>
@@ -929,7 +929,7 @@ function ProposalCard({ item }: { item: ItemOfKind<"proposal"> }) {
       // The items as proposed; editing them is the setup chat's card, in Home.
       await api.requests.answerProposal(item.proposalId, { decision });
     } catch (error) {
-      toast.error("Could not answer the proposal", { description: errorText(error) });
+      toastFailure("Could not answer the proposal", error);
     } finally {
       setBusy(null);
     }

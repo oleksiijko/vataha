@@ -13,6 +13,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
+import { toastFailure } from "@/ui/failure";
 import { Hint, Term } from "@/ui/help";
 import { IconButton } from "@/ui/icon-button";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
@@ -186,9 +187,7 @@ function ConnectionRow({ connection, onEdit, onSaved, onRemovedElsewhere }: Conn
     onError: (error, enabled) =>
       error instanceof ApiError && error.status === 404
         ? onRemovedElsewhere()
-        : toast.error(`Couldn't turn ${connection.name} ${enabled ? "on" : "off"}`, {
-            description: error.message,
-          }),
+        : toastFailure(`Couldn't turn ${connection.name} ${enabled ? "on" : "off"}`, error),
   });
   const secrets = secretNames(connection);
   const switchId = `connection-${connection.id}-enabled`;

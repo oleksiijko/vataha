@@ -2,9 +2,9 @@ import type { Engine, EngineDriver } from "@shared/contracts";
 import { useMutation } from "@tanstack/react-query";
 import { MoreHorizontalIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { applyLocally, useEngines } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
@@ -15,6 +15,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
+import { toastFailure } from "@/ui/failure";
 import { Hint } from "@/ui/help";
 import { IconButton } from "@/ui/icon-button";
 import { EngineGlyph } from "@/ui/identity";
@@ -96,8 +97,7 @@ function EngineCard({ engine }: { engine: Engine }) {
   const refresh = useMutation({
     mutationFn: () => api.engines.refresh(engine.id),
     onSuccess: store,
-    onError: (error) =>
-      toast.error(`Couldn't check ${engine.label}`, { description: error.message }),
+    onError: (error) => toastFailure(`Couldn't check ${engine.label}`, error),
   });
 
   return (
@@ -326,7 +326,7 @@ function DriverChoice({ engine }: { engine: Engine }) {
       <div aria-live="polite" className="text-meta">
         {change.isError ? (
           <p role="alert" className="text-danger-foreground">
-            Not changed: {change.error.message}
+            Not changed: {describeFailure(change.error).message}
           </p>
         ) : changedFrom && changedFrom !== engine.driver ? (
           <p className="text-muted-foreground">

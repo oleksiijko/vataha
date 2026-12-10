@@ -11,9 +11,9 @@ import {
   useReducer,
   useRef,
 } from "react";
+import { describeFailure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import { LiveLine } from "@/ui/status";
-import { errorText } from "./actions";
 import { BlockView, ChatOffers, ReadOnlyChat } from "./blocks";
 import { distanceFromBottom, INITIAL_PIN, pinReducer } from "./pin";
 import { type Block, noticeOffers } from "./transcript";
@@ -186,7 +186,7 @@ export function Conversation({
             <div className="flex flex-col items-center gap-1">
               {olderError ? (
                 <p className="text-meta text-danger-foreground">
-                  Could not load earlier messages: {errorText(olderError)}
+                  Could not load earlier messages: {describeFailure(olderError).message}
                 </p>
               ) : null}
               <Button variant="ghost" size="sm" disabled={loadingOlder} onClick={requestOlder}>

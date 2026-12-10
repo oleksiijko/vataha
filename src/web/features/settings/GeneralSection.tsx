@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
 import { SETTINGS_KEY, useAgents, useHealth, useSettings, useStateQuery } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import {
   type NotificationPermissionState,
   turnOffNotifications,
@@ -152,7 +153,7 @@ function DefaultAgentRow() {
         description={description}
         below={
           <p role="alert" className="text-meta text-danger-foreground">
-            Couldn't load this setting: {(settings.error ?? agents.error)?.message}
+            Couldn't load this setting: {describeFailure(settings.error ?? agents.error).message}
           </p>
         }
       >
@@ -176,7 +177,7 @@ function DefaultAgentRow() {
       below={
         save.isError ? (
           <p role="alert" className="text-meta text-danger-foreground">
-            Not saved: {save.error.message}
+            Not saved: {describeFailure(save.error).message}
           </p>
         ) : saved ? (
           <p role="status" className="text-meta text-muted-foreground">

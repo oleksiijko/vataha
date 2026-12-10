@@ -1,5 +1,6 @@
 import type * as React from "react";
 import { useState } from "react";
+import { describeFailure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -47,7 +48,7 @@ export function ConfirmDialog({
       await onConfirm();
       onOpenChange(false);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      setError(describeFailure(failure).message);
     } finally {
       setBusy(false);
     }

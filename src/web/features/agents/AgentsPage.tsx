@@ -11,6 +11,7 @@ import {
   useSettings,
   useStateQuery,
 } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -273,7 +274,7 @@ function DeleteAgentDialog({
       applyLocally({ t: "agent.removed", agentId: shown.id });
       onDeleted();
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : "The agent was not deleted.");
+      setFailure(describeFailure(error).message);
     } finally {
       setDeleting(false);
     }

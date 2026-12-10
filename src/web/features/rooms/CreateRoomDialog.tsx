@@ -4,6 +4,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api } from "@/lib/api";
 import { applyLocally, useAgents, useProjects, useRooms, useTasks } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
@@ -79,7 +80,7 @@ export function CreateRoomDialog({ open, onOpenChange }: CreateRoomDialogProps) 
       onOpenChange(false);
       navigate(`/rooms/${room.id}`);
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : "The room could not be made.");
+      setFailure(describeFailure(error).message);
     } finally {
       setSaving(false);
     }

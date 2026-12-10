@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { useEngines } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { sortErrors } from "@/lib/form-errors";
 import { Button } from "@/ui/button";
 import {
@@ -71,8 +72,7 @@ export function AddEngineDialog({ open, onOpenChange }: AddEngineDialogProps) {
         setErrors({ name: engineClashError(input.id, engines.data ?? []) });
         return;
       }
-      const message = error instanceof Error ? error.message : String(error);
-      const sorted = sortErrors(message, engineFieldOf);
+      const sorted = sortErrors(describeFailure(error).message, engineFieldOf);
       setErrors(sorted.fields);
       setFormError(sorted.form);
     }

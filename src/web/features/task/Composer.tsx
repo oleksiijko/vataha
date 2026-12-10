@@ -10,18 +10,18 @@ import {
   useRef,
   useState,
 } from "react";
-import { toast } from "sonner";
 import { insideLayer, isTyping } from "@/app/shortcuts";
 import { api } from "@/lib/api";
 import { useAgents } from "@/lib/data";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
+import { toastFailure } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar } from "@/ui/identity";
 import { Kbd } from "@/ui/kbd";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
-import { errorText, type TaskActions } from "./actions";
+import type { TaskActions } from "./actions";
 import { PlanList } from "./blocks";
 import { browserStorage, loadDraft, saveDraft } from "./draft";
 import { STOP_SHORTCUT } from "./TaskHeader";
@@ -177,7 +177,7 @@ function RequestCard({
         await api.requests.answerQuestion(request.requestId, { answer: id });
       }
     } catch (error) {
-      toast.error("Could not send the answer", { description: errorText(error) });
+      toastFailure("Could not send the answer", error);
       setAnswering(null);
     }
   };
@@ -360,9 +360,7 @@ function MessageBox({
       // Put the message back above anything typed while it was in flight.
       const typed = latest.current;
       update(typed.trim() === "" ? draft : `${draft}\n${typed}`);
-      toast.error(question ? "Could not send the answer" : "Could not send the message", {
-        description: errorText(error),
-      });
+      toastFailure(question ? "Could not send the answer" : "Could not send the message", error);
     } finally {
       setSending(false);
     }
@@ -489,7 +487,7 @@ function ComposerChoices({
     try {
       await api.tasks.update(task.id, { agentId });
     } catch (error) {
-      toast.error("Could not change the agent", { description: errorText(error) });
+      toastFailure("Could not change the agent", error);
     }
   };
 

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
 import { applyLocally, useAgents, useRooms, useTasks } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import {
   Command,
   CommandEmpty,
@@ -141,7 +142,7 @@ function AddMember({ room }: { room: RoomWithMembers }) {
       });
       setOpen(false);
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : "The task was not added.");
+      setFailure(describeFailure(error).message);
     } finally {
       setAdding(null);
     }

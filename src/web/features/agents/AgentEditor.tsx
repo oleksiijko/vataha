@@ -5,6 +5,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 import { Link } from "react-router";
 import { ApiError, api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { Hint } from "@/ui/help";
@@ -172,10 +173,10 @@ function EditorForm({
       onClose();
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        setServerErrors({ name: error.message });
+        setServerErrors({ name: describeFailure(error).message });
         fields.current.name?.focus();
       } else {
-        setFailure(error instanceof Error ? error.message : "The agent was not saved.");
+        setFailure(describeFailure(error).message);
       }
     } finally {
       setSaving(false);
@@ -498,7 +499,7 @@ function EngineNotice({
       for (const next of await api.engines.refresh())
         applyLocally({ t: "engine.updated", engine: next });
     } catch (error) {
-      setCheckFailure(error instanceof Error ? error.message : "The check did not finish.");
+      setCheckFailure(describeFailure(error).message);
     } finally {
       setChecking(false);
     }

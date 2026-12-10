@@ -20,6 +20,7 @@ import {
 } from "@/features/projects/project-form";
 import { api } from "@/lib/api";
 import { applyLocally, useProjects } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { sortErrors } from "@/lib/form-errors";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
@@ -228,7 +229,7 @@ function ProjectFormView({ project }: { project: Project }) {
       setSaved(true);
     },
     onError: (error) => {
-      const sorted = sortErrors(error.message, projectFieldOf);
+      const sorted = sortErrors(describeFailure(error).message, projectFieldOf);
       const { path: _path, ...fields } = sorted.fields;
       setErrors({ ...fields, form: sorted.form ?? undefined });
     },
@@ -373,7 +374,7 @@ function Isolation({ project }: { project: Project }) {
         <Skeleton className="h-4 w-80" />
       ) : branches.isError ? (
         <p role="alert" className="text-ui text-danger-foreground">
-          Couldn't read the folder: {branches.error.message}{" "}
+          Couldn't read the folder: {describeFailure(branches.error).message}{" "}
           <Button variant="link" className="h-auto p-0" onClick={() => void branches.refetch()}>
             Try again
           </Button>

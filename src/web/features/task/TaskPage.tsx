@@ -23,6 +23,7 @@ import { type PageCommand, usePageCommands } from "@/app/page-commands";
 import { insideLayer, isTyping } from "@/app/shortcuts";
 import { api } from "@/lib/api";
 import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { useSessionItems } from "@/lib/items";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
@@ -30,7 +31,7 @@ import { PageHeader } from "@/ui/layout";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { statusLabel } from "@/ui/status";
-import { errorText, useTaskActions } from "./actions";
+import { useTaskActions } from "./actions";
 import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Conversation, type ConversationHandle } from "./Conversation";
@@ -63,7 +64,7 @@ export function TaskPage() {
     return (
       <ErrorState
         title="The task could not be loaded"
-        details={errorText(query.error)}
+        details={describeFailure(query.error).details ?? undefined}
         action={
           <Button variant="outline" onClick={() => void query.refetch()}>
             Try again
@@ -320,7 +321,7 @@ function TaskView({ task }: { task: Task }) {
     body = (
       <ErrorState
         title="The chat could not be loaded"
-        details={errorText(session.error)}
+        details={describeFailure(session.error).details ?? undefined}
         action={
           <Button variant="outline" onClick={() => void session.refetch()}>
             Try again
@@ -371,7 +372,7 @@ function TaskView({ task }: { task: Task }) {
             <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
               <p role="alert" className="flex items-center gap-2 text-meta text-danger-foreground">
                 <span className="min-w-0 truncate">
-                  Could not refresh the chat: {errorText(session.error)}
+                  Could not refresh the chat: {describeFailure(session.error).message}
                 </span>
                 <Button variant="ghost" size="sm" onClick={() => void session.refetch()}>
                   Try again

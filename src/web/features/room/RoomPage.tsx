@@ -7,6 +7,7 @@ import { useNewRoomFlag } from "@/features/rooms/RoomsPage";
 import { CompactRoomRow, sortRooms } from "@/features/rooms/room-list";
 import { api } from "@/lib/api";
 import { applyLocally, useRoom, useRooms, useStateQuery } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
 import { useRoomMessages } from "@/lib/room-messages";
 import { Button } from "@/ui/button";
 import { IconButton } from "@/ui/icon-button";
@@ -120,11 +121,7 @@ function RoomView({ room }: { room: RoomWithMembers }) {
       const next = paused ? await api.rooms.pause(room.id) : await api.rooms.resume(room.id);
       applyLocally({ t: "room.updated", room: next });
     } catch (error) {
-      setFailure(
-        error instanceof Error
-          ? error.message
-          : `The room could not be ${paused ? "paused" : "resumed"}.`,
-      );
+      setFailure(describeFailure(error).message);
     } finally {
       setBusy(false);
     }
