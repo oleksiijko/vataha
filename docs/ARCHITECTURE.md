@@ -1107,7 +1107,7 @@ As built, the definitions are:
 Each query starts from the project's tasks written since the start of the
 period (for waiting, also those still waiting or working), then reads their
 events, turns and items by index; the agents' records find those tasks across
-projects through `tasks_updated` (migration `055`). No query scans `items`,
+projects through `tasks_updated` (migration `055`), and turns by session (`INDEXED BY turns_session`). No query scans `items`,
 `turns` or `task_events`; a test runs every query's plan to keep it so.
 
 `room_messages` and `flow_events` are not read yet, so no tip has a `flow` or
