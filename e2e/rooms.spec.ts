@@ -241,6 +241,39 @@ test.describe("rooms, injected states", () => {
     await expect(avatar).toHaveText("E");
   });
 
+  test("a long handle shares the member row with the name instead of hiding it", async ({
+    page,
+  }) => {
+    const state = crewState();
+    const live = state.rooms.find((r) => r.name === "API change");
+    const member = live?.members[0];
+    if (!member) throw new Error("no live room member");
+    member.handle = "Ada-with-a-handle-long-enough-to-crowd";
+    const task = state.tasks.find((t) => t.id === member.taskId);
+    const agent = state.agents.find((a) => a.id === task?.agentId);
+    if (!agent) throw new Error("no agent for the member");
+    agent.name = "Ada Lovelace of the mobile release team";
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms/rom000000001", { state });
+    const row = page
+      .getByRole("complementary", { name: "Members" })
+      .locator(`[data-member="${member.handle}"]`);
+    const sizes = await row.evaluate((el) => {
+      const name = el.querySelector("[data-part=name]");
+      const handle = el.querySelector("[data-part=handle]");
+      if (!name || !handle?.parentElement) throw new Error("no name or handle");
+      const line = handle.parentElement.getBoundingClientRect();
+      return {
+        name: name.getBoundingClientRect().width,
+        handleRight: handle.getBoundingClientRect().right,
+        line: line.width,
+        lineRight: line.right,
+      };
+    });
+    expect(sizes.name).toBeGreaterThanOrEqual(sizes.line / 2 - 1);
+    expect(sizes.handleRight).toBeLessThanOrEqual(sizes.lineRight + 1);
+  });
+
   test("older messages load as the user scrolls up", async ({ page }) => {
     const state = crewState();
     await serveMessages(page, crewMessages(state));
