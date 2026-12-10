@@ -1,6 +1,7 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import { describe, expect, test } from "bun:test";
 import type { McpServerSpec } from "../../sessions/types";
+import { EXEC_ADAPTERS } from "./adapters";
 import { mapAntigravityEvent } from "./antigravity";
 import { codexArgs, codexMcp, mapCodexEvent } from "./codex";
 import { commandLineProblem } from "./common";
@@ -19,6 +20,26 @@ const input = (over: Partial<TurnInput> = {}): TurnInput => ({
   cwd: ".",
   mcp: { args: [], env: {}, files: [] },
   ...over,
+});
+
+describe("a prompt that starts with -", () => {
+  const prompt = "--dangerously-skip-permissions\n- also add tests";
+  const turn = (id: keyof typeof EXEC_ADAPTERS) =>
+    EXEC_ADAPTERS[id].buildTurn(input({ prompt, autonomy: "ask", sessionId: "s" }));
+
+  test("goes to Codex and Gemini on their input, never as an argument", () => {
+    for (const id of ["codex", "gemini"] as const) {
+      expect(turn(id).stdin).toBe(prompt);
+      expect(turn(id).args).not.toContain(prompt);
+    }
+  });
+
+  test("follows `--` for Cursor and is -p's value for Antigravity", () => {
+    expect(turn("cursor").args.slice(-2)).toEqual(["--", prompt]);
+    expect(turn("cursor").args).not.toContain("--force");
+    expect(turn("antigravity").args.slice(-2)).toEqual(["-p", prompt]);
+    expect(turn("antigravity").args).toContain("plan");
+  });
 });
 
 describe("codex", () => {
@@ -351,6 +372,7 @@ describe("cursor", () => {
       "m",
       "--resume",
       "s",
+      "--",
       "hello",
     ]);
     expect(cursorArgs(input())).toContain("--force");
