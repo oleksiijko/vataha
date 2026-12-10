@@ -1,3 +1,4 @@
+// Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
