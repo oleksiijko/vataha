@@ -11,7 +11,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -484,6 +484,40 @@ describe("the setup chat", () => {
       201,
     );
     expect(named.name).toBe("Coder \u{1f469}\u200d\u{1f4bb}");
+  });
+
+  test("a Persian title or agent name is ordinary, and a room handle made from it drops the joiner", async () => {
+    // "Reviewers" and "Fix the form", each with the Persian half-space (ZWNJ) inside a word.
+    const name = "\u0628\u0627\u0632\u0628\u06cc\u0646\u200c\u0647\u0627";
+    const title =
+      "\u0641\u0631\u0645 \u0631\u0627 \u062f\u0631\u0633\u062a \u0645\u06cc\u200c\u06a9\u0646\u06cc\u0645";
+    const agent = await call<Agent>("POST", "/api/agents", { name, engineId: "fake" }, 201);
+    expect(agent.name).toBe(name);
+    const task = await call<Task>(
+      "POST",
+      "/api/tasks",
+      { projectId: project.id, agentId: agent.id, title, prompt: "reply: ok" },
+      201,
+    );
+    expect(task.title).toBe(title);
+    const room = await call<RoomWithMembers>(
+      "POST",
+      "/api/rooms",
+      { name: "Persian team", taskIds: [task.id] },
+      201,
+    );
+    expect(room.members[0]?.handle).toBe(name.replace("\u200c", ""));
+  });
+
+  test("a project folder named with an emoji can be added", async () => {
+    const dir = join(makeTempDir("vataha-setup-emoji-"), "app \u{1f469}\u200d\u{1f4bb}");
+    mkdirSync(dir);
+    try {
+      const added = await call<Project>("POST", "/api/projects", { path: dir }, 201);
+      expect(added.path.endsWith("app \u{1f469}\u200d\u{1f4bb}")).toBe(true);
+    } finally {
+      rmSync(join(dir, ".."), { recursive: true, force: true });
+    }
   });
 
   test("a secret typed into a connection URL stays in the connection, not in the chat", async () => {

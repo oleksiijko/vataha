@@ -59,8 +59,10 @@ describe("findHiddenChar", () => {
       "Remove the invisible character U+200B (zero width space) at position 9.",
     );
     expect(message("two\nlines", "line")).toContain("U+000A (line feed)");
-    // The joiners of Persian and Hindi words are for multi-line text only.
-    expect(message(ACCEPTED_PROMPTS["Persian with ZWNJ"] ?? "", "line")).toContain("U+200C");
+    // A name or title in Persian or Hindi keeps its joiners; between Latin letters they hide.
+    expect(findHiddenChar(ACCEPTED_PROMPTS["Persian with ZWNJ"] ?? "", "line")).toBeNull();
+    expect(findHiddenChar(ACCEPTED_PROMPTS["Hindi with ZWJ"] ?? "", "line")).toBeNull();
+    expect(message("Re\u200cviewer", "line")).toContain("U+200C (zero width non-joiner)");
   });
 
   test("a command refuses every invisible character, emoji joiners included", () => {

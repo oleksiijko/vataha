@@ -8,11 +8,10 @@
 //
 // - `command`: commands, ids, handles, URLs, paths. Every control, format, private-use and
 //   default-ignorable character and every lone surrogate is refused.
-// - `line`: names, titles, labels. Controls, lone surrogates and invisible characters are
-//   refused, except where real text needs one (below).
+// - `line`: names, titles, labels, paths. Controls, lone surrogates and invisible characters
+//   are refused, except where real text needs one (below).
 // - `text`: prompts, instructions, messages. As `line`, but tab, line feed and carriage
-//   return, the line and paragraph separators, and the joiners that Arabic-family and Indic
-//   scripts shape with are allowed.
+//   return, the line and paragraph separators and the combining grapheme joiner are allowed.
 //
 // The invisible characters are every Default_Ignorable_Code_Point plus the interlinear
 // annotations. A few are allowed back, each only right after the visible character it
@@ -20,9 +19,9 @@
 // - U+FE0E/FE0F after an emoji, or after 0-9, # or * that a keycap U+20E3 follows;
 // - a Mongolian free variation selector after a Mongolian letter;
 // - ZWJ between an emoji (or its skin tone or U+FE0F) and the emoji it joins;
-// - `text` only: ZWJ and ZWNJ between two letters or marks of a script that shapes with them
-//   (the Persian half-space, a Hindi half-form), and the combining grapheme joiner before the
-//   combining mark it holds apart;
+// - ZWJ and ZWNJ between two letters or marks of a script that shapes with them (the Persian
+//   half-space, a Hindi half-form), so a name or title in such a script is ordinary;
+// - `text` only: the combining grapheme joiner before the combining mark it holds apart;
 // - the tag characters of the three flags Unicode recommends (England, Scotland, Wales).
 // The soft hyphen, LRM/RLM/ALM and the other variation selectors are refused everywhere: a
 // model reads the same text without them, and one after any letter or ideograph would be a
@@ -102,9 +101,9 @@ function refusedInvisible(ch: string, text: string, at: number, multiline: boole
   if ((cp >= 0x180b && cp <= 0x180d) || cp === 0x180f) return !MONGOLIAN_LETTER_RE.test(before);
   if (cp === ZWJ) {
     if (EMOJI_BEFORE_ZWJ_RE.test(before) && PICTOGRAPH_RE.test(after)) return false;
-    return !(multiline && inJoiningScript(before, after));
+    return !inJoiningScript(before, after);
   }
-  if (cp === ZWNJ) return !(multiline && inJoiningScript(before, after));
+  if (cp === ZWNJ) return !inJoiningScript(before, after);
   if (cp === CGJ) {
     return !(
       multiline &&

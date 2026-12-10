@@ -1104,13 +1104,13 @@ Global frames go to every client. Item frames go only to clients that sent
 - Fields refuse characters that make text read differently from what it is
   (bidi overrides, zero-width and tag characters, stray variation selectors):
   `findHiddenChar(text, kind)` and `hiddenCharMessage` in
-  `src/shared/hidden-chars.ts`, adapted from agetor. `command` (commands, ids,
-  URLs, paths) refuses every control, format, private-use and default-ignorable
-  character; `line` (names, titles) and `text` (prompts, instructions) allow
-  only what real text needs, in context: emoji joiners and presentation
-  selectors, keycaps, the England/Scotland/Wales flags, and in `text` the
-  joiners of Arabic-family and Indic words. The error names the code point and
-  its position.
+  `src/shared/hidden-chars.ts`, adapted from agetor. `command` (commands, refs,
+  ids, models, URLs) refuses every control, format, private-use and
+  default-ignorable character; `line` (names, titles, paths) and `text`
+  (prompts, instructions) allow only what real text needs, in context: emoji
+  joiners and presentation selectors, keycaps, the England/Scotland/Wales
+  flags, and the joiners of Arabic-family and Indic words. The error names the
+  code point and its position.
 
 ## 13. Interface
 

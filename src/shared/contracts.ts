@@ -64,7 +64,8 @@ const pathInput = z
   .min(1)
   .max(L.PATH_MAX)
   .refine((p) => /^(?:[\\/]|[A-Za-z]:[\\/]|~[\\/])/.test(p), "Use an absolute path")
-  .superRefine(visibleAs("command"));
+  // The user's own folder: a name with an emoji or a Persian word is ordinary.
+  .superRefine(visibleAs("line"));
 /** A git ref; a leading "-" would be read by git as an option. */
 const gitRefInput = z
   .string()
