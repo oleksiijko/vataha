@@ -21,7 +21,8 @@ const THEMES = ["light", "dark"] as const;
 function richState(): State {
   const state = sampleState(Date.now());
   const review = state.tasks.find((t) => t.title === "Upgrade the test runner");
-  if (review) review.checks = { status: "failed", summary: "2 tests still fail", rounds: 3 };
+  if (review)
+    review.checks = { status: "failed", summary: "`bun test`: 2 tests still fail", rounds: 3 };
   const held = state.tasks.find((t) => t.attention?.kind === "room_paused");
   const room = state.rooms[0];
   if (room && held) {
@@ -116,6 +117,8 @@ for (const theme of THEMES) {
   for (const size of SIZES) {
     const suffix = `${theme}-${size.width}`;
     test.describe(`${suffix}`, () => {
+      // A phone has no hover: the cards' actions button shows there.
+      if (size.width < 768) test.use({ hasTouch: true });
       const shot = async (page: Page, name: string) => {
         if (!out) return;
         mkdirSync(out, { recursive: true });
@@ -139,6 +142,11 @@ for (const theme of THEMES) {
         await shot(page, "board-filter-none");
         await page.getByRole("searchbox", { name: "Filter tasks" }).fill("");
 
+        const waiting = page.getByTestId("task-card").filter({ hasText: "Approve running" });
+        await waiting.focus();
+        await page.keyboard.press(".");
+        await shot(page, "board-menu-unavailable");
+        await page.keyboard.press("Escape");
         const card = page.getByTestId("task-card").filter({ hasText: "Fix flaky checkout" });
         await card.focus();
         await page.keyboard.press("Shift+F10");
@@ -147,6 +155,13 @@ for (const theme of THEMES) {
         await card.hover();
         await page.waitForTimeout(600);
         await shot(page, "board-hover");
+      });
+
+      test("board loading", async ({ page }) => {
+        // The state never arrives: the board stays in its loading shape.
+        await page.route("**/api/state", () => {});
+        await openApp(page, "/board", { sample: false, theme });
+        await shot(page, "board-loading");
       });
 
       test("board empty states", async ({ page }) => {
@@ -175,6 +190,18 @@ for (const theme of THEMES) {
         await shot(page, "new-task");
         await newTask.getByRole("button", { name: /Start task/ }).click();
         await shot(page, "new-task-error");
+        await page.route("**/api/tasks", (route) =>
+          route.request().method() === "POST"
+            ? route.fulfill({
+                status: 500,
+                json: { error: "SqliteError: database is locked (SQLITE_BUSY) at tasks.ts:211" },
+              })
+            : route.fallback(),
+        );
+        await newTask.getByLabel("What should the agent do?").fill("Tidy the README");
+        await page.keyboard.press("Enter");
+        await newTask.getByText("Details").click();
+        await shot(page, "new-task-failure");
         await page.keyboard.press("Escape");
 
         await page.getByRole("button", { name: /^Project:/ }).click();
@@ -183,6 +210,12 @@ for (const theme of THEMES) {
         await shot(page, "add-project");
         await add.getByRole("button", { name: "Add project" }).click();
         await shot(page, "add-project-error");
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+        await add.getByLabel("Folder").fill("/Users/you/code/my-app");
+        await page.evaluate(() => navigator.clipboard.writeText("bun install\ncp ../.env ."));
+        await add.getByLabel("Setup command").focus();
+        await page.keyboard.press("ControlOrMeta+v");
+        await shot(page, "add-project-paste");
         await page.keyboard.press("Escape");
 
         const review = state.tasks.find((t) => t.title === "Write onboarding copy");
