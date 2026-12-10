@@ -1,5 +1,6 @@
-// The built-in MCP server (docs/ARCHITECTURE.md, section 8): POST /mcp/:mcpKey, stateless,
-// tools only. The key identifies the calling session, so no tool takes a "who am I" argument.
+// The built-in MCP server (docs/ARCHITECTURE.md, section 8): POST /mcp/:mcpKey, or POST /mcp
+// with the key as a Bearer token; stateless, tools only. The key identifies the calling
+// session, so no tool takes a "who am I" argument.
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -15,9 +16,9 @@ import { getSessionByMcpKey, getSessionMcpKey, getTask } from "../db/rows";
 import { VERSION } from "../http/meta";
 import { HttpError, type RouteModule } from "../http/server";
 import type { McpServerSpec } from "../sessions/types";
+import { BUILTIN_SERVER_NAME, builtinMcpSpec } from "./builtin";
 
-/** The built-in server's name as engines show it; never a product name. */
-export const BUILTIN_SERVER_NAME = "crew";
+export { BUILTIN_SERVER_NAME } from "./builtin";
 
 /** Which tools a session gets: task sessions are `crew`, the setup chat is `setup`. */
 export type McpRole = "crew" | "setup";
@@ -98,7 +99,14 @@ const jsonRpcError = (status: number, code: number, message: string, headers = {
 // The same answer for a key that never existed and one whose task is gone or archived.
 const unknownKey = () => jsonRpcError(404, -32001, "Not found");
 
-/** POST /mcp/:mcpKey, plus 405 for GET and DELETE (no sessions, no server-sent stream). */
+/** The key a request to `/mcp` carries as its Bearer token. */
+const bearerKey = (req: Request) =>
+  /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1] ?? "";
+
+/**
+ * POST /mcp/:mcpKey and POST /mcp (key as a Bearer token), plus 405 for GET and DELETE (no
+ * sessions, no server-sent stream).
+ */
 export function mcpRoutes(deps: { db: Db; registry: McpToolRegistry }): RouteModule {
   // Each request gets its own server, so a client's notifications/cancelled arrives at a
   // server that never saw the call. Calls in flight are kept here, per session, by their
@@ -110,72 +118,74 @@ export function mcpRoutes(deps: { db: Db; registry: McpToolRegistry }): RouteMod
     jsonRpcError(405, -32000, "Method not allowed. This server answers POST only.", {
       Allow: "POST",
     });
-  return [
+  const post = async (req: Request, key: string): Promise<Response> => {
+    const session = getSessionByMcpKey(deps.db, key);
+    if (!session) return unknownKey();
+    const task = session.taskId ? getTask(deps.db, session.taskId) : null;
+    if (session.kind === "task" && (task === null || task.archivedAt !== null)) {
+      return unknownKey();
+    }
+
+    const role: McpRole = session.kind === "task" ? "crew" : "setup";
+    const server = new McpServer({ name: BUILTIN_SERVER_NAME, version: VERSION });
+    server.server.onerror = (error) => console.warn(`[mcp] ${error.message}`);
+    server.server.setNotificationHandler(CancelledNotificationSchema, (notification) => {
+      const { requestId } = notification.params;
+      if (requestId !== undefined) inFlight.get(callKey(session.id, requestId))?.abort();
+    });
+    for (const tool of deps.registry.toolsFor(role, { session, task })) {
+      server.registerTool(
+        tool.name,
+        { description: tool.description, inputSchema: tool.input },
+        async (args: unknown, extra) => {
+          // The engine gives up by cancelling the call or by dropping the connection.
+          const own = new AbortController();
+          const key = callKey(session.id, extra.requestId);
+          inFlight.set(key, own);
+          const signal = AbortSignal.any([own.signal, extra.signal, req.signal]);
+          try {
+            return await runTool(tool, args, { session, task, signal });
+          } finally {
+            if (inFlight.get(key) === own) inFlight.delete(key);
+          }
+        },
+      );
+    }
+    // Stateless: a fresh server per request. Answers stream as SSE, which carries a
+    // keep-alive comment while a long call such as ask_user waits for the user.
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      server.close().catch((error: unknown) => console.warn("[mcp] could not close:", error));
+    };
+    req.signal.addEventListener("abort", close, { once: true });
+    await server.connect(transport);
+    const response = await transport.handleRequest(req);
+    if (response.body === null) {
+      close();
+      return response;
+    }
+    // Closed once the answer is sent, or when the client goes away.
+    const body = response.body.pipeThrough(new TransformStream({ flush: close }));
+    return new Response(body, response);
+  };
+  return ["/mcp/:mcpKey", "/mcp"].flatMap((path) => [
     {
-      method: "POST",
-      path: "/mcp/:mcpKey",
-      auth: "none",
+      method: "POST" as const,
+      path,
+      auth: "none" as const,
       // ask_user waits for the user, for as long as they take.
       waits: true,
-      async handler({ req, params }) {
-        const session = getSessionByMcpKey(deps.db, params.mcpKey ?? "");
-        if (!session) return unknownKey();
-        const task = session.taskId ? getTask(deps.db, session.taskId) : null;
-        if (session.kind === "task" && (task === null || task.archivedAt !== null)) {
-          return unknownKey();
-        }
-
-        const role: McpRole = session.kind === "task" ? "crew" : "setup";
-        const server = new McpServer({ name: BUILTIN_SERVER_NAME, version: VERSION });
-        server.server.onerror = (error) => console.warn(`[mcp] ${error.message}`);
-        server.server.setNotificationHandler(CancelledNotificationSchema, (notification) => {
-          const { requestId } = notification.params;
-          if (requestId !== undefined) inFlight.get(callKey(session.id, requestId))?.abort();
-        });
-        for (const tool of deps.registry.toolsFor(role, { session, task })) {
-          server.registerTool(
-            tool.name,
-            { description: tool.description, inputSchema: tool.input },
-            async (args: unknown, extra) => {
-              // The engine gives up by cancelling the call or by dropping the connection.
-              const own = new AbortController();
-              const key = callKey(session.id, extra.requestId);
-              inFlight.set(key, own);
-              const signal = AbortSignal.any([own.signal, extra.signal, req.signal]);
-              try {
-                return await runTool(tool, args, { session, task, signal });
-              } finally {
-                if (inFlight.get(key) === own) inFlight.delete(key);
-              }
-            },
-          );
-        }
-        // Stateless: a fresh server per request. Answers stream as SSE, which carries a
-        // keep-alive comment while a long call such as ask_user waits for the user.
-        const transport = new WebStandardStreamableHTTPServerTransport({
-          sessionIdGenerator: undefined,
-        });
-        let closed = false;
-        const close = () => {
-          if (closed) return;
-          closed = true;
-          server.close().catch((error: unknown) => console.warn("[mcp] could not close:", error));
-        };
-        req.signal.addEventListener("abort", close, { once: true });
-        await server.connect(transport);
-        const response = await transport.handleRequest(req);
-        if (response.body === null) {
-          close();
-          return response;
-        }
-        // Closed once the answer is sent, or when the client goes away.
-        const body = response.body.pipeThrough(new TransformStream({ flush: close }));
-        return new Response(body, response);
-      },
+      handler: ({ req, params }: { req: Request; params: Record<string, string> }) =>
+        post(req, params.mcpKey ?? bearerKey(req)),
     },
-    { method: "GET", path: "/mcp/:mcpKey", auth: "none", handler: notAllowed },
-    { method: "DELETE", path: "/mcp/:mcpKey", auth: "none", handler: notAllowed },
-  ];
+    { method: "GET" as const, path, auth: "none" as const, handler: notAllowed },
+    { method: "DELETE" as const, path, auth: "none" as const, handler: notAllowed },
+  ]);
 }
 
 /** Server names engines accept: letters, digits, dashes and underscores. */
@@ -208,11 +218,7 @@ export function createMcpServersFor(deps: {
     const key = getSessionMcpKey(deps.db, session.id);
     if (key === null) throw new Error(`Session ${session.id} has no MCP key`);
     const taken = new Set([BUILTIN_SERVER_NAME]);
-    const builtin: McpServerSpec = {
-      name: BUILTIN_SERVER_NAME,
-      transport: "http",
-      url: `${deps.baseUrl()}/mcp/${encodeURIComponent(key)}`,
-    };
+    const builtin = builtinMcpSpec(deps.baseUrl(), key);
     const allowed = deps.allowed ?? (() => true);
     const external = deps.connections
       .enabled()

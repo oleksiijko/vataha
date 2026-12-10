@@ -1,3 +1,4 @@
+// Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -27,6 +28,7 @@ import {
   execReadiness,
   mergeModels,
 } from "./catalog";
+import { CLAUDE_CODE_CLIENT_APP, claudeCodeLaunch, claudeCodeStatus } from "./claude-code";
 import { detectEngine } from "./detect";
 import { EXEC_ADAPTERS } from "./exec/adapters";
 import type { EngineRegistry } from "./types";
@@ -68,7 +70,7 @@ function packageBin(name: string): string {
 
 /**
  * The launch lines below were each checked on the build machine with `initialize` and
- * `session/new` (gemini 0.64.0, agy 1.5.28, claude-agent-acp 0.23.1, codex-acp 0.16.0).
+ * `session/new` (gemini 0.64.0, agy 1.5.28, claude-agent-acp 0.117.0, codex-acp 0.16.0).
  * Grok Build is taken from its documentation and marked experimental.
  */
 export function builtinEngines(
@@ -82,11 +84,14 @@ export function builtinEngines(
         label: "Claude Code",
         // The adapter is a Node script; the Bun running the core runs it, so Node is not
         // required. It drives the user's own `claude` (their version and login) rather than
-        // the CLI bundled in its SDK.
+        // the CLI bundled in its SDK, when that one is new enough (claude-code.ts).
         launch: {
           command: process.execPath,
-          args: [packageBin("@zed-industries/claude-agent-acp")],
-          ...(claude ? { env: { CLAUDE_CODE_EXECUTABLE: claude } } : {}),
+          args: [packageBin("@agentclientprotocol/claude-agent-acp")],
+          env: {
+            CLAUDE_AGENT_SDK_CLIENT_APP: CLAUDE_CODE_CLIENT_APP,
+            ...(claude ? { CLAUDE_CODE_EXECUTABLE: claude } : {}),
+          },
         },
         exec: null,
         drivers: ["acp"],
@@ -321,15 +326,16 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   ];
   const entryById = (id: string) => entries().find((e) => e.definition.id === id);
 
-  function toEngine(entry: BuiltinEngine): Engine {
+  /** The engine as its `driver` sees it; detection reports only on the driver in use. */
+  function toEngine(entry: BuiltinEngine, driver = driverOf(entry.definition)): Engine {
     const id = entry.definition.id;
     const base = {
       ...entry.definition,
       experimental: entry.experimental,
-      status: statuses.get(id) ?? null,
+      status: driver === driverOf(entry.definition) ? (statuses.get(id) ?? null) : null,
     };
     const exec = entry.definition.exec;
-    if (driverOf(entry.definition) === "exec" && exec) {
+    if (driver === "exec" && exec) {
       const models = mergeModels(EXEC_CATALOGS[exec.adapter].models, discovered.get(id) ?? []);
       const efforts = new Set(models.flatMap((m) => m.efforts));
       return {
@@ -344,6 +350,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     }
     return {
       ...base,
+      launch: claudeCodeLaunch(base.launch, base.status?.version ?? null),
       driver: "acp",
       models: choices[id]?.models ?? [],
       modes: choices[id]?.modes ?? [],
@@ -360,7 +367,9 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     const driver = driverOf(entry.definition);
     const run = detect(detectedDefinition(entry.definition, driver), entry.versionArgs, { now })
       .then((status) =>
-        driver === "exec" ? readiness(entry.definition, status) : { status, discovered: [] },
+        driver === "exec"
+          ? readiness(entry.definition, status)
+          : { status: claudeCodeStatus(entry.definition, status), discovered: [] },
       )
       .then(({ status, discovered: models }) => {
         // The driver changed while detection ran; the newer run reports.
@@ -393,21 +402,23 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     list() {
       const list = entries();
       refreshStale(list);
-      return list.map(toEngine);
+      return list.map((entry) => toEngine(entry));
     },
 
-    get(engineId) {
+    get(engineId, driver) {
       const entry = entryById(engineId);
       if (!entry) return null;
       refreshStale([entry]);
-      return toEngine(entry);
+      return driver && entry.definition.drivers.includes(driver)
+        ? toEngine(entry, driver)
+        : toEngine(entry);
     },
 
     async refresh(engineId) {
       const list = entries().filter((e) => !engineId || e.definition.id === engineId);
       if (engineId && list.length === 0) throw new HttpError(404, `Unknown engine "${engineId}"`);
       await Promise.all(list.map((entry) => detectOne(entry)));
-      return list.map(toEngine);
+      return list.map((entry) => toEngine(entry));
     },
 
     addCustom(input) {

@@ -10,7 +10,8 @@ export function antigravityArgs(input: TurnInput): string[] {
   if (input.autonomy === "free") args.push("--dangerously-skip-permissions");
   else args.push("--mode", "plan");
   if (input.resume && input.sessionId) args.push("--conversation", input.sessionId);
-  // -p takes no value; the prompt is the trailing argument.
+  // The prompt is -p's value, which agy takes whole even when it starts with "-"; no `--`,
+  // which agy would take as the prompt itself.
   args.push("-p", input.prompt);
   return args;
 }

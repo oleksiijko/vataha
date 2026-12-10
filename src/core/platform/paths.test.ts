@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { makeTempDir } from "../testing";
 import { ignoresCase, isInside, isSameOrInside, realPath, samePath } from "./paths";
 
@@ -45,4 +45,34 @@ test("a symlinked folder is the folder it points to", () => {
   symlinkSync(work, link, "junction");
   expect(samePath(link, work)).toBe(true);
   expect(isInside(join(link, "App"), work)).toBe(true);
+});
+
+test("a folder is not inside itself, the root included", () => {
+  const top = realPath(root).slice(0, realPath(root).indexOf(sep) + 1);
+  expect(isInside(top, top)).toBe(false);
+  expect(isSameOrInside(top, top)).toBe(true);
+  expect(isInside(root, top)).toBe(true);
+});
+
+test("an empty or relative path is a caller's bug, not the core's working folder", () => {
+  expect(() => realPath("")).toThrow("Expected an absolute path");
+  expect(() => samePath("rel/x", root)).toThrow("Expected an absolute path");
+  expect(() => isInside("", root)).toThrow("Expected an absolute path");
+});
+
+test("`..` after a symlink leaves the folder it points to, as the system does", () => {
+  const target = join(root, "deep", "b", "c");
+  mkdirSync(target, { recursive: true });
+  mkdirSync(join(root, "elsewhere"));
+  symlinkSync(target, join(root, "elsewhere", "link"), "junction");
+  const viaLink = `${join(root, "elsewhere", "link")}${sep}..`;
+  expect(samePath(viaLink, join(root, "deep", "b"))).toBe(true);
+  expect(samePath(viaLink, join(root, "elsewhere"))).toBe(false);
+});
+
+test("a missing tail is one folder however it is spelled where the volume ignores case", () => {
+  expect(samePath(join(work, "New"), join(root, "WORK", "new"))).toBe(diskIgnoresCase);
+  expect(isInside(join(work, "New", "x"), join(work, "new"))).toBe(diskIgnoresCase);
+  // Where case matters, the written case is kept for showing the path.
+  expect(realPath(join(work, "New"))).toEndWith(`${sep}New`);
 });

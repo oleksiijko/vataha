@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { ExecAdapterId, Item, ItemOfKind, Session, Turn } from "@shared/contracts";
@@ -8,6 +9,8 @@ import { z } from "zod";
 import { createBus } from "../../bus";
 import { type Db, openDatabase } from "../../db/db";
 import { getSession, getTurn, insertRow, turnToRow } from "../../db/rows";
+import { builtinMcpSpec } from "../../mcp/builtin";
+import { isProcessRunning } from "../../platform/process";
 import {
   createSessionManager,
   markInterruptedTurns,
@@ -17,9 +20,11 @@ import {
 import type { CreateSessionInput } from "../../sessions/types";
 import { makeTempDir } from "../../testing";
 import { EXEC_CATALOGS } from "../catalog";
-import { createEngineRegistry, FAKE_CLI_PATH, fakeExecEngine } from "../registry";
+import { createEngineRegistry, FAKE_AGENT_PATH, FAKE_CLI_PATH, fakeExecEngine } from "../registry";
 import type { EngineRegistry } from "../types";
 import { ExecSession } from "./exec-session";
+
+const LAUNCH_STDIO = join(import.meta.dir, "launch-stdio.ts");
 
 const cleanups: (() => void | Promise<void>)[] = [];
 const dirs: string[] = [];
@@ -60,11 +65,15 @@ interface Harness {
   leaveRunningTurn(sessionId: string): Turn;
 }
 
-function setup(adapter: ExecAdapterId, overrides: Partial<SessionManagerDeps> = {}): Harness {
+function setup(
+  adapter: ExecAdapterId,
+  overrides: Partial<SessionManagerDeps> = {},
+  builtin = fakeExecEngine(adapter),
+): Harness {
   const db = openDatabase(tempDir());
   cleanups.push(() => db.close());
   const bus = createBus();
-  const engines = createEngineRegistry({ db, bus, builtins: [fakeExecEngine(adapter)] });
+  const engines = createEngineRegistry({ db, bus, builtins: [builtin] });
   const make = () => {
     const manager = createSessionManager({ db, bus, engines, ...overrides });
     cleanups.push(() => manager.stopAll());
@@ -135,6 +144,137 @@ const GEMINI_REFUSED =
 
 const ADAPTERS: ExecAdapterId[] = ["codex", "gemini", "cursor", "antigravity"];
 
+describe.each(ADAPTERS)("the %s command line's arguments", (adapter) => {
+  test("hold neither the MCP key nor a connection's secret", async () => {
+    const key = randomHex(16);
+    const h = setup(adapter, {
+      mcpServersFor: () => [
+        builtinMcpSpec("http://127.0.0.1:9", key),
+        {
+          name: "github",
+          transport: "http",
+          url: "https://api.example.com/mcp",
+          headers: { Authorization: "Bearer ghp_EXAMPLESECRET" },
+        },
+        {
+          name: "db",
+          transport: "stdio",
+          command: "pg-mcp",
+          args: [],
+          env: { PGPASSWORD: "hunter2hunter2" },
+        },
+      ],
+    });
+    const session = h.create();
+    expect((await h.turn(session.id, "echo-argv")).status).toBe("completed");
+    const argv = answers(h.items(session.id)).at(-1) ?? "";
+    expect(argv).toStartWith("[");
+    for (const secret of [key, "ghp_EXAMPLESECRET", "hunter2hunter2"]) {
+      expect(argv).not.toContain(secret);
+    }
+  }, 20_000);
+});
+
+describe.each(["codex", "gemini"] as const)("%s: a connection's variables", (adapter) => {
+  test("never reach the CLI under their real names; Codex keeps the hidden ones from commands", async () => {
+    const h = setup(adapter, {
+      mcpServersFor: () => [
+        {
+          name: "db",
+          transport: "stdio",
+          command: "pg-mcp",
+          args: [],
+          env: { PGPASSWORD: "hunter2hunter2", PATH: "/opt/pg-mcp/bin" },
+        },
+      ],
+    });
+    const session = h.create();
+    expect((await h.turn(session.id, "echo-env")).status).toBe("completed");
+    const seen = JSON.parse(answers(h.items(session.id)).at(-1) ?? "{}") as Record<string, string>;
+    expect(seen.PGPASSWORD).toBeUndefined();
+    expect(seen.PATH ?? seen.Path).not.toBe("/opt/pg-mcp/bin");
+    if (adapter === "codex") {
+      expect(Object.keys(seen).filter((name) => name.startsWith("VATAHA_MCP"))).toEqual([]);
+    }
+    expect(seen.PATH ?? seen.Path).toBeDefined();
+  }, 20_000);
+});
+
+test("codex under Ask first says once that a connection's tools are refused", async () => {
+  const h = setup("codex", {
+    mcpServersFor: () => [
+      builtinMcpSpec("http://127.0.0.1:9", randomHex(16)),
+      { name: "github", transport: "http", url: "https://api.example.com/mcp" },
+    ],
+  });
+  const session = h.create({ autonomy: "ask" });
+  await h.turn(session.id, "reply: one");
+  await h.turn(session.id, "reply: two");
+  expect(notices(h.items(session.id)).filter((n) => n.includes("github"))).toEqual([
+    'Under "Ask first", Codex refuses the tools of github when it runs from its command line: the agent must work freely to use them on this engine.',
+  ]);
+}, 20_000);
+
+test("a session keeps the driver it was created with; a new one takes the new driver", async () => {
+  const exec = fakeExecEngine("codex");
+  const dual = {
+    ...exec,
+    definition: {
+      ...exec.definition,
+      launch: { command: process.execPath, args: [FAKE_AGENT_PATH] },
+      drivers: ["exec" as const, "acp" as const],
+    },
+  };
+  const h = setup("codex", {}, dual);
+  const before = h.create();
+  expect((await h.turn(before.id, "reply: from exec")).status).toBe("completed");
+  const thread = h.engineSessionId(before.id);
+  h.engines.setDriver("fake-codex", "acp");
+  await h.sessions.stop(before.id);
+  expect((await h.turn(before.id, "echo-argv")).status).toBe("completed");
+  expect(answers(h.items(before.id)).at(-1)).toContain('"resume"');
+  expect(h.engineSessionId(before.id)).toBe(thread);
+  const after = h.create();
+  expect((await h.turn(after.id, "echo-argv")).status).toBe("completed");
+  expect(answers(h.items(after.id)).at(-1)).not.toStartWith("[");
+}, 30_000);
+
+describe("launch-stdio", () => {
+  test("gives the server its variables under their real names and drops the hidden ones", async () => {
+    const script =
+      "process.stdout.write(JSON.stringify({ env: process.env, input: await Bun.stdin.text() }))";
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        LAUNCH_STDIO,
+        "PGPASSWORD=VATAHA_MCP_TOKEN_2_0",
+        "EMPTY=VATAHA_MCP_TOKEN_2_9",
+        "--",
+        process.execPath,
+        "-e",
+        script,
+      ],
+      {
+        env: { ...process.env, VATAHA_MCP_TOKEN_2_0: "hunter2hunter2" },
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    child.stdin.write("ping");
+    await child.stdin.end();
+    const out = JSON.parse(await new Response(child.stdout).text()) as {
+      env: Record<string, string>;
+      input: string;
+    };
+    expect(await child.exited).toBe(0);
+    expect(out.env.PGPASSWORD).toBe("hunter2hunter2");
+    expect(out.env.VATAHA_MCP_TOKEN_2_0).toBeUndefined();
+    expect(out.env.EMPTY).toBeUndefined();
+    expect(out.input).toBe("ping");
+  }, 20_000);
+});
+
 describe.each(ADAPTERS)("the %s command line through the session manager", (adapter) => {
   test("answers, runs tools and continues its own session on the next turn", async () => {
     const h = setup(adapter);
@@ -159,6 +299,10 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
     const turn = await h.turn(session.id, "fail: quota is gone");
     expect(turn.status).toBe("failed");
     expect(notices(h.items(session.id)).join("\n")).toContain("quota is gone");
+    // What the CLI reported it spent before failing is kept (Gemini and Antigravity say).
+    if (adapter === "gemini" || adapter === "antigravity") {
+      expect(turn.usage?.inputTokens).toBe(10);
+    }
   }, 20_000);
 
   test("a CLI that dies without a result reports its exit and stderr", async () => {
@@ -190,6 +334,45 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
     if (adapter === "cursor" || adapter === "antigravity") expect(text).toContain("<the message>");
     expect(text).toContain("Its error output began: (nothing)");
   }, 20_000);
+
+  test("the turn ends with the CLI's exit, not with a helper that holds its output", async () => {
+    const h = setup(adapter);
+    const session = h.create();
+    const started = Date.now();
+    const turn = await h.turn(session.id, "leave-child: 8000\nreply: done\nafter-done: AFTER");
+    expect(turn.status).toBe("completed");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    const said = answers(h.items(session.id)).join("\n");
+    expect(said).not.toContain("AFTER");
+    // Stopped with the CLI's group on macOS and Linux; on Windows it ends on its own.
+    const pid = Number(/left (\d+)/.exec(said)?.[1]);
+    await until(() => !isProcessRunning(pid), process.platform === "win32" ? 15_000 : 3_000);
+  }, 30_000);
+
+  test("a session the CLI lost starts over once, preamble first, and says so", async () => {
+    const h = setup(adapter);
+    const session = h.create({ preamble: "PREAMBLE" });
+    expect((await h.turn(session.id, "reply: one")).status).toBe("completed");
+    const lost = h.engineSessionId(session.id);
+    expect(lost).not.toBeNull();
+    const turn = await h.turn(session.id, "lost-session\necho-session\necho-prompt");
+    expect(turn.status).toBe("completed");
+    const said = answers(h.items(session.id)).at(-1) ?? "";
+    expect(said).toContain("resumed=false");
+    expect(said).toContain("PREAMBLE");
+    expect(h.engineSessionId(session.id)).not.toBe(lost);
+    expect(notices(h.items(session.id))).toEqual([
+      "The engine could not continue its earlier session, so this turn started a new one.",
+    ]);
+    // The new session goes on.
+    expect((await h.turn(session.id, "echo-session")).status).toBe("completed");
+    expect(answers(h.items(session.id)).at(-1)).toContain("resumed=true");
+    // Once per turn: a fresh session that fails too is reported as usual.
+    expect((await h.turn(session.id, "lost-session\ncrash")).status).toBe("failed");
+    expect(
+      notices(h.items(session.id)).filter((n) => n.startsWith("The engine could not")),
+    ).toHaveLength(2);
+  }, 30_000);
 
   test("stop holds the queue; the held prompt continues the CLI's session after a restart", async () => {
     const h = setup(adapter);
@@ -313,6 +496,16 @@ describe("command-line engine details", () => {
       "GPT-6.1 Sol needs Codex 0.159.0 or newer; this one is codex-cli 0.150.0. Upgrade: ",
     );
   });
+
+  test("a NUL character in an argument prompt is refused without echoing the message", async () => {
+    const h = setup("cursor");
+    const session = h.create();
+    const turn = await h.turn(session.id, "keep this private\0and this");
+    expect(turn.status).toBe("failed");
+    const said = notices(h.items(session.id)).join("\n");
+    expect(said).toContain("NUL character");
+    expect(said).not.toContain("keep this private");
+  }, 20_000);
 
   test("a prompt too long for the command line is refused, not cut", async () => {
     const h = setup("cursor");

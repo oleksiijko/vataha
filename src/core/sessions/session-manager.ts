@@ -1,6 +1,8 @@
 import {
   type Autonomy,
   autonomySchema,
+  type EngineDriver,
+  engineDriverSchema,
   type ITEM_BASE_KEYS,
   type Item,
   type ItemOfKind,
@@ -33,6 +35,7 @@ import {
 import type { EngineEvent, PermissionRequest, ToolEvent } from "../engines/acp-session";
 import { messageOf } from "../engines/detect";
 import { type EngineSession, openEngineSession, plainFailure } from "../engines/engine-session";
+import { SessionLostError, TurnFailedError } from "../engines/turn-failure";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type {
@@ -86,6 +89,8 @@ interface Launch {
   autonomy: Autonomy;
   preamble: string | null;
   agentId: string | null;
+  /** The driver the session opens with; null until a session older than the column opens. */
+  driver: EngineDriver | null;
 }
 
 interface Live {
@@ -146,12 +151,16 @@ const launchRowSchema = z.object({
   autonomy: autonomySchema,
   preamble: z.string().nullable(),
   agent_id: z.string().nullable(),
+  driver: engineDriverSchema.nullable(),
 });
 
 /** The command a tool call runs, when the engine put one in its input. */
 const commandInputSchema = z.object({ command: z.union([z.string(), z.array(z.string())]) });
 
 const ASK_ALWAYS: PermissionPolicy = { decide: () => "ask" };
+
+const SESSION_LOST_NOTICE =
+  "The engine could not continue its earlier session, so this turn started a new one.";
 
 const STOP_NOTICES: Partial<Record<StopReason, string>> = {
   max_tokens: "The engine stopped because it reached its token limit.",
@@ -240,7 +249,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const row = launchRowSchema.parse(
       db
         .query(
-          "SELECT model, engine_mode, autonomy, preamble, agent_id FROM sessions WHERE id = ?1",
+          "SELECT model, engine_mode, autonomy, preamble, agent_id, driver FROM sessions WHERE id = ?1",
         )
         .get(sessionId),
     );
@@ -265,6 +274,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         autonomy: row.autonomy,
         preamble: row.preamble,
         agentId: row.agent_id,
+        driver: row.driver,
       },
       engine: null,
       opening: null,
@@ -495,10 +505,22 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     live.session = { ...live.session, engineSessionId };
   }
 
+  /** The engine lost the session it continued: the next turn starts a new one, preamble first. */
+  function forgetEngineSession(live: Live): void {
+    db.query("UPDATE sessions SET engine_session_id = NULL WHERE id = ?1").run(live.session.id);
+    live.session = { ...live.session, engineSessionId: null };
+    live.sendPreamble = true;
+  }
+
   async function openEngine(live: Live): Promise<EngineSession> {
     const { session } = live;
-    const engine = deps.engines.get(session.engineId);
+    // One driver cannot continue the other's engine session: a session keeps its driver.
+    const engine = deps.engines.get(session.engineId, live.launch.driver ?? undefined);
     if (!engine) throw new Error(`The engine "${session.engineId}" no longer exists`);
+    if (live.launch.driver !== engine.driver) {
+      db.query("UPDATE sessions SET driver = ?1 WHERE id = ?2").run(engine.driver, session.id);
+      live.launch = { ...live.launch, driver: engine.driver };
+    }
     if (engine.status && !engine.status.installed) {
       throw new Error(
         `${engine.label} is not available: ${engine.status.problem}. ${engine.installHint}`,
@@ -630,7 +652,20 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
           : null;
       if (!running.cancelRequested) {
         try {
-          result = await engine.prompt(preamble ? [preamble, text] : [text]);
+          try {
+            result = await engine.prompt(preamble ? [preamble, text] : [text]);
+          } catch (error) {
+            if (!(error instanceof SessionLostError) || running.cancelRequested) throw error;
+            // Once per turn: the engine already started over, so a second failure is its own.
+            forgetEngineSession(live);
+            addItem(live.session.id, running.turn.id, {
+              kind: "notice",
+              level: "warning",
+              text: SESSION_LOST_NOTICE,
+            });
+            const again = live.launch.preamble;
+            result = await engine.prompt(again ? [again, text] : [text]);
+          }
         } finally {
           // Until the engine names its session (an exec engine does during its first turn)
           // it kept nothing of this turn, so the preamble goes again with the next one.
@@ -679,7 +714,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       ...running.turn,
       status,
       stopReason: result?.stopReason ?? (cancelled ? "cancelled" : null),
-      usage: result?.usage ?? null,
+      usage: result?.usage ?? (failure instanceof TurnFailedError ? failure.usage : null),
       endedAt: Date.now(),
     };
     const row = turnToRow(turn);
@@ -787,6 +822,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         role: input.role,
         preamble: input.preamble,
         agent_id: input.agentId ?? null,
+        driver: deps.engines.get(input.engineId)?.driver ?? null,
       });
       return session;
     },

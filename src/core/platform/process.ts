@@ -59,6 +59,42 @@ export async function stopProcessTree(proc: ChildProcess, graceMs = 2_000): Prom
   signalGroup(proc.pid, "SIGKILL");
 }
 
+/** How long a process's output is still read after it exited. */
+const OUTPUT_AFTER_EXIT_MS = 1_000;
+
+/**
+ * The exit code of `proc`, once it exited and `reading` (its output, read to the end) has
+ * finished, or after OUTPUT_AFTER_EXIT_MS more if it has not: the result is the exit, not the
+ * pipes closing, since a child it left behind can hold them open. Then reading is cancelled and
+ * what is left in the process's group is stopped, unless the caller is already stopping it. A
+ * descendant that left the group (setsid, a detached child), or any leftover on Windows once the
+ * process exited, cannot be stopped portably; the call still returns on time.
+ */
+export async function exitThenDrain(
+  proc: ChildProcess,
+  readers: ReadableStreamDefaultReader<Uint8Array>[],
+  reading: Promise<unknown>,
+  stopping: () => boolean,
+): Promise<number> {
+  const exitCode = await proc.exited;
+  const closed = await Promise.race([
+    reading.then(
+      () => true,
+      () => true,
+    ),
+    Bun.sleep(OUTPUT_AFTER_EXIT_MS).then(() => false),
+  ]);
+  if (!closed) {
+    for (const reader of readers) reader.cancel().catch(() => {});
+    if (!stopping()) {
+      stopProcessTree(proc, 0).catch((error: unknown) =>
+        console.error(`[process] could not stop what process ${proc.pid} left behind:`, error),
+      );
+    }
+  }
+  return exitCode;
+}
+
 /** Whether a process with this pid is still running (signal 0 sends nothing). */
 export function isProcessRunning(pid: number): boolean {
   try {

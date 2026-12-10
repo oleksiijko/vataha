@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Opt-in smoke test of the real built-in engines: `bun scripts/smoke-engines.ts [--driver exec]`.
+ * Opt-in smoke test of the real built-in engines:
+ * `bun scripts/smoke-engines.ts [--driver exec] [--engine <id>]`, where `--engine` tests one only.
  * For each installed engine it opens a session in a new temp folder, sends one prompt asking
  * for the single word OK, and reports pass or fail with the engine's error text. It sends
  * exactly one prompt per engine and never retries. Not part of `bun run check`.
@@ -18,6 +19,7 @@ import { randomHex } from "@shared/ids";
 import { z } from "zod";
 import { AcpSession } from "../src/core/engines/acp-session";
 import { EXEC_CATALOGS, execReadiness, mergeModels } from "../src/core/engines/catalog";
+import { claudeCodeLaunch } from "../src/core/engines/claude-code";
 import { detectEngine, messageOf } from "../src/core/engines/detect";
 import type { EngineSession } from "../src/core/engines/engine-session";
 import { EXEC_ADAPTERS } from "../src/core/engines/exec/adapters";
@@ -168,7 +170,8 @@ async function smoke(entry: Entry): Promise<Result> {
   const started = Date.now();
   try {
     const opened = await AcpSession.open({
-      launch: definition.launch,
+      // The launch line a session gets (the registry applies the same rule).
+      launch: claudeCodeLaunch(definition.launch, status.version),
       cwd,
       mcpServers: [],
       resumeId: null,
@@ -206,9 +209,13 @@ async function smoke(entry: Entry): Promise<Result> {
 }
 
 const execDriver = process.argv.includes("--driver") && process.argv.includes("exec");
+const only = process.argv.includes("--engine")
+  ? process.argv[process.argv.indexOf("--engine") + 1]
+  : undefined;
 const results: Result[] = [];
 for (const entry of builtinEngines({})) {
   if (execDriver && !entry.definition.exec) continue;
+  if (only !== undefined && entry.definition.id !== only) continue;
   process.stdout.write(`${entry.definition.id}${execDriver ? " (exec)" : ""}… `);
   const result = execDriver ? await smokeExec(entry) : await smoke(entry);
   if (!result) continue;
