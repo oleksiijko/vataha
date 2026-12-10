@@ -14,7 +14,7 @@ import { Button } from "@/ui/button";
 import { toastFailure } from "@/ui/failure";
 import { InlineCode } from "@/ui/inline-code";
 import { Input } from "@/ui/input";
-import { PageHeader } from "@/ui/layout";
+import { PageHeader, Truncated } from "@/ui/layout";
 import { ErrorState, ListSkeleton } from "@/ui/states";
 import { needsYouEdge, StatusGlyph } from "@/ui/status";
 
@@ -151,7 +151,7 @@ function RowFrame({
         <span className="mt-0.5 shrink-0">{glyph}</span>
         <div className="grid min-w-0 flex-1 gap-0.5">
           <div className="flex min-w-0 items-baseline gap-2">
-            <span className="min-w-0 truncate font-medium text-ui">{title}</span>
+            <Truncated className="min-w-0 font-medium text-ui">{title}</Truncated>
             <span className="ml-auto shrink-0 text-meta text-muted-foreground tabular-nums">
               {relativeTime(since, now)}
             </span>

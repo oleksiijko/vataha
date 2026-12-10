@@ -18,6 +18,7 @@ import {
 } from "@/ui/dialog";
 import { NameList } from "@/ui/identity";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { StatusGlyph } from "@/ui/status";
 
 /** The core's cap on the tasks a new room starts with (`newRoomSchema`). */
@@ -159,11 +160,9 @@ export function CreateRoomDialog({ open, onOpenChange }: CreateRoomDialogProps) 
                           disabled && "cursor-not-allowed",
                         )}
                       >
-                        <span
-                          className={cn("truncate text-ui", disabled && "text-muted-foreground")}
-                        >
+                        <Truncated className={cn("text-ui", disabled && "text-muted-foreground")}>
                           {task.title}
-                        </span>
+                        </Truncated>
                         <span
                           id={`${task.id}-why`}
                           className="truncate text-meta text-muted-foreground"

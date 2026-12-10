@@ -1,7 +1,6 @@
 import type * as React from "react";
 import { cn } from "@/lib/utils";
-import { CopyButton } from "@/ui/copy-button";
-import { splitCommands } from "./engine-status";
+import { InlineCode } from "@/ui/inline-code";
 
 type SectionHeaderProps = {
   title: string;
@@ -69,23 +68,7 @@ export function SettingGroup({ className, ...props }: React.ComponentProps<"div"
 export function CommandText({ text, className }: { text: string; className?: string }) {
   return (
     <p className={cn("min-w-0 break-words text-ui leading-6", className)}>
-      {splitCommands(text).map((part, index) =>
-        part.kind === "text" ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one fixed string
-          <span key={index}>{part.value}</span>
-        ) : (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one fixed string
-          <span key={index} className="inline-flex max-w-full items-center align-middle">
-            <code
-              title={part.value}
-              className="truncate rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-mono text-foreground"
-            >
-              {part.value}
-            </code>
-            <CopyButton text={part.value} label={`Copy “${part.value}”`} className="size-6" />
-          </span>
-        ),
-      )}
+      <InlineCode text={text} copy />
     </p>
   );
 }

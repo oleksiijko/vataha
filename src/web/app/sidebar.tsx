@@ -19,6 +19,7 @@ import {
 } from "@/ui/dropdown-menu";
 import { IconButton } from "@/ui/icon-button";
 import { Kbd } from "@/ui/kbd";
+import { Truncated } from "@/ui/layout";
 import { ScrollArea } from "@/ui/scroll-area";
 import { Skeleton } from "@/ui/skeleton";
 import { ListSkeleton } from "@/ui/states";
@@ -179,7 +180,7 @@ function ProjectSwitcher({ rail }: { rail: boolean }) {
       </span>
       {!rail && (
         <>
-          <span className="min-w-0 flex-1 truncate text-left font-medium">{name}</span>
+          <Truncated className="min-w-0 flex-1 text-left font-medium">{name}</Truncated>
           <ChevronsUpDown className="size-4 shrink-0 stroke-[1.5] text-muted-foreground" />
         </>
       )}
@@ -266,7 +267,6 @@ function TaskRow({ task }: { task: Task }) {
   return (
     <NavLink
       to={`/tasks/${task.id}`}
-      title={task.title}
       className={cn(
         rowClass,
         "relative text-foreground",
@@ -274,7 +274,7 @@ function TaskRow({ task }: { task: Task }) {
       )}
     >
       <StatusGlyph status={task.status} attention={task.attention} />
-      <span className="min-w-0 flex-1 truncate">{task.title}</span>
+      <Truncated className="min-w-0 flex-1">{task.title}</Truncated>
     </NavLink>
   );
 }

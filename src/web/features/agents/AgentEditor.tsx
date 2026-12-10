@@ -10,7 +10,9 @@ import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { Hint } from "@/ui/help";
 import { AgentAvatar, EngineGlyph } from "@/ui/identity";
+import { InlineCode } from "@/ui/inline-code";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { Segmented } from "@/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import {
@@ -198,7 +200,7 @@ function EditorForm({
       <SheetHeader className="border-b border-border px-5 pt-5 pb-4">
         <SheetTitle id={`${formId}-title`} className="flex items-center gap-2.5">
           <AgentAvatar name={draft.name || "?"} color={draft.color} size="lg" />
-          <span className="truncate">{agent ? agent.name : "New agent"}</span>
+          <Truncated>{agent ? agent.name : "New agent"}</Truncated>
         </SheetTitle>
         <SheetDescription className="sr-only">
           {agent ? "Change how this agent works." : "Set up who works on a task."}
@@ -508,11 +510,12 @@ function EngineNotice({
   const text =
     readiness.kind === "not_installed" ? (
       <>
-        {label} isn't installed on this computer, so this agent can't work yet. {readiness.fix}
+        {label} isn't installed on this computer, so this agent can't work yet.{" "}
+        <InlineCode text={readiness.fix} />
       </>
     ) : readiness.kind === "problem" ? (
       <>
-        {label} can't run yet: {readiness.message}
+        {label} can't run yet: <InlineCode text={readiness.message} />
       </>
     ) : (
       <>Vataha hasn't checked {label} on this computer yet.</>

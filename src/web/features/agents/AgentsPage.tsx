@@ -29,7 +29,7 @@ import {
 } from "@/ui/dropdown-menu";
 import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar, EngineGlyph, NameList } from "@/ui/identity";
-import { PageHeader } from "@/ui/layout";
+import { PageHeader, Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { AgentEditor } from "./AgentEditor";
@@ -183,7 +183,7 @@ function AgentCard({
       >
         <span className="flex min-w-0 items-center gap-2.5 pr-8">
           <AgentAvatar name={agent.name} color={agent.color} size="lg" />
-          <span className="truncate font-medium text-body">{agent.name}</span>
+          <Truncated className="font-medium text-body">{agent.name}</Truncated>
         </span>
         <span className="flex min-w-0 items-center gap-2 text-ui text-muted-foreground">
           <EngineGlyph engineId={agent.engineId} size="sm" />

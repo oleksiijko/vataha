@@ -16,6 +16,7 @@ import {
 import { toastFailure } from "@/ui/failure";
 import { Hint, Term } from "@/ui/help";
 import { IconButton } from "@/ui/icon-button";
+import { Truncated } from "@/ui/layout";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { Switch } from "@/ui/switch";
 import { ConnectionDialog, originOf, TRANSPORT_LABEL } from "./ConnectionDialog";
@@ -196,16 +197,13 @@ function ConnectionRow({ connection, onEdit, onSaved, onRemovedElsewhere }: Conn
   return (
     <li className="flex items-center gap-3 border-b border-border py-3 last:border-b-0">
       <div className="grid min-w-0 flex-1 gap-0.5">
-        <label htmlFor={switchId} title={connection.name} className="truncate font-medium text-ui">
-          {connection.name}
+        <label htmlFor={switchId} className="min-w-0 font-medium text-ui">
+          <Truncated>{connection.name}</Truncated>
         </label>
-        <p
-          title={`${TRANSPORT_LABEL[connection.transport]}: ${summary(connection)}`}
-          className="truncate text-meta text-muted-foreground"
-        >
+        <Truncated className="text-meta text-muted-foreground">
           {TRANSPORT_LABEL[connection.transport]}:{" "}
           <span className="font-mono text-mono">{summary(connection)}</span>
-        </p>
+        </Truncated>
         <p className="text-meta text-muted-foreground">
           {audience}
           {secrets.length > 0 &&

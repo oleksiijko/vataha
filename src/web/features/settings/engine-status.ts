@@ -87,24 +87,3 @@ export function connectionAudience(engines: readonly Engine[]): string {
 export const NO_MCP_SENTENCE = "It can't use connections, post in rooms or ask you questions.";
 export const WORK_FREELY_SENTENCE =
   "It uses your connections only for agents set to “Work freely”: under “Ask first” it refuses their tools, and the session's first message says which. Vataha's own tools work either way.";
-
-export type TextPart = { kind: "text" | "command"; value: string };
-
-/**
- * Splits the core's hints ("Sign in with `codex login`.") into prose and the commands
- * between backticks, so each command can be shown as code with a copy button. A lone
- * backtick stays text.
- */
-export function splitCommands(text: string): TextPart[] {
-  const parts: TextPart[] = [];
-  const pattern = /`([^`\n]+)`/g;
-  let last = 0;
-  for (const match of text.matchAll(pattern)) {
-    const start = match.index;
-    if (start > last) parts.push({ kind: "text", value: text.slice(last, start) });
-    parts.push({ kind: "command", value: match[1] ?? "" });
-    last = start + match[0].length;
-  }
-  if (last < text.length) parts.push({ kind: "text", value: text.slice(last) });
-  return parts;
-}

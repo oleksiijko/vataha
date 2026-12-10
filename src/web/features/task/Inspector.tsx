@@ -14,7 +14,7 @@ import { Button } from "@/ui/button";
 import { CopyButton } from "@/ui/copy-button";
 import { IconButton } from "@/ui/icon-button";
 import { EngineGlyph } from "@/ui/identity";
-import { PropertyRow } from "@/ui/layout";
+import { PropertyRow, Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/ui/tabs";
 import { senderName } from "./blocks";
@@ -215,7 +215,7 @@ function FileRow({ file, section }: { file: ChangedFile; section: string | null 
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen((v) => !v)}
-        title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+        title={file.oldPath ? `${file.oldPath} → ${file.path}` : undefined}
         className="flex h-8 w-full min-w-0 items-center gap-2 px-2 text-left text-ui hover:bg-accent"
       >
         <ChevronRightIcon
@@ -229,12 +229,12 @@ function FileRow({ file, section }: { file: ChangedFile; section: string | null 
           {status.letter}
         </span>
         <span className="sr-only">{status.word}:</span>
-        <span className="min-w-0 truncate">
+        <Truncated className="min-w-0">
           {slash >= 0 && (
             <span className="text-muted-foreground">{file.path.slice(0, slash + 1)}</span>
           )}
           {file.path.slice(slash + 1)}
-        </span>
+        </Truncated>
         <span className="ml-auto shrink-0 font-mono text-meta">
           {file.binary ? (
             <span className="text-muted-foreground">binary</span>
@@ -348,8 +348,8 @@ function ChecksTab({
       )}
       {project?.checkCommand && (
         <PropertyRow label="Command">
-          <code className="truncate font-mono text-mono" title={project.checkCommand}>
-            {project.checkCommand}
+          <code className="min-w-0 font-mono text-mono">
+            <Truncated>{project.checkCommand}</Truncated>
           </code>
         </PropertyRow>
       )}
@@ -377,11 +377,8 @@ function ChecksTab({
                   </span>
                 </div>
                 {round.command && (
-                  <code
-                    className="truncate font-mono text-mono text-muted-foreground"
-                    title={round.command}
-                  >
-                    {round.command}
+                  <code className="min-w-0 font-mono text-mono text-muted-foreground">
+                    <Truncated>{round.command}</Truncated>
                   </code>
                 )}
                 {round.output !== "" && (
@@ -430,9 +427,9 @@ function DetailsTab({
         {agent ? (
           <Link
             to={`/agents?agent=${agent.id}`}
-            className="truncate underline-offset-2 hover:underline"
+            className="min-w-0 underline-offset-2 hover:underline"
           >
-            {agent.name}
+            <Truncated>{agent.name}</Truncated>
           </Link>
         ) : (
           <span className="text-muted-foreground">None</span>
@@ -442,7 +439,7 @@ function DetailsTab({
         {agent ? (
           <>
             <EngineGlyph engineId={agent.engineId} size="sm" />
-            <span className="truncate">{engine?.label ?? agent.engineId}</span>
+            <Truncated className="min-w-0">{engine?.label ?? agent.engineId}</Truncated>
           </>
         ) : (
           <span className="text-muted-foreground">—</span>
@@ -459,9 +456,7 @@ function DetailsTab({
       <PropertyRow label="Branch">
         {task.branch ? (
           <>
-            <span className="truncate font-mono text-mono" title={task.branch}>
-              {task.branch}
-            </span>
+            <Truncated className="min-w-0 font-mono text-mono">{task.branch}</Truncated>
             <CopyButton text={task.branch} label="Copy branch name" />
           </>
         ) : (
@@ -473,20 +468,18 @@ function DetailsTab({
       <PropertyRow label="Folder">
         {task.worktreePath ? (
           <>
-            <span className="truncate font-mono text-mono" title={task.worktreePath}>
-              {task.worktreePath}
-            </span>
+            <Truncated className="min-w-0 font-mono text-mono">{task.worktreePath}</Truncated>
             <CopyButton text={task.worktreePath} label="Copy folder path" />
           </>
         ) : (
-          <span className="truncate text-muted-foreground" title={project?.path}>
+          <Truncated className="min-w-0 text-muted-foreground">
             {task.isolation === "none" ? (project?.path ?? "—") : "Made on start"}
-          </span>
+          </Truncated>
         )}
       </PropertyRow>
       {task.baseRef && (
         <PropertyRow label="Started from">
-          <span className="truncate font-mono text-mono">{task.baseRef}</span>
+          <Truncated className="min-w-0 font-mono text-mono">{task.baseRef}</Truncated>
         </PropertyRow>
       )}
       <PropertyRow label="Created">{relativeTime(task.createdAt, now)} ago</PropertyRow>
@@ -523,7 +516,7 @@ function RoomTab({ roomId }: { roomId: string }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <span className="min-w-0 truncate text-title-sm">{room?.name ?? "Room"}</span>
+        <Truncated className="min-w-0 text-title-sm">{room?.name ?? "Room"}</Truncated>
         {room?.paused && <Badge variant="warning">Paused</Badge>}
         <Button variant="outline" size="sm" className="ml-auto" asChild>
           <Link to={`/rooms/${roomId}`}>Open room</Link>

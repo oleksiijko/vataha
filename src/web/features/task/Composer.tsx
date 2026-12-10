@@ -19,6 +19,7 @@ import { toastFailure } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar } from "@/ui/identity";
 import { Kbd } from "@/ui/kbd";
+import { Truncated } from "@/ui/layout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import type { TaskActions } from "./actions";
@@ -264,7 +265,7 @@ function PermissionText({ permission, items }: { permission: Permission; items: 
         </pre>
       )}
       {!command && where && (
-        <p className="truncate font-mono text-mono text-muted-foreground">{where}</p>
+        <Truncated className="font-mono text-mono text-muted-foreground">{where}</Truncated>
       )}
     </div>
   );

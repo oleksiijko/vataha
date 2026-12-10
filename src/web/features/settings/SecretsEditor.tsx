@@ -3,6 +3,7 @@ import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { IconButton } from "@/ui/icon-button";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { newSecretRow, type SecretErrors, type SecretRow } from "./connection-form";
 
 type SecretsEditorProps = {
@@ -44,8 +45,8 @@ export function SecretsEditor({ label, noun, rows, onChange, errors, error }: Se
               <li key={row.rowId} className="grid gap-1" data-testid="secret-row">
                 <div className="flex items-center gap-2">
                   {row.stored ? (
-                    <code title={row.name} className="min-w-0 flex-1 truncate font-mono text-mono">
-                      {row.name}
+                    <code className="min-w-0 flex-1 font-mono text-mono">
+                      <Truncated>{row.name}</Truncated>
                     </code>
                   ) : (
                     <Input

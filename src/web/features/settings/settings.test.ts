@@ -30,7 +30,6 @@ import {
   driverChoices,
   engineHealth,
   NO_MCP_SENTENCE,
-  splitCommands,
   WORK_FREELY_SENTENCE,
 } from "./engine-status";
 import { readSettingsLocation, settingsHref } from "./sections";
@@ -140,21 +139,6 @@ describe("connectionReach", () => {
     expect(WORK_FREELY_SENTENCE).toBe(
       "It uses your connections only for agents set to “Work freely”: under “Ask first” it refuses their tools, and the session's first message says which. Vataha's own tools work either way.",
     );
-  });
-});
-
-describe("splitCommands", () => {
-  test("marks the commands between backticks", () => {
-    expect(splitCommands("Sign in with `codex login`.")).toEqual([
-      { kind: "text", value: "Sign in with " },
-      { kind: "command", value: "codex login" },
-      { kind: "text", value: "." },
-    ]);
-  });
-
-  test("leaves a lone backtick and plain text alone", () => {
-    expect(splitCommands("it's `odd")).toEqual([{ kind: "text", value: "it's `odd" }]);
-    expect(splitCommands("")).toEqual([]);
   });
 });
 

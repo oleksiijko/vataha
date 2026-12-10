@@ -35,6 +35,7 @@ import {
 import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar } from "@/ui/identity";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { StatusGlyph } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import type { TaskActions } from "./actions";
@@ -89,21 +90,21 @@ export function TaskHeader({
             <span className="flex min-w-0 shrink-0 items-center gap-1.5">
               <span aria-hidden>·</span>
               <AgentAvatar name={agent.name} color={agent.color} size="sm" />
-              <span className="truncate">{agent.name}</span>
+              <Truncated>{agent.name}</Truncated>
             </span>
           )}
           {project && (
             <span className="hidden min-w-0 items-center gap-1.5 md:flex">
               <span aria-hidden>·</span>
-              <span className="truncate">{project.name}</span>
+              <Truncated>{project.name}</Truncated>
             </span>
           )}
           {task.branch && (
-            <span className="hidden min-w-0 items-center gap-1 lg:flex" title={task.branch}>
+            <span className="hidden min-w-0 items-center gap-1 lg:flex">
               <span aria-hidden>·</span>
               <GitBranchIcon className="size-3.5 shrink-0" aria-hidden />
               <span className="sr-only">Branch</span>
-              <span className="truncate font-mono">{task.branch}</span>
+              <Truncated className="font-mono">{task.branch}</Truncated>
             </span>
           )}
         </div>
@@ -265,7 +266,7 @@ function Title({ task, actions }: { task: Task; actions: TaskActions }) {
   return (
     <h1 className="min-w-0 truncate text-title-sm">
       {archived ? (
-        <span title={task.title}>{task.title}</span>
+        <Truncated>{task.title}</Truncated>
       ) : (
         <button
           type="button"

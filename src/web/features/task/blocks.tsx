@@ -30,10 +30,12 @@ import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { toastFailure } from "@/ui/failure";
+import { InlineCode } from "@/ui/inline-code";
+import { Truncated } from "@/ui/layout";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import { DiffView } from "./DiffView";
 import { type DiffRow, diffCounts, lineDiff } from "./diff";
-import { CodeSpans, Markdown } from "./Markdown";
+import { Markdown } from "./Markdown";
 import {
   type Block,
   type CheckRound,
@@ -417,9 +419,9 @@ function ToolDetails({
       {command && <OutputBox label="Command">{`$ ${command}`}</OutputBox>}
       {diffs.map((diff) => (
         <div key={diff.path} className="overflow-hidden rounded-md border border-border">
-          <div className="truncate border-b border-border bg-surface-2 px-3 py-1 font-mono text-mono">
+          <Truncated className="border-b border-border bg-surface-2 px-3 py-1 font-mono text-mono">
             {diff.path}
-          </div>
+          </Truncated>
           <DiffView rows={diff.rows} label={`Changes to ${diff.path}`} />
         </div>
       ))}
@@ -856,7 +858,7 @@ function NoticeLine({ item }: { item: ItemOfKind<"notice"> }) {
         >
           <CircleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
           <span className="whitespace-pre-wrap">
-            <CodeSpans text={first} />
+            <InlineCode text={first} />
           </span>
         </p>
         {body && (
@@ -947,7 +949,7 @@ function ProposalCard({ item }: { item: ItemOfKind<"proposal"> }) {
           return (
             <li key={op.ref} className="flex items-center gap-2">
               <span className="text-muted-foreground">{OP_LABEL[op.op]}</span>
-              <span className="min-w-0 truncate">{proposalItemName(op)}</span>
+              <Truncated className="min-w-0">{proposalItemName(op)}</Truncated>
               {result && (
                 <Badge
                   variant={

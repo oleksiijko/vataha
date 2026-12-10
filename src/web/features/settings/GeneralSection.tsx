@@ -16,6 +16,7 @@ import { Button } from "@/ui/button";
 import { CopyButton } from "@/ui/copy-button";
 import { Hint } from "@/ui/help";
 import { AgentAvatar } from "@/ui/identity";
+import { Truncated } from "@/ui/layout";
 import { Segmented } from "@/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Skeleton } from "@/ui/skeleton";
@@ -234,12 +235,8 @@ function DataFolderRow() {
     >
       {dataDir ? (
         <span className="flex min-w-0 items-center gap-1">
-          <code
-            data-testid="data-folder"
-            title={dataDir}
-            className="min-w-0 truncate font-mono text-mono"
-          >
-            {dataDir}
+          <code data-testid="data-folder" className="min-w-0 font-mono text-mono">
+            <Truncated>{dataDir}</Truncated>
           </code>
           <CopyButton text={dataDir} label="Copy the data folder's path" />
         </span>

@@ -26,6 +26,7 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
 import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar } from "@/ui/identity";
+import { Truncated } from "@/ui/layout";
 import { LiveLine, needsYouEdge, StatusGlyph, statusLabel } from "@/ui/status";
 import { taskActions } from "./board-model";
 import { runTaskCommand } from "./task-actions";
@@ -250,7 +251,7 @@ function CardMeta({ task, agent }: { task: Task; agent: Agent | null }) {
       {agent ? (
         <>
           <AgentAvatar name={agent.name} color={agent.color} size="sm" />
-          <span className="min-w-0 truncate">{agent.name}</span>
+          <Truncated className="min-w-0">{agent.name}</Truncated>
         </>
       ) : (
         <span className="min-w-0 truncate">No agent</span>
@@ -274,11 +275,15 @@ function TaskHoverCard({ task, project }: { task: Task; project: Project | null 
       </p>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta">
         <dt className="text-muted-foreground">Project</dt>
-        <dd className="min-w-0 truncate">{project?.name ?? "—"}</dd>
+        <dd className="min-w-0">
+          <Truncated>{project?.name ?? "—"}</Truncated>
+        </dd>
         {task.branch && (
           <>
             <dt className="text-muted-foreground">Branch</dt>
-            <dd className="min-w-0 truncate font-mono text-mono">{task.branch}</dd>
+            <dd className="min-w-0 font-mono text-mono">
+              <Truncated>{task.branch}</Truncated>
+            </dd>
           </>
         )}
         {task.usage && (

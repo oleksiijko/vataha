@@ -14,6 +14,7 @@ import {
   CommandList,
 } from "@/ui/command";
 import { IconButton } from "@/ui/icon-button";
+import { Truncated } from "@/ui/layout";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { LiveLine, StatusGlyph } from "@/ui/status";
 import { MemberAvatar } from "./avatars";
@@ -59,19 +60,19 @@ function MemberRow({ member }: { member: MemberInfo }) {
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-baseline gap-1.5">
           {/* Both truncate; the handle takes at most half the line, so the name keeps the rest. */}
-          <span data-part="name" className="min-w-0 truncate font-medium text-ui">
+          <Truncated data-part="name" className="min-w-0 font-medium text-ui">
             {member.name}
-          </span>
-          <span
+          </Truncated>
+          <Truncated
             data-part="handle"
-            className="max-w-[calc(50%-0.375rem)] min-w-0 shrink-0 truncate text-meta text-muted-foreground"
+            className="max-w-[calc(50%-0.375rem)] min-w-0 shrink-0 text-meta text-muted-foreground"
           >
             @{member.handle}
-          </span>
+          </Truncated>
         </span>
-        <span className="truncate text-meta text-muted-foreground">
+        <Truncated className="text-meta text-muted-foreground">
           {task ? task.title : "This task is no longer available."}
-        </span>
+        </Truncated>
         {task && (
           <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
             <StatusGlyph

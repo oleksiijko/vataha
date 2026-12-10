@@ -35,6 +35,7 @@ import { CommandField, Field, fieldControlProps } from "@/ui/field";
 import { Hint, Term } from "@/ui/help";
 import { IconButton } from "@/ui/icon-button";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { Callout, SectionHeader } from "./parts";
@@ -109,15 +110,10 @@ export function ProjectsSection({ projectId }: { projectId: string | null }) {
               >
                 <FolderIcon className="size-4 shrink-0 stroke-[1.5] text-muted-foreground" />
                 <span className="grid min-w-0 flex-1 gap-0.5">
-                  <span title={project.name} className="truncate font-medium text-ui">
-                    {project.name}
-                  </span>
-                  <span
-                    title={project.path}
-                    className="truncate font-mono text-mono text-muted-foreground"
-                  >
+                  <Truncated className="font-medium text-ui">{project.name}</Truncated>
+                  <Truncated className="font-mono text-mono text-muted-foreground">
                     {project.path}
-                  </span>
+                  </Truncated>
                 </span>
                 <ChevronRightIcon className="size-4 shrink-0 stroke-[1.5] text-muted-foreground" />
               </Link>
@@ -155,8 +151,8 @@ function ProjectDetail({ project }: { project: Project }) {
       <div className="grid gap-3">
         <BackLink />
         <div className="flex items-center justify-between gap-3">
-          <h2 id="settings-project" title={project.name} className="min-w-0 truncate text-title-sm">
-            {project.name}
+          <h2 id="settings-project" className="min-w-0 text-title-sm">
+            <Truncated>{project.name}</Truncated>
           </h2>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -172,11 +168,8 @@ function ProjectDetail({ project }: { project: Project }) {
           </DropdownMenu>
         </div>
         <div className="flex min-w-0 items-center gap-1">
-          <code
-            title={project.path}
-            className="min-w-0 truncate font-mono text-mono text-muted-foreground"
-          >
-            {project.path}
+          <code className="min-w-0 font-mono text-mono text-muted-foreground">
+            <Truncated>{project.path}</Truncated>
           </code>
           <CopyButton text={project.path} label="Copy the folder's path" />
         </div>

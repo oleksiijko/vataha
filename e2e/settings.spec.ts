@@ -306,9 +306,11 @@ test.describe("settings, from injected state", () => {
   });
 
   test("an error in any section is announced", async ({ page }) => {
+    // A refusal the core explains is shown as it is (describeFailure); a 5xx would be the
+    // one calm sentence instead.
     const fail = (route: import("@playwright/test").Route) =>
       route.fulfill({
-        status: 500,
+        status: 409,
         contentType: "application/json",
         body: JSON.stringify({ error: "The core broke" }),
       });
@@ -383,14 +385,15 @@ test.describe("settings, from injected state", () => {
         // Anything reaching past the card, row, list, form or section it sits in.
         spilling: [...root.querySelectorAll<HTMLElement>("*")]
           .filter((e) => {
-            // Cut-off text is clipped on purpose; it carries a title (checked below).
+            // Cut-off text is clipped on purpose; hovering shows it whole (checked below).
             if (e.closest(".truncate")) return false;
             const box = e.parentElement?.closest("article, li, ul, form, section");
             return box && e.getBoundingClientRect().right > box.getBoundingClientRect().right + 1;
           })
           .map((e) => `${e.tagName} ${e.textContent?.slice(0, 40)}`),
+        // Every cut-off text is a Truncated: a tooltip trigger, which Radix marks with data-state.
         untitled: [...root.querySelectorAll<HTMLElement>(".truncate")]
-          .filter((e) => e.scrollWidth > e.clientWidth + 1 && !e.title)
+          .filter((e) => e.scrollWidth > e.clientWidth + 1 && !e.hasAttribute("data-state"))
           .map((e) => e.textContent?.slice(0, 40)),
       }));
 
@@ -406,6 +409,9 @@ test.describe("settings, from injected state", () => {
       );
       expect(await overflow(), path).toEqual({ sideways: false, spilling: [], untitled: [] });
     }
+    // The project page's path is cut off; hovering it shows the whole path.
+    await page.getByText(project.path).hover();
+    await expect(page.getByRole("tooltip")).toContainText(project.path);
   });
 
   test("an unknown section is General and an unknown project says so", async ({ page }) => {

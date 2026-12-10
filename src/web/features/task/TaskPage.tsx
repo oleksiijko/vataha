@@ -27,6 +27,7 @@ import { describeFailure } from "@/lib/failure";
 import { useSessionItems } from "@/lib/items";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
+import { InlineCode } from "@/ui/inline-code";
 import { PageHeader } from "@/ui/layout";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState } from "@/ui/states";
@@ -36,7 +37,6 @@ import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Conversation, type ConversationHandle } from "./Conversation";
 import { Inspector, type InspectorTab, useMediaQuery } from "./Inspector";
-import { CodeSpans } from "./Markdown";
 import { ConversationSkeleton, TaskSkeleton } from "./skeletons";
 import { INSPECTOR_SHORTCUT, STOP_SHORTCUT, TaskHeader } from "./TaskHeader";
 import {
@@ -483,7 +483,7 @@ function StartFailed({ task, engine }: { task: Task; engine: Engine | null }) {
       <pre className="font-mono text-mono whitespace-pre-wrap">{task.attention?.detail}</pre>
       <p className="text-ui">
         {problem && engine ? (
-          <CodeSpans
+          <InlineCode
             text={`${engine.label}: ${problem} ${engine.installHint} Then press Continue.`}
           />
         ) : (
@@ -517,11 +517,11 @@ function EngineProblem({ engine }: { engine: Engine }) {
           {notice ? `${engine.label} needs attention` : `${engine.label} cannot run right now`}
         </p>
         <p>
-          <CodeSpans text={engineProblem(engine) ?? ""} />
+          <InlineCode text={engineProblem(engine) ?? ""} />
         </p>
         <p className="text-meta text-muted-foreground">
           {/* A notice carries its own fix; the install hint is for a missing or broken engine. */}
-          {!notice && <CodeSpans text={`${engine.installHint} `} />}
+          {!notice && <InlineCode text={`${engine.installHint} `} />}
           <Link to="/settings?section=engines" className="underline underline-offset-2">
             Engine settings
           </Link>

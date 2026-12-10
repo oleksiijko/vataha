@@ -15,5 +15,7 @@ describe("codeSpans", () => {
     expect(codeSpans("no code here")).toEqual(["no code here"]);
     expect(codeSpans("one ` backtick")).toEqual(["one ` backtick"]);
     expect(codeSpans("`across\nlines`")).toEqual(["`across\nlines`"]);
+    expect(codeSpans("it's `odd")).toEqual(["it's `odd"]);
+    expect(codeSpans("")).toEqual([""]);
   });
 });
