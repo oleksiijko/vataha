@@ -1,0 +1,143 @@
+import type { RoomWithMembers } from "@shared/contracts";
+import { PauseIcon } from "lucide-react";
+import { Link } from "react-router";
+import { MemberAvatar } from "@/features/room/avatars";
+import { type Directory, senderName, useDirectory } from "@/features/room/members";
+import { pausedItself } from "@/features/room/messages";
+import { useLatestRoomMessage } from "@/lib/room-messages";
+import { relativeTime, useNow } from "@/lib/time";
+import { Badge } from "@/ui/badge";
+import { Skeleton } from "@/ui/skeleton";
+
+/** Newest room first. */
+export function sortRooms(rooms: readonly RoomWithMembers[]): RoomWithMembers[] {
+  return [...rooms].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** "Live · 2 working · 1 needs you", or "Paused" when the room wakes nobody. */
+function liveSummary(directory: Directory): string {
+  const count = (status: string) =>
+    directory.members.filter((member) => member.task?.status === status).length;
+  const working = count("working");
+  const needsYou = count("needs_you");
+  return [
+    "Live",
+    working > 0 ? `${working} working` : null,
+    needsYou > 0 ? `${needsYou} need${needsYou === 1 ? "s" : ""} you` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/**
+ * The room's newest line, "Ada: …", or why there is none. When the newest line is the
+ * core's own pause notice, the row already says why the room is paused.
+ */
+function LatestLine({ room, directory }: { room: RoomWithMembers; directory: Directory }) {
+  const latest = useLatestRoomMessage(room.id);
+  if (latest.isPending) return <Skeleton className="my-1 h-3 w-3/5" />;
+  if (latest.isError) return <span>Couldn't load the latest message.</span>;
+  const message = latest.message;
+  if (!message) return <span>No messages yet</span>;
+  if (room.paused && pausedItself(room, [message])) return null;
+  const text = message.text.replace(/\s+/g, " ");
+  if (message.sender === "system") return <span>{text}</span>;
+  return (
+    <span>
+      <span className="text-foreground">{senderName(message, directory)}:</span> {text}
+    </span>
+  );
+}
+
+function MemberStack({ directory }: { directory: Directory }) {
+  const shown = directory.members.slice(0, 3);
+  const more = directory.members.length - shown.length;
+  if (directory.members.length === 0) {
+    return <span className="w-19 shrink-0 text-meta text-muted-foreground">No members</span>;
+  }
+  return (
+    <span className="flex w-19 shrink-0 items-center gap-0.5" aria-hidden>
+      {shown.map((member) => (
+        <MemberAvatar key={member.taskId} member={member} size="sm" />
+      ))}
+      {more > 0 && <span className="ml-1 text-meta text-muted-foreground">+{more}</span>}
+    </span>
+  );
+}
+
+/** A row on the Rooms page: members, name, live or paused and why, the latest line. */
+export function RoomRow({ room }: { room: RoomWithMembers }) {
+  const directory = useDirectory(room);
+  const latest = useLatestRoomMessage(room.id).message;
+  const now = useNow();
+  const names = directory.members.map((member) => member.name).join(", ");
+  return (
+    <li>
+      <Link
+        to={`/rooms/${room.id}`}
+        className="flex items-start gap-3 rounded-lg px-3 py-2.5 transition-colors hover:bg-accent"
+      >
+        <span className="pt-0.5">
+          <MemberStack directory={directory} />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-medium text-body">{room.name}</span>
+            {room.paused ? (
+              <Badge variant="warning">
+                <PauseIcon aria-hidden />
+                Paused
+              </Badge>
+            ) : (
+              <span className="shrink-0 text-meta text-muted-foreground">
+                {liveSummary(directory)}
+              </span>
+            )}
+            {latest && (
+              <time
+                dateTime={new Date(latest.createdAt).toISOString()}
+                className="ml-auto shrink-0 text-meta text-muted-foreground tabular-nums"
+              >
+                {relativeTime(latest.createdAt, now)}
+              </time>
+            )}
+          </span>
+          {room.paused && room.pauseReason && (
+            <span className="truncate text-ui text-warning-foreground">{room.pauseReason}</span>
+          )}
+          <span className="truncate text-ui text-muted-foreground">
+            <LatestLine room={room} directory={directory} />
+          </span>
+          {names && <span className="sr-only">Members: {names}</span>}
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+/** A row of the 240 px list beside a room: the name, a pause mark, the latest line. */
+export function CompactRoomRow({ room, active }: { room: RoomWithMembers; active: boolean }) {
+  const directory = useDirectory(room);
+  return (
+    <li>
+      <Link
+        to={`/rooms/${room.id}`}
+        aria-current={active ? "page" : undefined}
+        className="flex flex-col gap-0.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent aria-[current=page]:bg-accent"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate font-medium text-ui">{room.name}</span>
+          {room.paused && (
+            <>
+              <PauseIcon aria-hidden className="size-3.5 shrink-0 stroke-2 text-warning" />
+              <span className="sr-only">Paused</span>
+            </>
+          )}
+        </span>
+        <span className="truncate text-meta text-muted-foreground">
+          <LatestLine room={room} directory={directory} />
+        </span>
+      </Link>
+    </li>
+  );
+}

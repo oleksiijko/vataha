@@ -1,0 +1,199 @@
+import type { RoomWithMembers, Task } from "@shared/contracts";
+import { UserMinus, UserPlus } from "lucide-react";
+import { useState } from "react";
+import { Link } from "react-router";
+import { api } from "@/lib/api";
+import { foldIntoState, useAgents, useRooms, useTasks } from "@/lib/data";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/ui/command";
+import { IconButton } from "@/ui/icon-button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
+import { LiveLine, StatusGlyph } from "@/ui/status";
+import { MemberAvatar } from "./avatars";
+import type { Directory, MemberInfo } from "./members";
+
+/** The core has no route to take a task out of a room yet (named in the handoff). */
+const REMOVE_UNAVAILABLE = "Taking a task out of a room isn't available yet.";
+
+/** Each member's task and how it is doing; opens the task. Adds tasks to the room. */
+export function MembersPanel({ room, directory }: { room: RoomWithMembers; directory: Directory }) {
+  return (
+    <aside
+      aria-label="Members"
+      className="flex w-70 shrink-0 flex-col border-l border-border bg-surface"
+    >
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border pr-3 pl-4">
+        <h2 className="text-title-sm">
+          Members{" "}
+          <span className="font-normal text-muted-foreground">{directory.members.length}</span>
+        </h2>
+        <AddMember room={room} />
+      </div>
+      {directory.members.length === 0 ? (
+        <p className="px-4 py-6 text-ui text-muted-foreground">
+          No members yet. Add a task, and its agent can read and post here.
+        </p>
+      ) : (
+        <ul className="min-h-0 flex-1 overflow-y-auto p-2">
+          {directory.members.map((member) => (
+            <MemberRow key={member.taskId} member={member} />
+          ))}
+        </ul>
+      )}
+    </aside>
+  );
+}
+
+function MemberRow({ member }: { member: MemberInfo }) {
+  const task = member.task;
+  const body = (
+    <>
+      <MemberAvatar member={member} className="mt-0.5" />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 items-baseline gap-1.5">
+          <span className="truncate font-medium text-ui">{member.name}</span>
+          <span className="shrink-0 text-meta text-muted-foreground">@{member.handle}</span>
+        </span>
+        <span className="truncate text-meta text-muted-foreground">
+          {task ? task.title : "This task is no longer available."}
+        </span>
+        {task && (
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
+            <StatusGlyph
+              status={task.status}
+              attention={task.attention}
+              size={14}
+              withLabel
+              className="shrink-0 text-meta"
+            />
+            {task.status === "working" && (
+              <LiveLine text={task.activity} lastEventAt={task.updatedAt} />
+            )}
+            {task.archivedAt !== null && (
+              <span className="text-meta text-muted-foreground">· Archived</span>
+            )}
+          </span>
+        )}
+      </span>
+    </>
+  );
+  const bodyClass = "flex min-w-0 flex-1 items-start gap-2.5 rounded-md py-2 pl-2";
+  return (
+    <li className="flex items-start gap-1 rounded-md hover:bg-accent" data-member={member.handle}>
+      {task ? (
+        <Link to={`/tasks/${task.id}`} className={bodyClass}>
+          {body}
+        </Link>
+      ) : (
+        <div className={bodyClass}>{body}</div>
+      )}
+      <IconButton
+        label={`Take @${member.handle} out of the room`}
+        disabledReason={REMOVE_UNAVAILABLE}
+        size="icon-sm"
+        className="mt-1.5 mr-1"
+      >
+        <UserMinus />
+      </IconButton>
+    </li>
+  );
+}
+
+/** Picks an open task that is in no room and adds it. One member per request (the core's rule). */
+function AddMember({ room }: { room: RoomWithMembers }) {
+  const tasks = useTasks().data ?? [];
+  const rooms = useRooms().data ?? [];
+  const agents = useAgents().data ?? [];
+  const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  const candidates = [...tasks]
+    .filter((task) => task.roomId !== room.id)
+    .sort(
+      (a, b) => Number(a.roomId !== null) - Number(b.roomId !== null) || b.updatedAt - a.updatedAt,
+    );
+  const roomName = (task: Task) => rooms.find((r) => r.id === task.roomId)?.name ?? "another room";
+  const agentName = (task: Task) =>
+    agents.find((agent) => agent.id === task.agentId)?.name ?? "No agent";
+
+  const add = async (task: Task) => {
+    setAdding(task.id);
+    setFailure(null);
+    try {
+      foldIntoState({
+        t: "room.updated",
+        room: await api.rooms.addMember(room.id, { taskId: task.id }),
+      });
+      setOpen(false);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : "The task was not added.");
+    } finally {
+      setAdding(null);
+    }
+  };
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setFailure(null);
+      }}
+    >
+      <PopoverTrigger asChild>
+        <IconButton label="Add a task to the room" size="icon-sm">
+          <UserPlus />
+        </IconButton>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 p-0">
+        <Command loop>
+          <CommandInput placeholder="Find a task…" aria-label="Find a task to add" />
+          <CommandList>
+            <CommandEmpty>
+              {tasks.length === 0 ? "There are no open tasks." : "No task matches."}
+            </CommandEmpty>
+            <CommandGroup heading="Open tasks">
+              {candidates.map((task) => {
+                const elsewhere = task.roomId !== null;
+                return (
+                  <CommandItem
+                    key={task.id}
+                    value={`${task.title} ${task.id}`}
+                    disabled={elsewhere || adding !== null}
+                    onSelect={() => void add(task)}
+                    className="h-auto min-h-9 py-1"
+                  >
+                    <StatusGlyph status={task.status} attention={task.attention} size={14} />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{task.title}</span>
+                      <span className="truncate text-meta text-muted-foreground">
+                        {elsewhere
+                          ? `In ${roomName(task)} · a task joins one room`
+                          : agentName(task)}
+                      </span>
+                    </span>
+                  </CommandItem>
+                );
+              })}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+        {failure && (
+          <p
+            role="alert"
+            className="border-t border-border px-3 py-2 text-meta text-danger-foreground"
+          >
+            {failure}
+          </p>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}

@@ -1,0 +1,95 @@
+import type { RoomMessage, RoomWithMembers } from "@shared/contracts";
+
+/** Consecutive messages from one sender closer together than this share one header. */
+export const GROUP_GAP_MS = 5 * 60_000;
+
+export type MessageBlock =
+  | { kind: "day"; key: string; label: string }
+  /** A core notice (who was not woken, a pause), shown as a quiet centred line. */
+  | { kind: "system"; key: string; message: RoomMessage }
+  | { kind: "group"; key: string; messages: RoomMessage[] };
+
+/** "user", "system" or "agent:<task id>": who a message speaks for. */
+export function senderKey(message: RoomMessage): string {
+  return message.sender === "agent" ? `agent:${message.senderTaskId ?? ""}` : message.sender;
+}
+
+const dayStart = (at: number) => {
+  const date = new Date(at);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+};
+
+/** "Today", "Yesterday", or the date ("Monday, 8 December"; with the year when not this year). */
+export function dayLabel(at: number, now: number): string {
+  const day = dayStart(at);
+  const today = dayStart(now);
+  if (day === today) return "Today";
+  if (day === dayStart(today - 1)) return "Yesterday";
+  const sameYear = new Date(day).getFullYear() === new Date(today).getFullYear();
+  return new Date(day).toLocaleDateString(undefined, {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+}
+
+/**
+ * Lays messages out for the channel: a day line where the date changes, system messages on
+ * their own, and runs of one sender within GROUP_GAP_MS under one header.
+ */
+export function groupMessages(messages: readonly RoomMessage[], now: number): MessageBlock[] {
+  const blocks: MessageBlock[] = [];
+  let lastDay: number | null = null;
+  let group: { kind: "group"; key: string; messages: RoomMessage[] } | null = null;
+  for (const message of messages) {
+    const day = dayStart(message.createdAt);
+    if (day !== lastDay) {
+      blocks.push({ kind: "day", key: `day-${day}`, label: dayLabel(message.createdAt, now) });
+      lastDay = day;
+      group = null;
+    }
+    if (message.sender === "system") {
+      blocks.push({ kind: "system", key: `msg-${message.id}`, message });
+      group = null;
+      continue;
+    }
+    const previous = group?.messages.at(-1);
+    if (
+      group &&
+      previous &&
+      senderKey(previous) === senderKey(message) &&
+      message.createdAt - previous.createdAt < GROUP_GAP_MS
+    ) {
+      group.messages.push(message);
+      continue;
+    }
+    group = { kind: "group", key: `msg-${message.id}`, messages: [message] };
+    blocks.push(group);
+  }
+  return blocks;
+}
+
+/**
+ * True when the room paused itself (a limit), false when someone paused it. The core posts a
+ * system message "Room paused: <reason> …" when, and only when, it pauses the room itself.
+ */
+export function pausedItself(room: RoomWithMembers, messages: readonly RoomMessage[]): boolean {
+  if (!room.paused || !room.pauseReason) return false;
+  const prefix = `Room paused: ${room.pauseReason}`;
+  return messages.some((m) => m.sender === "system" && m.text.startsWith(prefix));
+}
+
+export type NamedMember = { taskId: string; handle: string; hasRead: boolean };
+
+/**
+ * The members a message named, with whether each has read it since (its read mark moved
+ * past the message, by a wake or by reading the room). Members who left are skipped.
+ */
+export function namedMembers(message: RoomMessage, room: RoomWithMembers): NamedMember[] {
+  return message.mentions.flatMap((taskId) => {
+    const member = room.members.find((m) => m.taskId === taskId);
+    if (!member) return [];
+    return [{ taskId, handle: member.handle, hasRead: member.lastReadMessageId >= message.id }];
+  });
+}

@@ -1,4 +1,4 @@
-import type { FlowRunView, State, Task } from "@shared/contracts";
+import type { BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "./api";
 import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
@@ -55,6 +55,15 @@ export function connectStore(client: QueryClient = queryClient): () => void {
   };
 }
 
+/**
+ * Folds an API answer into the state as if its live frame had arrived, so a screen can use
+ * what it just created or changed without waiting for the frame. The frame, when it comes,
+ * is the same change and folds in to the same state.
+ */
+export function foldIntoState(frame: BusEventFrame, client: QueryClient = queryClient): void {
+  client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
+}
+
 function useAppState<T>(select: (state: State) => T) {
   return useQuery({ queryKey: STATE_KEY, queryFn: loadState, select });
 }
@@ -66,6 +75,8 @@ export const useStateQuery = () => useAppState((state) => state);
 
 /** Tasks that are not archived. */
 export const useTasks = () => useAppState((s) => s.tasks.filter(isOpen));
+/** Every task, archived ones included: room members and agents' history can be archived. */
+export const useAllTasks = () => useAppState((s) => s.tasks);
 export const useTask = (id: string | undefined) =>
   useAppState((s) => s.tasks.find((task) => task.id === id) ?? null);
 export const useAgents = () => useAppState((s) => s.agents);
