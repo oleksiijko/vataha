@@ -321,7 +321,7 @@ function MessageGroup({
               (fromUser ? (
                 <UserMark />
               ) : (
-                <MemberAvatar member={member ?? { agent: null, handle: "?", name: "An agent" }} />
+                <MemberAvatar member={member ?? { agent: null, handle: "?", name: "A removed agent" }} />
               ))}
           </div>
           {index > 0 && (

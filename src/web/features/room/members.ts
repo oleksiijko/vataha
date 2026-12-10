@@ -56,5 +56,5 @@ export function senderName(message: RoomMessage, directory: Directory): string {
   if (message.sender === "user") return "You";
   if (message.sender === "system") return "Room";
   const member = message.senderTaskId ? directory.byTaskId.get(message.senderTaskId) : undefined;
-  return member?.name ?? "An agent";
+  return member?.name ?? "A removed agent";
 }

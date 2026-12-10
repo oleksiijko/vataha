@@ -9,9 +9,14 @@ export type MessageBlock =
   | { kind: "system"; key: string; message: RoomMessage }
   | { kind: "group"; key: string; messages: RoomMessage[] };
 
-/** "user", "system" or "agent:<task id>": who a message speaks for. */
+/**
+ * "user", "system" or "agent:<task id>": who a message speaks for. The core clears the task
+ * id when the task is deleted, so such a message is its own sender: two removed agents never
+ * look like one.
+ */
 export function senderKey(message: RoomMessage): string {
-  return message.sender === "agent" ? `agent:${message.senderTaskId ?? ""}` : message.sender;
+  if (message.sender !== "agent") return message.sender;
+  return message.senderTaskId ? `agent:${message.senderTaskId}` : `removed:${message.id}`;
 }
 
 const dayStart = (at: number) => {

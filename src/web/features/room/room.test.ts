@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { RoomMessage, RoomWithMembers } from "@shared/contracts";
 import { mergeNewestPage, mergeOlderPage, upsertMessages } from "@/lib/room-messages";
+import { buildDirectory, senderName } from "./members";
 import { activeMention, insertMention, matchMentions, mentionSegments } from "./mentions";
 import { GROUP_GAP_MS, groupMessages, namedMembers, pausedItself } from "./messages";
 
@@ -161,6 +162,20 @@ describe("mentionSegments", () => {
 });
 
 describe("groupMessages", () => {
+  test("messages from agents whose tasks are gone are never grouped together", () => {
+    // The core clears a deleted task's id from its messages.
+    const blocks = groupMessages(
+      [
+        message(1, { sender: "agent", senderTaskId: null }),
+        message(2, { sender: "agent", senderTaskId: null }),
+      ],
+      NOW,
+    ).filter((block) => block.kind === "group");
+    expect(blocks).toHaveLength(2);
+    const gone = message(3, { sender: "agent", senderTaskId: null });
+    expect(senderName(gone, buildDirectory(null, [], []))).toBe("A removed agent");
+  });
+
   test("groups one sender's close messages and breaks on another sender or a gap", () => {
     const messages = [
       message(1),
