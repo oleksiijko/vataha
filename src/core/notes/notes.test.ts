@@ -29,7 +29,7 @@ import {
   NOTES_PROMPT_MAX_BYTES,
 } from "@shared/limits";
 import { createBus } from "../bus";
-import { openDatabase } from "../db/db";
+import { type Db, openDatabase } from "../db/db";
 import { insertRow, projectToRow } from "../db/rows";
 import { HttpError } from "../http/server";
 import { makeTempDir } from "../testing";
@@ -42,7 +42,10 @@ import { composeNoteList, composeNotesSection, mentionedPaths } from "./prompt";
 setDefaultTimeout(30_000);
 
 const dirs: string[] = [];
+const dbs: Db[] = [];
 afterAll(() => {
+  // Windows cannot delete a database file that is still open.
+  for (const db of dbs) db.close();
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 const sha256 = (data: string | Uint8Array) =>
@@ -56,6 +59,7 @@ const temp = () => {
 function setup(projectPath: string) {
   const dataDir = temp();
   const db = openDatabase(dataDir);
+  dbs.push(db);
   const bus = createBus();
   const events: string[] = [];
   bus.onAny((frame) => events.push(frame.t));
@@ -260,14 +264,17 @@ describe("checking refs safely", () => {
   });
 
   test("a folder swapped for a link out after the check is not read through", async () => {
+    // Windows does not rename a folder while a file in it is open, so the swap cannot be staged.
+    if (process.platform === "win32") return;
     const dir = temp();
     const away = temp();
     writeFiles(dir, { "d/secret.txt": "decoy\n" });
     writeFiles(away, { "secret.txt": "outside\nline 2\nline 3\n" });
-    const checking = checkRefs(dir, [{ path: "d/secret.txt", line: 3 }]);
+    // Awaited from the start, so a failed swap cannot leave the refusal to a later test.
+    const checking = reason(checkRefs(dir, [{ path: "d/secret.txt", line: 3 }]));
     renameSync(join(dir, "d"), join(dir, "d-old"));
     symlinkSync(away, join(dir, "d"), "junction");
-    expect(await reason(checking)).toContain("d/secret.txt");
+    expect(await checking).toContain("d/secret.txt");
   });
 
   test("a file replaced by a FIFO does not hang the freshness check", async () => {
