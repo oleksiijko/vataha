@@ -183,7 +183,11 @@ export function createAdvisor(deps: {
       if (before === undefined || before.status !== seen.status || before.checks !== seen.checks) {
         dropAll();
       } else if (before.archivedAt !== seen.archivedAt) {
-        dropProject(task.projectId);
+        // For an agent whose engine does not follow rules, where it has open tasks feeds its
+        // record (rulesCannotStop), which every project's tips read.
+        const agent = task.agentId ? getAgent(db, task.agentId) : null;
+        if (agent && !(deps.followsRules?.(agent) ?? true)) dropAll();
+        else dropProject(task.projectId);
       }
     }),
     bus.on("task.removed", ({ taskId }) => {
@@ -206,9 +210,18 @@ export function createAdvisor(deps: {
       .all(agentId)
       .map((r) => r.projectId);
 
+  /** Projects where the agent has tasks that are not archived: where it may still work. */
+  const activeProjectIds = (agentId: string) =>
+    db
+      .query<{ projectId: string }, [string]>(
+        "SELECT DISTINCT project_id AS projectId FROM tasks WHERE agent_id = ?1 AND archived_at IS NULL",
+      )
+      .all(agentId)
+      .map((r) => r.projectId);
+
   const rulesCannotStop = (agent: Agent) =>
     !(deps.followsRules?.(agent) ?? true) &&
-    agentProjectIds(agent.id).some((id) => deps.hasDenyRule?.(id) ?? false);
+    activeProjectIds(agent.id).some((id) => deps.hasDenyRule?.(id) ?? false);
 
   const computeRecords = () =>
     new Map(

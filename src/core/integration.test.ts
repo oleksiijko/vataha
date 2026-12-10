@@ -1089,6 +1089,37 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
         undefined,
         409,
       );
+      // Only projects where the agent has tasks that are not archived count: an agent whose
+      // record was earned elsewhere is held back by one open task in the denying project, and
+      // offered the tip again once that task is archived.
+      const wanderer = seed.agent({
+        name: "Wanderer",
+        engineId: "fake-codex",
+        createdAt: now - 60 * DAY,
+        updatedAt: now - 60 * DAY,
+      });
+      for (let i = 0; i < EARNED_MIN_FINISHED; i++) {
+        const task = seed.task(plain, wanderer, { createdAt: now - 2 * DAY });
+        seed.path(task, [
+          ["working", now - DAY],
+          ["review", now - DAY + HOUR],
+          ["done", now - HOUR],
+        ]);
+        if (i < EARNED_MIN_PERMISSIONS) seed.permission(task, now - DAY + MINUTE, "allow");
+      }
+      const visit = await to.post<Task>(
+        "/api/tasks",
+        { prompt: "reply: x", projectId: project.id, agentId: wanderer.id, isolation: "none" },
+        201,
+      );
+      const plainTips = async () =>
+        (await to.get<AdvisorView>(`/api/advisor?projectId=${plain.id}&days=7`)).tips.map(
+          (t) => t.id,
+        );
+      expect(await plainTips()).not.toContain(tipOf(wanderer));
+      await to.post(`/api/tasks/${visit.id}/archive`);
+      expect(await plainTips()).toContain(tipOf(wanderer));
+
       // Without the deny rule the codex agent's record earns it too.
       await to.request("PUT", `/api/projects/${project.id}/rules`, { rules: [] });
       const after = await to.get<AdvisorView>(`/api/advisor?projectId=${project.id}&days=7`);

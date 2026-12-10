@@ -272,8 +272,9 @@ interface EngineDefinition {
 }
 ```
 
-The engine as the UI sees it adds `driver` (the one in use), `asksPermission`
-(false for `exec`), `followsRules` (false for `exec`, section 19), `mcp`
+The engine as the UI sees it adds `driver` (the one in use), `followsRules`
+(false for `exec`: it never stops to ask, so project rules never reach it and
+"Ask first" runs it read-only; section 19), `mcp`
 (whether Vataha's MCP server reaches it) and
 `modeSupport` (model id → mode ids it takes). Its status adds `loggedIn` and a
 `notice` (signed out, or the CLI is older than the default model needs, with the
@@ -1441,8 +1442,10 @@ at least `EARNED_MIN_FINISHED` tasks, had at least `EARNED_MIN_PERMISSIONS`
 requests allowed and none refused (an answer of "none" is a refusal), and,
 when any of its tasks was checked, passed the first round in at least
 `EARNED_MIN_CHECK_PASS_SHARE` of them. It never holds for an agent whose
-engine does not follow rules (section 19) when a project it has tasks in has
-a deny rule: asking first is then the only thing that stops it.
+engine does not follow rules (section 19) when a project where it has a task
+that is not archived has a deny rule: asking first is then the only thing that
+stops it. Archiving such an agent's task drops every cached answer, so the tip
+comes back once its last open task in such a project is archived.
 
 `GET /api/advisor?projectId=&days=7|30` returns `AdvisorView`: four headline
 figures, `finishedTasks`, `enoughData` (at least `ADVISOR_ENOUGH_FINISHED`
@@ -1729,7 +1732,8 @@ type PermissionRule = {
   false`. In a project with a deny rule, such a task's chat gets one notice
   before its first turn: "<Engine> does not ask before acting, so this
   project's rules cannot stop it." The Advisor never offers such an agent
-  `earned_autonomy` while a project it has tasks in has a deny rule.
+  `earned_autonomy` while a project where it has a task that is not archived
+  has a deny rule.
 - Every automatic answer is written into the session as an item ("Allowed by
   rule: bun test"), so the transcript shows what was decided and why.
 
