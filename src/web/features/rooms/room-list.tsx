@@ -60,15 +60,17 @@ function LatestLine({ room, directory }: { room: RoomWithMembers; directory: Dir
   );
 }
 
-/** Up to three avatars and "+N", as wide as that and never wider than 7 rem. */
+/**
+ * Up to three avatars and "+N": at least three avatars wide, so names line up, and wider
+ * with "+N" up to 7 rem.
+ */
 function MemberStack({ directory }: { directory: Directory }) {
   const shown = directory.members.slice(0, 3);
   const more = directory.members.length - shown.length;
-  if (directory.members.length === 0) return null;
   return (
     <span
       data-part="members"
-      className="flex max-w-28 shrink-0 items-center gap-0.5 overflow-hidden"
+      className="flex min-w-19 max-w-28 shrink-0 items-center gap-0.5 overflow-hidden"
       aria-hidden
     >
       {shown.map((member) => (
