@@ -158,7 +158,7 @@ interface Prepared {
   plan: ImportPlan;
   agents: { agent: Agent; args: string[] }[];
   flows: { name: string; graph: FlowGraph }[];
-  agentIds: Record<string, string>;
+  agentIds: Map<string, string>;
   skippedFlowIds: string[];
 }
 
@@ -190,6 +190,41 @@ const sameAgent = (a: Agent, args: string[], b: ImportedAgent) =>
   a.instructions === b.instructions &&
   JSON.stringify(args) === JSON.stringify(b.args);
 
+/** An agent as the preview shows it, before it is written. */
+const planRow = (agent: ImportedAgent) => ({
+  key: agent.key,
+  name: agent.name,
+  engineId: agent.engineId,
+  model: agent.model,
+  engineMode: agent.engineMode,
+  autonomy: agent.autonomy,
+  instructions: agent.instructions.split("\n").slice(0, 3).join("\n").slice(0, 300),
+  args: agent.args,
+});
+
+// ponytail: a name heuristic; engines do not say which of their modes skip their prompts.
+const SKIPS_PROMPTS =
+  /bypass|yolo|full[-_ ]?access|danger|skip[-_ ]?permission|dont[-_]?ask|--force/i;
+
+/** Why the imported agent would act without asking the user, one sentence each. */
+function actsWithoutAsking(name: string, agent: ImportedAgent): string[] {
+  const warnings: string[] = [];
+  if (agent.autonomy === "free") {
+    warnings.push(`"${name}" works freely: it runs commands and changes files without asking.`);
+  }
+  if (agent.engineMode && SKIPS_PROMPTS.test(agent.engineMode)) {
+    warnings.push(
+      `"${name}" uses the engine mode "${agent.engineMode}", which may skip the engine's own permission prompts.`,
+    );
+  }
+  for (const arg of agent.args.filter((a) => SKIPS_PROMPTS.test(a))) {
+    warnings.push(
+      `"${name}" passes "${arg}" to the engine, which may skip its own permission prompts.`,
+    );
+  }
+  return warnings;
+}
+
 function prepare(
   raw: unknown,
   current: { agents: Agent[]; flows: Flow[]; argsOf(agentId: string): string[] },
@@ -208,8 +243,15 @@ function prepare(
     throw new HttpError(400, `This is not a Vataha export: ${firstIssue(envelope.error)}`);
 
   const problems: string[] = [];
-  const plan: ImportPlan = { agents: [], flows: [], problems };
-  const prepared: Prepared = { plan, agents: [], flows: [], agentIds: {}, skippedFlowIds: [] };
+  const warnings: string[] = [];
+  const plan: ImportPlan = { agents: [], flows: [], problems, warnings };
+  const prepared: Prepared = {
+    plan,
+    agents: [],
+    flows: [],
+    agentIds: new Map(),
+    skippedFlowIds: [],
+  };
   const agentNames = new Set(current.agents.map((a) => fold(a.name)));
   const now = Date.now();
 
@@ -240,7 +282,7 @@ function prepare(
       problems.push(`${label} ("${agent.name}") was left out: ${firstIssue(args.error)}.`);
       continue;
     }
-    if (Object.hasOwn(prepared.agentIds, agent.key)) {
+    if (prepared.agentIds.has(agent.key)) {
       problems.push(
         `${label} ("${agent.name}") was left out: another agent in the file uses the key "${agent.key}".`,
       );
@@ -250,15 +292,8 @@ function prepare(
       (a) => fold(a.name) === fold(agent.name) && sameAgent(a, current.argsOf(a.id), agent),
     );
     if (same) {
-      prepared.agentIds[agent.key] = same.id;
-      plan.agents.push({
-        key: agent.key,
-        name: agent.name,
-        action: "skip",
-        finalName: same.name,
-        engineId: agent.engineId,
-        args: agent.args,
-      });
+      prepared.agentIds.set(agent.key, same.id);
+      plan.agents.push({ ...planRow(agent), action: "skip", finalName: same.name });
       continue;
     }
     const clash = agentNames.has(fold(agent.name));
@@ -277,15 +312,9 @@ function prepare(
       updatedAt: now,
     };
     prepared.agents.push({ agent: created, args: agent.args });
-    prepared.agentIds[agent.key] = created.id;
-    plan.agents.push({
-      key: agent.key,
-      name: agent.name,
-      action: clash ? "rename" : "create",
-      finalName,
-      engineId: agent.engineId,
-      args: agent.args,
-    });
+    prepared.agentIds.set(agent.key, created.id);
+    plan.agents.push({ ...planRow(agent), action: clash ? "rename" : "create", finalName });
+    warnings.push(...actsWithoutAsking(finalName, agent));
   }
 
   const flowNames = new Set(current.flows.map((f) => fold(f.name)));
@@ -313,14 +342,14 @@ function prepare(
       );
       continue;
     }
-    const missing = agentRefs(graph).find((key) => !Object.hasOwn(prepared.agentIds, key));
+    const missing = agentRefs(graph).find((key) => !prepared.agentIds.has(key));
     if (missing !== undefined) {
       problems.push(
         `${label} ("${name}") was left out: it uses the agent "${missing}", which is not imported.`,
       );
       continue;
     }
-    const mapped = mapAgents(graph, (key) => prepared.agentIds[key] ?? key);
+    const mapped = mapAgents(graph, (key) => prepared.agentIds.get(key) ?? key);
     const same = current.flows.find(
       (f) => fold(f.name) === fold(name) && JSON.stringify(f.graph) === JSON.stringify(mapped),
     );
@@ -374,7 +403,8 @@ export function importDocument(
   return {
     applied: true,
     plan: prepared.plan,
-    agentIds: prepared.agentIds,
+    // fromEntries defines each key as an own property, `__proto__` included.
+    agentIds: Object.fromEntries(prepared.agentIds),
     flowIds: [...flows.map((f) => f.id), ...prepared.skippedFlowIds],
   };
 }

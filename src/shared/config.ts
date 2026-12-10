@@ -382,6 +382,11 @@ export const importPlanSchema = z.object({
       action: importActionSchema,
       finalName: z.string(),
       engineId: z.string(),
+      model: z.string().nullable(),
+      engineMode: z.string().nullable(),
+      autonomy: autonomySchema,
+      /** The first lines of the agent's instructions, for the preview. */
+      instructions: z.string(),
       /** Shown before anything is written: arguments reach the engine's command line. */
       args: z.array(z.string()),
     }),
@@ -395,6 +400,11 @@ export const importPlanSchema = z.object({
   ),
   /** Items that cannot be imported, each in one sentence; they are left out. */
   problems: z.array(z.string()),
+  /**
+   * Agents that would act without asking (autonomy "free", or an engine mode or argument that
+   * skips the engine's own permission prompts), each in one sentence. They are imported.
+   */
+  warnings: z.array(z.string()),
 });
 export type ImportPlan = z.infer<typeof importPlanSchema>;
 

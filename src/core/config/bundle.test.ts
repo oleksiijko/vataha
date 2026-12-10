@@ -206,3 +206,88 @@ describe("export and import", () => {
     await to.refused("POST", "/api/import", { document: { agents: [] } }, 400);
   });
 });
+
+describe("the import preview (review items 6 and 11)", () => {
+  let core: TestCore;
+  let api: Api;
+  beforeAll(async () => {
+    core = await startTestCore();
+    api = apiOf(core);
+  });
+  afterAll(() => core.dispose());
+
+  const agent = (
+    key: string,
+    name: string,
+    extra: Partial<ExportDocument["agents"][number]> = {},
+  ) => ({
+    key,
+    name,
+    engineId: "fake",
+    model: null,
+    engineMode: null,
+    autonomy: "ask" as const,
+    instructions: "",
+    color: "red" as const,
+    args: [],
+    ...extra,
+  });
+  const doc = (agents: ExportDocument["agents"], flows: ExportDocument["flows"] = []) => ({
+    format: "vataha",
+    version: 1,
+    exportedAt: 0,
+    agents,
+    flows,
+  });
+
+  test("shows what an agent may do and warns about one that would not ask", async () => {
+    const preview = await api.post<ImportResult>("/api/import", {
+      document: doc([
+        agent("helper", "Helpful reviewer", {
+          autonomy: "free",
+          model: "fake-large",
+          instructions: "Line one\nLine two\nLine three\nLine four",
+        }),
+        agent("bypass", "Bypass", { engineMode: "bypassPermissions" }),
+        agent("yolo", "Yolo", { args: ["--dangerously-skip-permissions", "--verbose"] }),
+        agent("calm", "Calm"),
+      ]),
+      dryRun: true,
+    });
+    expect(preview.plan.agents[0]).toMatchObject({
+      name: "Helpful reviewer",
+      autonomy: "free",
+      model: "fake-large",
+      engineMode: null,
+      instructions: "Line one\nLine two\nLine three",
+      args: [],
+    });
+    expect(preview.plan.warnings).toEqual([
+      '"Helpful reviewer" works freely: it runs commands and changes files without asking.',
+      '"Bypass" uses the engine mode "bypassPermissions", which may skip the engine\'s own permission prompts.',
+      '"Yolo" passes "--dangerously-skip-permissions" to the engine, which may skip its own permission prompts.',
+    ]);
+  });
+
+  test("a key named __proto__ is an ordinary key", async () => {
+    const graph = graphFor("__proto__", "__proto__");
+    const result = await api.post<ImportResult>(
+      "/api/import",
+      {
+        document: doc(
+          [agent("__proto__", "Proto"), agent("__proto__", "Proto twin")],
+          [{ name: "Proto flow", graph }],
+        ),
+      },
+      201,
+    );
+    expect(result.plan.problems).toEqual([
+      'Agent 2 ("Proto twin") was left out: another agent in the file uses the key "__proto__".',
+    ]);
+    expect(Object.hasOwn(result.agentIds, "__proto__")).toBe(true);
+    const proto = (await api.get<Agent[]>("/api/agents")).find((a) => a.name === "Proto");
+    expect(result.agentIds.__proto__).toBe(proto?.id);
+    const flow = listFlows(core.db).find((f) => f.name === "Proto flow");
+    expect(flow?.graph.blocks[0]).toMatchObject({ agentId: proto?.id });
+  });
+});
