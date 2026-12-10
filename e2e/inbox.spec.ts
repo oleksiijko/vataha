@@ -294,7 +294,7 @@ test.describe("inbox", () => {
     await expect(roomRows).toContainText(held.title);
   });
 
-  test("a setup proposal is accepted or declined in place", async ({ page }) => {
+  test("a setup proposal is applied or dismissed in place", async ({ page }) => {
     const proposal: ItemOfKind<"proposal"> = {
       ...base("ses000000003", 4),
       kind: "proposal",
@@ -316,7 +316,7 @@ test.describe("inbox", () => {
     const answers: unknown[] = [];
     await page.route("**/api/setup/proposals/*/answer", (route) => {
       answers.push(route.request().postDataJSON());
-      return route.fulfill({ json: { ok: true } });
+      return route.fulfill({ json: { ok: true, proposal } });
     });
     await openApp(page, "/inbox", { state: fresh() });
     const row = page.locator('[data-inbox-group="proposals"]').getByTestId("inbox-row");
@@ -324,12 +324,7 @@ test.describe("inbox", () => {
     await expect(row).toContainText("The setup assistant proposes 2 agents and 1 task.");
     await row.getByRole("button", { name: "Create all 3" }).click();
     await row.getByRole("button", { name: "Not now" }).click();
-    await expect
-      .poll(() => answers)
-      .toEqual([
-        { decision: "accept", refs: ["reviewer", "builder", "first"] },
-        { decision: "decline" },
-      ]);
+    await expect.poll(() => answers).toEqual([{ decision: "apply" }, { decision: "dismiss" }]);
   });
 
   test("when nothing waits it says so in one line", async ({ page }) => {

@@ -1,17 +1,28 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { IconButton } from "@/ui/icon-button";
+import { IconButton, type IconButtonProps } from "@/ui/icon-button";
 
-type CopyButtonProps = {
+type CopyButtonProps = Omit<IconButtonProps, "children" | "onClick" | "label"> & {
+  /** What is copied. */
   text: string;
-  /** What is copied, e.g. "Copy the install command". */
+  /** e.g. "Copy code", "Copy path". */
   label: string;
-  className?: string;
 };
 
-/** Copies `text`; the icon turns into a check for a moment, a refusal says so in a toast. */
-export function CopyButton({ text, label, className }: CopyButtonProps) {
+/** Copies `text`; says so when the browser refuses. True when it was copied. */
+export function copyText(text: string): Promise<boolean> {
+  return navigator.clipboard.writeText(text).then(
+    () => true,
+    () => {
+      toast.error("Could not copy", { description: "The browser refused the clipboard." });
+      return false;
+    },
+  );
+}
+
+/** Copies `text` to the clipboard; the icon turns into a check for a moment. */
+export function CopyButton({ text, label, size = "icon-sm", ...props }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -19,24 +30,16 @@ export function CopyButton({ text, label, className }: CopyButtonProps) {
     return () => clearTimeout(timer);
   }, [copied]);
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-    } catch (error) {
-      console.warn("[copy] the clipboard refused", error);
-      toast.error("Couldn't copy", { description: "Select the text and copy it yourself." });
-    }
-  };
-
   return (
     <IconButton
+      {...props}
+      size={size}
       label={copied ? "Copied" : label}
-      size="icon-sm"
-      className={className}
-      onClick={() => void copy()}
+      onClick={() => {
+        void copyText(text).then(setCopied);
+      }}
     >
-      {copied ? <CheckIcon className="text-success" /> : <CopyIcon />}
+      {copied ? <CheckIcon /> : <CopyIcon />}
     </IconButton>
   );
 }

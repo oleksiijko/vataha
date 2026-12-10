@@ -84,6 +84,11 @@ export interface PromptInput {
    * combined, the highest depth kept.
    */
   digest?: { roomId: string; messageIds: number[] };
+  /**
+   * What the chat shows when it differs from what the engine gets: the user's message in
+   * place of `text`, or null for no message at all. Only for a prompt that starts a turn.
+   */
+  shown?: string | null;
 }
 
 /**
@@ -137,6 +142,13 @@ export interface SessionManager {
   release(sessionId: string): boolean;
   /** Stops every child; called once when the core shuts down. */
   stopAll(): Promise<void>;
+  /** The texts of the prompts the session still holds or queues, oldest first. */
+  queuedTexts(sessionId: string): string[];
+  /**
+   * Takes the prompts the session still holds or queues, oldest first, once another session
+   * has sent them: their items stay where they are and read as sent.
+   */
+  takeQueued(sessionId: string): string[];
   /** Appends a `notice` item outside any turn (setup-command output, check results). Throws for an unknown session. */
   addNotice(sessionId: string, input: { level: "info" | "warning" | "error"; text: string }): Item;
   /** Adds a `proposal` item (a plan card) to the running turn, or outside any turn. Throws for an unknown session. */

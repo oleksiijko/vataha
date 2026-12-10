@@ -11,7 +11,7 @@ import {
   taskPatchSchema,
 } from "@shared/contracts";
 import type { Db } from "../db/db";
-import { getTask, getTaskSession, listTasks } from "../db/rows";
+import { getTask, listTaskSessionIds, listTasks } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
 import type { ItemPager } from "../sessions/types";
 import type { TaskRuntime } from "./types";
@@ -125,10 +125,16 @@ export function taskRoutes(deps: {
       handler: ({ params, url }) => {
         const task = current(params.id);
         const query = readQuery(url, itemsQuerySchema);
-        const session = getTaskSession(db, task.id);
-        const page: ItemsPage = session
-          ? deps.pageItems(session.id, { before: query.before, limit: query.limit })
-          : { items: [], hasMore: false };
+        // Every session the task had: a new agent takes over in a session of its own.
+        const pages = listTaskSessionIds(db, task.id).map((sessionId) =>
+          deps.pageItems(sessionId, { before: query.before, limit: query.limit }),
+        );
+        const items = pages.flatMap((p) => p.items).sort((a, b) => a.seq - b.seq);
+        const kept = items.slice(-query.limit);
+        const page: ItemsPage = {
+          items: kept,
+          hasMore: items.length > kept.length || pages.some((p) => p.hasMore),
+        };
         return json(page);
       },
     },

@@ -159,3 +159,22 @@ export function projectInstructions(instructions: string): string | null {
 /** Sent by Continue after a failed or interrupted turn. */
 export const CONTINUE_PROMPT =
   "Your last turn did not finish. Continue the task from where you stopped.";
+
+/** Told to an agent that takes over a task another agent worked on. */
+export const HANDOVER_LINE =
+  "Another agent worked on this task before you; its changes are in the workspace.";
+
+/**
+ * The first prompt of a session taking over a task: the task, the handover, then the
+ * user's messages (the new one, then those the old session still held).
+ */
+export function handoverPrompt(taskPrompt: string, messages: string[]): string {
+  return [taskPrompt, HANDOVER_LINE, ...messages].join("\n\n");
+}
+
+/** The chat's one line for what a takeover's first prompt carried besides the new message. */
+export function handoverNotice(agentName: string, earlier: number): string {
+  const messages =
+    earlier === 0 ? "" : ` and ${earlier} earlier ${earlier === 1 ? "message" : "messages"}`;
+  return `Sent to ${agentName} with the task's prompt${messages}; ${agentName} was told another agent worked here before.`;
+}

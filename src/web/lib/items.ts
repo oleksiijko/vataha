@@ -18,7 +18,8 @@ export function upsertItems(items: Item[], incoming: Item[]): Item[] {
 
 /**
  * Folds one live frame into the view. `item.delta` appends text to an agent message or
- * thought; a delta for an item not loaded yet is dropped (its upsert always comes first).
+ * thought and stamps it as just active; a delta for an item not loaded yet is dropped (its
+ * upsert always comes first).
  */
 export function foldItemFrame(view: ItemsView, frame: BusEventFrame): ItemsView {
   if (frame.t === "item.upsert") return { ...view, items: upsertItems(view.items, [frame.item]) };
@@ -27,7 +28,8 @@ export function foldItemFrame(view: ItemsView, frame: BusEventFrame): ItemsView 
   const target = view.items[index];
   if (!target || (target.kind !== "agent_message" && target.kind !== "agent_thought")) return view;
   const items = view.items.slice();
-  items[index] = { ...target, text: target.text + frame.delta };
+  // The delta carries no time; it arrived now, so the item was active now.
+  items[index] = { ...target, text: target.text + frame.delta, updatedAt: Date.now() };
   return { ...view, items };
 }
 
@@ -40,7 +42,22 @@ export function mergeNewestPage(current: ItemsView | undefined, page: ItemsPage)
   const newestLoaded = current.items.at(-1)?.seq ?? -1;
   const oldestFetched = page.items[0]?.seq ?? Number.POSITIVE_INFINITY;
   if (page.hasMore && oldestFetched > newestLoaded + 1) return page;
-  return { items: upsertItems(current.items, page.items), hasMore: current.hasMore };
+  return {
+    items: upsertItems(current.items, keepStreamedText(current.items, page.items)),
+    hasMore: current.hasMore,
+  };
+}
+
+/** A message still streaming may have had deltas folded in after the page was read. */
+function keepStreamedText(current: Item[], incoming: Item[]): Item[] {
+  const byId = new Map(current.map((item) => [item.id, item]));
+  return incoming.map((item) => {
+    const cached = byId.get(item.id);
+    if (item.kind !== "agent_message" && item.kind !== "agent_thought") return item;
+    if (cached?.kind !== item.kind) return item;
+    const longer = cached.text.length > item.text.length && cached.text.startsWith(item.text);
+    return longer ? { ...item, text: cached.text } : item;
+  });
 }
 
 /** Prepends an older page. */
@@ -79,11 +96,11 @@ export function useSessionItems({
   const query = useQuery({
     queryKey,
     enabled,
-    queryFn: async ({ signal }) =>
-      mergeNewestPage(
-        queryClient.getQueryData<ItemsView>(queryKey),
-        await fetchPage(undefined, signal),
-      ),
+    queryFn: async ({ signal }) => {
+      const page = await fetchPage(undefined, signal);
+      // The cache as it is now: frames folded in while the page loaded must stay.
+      return mergeNewestPage(queryClient.getQueryData<ItemsView>(queryKey), page);
+    },
     placeholderData: (previous) => previous,
   });
 
@@ -101,6 +118,9 @@ export function useSessionItems({
     if (!enabled || watchedKey === "") return;
     const ids = new Set(watchedKey.split(","));
     const unwatch = [...ids].map((sessionId) => watch(sessionId));
+    // Items written between the page fetch and the watch never arrive as frames: fetch the
+    // newest page once more now that they flow.
+    void queryClient.invalidateQueries({ queryKey: keyRef.current });
     const unsubscribe = subscribe((frame) => {
       const sessionId =
         frame.t === "item.upsert"
@@ -156,6 +176,8 @@ export function useSessionItems({
     /** Shown items; the previous key's while the new ones load. */
     items: query.data?.items ?? [],
     hasMore: query.data?.hasMore ?? false,
+    /** True while the shown items are still the previous key's. */
+    isPlaceholder: query.isPlaceholderData,
     /** True only on a first load with nothing to show. */
     isLoading: query.isLoading,
     error: query.error,

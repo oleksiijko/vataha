@@ -381,6 +381,73 @@ As built (ui-board), and why it differs:
   from, checks, usage.
 - Empty state before the first run: the prompt, and Start.
 
+**As built — where the task page differs from the above, and why** (ui-task,
+December 2026):
+
+- **Inspector tabs are Changes, Checks, Details and Room.** Checks lists each
+  round (command, result, output tail) and has its own "Checks could not run"
+  state; Room shows the latest messages and links to the room. Both were asked
+  for after this section was written.
+- **No line comments in Changes.** Selecting diff lines and "Send N comments"
+  is not built: the core has no comment route, and a message composed in the
+  inspector would duplicate the composer. Changes shows the file list and a
+  diff per file.
+- **No "Add to room" in the `⋯` menu.** There is no route that adds a running
+  task to a room; the menu has Stop the agent, Copy branch name, Archive and
+  Delete.
+- **Model and mode are read-only chips; there is no effort picker.** The core
+  has no per-task model, mode or effort: they belong to the agent. The chips
+  show the agent's values in the engine's own words, only when the engine
+  reports models and modes. Before the first run the agent itself can be
+  chosen, and so can a new one for a task whose agent was deleted, whenever no
+  turn runs (`PATCH /api/tasks/:id` with `agentId`; 409 while a turn or a
+  check runs). That closes the old agent's session; the next turn opens a fresh
+  one for the new agent, whose first prompt is the task's prompt, then
+  "Another agent worked on this task before you; its changes are in the
+  workspace.", then the message, then any messages the old session still held
+  or queued, in order. The chat shows each message once: the new turn's bubble
+  holds only the new message (none after Continue), held messages keep their
+  bubbles where they were written, now unmarked, and one line before the turn
+  says "Sent to <agent> with the task's prompt and N earlier messages; <agent>
+  was told another agent worked here before." The page has no place for raw
+  agent input, so the full text is not shown. The chat shows every session of
+  the task in order.
+- **A queued message cannot be removed.** The core has no route for it. A
+  queued message says "Queued"; after a Stop it says "Held" and the composer
+  says it goes out first with the next message.
+- **A message sent while the agent starts goes out when the first turn
+  begins.** The core refuses a message until the first prompt has reached the
+  agent, so Enter arms it instead: the composer says "Sends when the task
+  starts" with a Cancel, the text stays editable, and it is sent as it is then.
+  A failed send puts it back with the reason; a start that ends without a turn
+  leaves it unsent in the box. Meanwhile the task's prompt shows as the first
+  message, marked "Waiting for the task to start".
+- **Below 1280 px the inspector is a sheet**, not an overlay on the chat: the
+  shared sheet already handles focus, Escape and narrow screens.
+- **The inspector shortcut is D**, not I: G then I already opens the Inbox.
+- **The shell drops its 1024 × 700 minimum below the md breakpoint** so the
+  page works on a 390 px phone; above it the minimum stands.
+- **Check rounds come from the loaded chat.** The core keeps no check history
+  outside the conversation, so on a long chat the Checks tab lists only the
+  rounds whose messages are loaded and says so.
+- **A signed-out engine is shown from the engine's own notice.** The banner
+  shows the engine's problem with its install hint, or, for an installed engine
+  that needs attention (signed out, too old for a model), its notice with the
+  fix it names.
+- **Back goes to the previous page when there is one**, otherwise to the
+  board.
+- **An archived chat has one notice**, where the composer would be. Nothing in
+  its history can be acted on: proposals read "Not answered", unsent messages
+  "Not sent", and errors drop their next-step advice.
+- **Next steps under a notice name only what the task offers.** Warnings
+  suggest nothing. Errors suggest Continue only while the task offers it, and
+  sending a message only while it takes messages.
+- **Drafts are per tab.** Each tab keeps its own draft per task across a reload
+  (sessionStorage); the latest draft from any tab fills only a tab that opens
+  with none of its own (localStorage).
+- **The page's code loads on first visit.** It carries the Markdown renderer;
+  the app shows the task skeleton while it loads.
+
 ### Rooms
 
 - A room list (240 px) inside the page and the channel beside it.

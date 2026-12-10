@@ -187,6 +187,16 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
       return true;
     },
 
+    queuedTexts(sessionId) {
+      return state(sessionId).queue.map((input) => input.text);
+    },
+
+    takeQueued(sessionId) {
+      const st = state(sessionId);
+      st.held = false;
+      return st.queue.splice(0).map((input) => input.text);
+    },
+
     addNotice(sessionId, notice) {
       fake.notices.push({ sessionId, ...notice });
       const item: Item = { ...base(sessionId), turnId: null, kind: "notice", ...notice };

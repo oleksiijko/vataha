@@ -10,7 +10,7 @@ import { InboxPage } from "@/features/inbox/InboxPage";
 import { RoomPage } from "@/features/room/RoomPage";
 import { RoomsPage } from "@/features/rooms/RoomsPage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
-import { TaskPage } from "@/features/task/TaskPage";
+import { TaskSkeleton } from "@/features/task/skeletons";
 import { Shell } from "./shell";
 
 /**
@@ -25,7 +25,12 @@ export const routes: RouteObject[] = [
       { index: true, element: <HomePage /> },
       { path: "inbox", element: <InboxPage /> },
       { path: "board", element: <BoardPage /> },
-      { path: "tasks/:taskId", element: <TaskPage /> },
+      // Loaded on first visit: it carries the Markdown renderer, which no other screen needs.
+      {
+        path: "tasks/:taskId",
+        HydrateFallback: TaskSkeleton,
+        lazy: async () => ({ Component: (await import("@/features/task/TaskPage")).TaskPage }),
+      },
       { path: "rooms", element: <RoomsPage /> },
       { path: "rooms/:roomId", element: <RoomPage /> },
       { path: "flows", element: <FlowsPage /> },

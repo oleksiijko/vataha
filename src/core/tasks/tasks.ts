@@ -67,6 +67,8 @@ import {
   commandNotice,
   crewPreamble,
   deriveTitle,
+  handoverNotice,
+  handoverPrompt,
   oneLine,
 } from "./text";
 import type { CreateTaskInput, SetupRun, TaskRuntime, WakeDigest } from "./types";
@@ -599,12 +601,102 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   // ─── Starting ──────────────────────────────────────────────────────────────────────────
 
-  /** Whether the session was made for this agent, after the agent's last edit. */
-  function launchedAsAgent(session: Session, agent: Agent): boolean {
+  /** The agent a session was made for; null for sessions from before the core recorded it. */
+  function sessionAgentId(sessionId: string): string | null {
     const row = db
       .query<{ agent_id: string | null }, [string]>("SELECT agent_id FROM sessions WHERE id = ?1")
-      .get(session.id);
-    return row?.agent_id === agent.id && agent.updatedAt <= session.createdAt;
+      .get(sessionId);
+    return row?.agent_id ?? null;
+  }
+
+  /** Whether the session was made for this agent, after the agent's last edit. */
+  function launchedAsAgent(session: Session, agent: Agent): boolean {
+    return sessionAgentId(session.id) === agent.id && agent.updatedAt <= session.createdAt;
+  }
+
+  function createTaskSession(task: Task, agent: Agent, cwd: string): Session {
+    const session = sessions.create({
+      kind: "task",
+      taskId: task.id,
+      engineId: agent.engineId,
+      cwd,
+      model: agent.model,
+      engineMode: agent.engineMode,
+      // Section 19: a task with read access never runs freely; the user decides each
+      // command (the built-in read-only rules answer "ask").
+      autonomy: accessOf(task.id) === "read" ? "ask" : agent.autonomy,
+      role: "crew",
+      preamble: preambleFor(task, agent.instructions),
+      agentId: agent.id,
+    });
+    sessionTasks.set(session.id, task.id);
+    // Section 19: rules act on the requests an engine sends; a command-line engine sends
+    // none, so say so once, before its first turn, where a deny rule would be expected.
+    const engine = deps.engines?.get(agent.engineId);
+    const rules = settingsFor(mustProject(task)).rules;
+    if (engine && !engine.followsRules && rules.some((r) => r.decision === "deny")) {
+      notice(
+        session.id,
+        "info",
+        `${engine.label} does not ask before acting, so this project's rules cannot stop it.`,
+      );
+    }
+    return session;
+  }
+
+  /** A fresh session for the task's new agent, and the session that ran before it. */
+  type Takeover = { session: Session; previous: string; agent: Agent };
+
+  /**
+   * Where the next turn goes when the task's agent changed after another agent's session ran:
+   * a fresh session for the new agent, in the same workspace (or the one made earlier whose
+   * first prompt did not get through), and the session that ran before. Null when the
+   * current session stays.
+   */
+  function takeoverSession(task: Task): Takeover | null {
+    const session = getTaskSession(db, task.id);
+    const agent = task.agentId ? getAgent(db, task.agentId) : null;
+    if (!session || !agent) return null;
+    const owner = sessionAgentId(session.id);
+    if (prompted(session.id)) {
+      return owner === null || owner === agent.id
+        ? null
+        : { session: createTaskSession(task, agent, session.cwd), previous: session.id, agent };
+    }
+    const previous = db
+      .query<{ id: string }, [string, string]>(
+        `SELECT s.id FROM sessions s WHERE s.task_id = ?1 AND s.id != ?2
+           AND EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id)
+         ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1`,
+      )
+      .get(task.id, session.id);
+    return owner === agent.id && previous ? { session, previous: previous.id, agent } : null;
+  }
+
+  /**
+   * The takeover's first prompt: the task's prompt, the handover line, the user's message if
+   * there is one, then the messages the previous session still held, which then read as sent.
+   * The chat shows the new message alone, after one line saying what else went with it.
+   */
+  async function promptTakeover(
+    task: Task,
+    takeover: Takeover,
+    input: PromptInput | null,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const held = sessions.queuedTexts(takeover.previous);
+    const messages = input ? [input.text, ...held] : held;
+    sessions.addNotice(takeover.session.id, {
+      level: "info",
+      text: handoverNotice(takeover.agent.name, held.length),
+    });
+    await sessions.prompt(takeover.session.id, {
+      ...(input ?? { origin: "user" }),
+      text: handoverPrompt(task.prompt, messages),
+      shown: input ? input.text : null,
+    });
+    sessions.takeQueued(takeover.previous);
+    if (signal?.aborted) await sessions.cancel(takeover.session.id);
   }
 
   /** Workspace, session, setup command, then the task's prompt. */
@@ -621,31 +713,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       // the task's agent says now: same agent, not edited since the session was made.
       if (!session || !agent || !launchedAsAgent(session, agent)) {
         if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
-        session = sessions.create({
-          kind: "task",
-          taskId,
-          engineId: agent.engineId,
-          cwd: workspace.cwd,
-          model: agent.model,
-          engineMode: agent.engineMode,
-          // Section 19: a task with read access never runs freely; the user decides each
-          // command (the built-in read-only rules answer "ask").
-          autonomy: accessOf(taskId) === "read" ? "ask" : agent.autonomy,
-          role: "crew",
-          preamble: preambleFor(task, agent.instructions),
-          agentId: agent.id,
-        });
-        sessionTasks.set(session.id, taskId);
-        // Section 19: rules act on the requests an engine sends; a command-line engine sends
-        // none, so say so once, before its first turn, where a deny rule would be expected.
-        const engine = deps.engines?.get(agent.engineId);
-        if (engine && !engine.followsRules && settings.rules.some((r) => r.decision === "deny")) {
-          notice(
-            session.id,
-            "info",
-            `${engine.label} does not ask before acting, so this project's rules cannot stop it.`,
-          );
-        }
+        session = createTaskSession(task, agent, workspace.cwd);
       }
       const copiedText = copiedNotice(workspace.copied);
       if (copiedText) notice(session.id, "info", copiedText);
@@ -728,6 +796,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         return { task: waiting, done: Promise.resolve() };
       }
     }
+    // Another agent's session ran: the new agent starts afresh with the task's prompt.
+    const takeover = mode === "resume" ? takeoverSession(task) : null;
 
     const controller = new AbortController();
     live.run = controller;
@@ -736,8 +806,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       attention: null,
       activity: reached ? null : "Preparing workspace",
     });
-    const work =
-      session !== null && reached
+    const work = takeover
+      ? promptTakeover(task, takeover, null, controller.signal)
+      : session !== null && reached
         ? continueSession(session.id, controller.signal)
         : runFirstPrompt(taskId, controller.signal);
     const done = work
@@ -1140,7 +1211,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const overBudget = budgetReached(task);
     if (overBudget) throw budgetRefusal(overBudget);
     const session = getTaskSession(db, taskId);
-    if (!session || !prompted(session.id)) {
+    // A takeover whose first prompt did not get through left a session that has not run.
+    const reached = session !== null && prompted(session.id);
+    if (!session || (!reached && takeoverSession(task) === null)) {
       throw conflict(
         task.status === "todo"
           ? "Start the task first."
@@ -1148,8 +1221,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       );
     }
     assertWriterFree(task);
+    // Another agent's session ran: the new agent starts afresh with the task's prompt.
+    const takeover = takeoverSession(task);
     try {
-      await sessions.prompt(session.id, input);
+      if (takeover) {
+        await promptTakeover(task, takeover, input);
+      } else {
+        await sessions.prompt(session.id, input);
+      }
     } catch (error) {
       throw new HttpError(502, `The message did not reach the agent: ${messageOf(error)}`);
     }
@@ -1335,10 +1414,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     update(taskId, patch) {
       const task = mustTask(taskId);
       if (task.archivedAt !== null) throw conflict("The task is archived.");
-      const changesStart =
-        (patch.prompt !== undefined && patch.prompt !== task.prompt) ||
-        (patch.agentId !== undefined && patch.agentId !== task.agentId);
-      if (changesStart && task.status !== "todo") {
+      const changesPrompt = patch.prompt !== undefined && patch.prompt !== task.prompt;
+      const changesAgent = patch.agentId !== undefined && patch.agentId !== task.agentId;
+      // A task whose agent was deleted may choose another one, between turns.
+      if (changesAgent && task.agentId === null && task.status !== "todo") {
+        const live = liveOf(taskId);
+        if (turnBusy(taskId) || live.run || live.check) {
+          throw conflict("The agent cannot change while a turn runs.");
+        }
+        // The session belongs to the old agent's engine, model and instructions: close it.
+        // The next turn opens a fresh one for the new agent.
+        const session = getTaskSession(db, taskId);
+        if (session && prompted(session.id)) {
+          track(
+            live,
+            sessions.stop(session.id).catch((error: unknown) => {
+              console.warn(`[tasks] could not close session ${session.id}:`, error);
+            }),
+          );
+        }
+      } else if ((changesPrompt || changesAgent) && task.status !== "todo") {
         throw conflict("The prompt and the agent can change only before the task starts.");
       }
       if (patch.agentId !== undefined && !getAgent(db, patch.agentId)) {
