@@ -5,6 +5,7 @@ import {
   type Item,
   type ItemOfKind,
   type ItemsPage,
+  OK,
   permissionAnswerSchema,
   questionAnswerSchema,
   type Session,
@@ -839,7 +840,7 @@ export function sessionRoutes(deps: { sessions: SessionManager }): RouteModule {
       async handler({ req, params }) {
         const body = await readBody(req, permissionAnswerSchema);
         deps.sessions.answerPermission(params.id ?? "", body.optionId);
-        return json({ ok: true });
+        return json(OK);
       },
     },
     {
@@ -848,7 +849,7 @@ export function sessionRoutes(deps: { sessions: SessionManager }): RouteModule {
       async handler({ req, params }) {
         const body = await readBody(req, questionAnswerSchema);
         deps.sessions.answerQuestion(params.id ?? "", body.answer);
-        return json({ ok: true });
+        return json(OK);
       },
     },
   ];

@@ -1,6 +1,7 @@
 // /api/tasks/** (docs/ARCHITECTURE.md, section 12).
 
 import {
+  deleteTaskQuerySchema,
   type ItemsPage,
   itemsQuerySchema,
   newTaskSchema,
@@ -46,8 +47,9 @@ export function taskRoutes(deps: {
     {
       method: "DELETE",
       path: "/api/tasks/:id",
-      handler: async ({ params }) => {
-        await tasks.remove(current(params.id).id);
+      handler: async ({ params, url }) => {
+        const { force } = readQuery(url, deleteTaskQuerySchema);
+        await tasks.remove(current(params.id).id, { force });
         return new Response(null, { status: 204 });
       },
     },

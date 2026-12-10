@@ -5,7 +5,7 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import type { ChangedFile, Changes, Task } from "@shared/contracts";
+import type { ChangedFile, Changes, CommitSummary, Task } from "@shared/contracts";
 
 /** Every branch Vataha creates starts with this; only such branches are ever deleted. */
 export const BRANCH_PREFIX = "vataha/";
@@ -205,6 +205,72 @@ export async function defaultBranches(repo: string): Promise<Set<string>> {
 }
 
 /**
+ * Commits reachable from `tips` that no local branch, remote-tracking branch or tag holds,
+ * newest first. `dropping` is a branch about to be deleted, so it does not count as holding.
+ */
+export async function commitsOnlyIn(
+  repo: string,
+  tips: string[],
+  dropping: string | null,
+): Promise<CommitSummary[]> {
+  if (tips.length === 0) return [];
+  // For --branches the pattern is the name without refs/heads/ (git rev-parse --help).
+  const exclude = dropping ? [`--exclude=${dropping}`] : [];
+  const out = await gitOk(repo, [
+    "log",
+    "--no-decorate",
+    "--format=%H%x09%s",
+    ...tips,
+    "--not",
+    ...exclude,
+    "--branches",
+    "--remotes",
+    "--tags",
+    "--",
+  ]);
+  return out
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const tab = line.indexOf("\t");
+      return { sha: line.slice(0, tab), subject: line.slice(tab + 1) };
+    });
+}
+
+/** Paths in a worktree with changes that are not committed, new files included. */
+export async function uncommittedFiles(worktree: string): Promise<string[]> {
+  const out = await gitOk(worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  const entries = out.split("\0");
+  const paths: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i] ?? "";
+    if (entry.length < 4) continue;
+    paths.push(entry.slice(3));
+    // A rename or copy is followed by the path it came from.
+    if (entry[0] === "R" || entry[0] === "C") i++;
+  }
+  return paths.sort();
+}
+
+/** The commit a worktree has checked out, or null when it has none. */
+export async function headOf(worktree: string): Promise<string | null> {
+  const result = await git(worktree, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+
+/** Why deleting its task leaves `branch` alone, or null when the branch goes with the task. */
+export async function branchKeptBecause(
+  repo: string,
+  branch: string,
+  heldByAnotherTask: boolean,
+): Promise<string | null> {
+  if (!branch.startsWith(BRANCH_PREFIX)) return "Vataha did not create it";
+  if (heldByAnotherTask) return "another task uses it";
+  if ((await defaultBranches(repo)).has(branch)) return "it is the repository's default branch";
+  return null;
+}
+
+/**
  * Deletes a branch Vataha created. Returns null when it was deleted, otherwise why it was
  * kept: it is not ours, another task holds it, it is a default branch, or a worktree has it
  * checked out.
@@ -214,9 +280,8 @@ export async function deleteOwnBranch(
   branch: string,
   heldByAnotherTask: boolean,
 ): Promise<string | null> {
-  if (!branch.startsWith(BRANCH_PREFIX)) return "Vataha did not create it";
-  if (heldByAnotherTask) return "another task uses it";
-  if ((await defaultBranches(repo)).has(branch)) return "it is the repository's default branch";
+  const kept = await branchKeptBecause(repo, branch, heldByAnotherTask);
+  if (kept) return kept;
   if ((await listWorktrees(repo)).some((w) => w.branch === branch)) {
     return "a worktree has it checked out";
   }

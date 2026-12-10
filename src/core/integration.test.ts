@@ -3,24 +3,32 @@
 
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   type Agent,
   type Autonomy,
+  engineSchema,
   type Item,
   type ItemsPage,
+  noContentSchema,
+  okSchema,
   type Project,
   type RoomWithMembers,
+  roomWithMembersSchema,
   type ServerFrame,
   serverFrameSchema,
   type Task,
   type TaskStatus,
+  taskSchema,
+  unsavedWorkSchema,
 } from "@shared/contracts";
 import { CHECK_MAX_ROUNDS, ROOM_MAX_WAKES_PER_HOUR } from "@shared/limits";
+import { z } from "zod";
 import { getTaskSession, listTaskEvents, listTurns } from "./db/rows";
 import { makeTempDir, startTestCore, type TestCore } from "./testing";
-import { bunLine } from "./workspaces/test-repo";
+import { gitOk } from "./workspaces/git";
+import { bunLine, makeRepo, writeFiles } from "./workspaces/test-repo";
 
 const WAIT_MS = 15_000;
 setDefaultTimeout(60_000);
@@ -291,6 +299,80 @@ describe("the integrated core", () => {
     const checks = listTaskEvents(core.db, { taskId: task.id }).filter((e) => e.kind === "check");
     expect(checks).toHaveLength(1 + CHECK_MAX_ROUNDS);
     expectOneEventPerStatusChange(task.id);
+  });
+
+  test("action routes answer the shapes the contracts give them", async () => {
+    const project = await newProject();
+    const agent = await newAgent("ask");
+    const task = await newTask(project, agent, "permission: Touch a file");
+    const parse = async (res: Promise<Response>, schema: z.ZodType, status = 200) => {
+      const answer = await res;
+      expect(answer.status).toBe(status);
+      const text = await answer.text();
+      return schema.parse(text === "" ? null : JSON.parse(text));
+    };
+    const post = (path: string, body: unknown = {}) =>
+      core.api(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const mark = watcher.mark();
+    await parse(post(`/api/tasks/${task.id}/start`), taskSchema, 202);
+    await watcher.status(task.id, "needs_you", mark, "permission");
+    const request = (await items(task.id)).find((i) => i.kind === "permission");
+    if (request?.kind !== "permission") throw new Error("no permission item");
+    await parse(post(`/api/permissions/${request.requestId}/answer`, { optionId: null }), okSchema);
+    await watcher.status(task.id, "review", mark);
+    await parse(post(`/api/tasks/${task.id}/done`), taskSchema);
+    await parse(post(`/api/tasks/${task.id}/archive`), taskSchema);
+    await parse(post("/api/engines/refresh"), z.array(engineSchema));
+
+    const other = await newTask(project, agent, "reply: hi");
+    const room = await api.post<RoomWithMembers>(
+      "/api/rooms",
+      { name: "Shapes", taskIds: [] },
+      201,
+    );
+    await parse(
+      post(`/api/rooms/${room.id}/members`, { taskId: other.id }),
+      roomWithMembersSchema,
+      201,
+    );
+    await parse(post(`/api/rooms/${room.id}/pause`), roomWithMembersSchema);
+    await parse(post(`/api/rooms/${room.id}/resume`), roomWithMembersSchema);
+    await parse(
+      core.api(`/api/agents/${(await newAgent("free")).id}`, { method: "DELETE" }),
+      noContentSchema,
+      204,
+    );
+    await parse(core.api(`/api/tasks/${other.id}`, { method: "DELETE" }), noContentSchema, 204);
+  });
+
+  test("DELETE keeps a task whose work would be lost, unless forced", async () => {
+    const repo = await makeRepo();
+    dirs.push(repo);
+    const project = await api.post<Project>("/api/projects", { path: repo }, 201);
+    const task = await api.post<Task>(
+      "/api/tasks",
+      { prompt: "reply: done", projectId: project.id, agentId: (await newAgent("free")).id },
+      201,
+    );
+    const done = await run(task);
+    writeFiles(done.worktreePath ?? "", { "draft.md": "not saved\n" });
+
+    const refused = await core.api(`/api/tasks/${task.id}`, { method: "DELETE" });
+    expect(refused.status).toBe(409);
+    const body = unsavedWorkSchema.parse(await refused.json());
+    expect(body).toMatchObject({ unmergedCommits: [], uncommittedFiles: ["draft.md"] });
+    expect((await api.get<Task[]>("/api/tasks")).some((t) => t.id === task.id)).toBe(true);
+
+    const forced = await core.api(`/api/tasks/${task.id}?force=true`, { method: "DELETE" });
+    expect(forced.status).toBe(204);
+    expect(existsSync(done.worktreePath ?? "")).toBe(false);
+    const branches = await gitOk(repo, ["branch", "--format=%(refname:short)"]);
+    expect(branches.trim()).toBe("main");
   });
 
   describe("(e, f) rooms", () => {

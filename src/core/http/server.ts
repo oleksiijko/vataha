@@ -34,6 +34,8 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** More fields for the error body, next to `error`. */
+    readonly details: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -41,7 +43,8 @@ export class HttpError extends Error {
 
 export const json = (data: unknown, status = 200) => Response.json(data, { status });
 
-const errorResponse = (status: number, error: string) => json({ error }, status);
+const errorResponse = (status: number, error: string, details: Record<string, unknown> = {}) =>
+  json({ ...details, error }, status);
 
 function describeIssues(error: z.ZodError): string {
   return error.issues
@@ -116,7 +119,9 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       try {
         return await route.handler({ req, params: req.params, url: new URL(req.url) });
       } catch (error) {
-        if (error instanceof HttpError) return errorResponse(error.status, error.message);
+        if (error instanceof HttpError) {
+          return errorResponse(error.status, error.message, error.details);
+        }
         console.error(`[http] ${route.method} ${route.path} failed:`, error);
         return errorResponse(
           500,

@@ -19,7 +19,7 @@ import {
 import { HttpError } from "../http/server";
 import { makeTempDir } from "../testing";
 import { gitOk } from "../workspaces/git";
-import { bunLine, makeRepo, writeFiles } from "../workspaces/test-repo";
+import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
 import { createFakeSessions, type FakeSessions } from "./fake-sessions";
 import { createTaskService } from "./tasks";
 import { CONTINUE_PROMPT } from "./text";
@@ -796,6 +796,63 @@ describe("changes, archive and remove", () => {
     h.db.query("UPDATE tasks SET branch = ?2 WHERE id = ?1").run(holder.id, siblingBranch);
     await h.tasks.remove(sibling.id);
     expect((await gitOk(h.project.path, ["branch"])).includes(siblingBranch)).toBe(true);
+  });
+
+  test("remove refuses to drop unmerged commits or uncommitted files unless forced", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    const worktree = h.task(task.id).worktreePath ?? "";
+    const branch = h.task(task.id).branch ?? "";
+    const refusal = async () => {
+      try {
+        await h.tasks.remove(task.id);
+      } catch (error) {
+        expect(error).toBeInstanceOf(HttpError);
+        expect((error as HttpError).status).toBe(409);
+        return (error as HttpError).details;
+      }
+      throw new Error("Expected the removal to be refused");
+    };
+
+    writeFiles(worktree, { "notes.md": "draft\n", "src/new.ts": "x\n" });
+    expect(await refusal()).toEqual({
+      unmergedCommits: [],
+      uncommittedFiles: ["notes.md", "src/new.ts"],
+    });
+    const sha = await commitAll(worktree, "Add notes");
+    expect(await refusal()).toEqual({
+      unmergedCommits: [{ sha, subject: "Add notes" }],
+      uncommittedFiles: [],
+    });
+    expect(existsSync(worktree)).toBe(true);
+    expect(getTask(h.db, task.id)).not.toBeNull();
+
+    // Once another branch holds the commit, deleting the task loses nothing.
+    await gitOk(h.project.path, ["branch", "kept-work", branch]);
+    await h.tasks.remove(task.id);
+    expect(getTask(h.db, task.id)).toBeNull();
+
+    // Forced, it deletes as before.
+    const forced = await h.create();
+    await h.start(forced.id);
+    h.sessions.finish(h.sessionOf(forced.id), "completed");
+    writeFiles(h.task(forced.id).worktreePath ?? "", { "scratch.txt": "x\n" });
+    await h.tasks.remove(forced.id, { force: true });
+    expect(getTask(h.db, forced.id)).toBeNull();
+  });
+
+  test("archive keeps the worktree and the branch", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    const { worktreePath, branch } = h.task(task.id);
+    await h.tasks.archive(task.id);
+    expect(existsSync(worktreePath ?? "")).toBe(true);
+    const branches = await gitOk(h.project.path, ["branch", "--format=%(refname:short)"]);
+    expect(branches.split("\n")).toContain(branch ?? "");
   });
 
   test("remove right after start waits for the worktree and leaves nothing behind", async () => {

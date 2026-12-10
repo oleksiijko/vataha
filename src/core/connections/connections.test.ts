@@ -132,7 +132,7 @@ test("a connection can be disabled and deleted", async () => {
   expect(connections.update(created.id, { enabled: false }).enabled).toBe(false);
   expect(connections.enabled()).toEqual([]);
   const removed = await call("DELETE", `/api/connections/${created.id}`);
-  expect(removed.status).toBe(200);
+  expect(removed.status).toBe(204);
   expect(getConnection(kit.db, created.id)).toBeNull();
   expect((await call("DELETE", `/api/connections/${created.id}`)).status).toBe(404);
   expect((await call("PATCH", "/api/connections/nope", { enabled: true })).status).toBe(404);

@@ -21,6 +21,8 @@ import {
   type NewProject,
   type NewRoom,
   type NewTask,
+  noContentSchema,
+  okSchema,
   type PauseRoom,
   type PermissionAnswer,
   type PostRoomMessage,
@@ -40,6 +42,8 @@ import {
   stateSchema,
   type TaskPatch,
   taskSchema,
+  type UnsavedWork,
+  unsavedWorkSchema,
 } from "@shared/contracts";
 import { z } from "zod";
 
@@ -74,9 +78,18 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The parsed error body, for routes whose errors carry more than `error`. */
+    readonly body: unknown = null,
   ) {
     super(message);
   }
+}
+
+/** What deleting a task would lose, when `api.tasks.remove` was refused for that reason. */
+export function unsavedWorkOf(error: unknown): UnsavedWork | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const parsed = unsavedWorkSchema.safeParse(error.body);
+  return parsed.success ? parsed.data : null;
 }
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -118,6 +131,7 @@ export async function request<S extends z.ZodType>(
     throw new ApiError(
       response.status,
       body.success ? body.data.error : `Vataha answered ${response.status} ${response.statusText}`,
+      data ?? null,
     );
   }
   const parsed = schema.safeParse(data);
@@ -130,11 +144,11 @@ export async function request<S extends z.ZodType>(
 
 // ─── Routes (docs/ARCHITECTURE.md, section 12) ───────────────────────────────────────────
 //
-// Reads and creates answer with the shared schemas. Action routes (start, stop, answer,
-// pause…) resolve to nothing: the change arrives as a live frame, which is what the store
-// shows. Every function takes an optional AbortSignal last.
+// Every function resolves to what the core answers, parsed with the shared schema: reads and
+// creates the resource, task and room actions the resource afterwards, deletes `null` (204).
+// The same change also arrives as a live frame, which is what the store shows. Every
+// function takes an optional AbortSignal last.
 
-const done = z.unknown();
 const id = (value: string) => encodeURIComponent(value);
 const pageQuery = (page: { before?: number; limit?: number }) => {
   const params = new URLSearchParams();
@@ -143,9 +157,15 @@ const pageQuery = (page: { before?: number; limit?: number }) => {
   const query = params.toString();
   return query ? `?${query}` : "";
 };
+const taskAction = (taskId: string, action: string, body?: unknown) =>
+  request("POST", `/api/tasks/${id(taskId)}/${action}`, taskSchema, { body });
+const roomAction = (roomId: string, action: string, body?: unknown) =>
+  request("POST", `/api/rooms/${id(roomId)}/${action}`, roomWithMembersSchema, { body });
+/** For Wave 2 actions whose answers are not specified yet. */
 const ignore = async (promise: Promise<unknown>): Promise<void> => {
   await promise;
 };
+const done = z.unknown();
 
 export const api = {
   health: (signal?: AbortSignal) => request("GET", "/api/health", healthSchema, { signal }),
@@ -158,7 +178,7 @@ export const api = {
     update: (projectId: string, body: ProjectPatch) =>
       request("PATCH", `/api/projects/${id(projectId)}`, projectSchema, { body }),
     remove: (projectId: string) =>
-      ignore(request("DELETE", `/api/projects/${id(projectId)}`, done)),
+      request("DELETE", `/api/projects/${id(projectId)}`, noContentSchema),
     branches: (projectId: string, signal?: AbortSignal) =>
       request("GET", `/api/projects/${id(projectId)}/branches`, branchesSchema, { signal }),
   },
@@ -166,11 +186,11 @@ export const api = {
   engines: {
     list: (signal?: AbortSignal) =>
       request("GET", "/api/engines", z.array(engineSchema), { signal }),
-    refresh: () => ignore(request("POST", "/api/engines/refresh", done)),
+    refresh: () => request("POST", "/api/engines/refresh", z.array(engineSchema)),
     addCustom: (body: CustomEngineInput) =>
       request("POST", "/api/engines/custom", engineSchema, { body }),
     removeCustom: (engineId: string) =>
-      ignore(request("DELETE", `/api/engines/custom/${id(engineId)}`, done)),
+      request("DELETE", `/api/engines/custom/${id(engineId)}`, noContentSchema),
   },
 
   agents: {
@@ -178,7 +198,7 @@ export const api = {
     create: (body: NewAgent) => request("POST", "/api/agents", agentSchema, { body }),
     update: (agentId: string, body: AgentPatch) =>
       request("PATCH", `/api/agents/${id(agentId)}`, agentSchema, { body }),
-    remove: (agentId: string) => ignore(request("DELETE", `/api/agents/${id(agentId)}`, done)),
+    remove: (agentId: string) => request("DELETE", `/api/agents/${id(agentId)}`, noContentSchema),
   },
 
   tasks: {
@@ -186,14 +206,22 @@ export const api = {
     create: (body: NewTask) => request("POST", "/api/tasks", taskSchema, { body }),
     update: (taskId: string, body: TaskPatch) =>
       request("PATCH", `/api/tasks/${id(taskId)}`, taskSchema, { body }),
-    remove: (taskId: string) => ignore(request("DELETE", `/api/tasks/${id(taskId)}`, done)),
-    start: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/start`, done)),
-    stop: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/stop`, done)),
-    send: (taskId: string, body: SendMessage) =>
-      ignore(request("POST", `/api/tasks/${id(taskId)}/send`, done, { body })),
-    markDone: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/done`, done)),
-    archive: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/archive`, done)),
-    resume: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/continue`, done)),
+    /**
+     * Without `force` the core refuses (409) to delete work that is not saved anywhere else;
+     * `unsavedWorkOf(error)` says what it is.
+     */
+    remove: (taskId: string, options: { force?: boolean } = {}) =>
+      request(
+        "DELETE",
+        `/api/tasks/${id(taskId)}${options.force ? "?force=true" : ""}`,
+        noContentSchema,
+      ),
+    start: (taskId: string) => taskAction(taskId, "start"),
+    stop: (taskId: string) => taskAction(taskId, "stop"),
+    send: (taskId: string, body: SendMessage) => taskAction(taskId, "send", body),
+    markDone: (taskId: string) => taskAction(taskId, "done"),
+    archive: (taskId: string) => taskAction(taskId, "archive"),
+    resume: (taskId: string) => taskAction(taskId, "continue"),
     items: (taskId: string, page: { before?: number; limit?: number } = {}, signal?: AbortSignal) =>
       request("GET", `/api/tasks/${id(taskId)}/items${pageQuery(page)}`, itemsPageSchema, {
         signal,
@@ -204,11 +232,11 @@ export const api = {
 
   requests: {
     answerPermission: (requestId: string, body: PermissionAnswer) =>
-      ignore(request("POST", `/api/permissions/${id(requestId)}/answer`, done, { body })),
+      request("POST", `/api/permissions/${id(requestId)}/answer`, okSchema, { body }),
     answerQuestion: (requestId: string, body: QuestionAnswer) =>
-      ignore(request("POST", `/api/questions/${id(requestId)}/answer`, done, { body })),
+      request("POST", `/api/questions/${id(requestId)}/answer`, okSchema, { body }),
     answerProposal: (proposalId: string, body: ProposalAnswer) =>
-      ignore(request("POST", `/api/setup/proposals/${id(proposalId)}/answer`, done, { body })),
+      request("POST", `/api/setup/proposals/${id(proposalId)}/answer`, okSchema, { body }),
   },
 
   rooms: {
@@ -228,19 +256,18 @@ export const api = {
       ),
     post: (roomId: string, body: PostRoomMessage) =>
       request("POST", `/api/rooms/${id(roomId)}/messages`, roomMessageSchema, { body }),
-    addMember: (roomId: string, body: AddRoomMember) =>
-      ignore(request("POST", `/api/rooms/${id(roomId)}/members`, done, { body })),
-    pause: (roomId: string, body: PauseRoom = {}) =>
-      ignore(request("POST", `/api/rooms/${id(roomId)}/pause`, done, { body })),
-    resume: (roomId: string) => ignore(request("POST", `/api/rooms/${id(roomId)}/resume`, done)),
+    addMember: (roomId: string, body: AddRoomMember) => roomAction(roomId, "members", body),
+    pause: (roomId: string, body: PauseRoom = {}) => roomAction(roomId, "pause", body),
+    resume: (roomId: string) => roomAction(roomId, "resume"),
   },
 
+  // Flows and the setup chat are Wave 2: their routes answer 404 until they land.
   flows: {
     list: (signal?: AbortSignal) => request("GET", "/api/flows", z.array(flowSchema), { signal }),
     create: (body: NewFlow) => request("POST", "/api/flows", flowSchema, { body }),
     update: (flowId: string, body: FlowPatch) =>
       request("PATCH", `/api/flows/${id(flowId)}`, flowSchema, { body }),
-    remove: (flowId: string) => ignore(request("DELETE", `/api/flows/${id(flowId)}`, done)),
+    remove: (flowId: string) => request("DELETE", `/api/flows/${id(flowId)}`, noContentSchema),
     run: (flowId: string, body: RunFlow) =>
       request("POST", `/api/flows/${id(flowId)}/run`, flowRunSchema, { body }),
   },
@@ -269,12 +296,12 @@ export const api = {
     update: (connectionId: string, body: ConnectionPatch) =>
       request("PATCH", `/api/connections/${id(connectionId)}`, publicConnectionSchema, { body }),
     remove: (connectionId: string) =>
-      ignore(request("DELETE", `/api/connections/${id(connectionId)}`, done)),
+      request("DELETE", `/api/connections/${id(connectionId)}`, noContentSchema),
   },
 
   settings: {
     get: (signal?: AbortSignal) => request("GET", "/api/settings", settingsSchema, { signal }),
     set: (key: string, body: SettingValue) =>
-      ignore(request("PUT", `/api/settings/${id(key)}`, done, { body })),
+      request("PUT", `/api/settings/${id(key)}`, settingsSchema, { body }),
   },
 };

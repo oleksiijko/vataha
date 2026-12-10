@@ -831,6 +831,18 @@ export type Settings = z.infer<typeof settingsSchema>;
 export const errorBodySchema = z.object({ error: z.string() });
 export type ErrorBody = z.infer<typeof errorBodySchema>;
 
+/*
+ * What action routes answer (section 12). Every DELETE answers 204 with no body. Answers to
+ * permissions and questions answer `{ ok: true }`. Task actions (start, continue, stop,
+ * send, done, archive) answer the task as it is afterwards; room actions (members, pause,
+ * resume) answer the room; `POST /api/engines/refresh` answers the engine list;
+ * `PUT /api/settings/:key` answers all settings.
+ */
+export const okSchema = z.object({ ok: z.literal(true) });
+export type Ok = z.infer<typeof okSchema>;
+export const OK: Ok = { ok: true };
+export const noContentSchema = z.null();
+
 export const healthSchema = z.object({ name: z.literal("vataha"), version: z.string() });
 export type Health = z.infer<typeof healthSchema>;
 
@@ -930,6 +942,29 @@ export const taskPatchSchema = z
   })
   .refine(hasAnyField, NOTHING_TO_UPDATE);
 export type TaskPatch = z.infer<typeof taskPatchSchema>;
+
+/** Query of `DELETE /api/tasks/:id`: `force=true` deletes even work that would be lost. */
+export const deleteTaskQuerySchema = z.object({
+  force: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+});
+export type DeleteTaskQuery = z.infer<typeof deleteTaskQuerySchema>;
+
+export const commitSummarySchema = z.object({ sha: z.string(), subject: z.string() });
+export type CommitSummary = z.infer<typeof commitSummarySchema>;
+
+/**
+ * The 409 body of `DELETE /api/tasks/:id` without `force`: what deleting the worktree and
+ * the branch would destroy. `unmergedCommits` are commits no other local branch, remote
+ * branch or tag contains; `uncommittedFiles` are changed or new (not ignored) files.
+ */
+export const unsavedWorkSchema = errorBodySchema.extend({
+  unmergedCommits: z.array(commitSummarySchema),
+  uncommittedFiles: z.array(z.string()),
+});
+export type UnsavedWork = z.infer<typeof unsavedWorkSchema>;
 
 /** Body of /api/tasks/:id/send and /api/setup/send. */
 export const sendMessageSchema = z.object({ text: z.string().trim().min(1).max(L.MESSAGE_MAX) });

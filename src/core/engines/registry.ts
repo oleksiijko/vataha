@@ -356,7 +356,7 @@ export function engineRoutes(deps: { engines: EngineRegistry }): RouteModule {
       path: "/api/engines/custom/:id",
       handler({ params }) {
         deps.engines.removeCustom(params.id ?? "");
-        return json({ ok: true });
+        return new Response(null, { status: 204 });
       },
     },
   ];

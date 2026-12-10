@@ -53,7 +53,11 @@ export interface TaskService {
   /** Stops the session and hides the task; the worktree stays until `remove`. */
   archive(taskId: string): Promise<void>;
   /** Stops the session, deletes the worktree and the branch Vataha created, then the task. */
-  remove(taskId: string): Promise<void>;
+  /**
+   * Deletes the task, its block tasks, its worktree and its branch. Without `force` it
+   * refuses with 409 and the details of `UnsavedWork` when that would lose commits or files.
+   */
+  remove(taskId: string, options?: { force?: boolean }): Promise<void>;
 }
 
 /** The task service as `main.ts` builds it: the interface plus what its routes need. */

@@ -228,7 +228,7 @@ describe("engine routes", () => {
 
     expect((await core.api("/api/engines/custom/fake", { method: "DELETE" })).status).toBe(400);
     expect((await core.api("/api/engines/custom/custom-one", { method: "DELETE" })).status).toBe(
-      200,
+      204,
     );
     expect((await core.api("/api/engines/custom/custom-one", { method: "DELETE" })).status).toBe(
       404,

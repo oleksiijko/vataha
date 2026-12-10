@@ -14,6 +14,7 @@ import type {
   TaskEvent,
   TaskStatus,
   Turn,
+  UnsavedWork,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
@@ -39,11 +40,15 @@ import { HttpError } from "../http/server";
 import { runShellCommand, type ShellResult } from "../platform/shell";
 import type { PromptInput, SessionManager } from "../sessions/types";
 import {
+  branchKeptBecause,
+  commitsOnlyIn,
   deleteOwnBranch,
   ensureWorktree,
+  headOf,
   removeWorktree,
   repoOf,
   resolveCommit,
+  uncommittedFiles,
   workspaceChanges,
 } from "../workspaces/git";
 import {
@@ -820,6 +825,42 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
   }
 
+  /** Whether a task outside `family` names the same branch, so deleting `task` keeps it. */
+  function branchHeldElsewhere(task: Task, family: Set<string>): boolean {
+    return db
+      .query<{ id: string }, [string, string]>(
+        "SELECT id FROM tasks WHERE branch = ?1 AND project_id = ?2",
+      )
+      .all(task.branch ?? "", task.projectId)
+      .some((r) => !family.has(r.id));
+  }
+
+  /**
+   * What removing the task's worktree and branch would destroy: commits only its branch or
+   * its worktree's HEAD holds, and files not committed. A block task shares its flow card's
+   * worktree and a task with isolation "none" has none, so neither loses anything.
+   */
+  async function unsavedWork(task: Task, family: Set<string>): Promise<Omit<UnsavedWork, "error">> {
+    const none = { unmergedCommits: [], uncommittedFiles: [] };
+    if (task.parentTaskId !== null || task.worktreePath === null) return none;
+    const project = getProject(db, task.projectId);
+    const repo = project ? ((await repoOf(project.path))?.root ?? null) : null;
+    if (repo === null) return none;
+    const worktree = existsSync(task.worktreePath) ? task.worktreePath : null;
+    const dropping =
+      task.branch !== null &&
+      (await branchKeptBecause(repo, task.branch, branchHeldElsewhere(task, family))) === null &&
+      (await resolveCommit(repo, `refs/heads/${task.branch}`)) !== null
+        ? task.branch
+        : null;
+    const head = worktree ? await headOf(worktree) : null;
+    const tips = [...(dropping ? [`refs/heads/${dropping}`] : []), ...(head ? [head] : [])];
+    return {
+      unmergedCommits: await commitsOnlyIn(repo, tips, dropping),
+      uncommittedFiles: worktree ? await uncommittedFiles(worktree) : [],
+    };
+  }
+
   async function removeWorkspace(task: Task, family: Set<string>): Promise<void> {
     if (task.worktreePath === null) return;
     const project = getProject(db, task.projectId);
@@ -833,14 +874,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       );
     }
     if (repo === null || task.branch === null) return;
-    const holders = db
-      .query<{ id: string }, [string, string]>(
-        "SELECT id FROM tasks WHERE branch = ?1 AND project_id = ?2",
-      )
-      .all(task.branch, task.projectId)
-      .filter((r) => !family.has(r.id));
     try {
-      const kept = await deleteOwnBranch(repo, task.branch, holders.length > 0);
+      const kept = await deleteOwnBranch(repo, task.branch, branchHeldElsewhere(task, family));
       if (kept) console.info(`[tasks] kept branch ${task.branch}: ${kept}`);
     } catch (error) {
       // The worktree is gone and the task is about to be; a leftover branch is only clutter.
@@ -1019,9 +1054,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
     },
 
-    async remove(taskId) {
+    async remove(taskId, options = {}) {
       const task = mustTask(taskId);
       const family = [taskId, ...childIds(taskId)];
+      // Checked before anything stops, so a refusal changes nothing.
+      if (!options.force) {
+        const unsaved = await unsavedWork(task, new Set(family));
+        if (unsaved.unmergedCommits.length > 0 || unsaved.uncommittedFiles.length > 0) {
+          throw new HttpError(
+            409,
+            "Deleting this task would lose work that is not saved anywhere else. Merge or keep it first, or delete anyway.",
+            unsaved,
+          );
+        }
+      }
       for (const id of family) await halt(id);
       // A block task works in its flow card's worktree; only the owner removes it. Read
       // again: a start that was in flight may have just created the worktree.

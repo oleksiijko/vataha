@@ -151,7 +151,7 @@ export function connectionRoutes(deps: { connections: Connections }): RouteModul
       path: "/api/connections/:id",
       handler: (ctx) => {
         connections.remove(connectionId(ctx));
-        return json({ ok: true });
+        return new Response(null, { status: 204 });
       },
     },
   ];
