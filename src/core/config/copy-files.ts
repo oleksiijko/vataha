@@ -56,6 +56,9 @@ const tooLarge = () =>
     `copyFiles matches more than ${COPY_FILES_MAX_BYTES / 1024 / 1024} MB. Narrow the patterns.`,
   );
 
+/** Why a file is not copied when the worktree has it already (tracked, or copied before). */
+export const ALREADY_IN_WORKTREE = "the worktree already has it";
+
 /**
  * Copies the files under `fromDir` that match `patterns` into the same place under `toDir`.
  * A symlink is followed only when it resolves to a file inside `fromDir`. Returns what was
@@ -184,7 +187,7 @@ export function copyPlanned(
     const target = join(to, ...rel.split("/"));
     try {
       lstatSync(target);
-      skipped.push({ path: rel, reason: "the worktree already has it" });
+      skipped.push({ path: rel, reason: ALREADY_IN_WORKTREE });
       continue;
     } catch {
       // Missing: copied below.

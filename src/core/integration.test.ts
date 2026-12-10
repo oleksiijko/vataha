@@ -890,6 +890,50 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
     expect(texts).toContain("permission: allow-once");
   });
 
+  test("a flow card's chat reports what copyFiles copied, once, as a task's chat does", async () => {
+    const repo = await makeRepo({ "README.md": "hi\n", ".gitignore": ".env\n" });
+    dirs.push(repo);
+    writeFiles(repo, { ".env": "TOKEN=1\n" });
+    const project = await newProject(repo);
+    await put(`/api/projects/${project.id}/config`, { copyFiles: [".env", "missing.txt"] });
+    const check = (id: string): Block => ({
+      id,
+      name: id,
+      position: { x: 0, y: 0 },
+      type: "command",
+      command: bunLine("process.exit(require('fs').existsSync('.env')?0:7)"),
+      timeoutMs: 60_000,
+    });
+    const flow = await api.post<Flow>(
+      "/api/flows",
+      {
+        name: "Copies",
+        graph: {
+          blocks: [check("First"), check("Second")],
+          edges: [{ id: "e", from: "First", to: "Second", label: "ok" }],
+          startBlockId: "First",
+          maxSteps: 5,
+        },
+      },
+      201,
+    );
+    const run = await api.post<FlowRun>(
+      `/api/flows/${flow.id}/run`,
+      { projectId: project.id, goal: "Check the copy." },
+      201,
+    );
+    const done = await eventually(async () => {
+      const view = await api.get<FlowRunView>(`/api/flow-runs/${run.id}`);
+      return view.run.status === "completed" ? view : undefined;
+    });
+    expect(done.run.state.handoffs.map((h) => h.exitCode)).toEqual([0, 0]);
+    // The workspace is prepared at the start and before each block; the report comes once.
+    const notices = (
+      await api.get<ItemsPage>(`/api/tasks/${run.taskId}/items?limit=200`)
+    ).items.flatMap((i) => (i.kind === "notice" ? [i.text] : []));
+    expect(notices).toEqual(["Copied into the worktree: .env"]);
+  });
+
   test("a flow run takes at most the project's flowMaxSteps, and each retry that many more", async () => {
     const project = await newProject(folder({ "README.md": "hello\n" }));
     await put(`/api/projects/${project.id}/config`, { limits: { flowMaxSteps: 1 } });

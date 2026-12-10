@@ -22,7 +22,7 @@ import type {
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
 import type { Bus } from "../bus";
-import { copyMatchingFiles } from "../config/copy-files";
+import { ALREADY_IN_WORKTREE, copyMatchingFiles } from "../config/copy-files";
 import { defaultSettings } from "../config/project-file";
 import { type Db, transaction } from "../db/db";
 import {
@@ -460,6 +460,43 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     copied: ReturnType<typeof copyMatchingFiles> | null;
   }
 
+  /** What copyFiles did, as the notice a task's or flow card's chat shows; null for nothing. */
+  function copiedNotice(copied: Workspace["copied"]): string | null {
+    if (!copied || copied.copied.length + copied.skipped.length === 0) return null;
+    return [
+      ...(copied.copied.length > 0
+        ? [`Copied into the worktree: ${copied.copied.join(", ")}`]
+        : []),
+      ...copied.skipped.map((s) => `Not copied: ${s.path} (${s.reason})`),
+    ].join("\n");
+  }
+
+  /** A flow card never prompts an engine: its chat only holds notices (engine id ""). */
+  function cardSession(taskId: string, cwd: string): Session {
+    return (
+      getTaskSession(db, taskId) ??
+      sessions.create({
+        kind: "task",
+        taskId,
+        engineId: "",
+        cwd,
+        model: null,
+        engineMode: null,
+        autonomy: "ask",
+        role: "crew",
+        preamble: null,
+        agentId: null,
+      })
+    );
+  }
+
+  /** A flow card's copyFiles report, on its chat, as a task's first prompt posts it. */
+  function noticeCardCopies(task: Task, workspace: Workspace): void {
+    if (task.kind !== "flow") return;
+    const text = copiedNotice(workspace.copied);
+    if (text) notice(cardSession(task.id, workspace.cwd).id, "info", text);
+  }
+
   async function prepareWorkspace(
     task: Task,
     project: Project,
@@ -477,7 +514,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (!owner.baseSha) throw new Error("The task has no base commit to start from.");
     const path = owner.worktreePath ?? join(worktreesDir, owner.id);
     const branch = owner.branch ?? branchName(owner.title, owner.id, settings.branchTemplate);
-    if (await ensureWorktree(repo.root, path, branch, owner.baseSha)) setSetupDone(owner.id, false);
+    const created = await ensureWorktree(repo.root, path, branch, owner.baseSha);
+    if (created) setSetupDone(owner.id, false);
     if (!getTask(db, owner.id)) {
       // A delete finished while the worktree was being made: nothing else will remove it.
       await removeWorkspace({ ...owner, worktreePath: path, branch }, new Set([owner.id]));
@@ -488,10 +526,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const cwd = join(path, repo.prefix);
     // Until the worktree's setup is done; existing files are never overwritten, so a retry
     // after a failed start copies only what is still missing.
-    const copied =
+    const copy =
       settings.copyFiles.length > 0 && !setupDone(owner.id)
         ? copyMatchingFiles(project.path, cwd, settings.copyFiles)
         : null;
+    // In a worktree made before, "already has it" is an earlier copy of ours: not news.
+    const copied =
+      copy && !created
+        ? { ...copy, skipped: copy.skipped.filter((s) => s.reason !== ALREADY_IN_WORKTREE) }
+        : copy;
     return {
       cwd,
       ownerId: owner.id,
@@ -604,16 +647,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           );
         }
       }
-      const copied = workspace.copied;
-      if (copied && copied.copied.length + copied.skipped.length > 0) {
-        const lines = [
-          ...(copied.copied.length > 0
-            ? [`Copied into the worktree: ${copied.copied.join(", ")}`]
-            : []),
-          ...copied.skipped.map((s) => `Not copied: ${s.path} (${s.reason})`),
-        ];
-        notice(session.id, "info", lines.join("\n"));
-      }
+      const copiedText = copiedNotice(workspace.copied);
+      if (copiedText) notice(session.id, "info", copiedText);
       if (workspace.setupNeeded && settings.setupCommand !== null) {
         const setup = await runSetup(taskId, session.id, settings.setupCommand, workspace, signal);
         if (setup.status === "stopped") return null;
@@ -1485,6 +1520,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const workspace = await withWorkspaceLock(workspaceKey(task), () =>
         prepareWorkspace(task, project, settings),
       );
+      noticeCardCopies(task, workspace);
       return {
         cwd: workspace.cwd,
         setupNeeded: workspace.setupNeeded && settings.setupCommand !== null,
@@ -1506,24 +1542,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       // The same setup a task's first prompt runs, once per worktree, holding the same lock.
       const work = withWorkspaceLock(workspaceKey(task), async (): Promise<SetupRun> => {
         const workspace = await prepareWorkspace(task, project, settings);
+        noticeCardCopies(task, workspace);
         if (!workspace.setupNeeded || setupCommand === null) return { status: "done" };
         if (stop.aborted) return { status: "stopped" };
-        // A flow card never prompts an engine: its session only holds notices like this one.
-        const session =
-          getTaskSession(db, taskId) ??
-          sessions.create({
-            kind: "task",
-            taskId,
-            engineId: "",
-            cwd: workspace.cwd,
-            model: null,
-            engineMode: null,
-            autonomy: "ask",
-            role: "crew",
-            preamble: null,
-            agentId: null,
-          });
-        return runSetup(taskId, session.id, setupCommand, workspace, stop);
+        return runSetup(
+          taskId,
+          cardSession(taskId, workspace.cwd).id,
+          setupCommand,
+          workspace,
+          stop,
+        );
       });
       track(live, work);
       try {
