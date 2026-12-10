@@ -76,6 +76,8 @@ const agentIdSchema = z.string().nullable();
  * their events, turns or items is read.
  */
 // CROSS JOIN below keeps that order: SQLite never moves a CROSS JOIN's right table outward.
+// Turns are read by session (INDEXED BY): left to itself SQLite picks the index on status,
+// which reads every completed turn once per session.
 const tasksIn = (scope: Scope) =>
   `${scope.project === null ? "" : "t.project_id = $project AND "}t.updated_at >= $since`;
 const statusTo = (status: string) =>
@@ -641,7 +643,7 @@ export function agentRecordMetrics(db: Db, period: Period): AgentRecordMetric[] 
         .query(
           `SELECT t.agent_id AS agentId, tu.ended_at - tu.started_at AS ms
            FROM tasks t CROSS JOIN sessions s ON s.task_id = t.id
-             CROSS JOIN turns tu ON tu.session_id = s.id
+             CROSS JOIN turns tu INDEXED BY turns_session ON tu.session_id = s.id
            WHERE ${tasksIn(scope)} AND t.agent_id IS NOT NULL
              AND tu.status = 'completed' AND tu.ended_at BETWEEN $since AND $now`,
         )

@@ -587,7 +587,7 @@ describe("files changed by more than one active task", () => {
 });
 
 describe("query plans", () => {
-  test("no query reads all of items, turns or task_events", async () => {
+  test("items, turns and task_events are read only by their task, session or id", async () => {
     const db = freshDb();
     const seed = seeder(db);
     const project = seed.project();
@@ -632,7 +632,13 @@ describe("query plans", () => {
         .query<{ detail: string }, SQLQueryBindings[]>(`EXPLAIN QUERY PLAN ${sql}`)
         .all(...(values === undefined ? [] : [values as SQLQueryBindings]))
         .map((row) => row.detail);
-      const scans = plan.filter((d) => large.has(/^SCAN (\w+)/.exec(d)?.[1] ?? ""));
+      // A large table is only ever reached through its owner: a session, a task or a row id.
+      // Anything else (a scan, or an index on status) reads rows of other tasks too.
+      const scans = plan.filter(
+        (d) =>
+          large.has(/^(?:SCAN|SEARCH) (\w+)/.exec(d)?.[1] ?? "") &&
+          !/\((session_id|task_id|rowid)=\?/.test(d),
+      );
       expect({ sql, scans }).toEqual({ sql, scans: [] });
     }
   });
