@@ -22,6 +22,7 @@ import { z } from "zod";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import {
+  getItem,
   getSession,
   type ItemRow,
   insertRow,
@@ -135,8 +136,17 @@ export interface SessionManagerDeps {
   mcpServersFor?: (session: Session) => McpServerSpec[];
   /** Rules consulted before a permission request reaches the user; by default always "ask". */
   permissionPolicy?: PermissionPolicy;
+  /** Section 19: an agent's extra engine arguments and variables, added when its session opens. */
+  launchExtras?: (agentId: string | null) => { args: string[]; env: Record<string, string> };
   idleStopMs?: number;
   cancelGraceMs?: number;
+  /**
+   * Extension point: text sent after the stored preamble each time the preamble is sent (the
+   * project notes section, section 20), composed then for `prompt`, the text it goes ahead
+   * of; null adds nothing. When it throws, its message becomes an error notice and the
+   * preamble goes without it.
+   */
+  preambleContext?: (session: Session, prompt: string) => Promise<string | null>;
 }
 
 export interface SessionManagerService extends SessionManager {
@@ -193,6 +203,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
   const { db, bus } = deps;
   const mcpServersFor = deps.mcpServersFor ?? (() => []);
   const permissionPolicy = deps.permissionPolicy ?? ASK_ALWAYS;
+  const launchExtras = deps.launchExtras ?? (() => ({ args: [], env: {} }));
   const idleStopMs = deps.idleStopMs ?? SESSION_IDLE_STOP_MS;
   const cancelGraceMs = deps.cancelGraceMs ?? CANCEL_GRACE_MS;
   const lives = new Map<string, Live>();
@@ -269,7 +280,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       .map(itemFromRow)
       .flatMap((item): Queued[] =>
         item.kind === "user_message"
-          ? [{ text: item.text, origin: "user", wakeDepth: 0, digest: null, item }]
+          ? [{ text: item.text, origin: item.origin ?? "user", wakeDepth: 0, digest: null, item }]
           : [],
       );
     const live: Live = {
@@ -376,7 +387,21 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   // ─── Permissions and questions ─────────────────────────────────────────────────────────
 
-  function policyDecision(live: Live, tool: ToolItem | undefined): "allow" | "deny" | "ask" {
+  /** The folder or file a tool's input names (Grep and Glob send it there, not as a location). */
+  const inputPaths = (input: unknown): string[] => {
+    if (typeof input !== "object" || input === null) return [];
+    return ["path", "file_path", "directory"].flatMap((key) => {
+      const value = (input as Record<string, unknown>)[key];
+      return typeof value === "string" && value !== "" ? [value] : [];
+    });
+  };
+
+  function policyDecision(
+    live: Live,
+    tool: ToolItem | undefined,
+    toolName: string | undefined,
+  ): "allow" | "deny" | "ask" {
+    const title = tool?.title ?? "Tool call";
     try {
       return permissionPolicy.decide({
         sessionId: live.session.id,
@@ -384,9 +409,10 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         agentId: live.launch.agentId,
         request: {
           kind: tool?.toolKind ?? "other",
-          title: tool?.title ?? "Tool call",
+          title,
+          name: toolName ?? title,
           command: commandInputSchema.safeParse(tool?.input).data?.command ?? null,
-          paths: tool?.locations.map((l) => l.path) ?? [],
+          paths: [...(tool?.locations.map((l) => l.path) ?? []), ...inputPaths(tool?.input)],
         },
       });
     } catch (error) {
@@ -407,7 +433,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const option = (...kinds: PermissionRequest["options"][number]["kind"][]) =>
       kinds.map((kind) => request.options.find((o) => o.kind === kind)).find((o) => o) ?? null;
 
-    const decision = policyDecision(live, tool);
+    const decision = policyDecision(live, tool, request.toolName);
     const allow = option("allow_once", "allow_always");
     // An "allow" the engine offers no allow option for goes to the user.
     if (decision === "deny" || (decision === "allow" && allow)) {
@@ -538,27 +564,42 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const abort = new AbortController();
     live.openAbort = abort;
     let current: EngineSession | null = null;
-    const opened = await openEngineSession(engine, {
-      signal: abort.signal,
-      cwd: session.cwd,
-      mcpServers: mcpServersFor(session),
-      resumeId: session.engineSessionId,
-      model: live.launch.model,
-      mode: live.launch.engineMode,
-      autonomy: live.launch.autonomy,
-      handlers: {
-        onEvent: (event) => onEvent(live, event),
-        onPermission: (request, signal) => onPermission(live, request, signal),
-        onSessionId: (engineSessionId) => saveEngineSessionId(live, engineSessionId),
-        onExit: (problem) => {
-          if (current === null || live.engine !== current) return;
-          live.engine = null;
-          // A running turn reports the failure through its prompt; between turns, say why
-          // the next one starts a new child.
-          if (!live.turn) console.error(`[sessions] engine of ${session.id} ended: ${problem}`);
+    const extras = launchExtras(live.launch.agentId);
+    const withExtras = <T extends { args: string[]; env?: Record<string, string> }>(l: T): T => ({
+      ...l,
+      args: [...l.args, ...extras.args],
+      env: { ...l.env, ...extras.env },
+    });
+    const opened = await openEngineSession(
+      {
+        ...engine,
+        launch: withExtras(engine.launch),
+        exec: engine.exec && withExtras(engine.exec),
+      },
+      {
+        signal: abort.signal,
+        cwd: session.cwd,
+        mcpServers: mcpServersFor(session),
+        resumeId: session.engineSessionId,
+        model: live.launch.model,
+        mode: live.launch.engineMode,
+        autonomy: live.launch.autonomy,
+        // The setup chat may act only through its own tools (section 11).
+        toolsOff: session.kind === "setup",
+        handlers: {
+          onEvent: (event) => onEvent(live, event),
+          onPermission: (request, signal) => onPermission(live, request, signal),
+          onSessionId: (engineSessionId) => saveEngineSessionId(live, engineSessionId),
+          onExit: (problem) => {
+            if (current === null || live.engine !== current) return;
+            live.engine = null;
+            // A running turn reports the failure through its prompt; between turns, say why
+            // the next one starts a new child.
+            if (!live.turn) console.error(`[sessions] engine of ${session.id} ended: ${problem}`);
+          },
         },
       },
-    });
+    );
     if (abort.signal.aborted) {
       await opened.session.close();
       throw new Error("The session was stopped while its engine started");
@@ -612,7 +653,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     } else if (entry.digest) {
       addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
     } else {
-      addItem(live.session.id, turn.id, { kind: "user_message", text: entry.text, queued: false });
+      addItem(live.session.id, turn.id, {
+        kind: "user_message",
+        text: entry.text,
+        queued: false,
+        ...(entry.origin !== "user" && { origin: entry.origin }),
+      });
     }
     const running: RunningTurn = { turn, cancelRequested: false, done: Promise.resolve() };
     live.turn = running;
@@ -620,13 +666,33 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return turn;
   }
 
+  /** The stored preamble with the context composed now; never stored itself. */
+  async function preambleOf(live: Live, running: RunningTurn, prompt: string) {
+    let context: string | null = null;
+    try {
+      context = (await deps.preambleContext?.(live.session, prompt)) ?? null;
+    } catch (error) {
+      console.error(`[sessions] the preamble context of ${live.session.id} failed:`, error);
+      addItem(live.session.id, running.turn.id, {
+        kind: "notice",
+        level: "error",
+        text: messageOf(error),
+      });
+    }
+    const parts = [live.launch.preamble, context].filter((part) => part !== null && part !== "");
+    return parts.length > 0 ? parts.join("\n\n") : null;
+  }
+
   async function runTurn(live: Live, running: RunningTurn, text: string): Promise<void> {
     let result: { stopReason: StopReason; usage: Usage | null } | null = null;
     let failure: unknown = null;
     try {
       const engine = await ensureEngine(live);
+      const preamble =
+        live.sendPreamble && !running.cancelRequested
+          ? await preambleOf(live, running, text)
+          : null;
       if (!running.cancelRequested) {
-        const preamble = live.sendPreamble ? live.launch.preamble : null;
         try {
           try {
             result = await engine.prompt(preamble ? [preamble, text] : [text]);
@@ -732,12 +798,18 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       kind: "user_message",
       text: input.text,
       queued: true,
+      ...(input.origin !== "user" && { origin: input.origin }),
     });
     live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest: null, item });
   }
 
   /** Starts a turn with `input`, or queues it while one runs. */
   function submit(live: Live, input: PromptInput): { turnId: string } | { queued: true } {
+    // A flow card's chat (engine id "") only holds notices such as the setup report: every
+    // send, wake, continue and answer ends here, before a turn exists or an engine is looked for.
+    if (live.session.engineId === "") {
+      throw new HttpError(409, "This chat only holds notices; it has no agent to send to.");
+    }
     live.held = false;
     if (live.turn || live.queue.length > 0) {
       enqueue(live, input);
@@ -920,6 +992,14 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       return new Promise((resolve, reject) => trackQuestion(item, { signal, resolve, reject }));
     },
 
+    release(sessionId) {
+      const live = load(sessionId);
+      if (!live.held || live.queue.length === 0) return false;
+      live.held = false;
+      runNext(live);
+      return true;
+    },
+
     isBusy(sessionId) {
       if ([...pending.values()].some((request) => request.sessionId === sessionId)) return true;
       const live = lives.get(sessionId);
@@ -936,6 +1016,19 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const live = load(sessionId);
       closeText(live);
       return addItem(sessionId, null, { kind: "notice", level: input.level, text: input.text });
+    },
+
+    addProposal(sessionId, fields) {
+      const live = load(sessionId);
+      // The card follows whatever the agent wrote before calling the tool.
+      closeText(live);
+      return addItem(sessionId, live.stream.turnId, { kind: "proposal", ...fields });
+    },
+
+    updateProposal(itemId, patch) {
+      const item = getItem(db, itemId);
+      if (item?.kind !== "proposal") throw new HttpError(404, "No such plan.");
+      return saveItem({ ...item, ...patch });
     },
 
     pageItems(sessionId, page): ItemsPage {

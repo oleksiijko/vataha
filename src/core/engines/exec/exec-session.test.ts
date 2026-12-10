@@ -544,7 +544,7 @@ describe("command-line engine details", () => {
 
   test("the engine reports its driver and capabilities", () => {
     const codex = setup("codex").engines.get("fake-codex");
-    expect(codex).toMatchObject({ driver: "exec", asksPermission: false, mcp: true });
+    expect(codex).toMatchObject({ driver: "exec", followsRules: false, mcp: true });
     expect(codex?.modeSupport["gpt-6-luna"]).not.toContain("ultra");
     expect(codex?.models.map((m) => m.id)).toContain("gpt-6.1-sol");
     expect(setup("cursor").engines.get("fake-cursor")?.mcp).toBe(false);

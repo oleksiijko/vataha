@@ -13,7 +13,7 @@ export interface PostInput {
 
 /**
  * Owns rooms, members and messages, and wakes named members through
- * `TaskService.wake`. Enforces ROOM_MAX_DEPTH and ROOM_MAX_WAKES_PER_HOUR by pausing the
+ * `TaskService.wake`. Enforces the wake depth and wakes per hour (section 19 limits) by pausing the
  * room with a system message. Emits `room.updated` and `room.message`; the task service
  * reacts to a pause by setting member tasks to `needs_you`.
  */

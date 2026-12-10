@@ -488,6 +488,30 @@ describe("SessionManager", () => {
     expect(h.sessions.isBusy(session.id)).toBe(false);
   }, 20_000);
 
+  test("an answer never prompts a chat that only holds notices", async () => {
+    const h = setup();
+    // A flow card's chat: engine id "", so nothing may start a turn in it.
+    const session = h.create({ engineId: "" });
+    const asked = h.sessions.askUser(session.id, { text: "Colour?", options: [] });
+    const letGo = asked.then(
+      () => "answered",
+      (error: unknown) => String(error),
+    );
+    const question = await until(() => ofKind(h.items(session.id), "question")[0]);
+    await h.restart();
+    expect(await letGo).toContain("stopped waiting");
+
+    expect(() => h.sessions.answerQuestion(question.requestId, "red")).toThrow(
+      "only holds notices",
+    );
+    expect(listTurns(h.db, session.id)).toEqual([]);
+    expect(texts(h.items(session.id))).toEqual([]);
+    expect(ofKind(h.items(session.id), "question")[0]).toMatchObject({ status: "pending" });
+    // Stop still withdraws it.
+    await h.sessions.stop(session.id);
+    expect(ofKind(h.items(session.id), "question")[0]?.status).toBe("cancelled");
+  });
+
   test("a permission left pending by a crash is cancelled at start-up, with one notice", async () => {
     const h = setup();
     const session = h.create();
@@ -752,6 +776,7 @@ describe("permission policy", () => {
         request: {
           kind: "edit",
           title: "Edit x",
+          name: "Edit x",
           command: ["edit", "Edit x"],
           paths: [join(session.cwd, "fake.txt")],
         },
@@ -763,6 +788,32 @@ describe("permission policy", () => {
       level: "info",
       text: "Allowed by rule: Edit x",
     });
+    expect(texts(items).at(-1)).toBe("permission: allow-once");
+  }, 20_000);
+
+  test("a rule on a tool's real name applies when the engine titles it for display", async () => {
+    const calls: Parameters<PermissionPolicy["decide"]>[0][] = [];
+    const h = setup({
+      permissionPolicy: {
+        decide(input) {
+          calls.push(input);
+          return input.request.name === "mcp__crew__propose_setup" ? "allow" : "ask";
+        },
+      },
+    });
+    const session = h.create();
+    expect((await promptTurn(h, session.id, "mcp-permission: crew propose_setup")).status).toBe(
+      "completed",
+    );
+    expect(calls[0]?.request).toEqual({
+      kind: "other",
+      title: "crew: propose_setup",
+      name: "mcp__crew__propose_setup",
+      command: null,
+      paths: [],
+    });
+    const items = h.items(session.id);
+    expect(ofKind(items, "notice")[0]?.text).toBe("Allowed by rule: crew: propose_setup");
     expect(texts(items).at(-1)).toBe("permission: allow-once");
   }, 20_000);
 

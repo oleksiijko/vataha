@@ -58,7 +58,8 @@ export type TableName =
   | "flow_runs"
   | "flow_events"
   | "connections"
-  | "settings";
+  | "settings"
+  | "notes";
 
 type Value = string | number | bigint | boolean | null;
 const COLUMN = /^[a-z_]+$/;

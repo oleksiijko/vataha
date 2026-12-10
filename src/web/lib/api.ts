@@ -1,12 +1,17 @@
 import {
   type AddRoomMember,
+  type AdvisorDays,
   type AgentPatch,
   type ApproveGate,
+  advisorViewSchema,
+  agentRecordSchema,
   agentSchema,
+  applyTipResultSchema,
   branchesSchema,
   type ConnectionPatch,
   type CustomEngineInput,
   changesSchema,
+  dismissTipResultSchema,
   type EngineDriverInput,
   engineSchema,
   errorBodySchema,
@@ -23,6 +28,9 @@ import {
   type NewRoom,
   type NewTask,
   noContentSchema,
+  type noteInputSchema,
+  type notePatchSchema,
+  noteViewSchema,
   okSchema,
   type PauseRoom,
   type PermissionAnswer,
@@ -184,6 +192,22 @@ export const api = {
       request("GET", `/api/projects/${id(projectId)}/branches`, branchesSchema, { signal }),
   },
 
+  notes: {
+    list: (projectId: string, query = "", signal?: AbortSignal) =>
+      request(
+        "GET",
+        `/api/projects/${id(projectId)}/notes${query ? `?query=${encodeURIComponent(query)}` : ""}`,
+        z.array(noteViewSchema),
+        { signal },
+      ),
+    /** 201 for a new note; 200 when it replaced the note with the same title. */
+    create: (projectId: string, body: z.input<typeof noteInputSchema>) =>
+      request("POST", `/api/projects/${id(projectId)}/notes`, noteViewSchema, { body }),
+    update: (noteId: string, body: z.input<typeof notePatchSchema>) =>
+      request("PATCH", `/api/notes/${id(noteId)}`, noteViewSchema, { body }),
+    remove: (noteId: string) => request("DELETE", `/api/notes/${id(noteId)}`, noContentSchema),
+  },
+
   engines: {
     list: (signal?: AbortSignal) =>
       request("GET", "/api/engines", z.array(engineSchema), { signal }),
@@ -307,5 +331,18 @@ export const api = {
     get: (signal?: AbortSignal) => request("GET", "/api/settings", settingsSchema, { signal }),
     set: (key: string, body: SettingValue) =>
       request("PUT", `/api/settings/${id(key)}`, settingsSchema, { body }),
+  },
+
+  advisor: {
+    view: (projectId: string, days: AdvisorDays, signal?: AbortSignal) =>
+      request("GET", `/api/advisor?projectId=${id(projectId)}&days=${days}`, advisorViewSchema, {
+        signal,
+      }),
+    agents: (signal?: AbortSignal) =>
+      request("GET", "/api/advisor/agents", z.array(agentRecordSchema), { signal }),
+    apply: (tipId: string) =>
+      request("POST", `/api/advisor/tips/${id(tipId)}/apply`, applyTipResultSchema),
+    dismiss: (tipId: string) =>
+      request("POST", `/api/advisor/tips/${id(tipId)}/dismiss`, dismissTipResultSchema),
   },
 };

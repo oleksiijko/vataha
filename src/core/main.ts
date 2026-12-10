@@ -1,11 +1,26 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "bun";
+import { type Advisor, createAdvisor } from "./advisor/advisor";
+import { advisorRoutes } from "./advisor/routes";
+import { SETUP_FLOW_TEMPLATES, type SetupFlows } from "./assistant/plan";
+import { setupRoutes } from "./assistant/routes";
+import { createSetupService } from "./assistant/setup";
+import { registerSetupTools, setupPermissionPolicy } from "./assistant/tools";
 import { type Bus, createBus } from "./bus";
+import { agentLaunchRoutes, createAgentLaunch } from "./config/agent-launch";
+import { bundleRoutes, type FlowBundleStore } from "./config/bundle";
+import { createProjectConfig } from "./config/config";
+import { connectionAccessRoutes, createConnectionAccess } from "./config/connection-access";
+import { configRoutes } from "./config/routes";
 import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
-import { listItems } from "./db/rows";
+import { getProject, getTask, listItems } from "./db/rows";
 import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
+import { graphProblems } from "./flows/graph";
+import { flowRoutes, registerFlowTools } from "./flows/routes";
+import { createFlowRunner, type FlowRunner } from "./flows/runner";
+import { createFlowStore, type FlowStore } from "./flows/store";
 import { loadOrCreateToken } from "./http/auth";
 import { metaRoutes } from "./http/meta";
 import { startServer } from "./http/server";
@@ -17,7 +32,10 @@ import {
   mcpRoutes,
 } from "./mcp/server";
 import { registerCrewTools } from "./mcp/tools-crew";
+import { createNoteService } from "./notes/notes";
+import { noteRoutes, registerNoteTools } from "./notes/routes";
 import { onStopSignal } from "./platform/process";
+import { createPermissionPolicy } from "./policy/policy";
 import { createRoomService, type Rooms } from "./rooms/rooms";
 import { roomRoutes } from "./rooms/routes";
 import {
@@ -31,6 +49,7 @@ import { projectRoutes } from "./tasks/projects";
 import { taskRoutes } from "./tasks/routes";
 import { settingsRoutes } from "./tasks/settings";
 import { createTaskService } from "./tasks/tasks";
+import { projectInstructions } from "./tasks/text";
 import type { TaskRuntime } from "./tasks/types";
 
 export const DEFAULT_PORT = 4747;
@@ -68,6 +87,10 @@ export interface CoreRuntime {
   rooms: Rooms;
   /** Add MCP tools here before the first engine session opens. */
   mcpTools: McpToolRegistry;
+  /** Saved flows; `createFlow(graph, name)` is how the setup chat makes one. */
+  flows: FlowStore;
+  /** Running flows (section 10). */
+  flowRuns: FlowRunner;
 }
 
 export interface ServiceContext {
@@ -82,6 +105,13 @@ export interface CoreServices {
   sessions?: (ctx: ServiceContext) => SessionManager;
   /** The built-in engines; by default every supported engine (plus the fake one with VATAHA_FAKE_ENGINE=1). */
   engines?: BuiltinEngine[];
+  /**
+   * Section 19: where export and import read and write flows. The flows service passes its
+   * own store; until then flows are read and written straight from the `flows` table.
+   */
+  flowBundleStore?: (ctx: ServiceContext) => FlowBundleStore;
+  /** What the setup chat creates flows with; without it, plans that need a flow are refused. */
+  setupFlows?: SetupFlows;
 }
 
 /** Reads VATAHA_PORT, VATAHA_DATA_DIR and VATAHA_DEV_UI. Throws on a malformed value. */
@@ -112,6 +142,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let server: Server<SocketData> | null = null;
   let tasks: TaskRuntime | null = null;
   let rooms: Rooms | null = null;
+  let advisor: Advisor | null = null;
+  let flowRuns: FlowRunner | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
     const bus = createBus();
@@ -124,38 +156,142 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...(services.engines ? { builtins: services.engines } : {}),
     });
     const connections = createConnections(db);
+    // Section 19: project configuration, per-agent launch settings, connection access.
+    const projectConfig = createProjectConfig({ db, bus });
+    const launch = createAgentLaunch(db);
+    const access = createConnectionAccess(db);
     // Known once the server listens; engines read it when their session opens, never before.
     let coreUrl = "";
-    const mcpServersFor = createMcpServersFor({ db, baseUrl: () => coreUrl, connections });
+    const mcpServersFor = createMcpServersFor({
+      db,
+      baseUrl: () => coreUrl,
+      connections,
+      allowed: access.allows,
+    });
+    const notes = createNoteService({ db, bus });
     let sessions: SessionManager;
     let pageItems: ItemPager;
     if (services.sessions) {
       sessions = services.sessions(ctx);
       pageItems = (sessionId, page) => listItems(db, sessionId, page);
     } else {
-      const manager = createSessionManager({ db, bus, engines, mcpServersFor });
+      const manager = createSessionManager({
+        db,
+        bus,
+        engines,
+        mcpServersFor,
+        // The setup chat's own policy first; task sessions go on to the project rules.
+        permissionPolicy: setupPermissionPolicy(
+          createPermissionPolicy({ db, rulesFor: projectConfig.rulesFor }),
+        ),
+        launchExtras: launch.extrasFor,
+        // A task session's preamble is followed by the project's instructions, then the
+        // project notes, both read when it is sent; the task's prompt comes last.
+        preambleContext: async (session, prompt) => {
+          if (session.taskId === null) return null;
+          const task = getTask(db, session.taskId);
+          const project = task ? getProject(db, task.projectId) : null;
+          const parts = [
+            project ? projectInstructions(projectConfig.settingsFor(project).instructions) : null,
+            await notes.promptSection(session.taskId, prompt),
+          ].filter((part) => part !== null);
+          return parts.length > 0 ? parts.join("\n\n") : null;
+        },
+      });
       sessions = manager;
       pageItems = manager.pageItems;
     }
-    const taskRuntime = createTaskService({ ...ctx, sessions });
+    const taskRuntime = createTaskService({
+      ...ctx,
+      sessions,
+      settingsFor: projectConfig.settingsFor,
+      engines,
+    });
     tasks = taskRuntime;
-    const roomService = createRoomService({ db, bus, tasks: taskRuntime, sessions });
+    // A raised limit of working tasks starts waiting tasks at once.
+    projectConfig.onChange((projectId) => taskRuntime.releaseSlots(projectId));
+    const roomService = createRoomService({
+      db,
+      bus,
+      tasks: taskRuntime,
+      sessions,
+      limitsFor: projectConfig.limitsFor,
+    });
     rooms = roomService;
     const mcpTools = createMcpToolRegistry();
     registerCrewTools(mcpTools, { db, rooms: roomService, tasks: taskRuntime, sessions });
+    registerNoteTools(mcpTools, { notes });
+    const flows = createFlowStore({ db, bus });
+    const flowRunner = createFlowRunner({
+      db,
+      bus,
+      tasks: taskRuntime,
+      rooms: roomService,
+      sessions,
+      engines,
+      store: flows,
+      maxStepsFor: (projectId) => projectConfig.limitsFor(projectId).flowMaxSteps,
+    });
+    flowRuns = flowRunner;
+    registerFlowTools(mcpTools, flowRunner);
+    const advisorService = createAdvisor({
+      db,
+      bus,
+      // The check command may come from the approved project file, not the projects row.
+      checkCommandOf: (project) => projectConfig.settingsFor(project).checkCommand,
+      followsRules: (agent) => engines.get(agent.engineId)?.followsRules ?? true,
+      hasDenyRule: (projectId) =>
+        projectConfig.rulesFor(projectId).some((rule) => rule.decision === "deny"),
+    });
+    advisor = advisorService;
+    const setupFlows: SetupFlows = services.setupFlows ?? {
+      createFlow: (graph, name) => flows.createFlow(graph, name),
+      validateFlowGraph: (graph) => graphProblems(graph).join(" ") || null,
+      templates: SETUP_FLOW_TEMPLATES,
+    };
+    const setup = createSetupService({
+      ...ctx,
+      engines,
+      sessions,
+      pageItems,
+      tasks: taskRuntime,
+      rooms: roomService,
+      connections,
+      flows: setupFlows,
+      commandsLocked: projectConfig.commandsLocked,
+    });
+    registerSetupTools(mcpTools, { db, engines, connections, flows: setupFlows, setup });
 
     // Feature areas add their routes here: one import and one line each.
     const routes = [
       ...metaRoutes({ db, engines: () => engines.list() }),
       ...engineRoutes({ engines }),
       ...sessionRoutes({ sessions }),
-      ...projectRoutes({ db, bus, dataDir: config.dataDir }),
+      ...projectRoutes({
+        db,
+        bus,
+        dataDir: config.dataDir,
+        commandsLocked: projectConfig.commandsLocked,
+      }),
       ...agentRoutes({ db, bus }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
       ...roomRoutes({ rooms: roomService }),
+      ...flowRoutes({ store: flows, runner: flowRunner }),
       ...connectionRoutes({ connections }),
+      ...noteRoutes({ db, notes }),
+      ...setupRoutes({ setup }),
       ...mcpRoutes({ db, registry: mcpTools }),
+      ...advisorRoutes({ advisor: advisorService }),
+      ...configRoutes({ config: projectConfig }),
+      ...agentLaunchRoutes({ launch }),
+      ...connectionAccessRoutes({ access }),
+      ...bundleRoutes({
+        db,
+        bus,
+        flows: services.flowBundleStore?.(ctx) ?? flows,
+        launch,
+      }),
     ];
     // After the task service subscribed to the bus, so it hears about these turns.
     markInterruptedTurns(db, bus);
@@ -172,6 +308,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const port = running.port ?? config.port;
     const url = `http://127.0.0.1:${port}`;
     coreUrl = url;
+    // Tasks that waited for a slot when the core stopped start now, in their order.
+    taskRuntime.releaseSlots();
     return {
       config,
       url,
@@ -180,9 +318,19 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       db,
       bus,
       uiUrl: `${config.devUiOrigin ?? url}/#token=${token}`,
-      services: { sessions, tasks: taskRuntime, rooms: roomService, mcpTools },
+      services: {
+        sessions,
+        tasks: taskRuntime,
+        rooms: roomService,
+        mcpTools,
+        flows,
+        flowRuns: flowRunner,
+      },
       async stop() {
         try {
+          setup.dispose();
+          flowRunner.dispose();
+          advisorService.dispose();
           roomService.dispose();
           await taskRuntime.dispose();
           await sessions.stopAll();
@@ -194,6 +342,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       },
     };
   } catch (error) {
+    flowRuns?.dispose();
+    advisor?.dispose();
     rooms?.dispose();
     await tasks?.dispose();
     await server?.stop(true);

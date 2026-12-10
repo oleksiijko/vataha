@@ -64,7 +64,17 @@ export type EngineEvent =
 export interface PermissionRequest {
   tool: ToolEvent;
   options: PermissionOption[];
+  /**
+   * The tool's own name when the engine gives one apart from its display title: Claude Code
+   * (claude-agent-acp 0.117.0) titles an MCP call "crew: propose_setup" and names it
+   * `mcp__crew__propose_setup` in `_meta.claudeCode.toolName`.
+   */
+  toolName?: string;
 }
+
+const claudeToolMetaSchema = z.object({
+  claudeCode: z.object({ toolName: z.string().min(1).max(200) }),
+});
 
 export interface AcpSessionHandlers {
   onEvent(event: EngineEvent): void;
@@ -82,6 +92,8 @@ export interface AcpSessionOptions {
   resumeId: string | null;
   model: string | null;
   mode: string | null;
+  /** Sent as `_meta` when the session is opened or continued (the engine's `toolsOff`). */
+  meta?: Record<string, unknown>;
   handlers: AcpSessionHandlers;
   /** Aborting stops the child, which makes a handshake still in progress fail. */
   signal?: AbortSignal;
@@ -326,8 +338,10 @@ export class AcpSession implements EngineSession {
       })
       .onRequest("session/request_permission", async ({ params, signal }) => {
         const options = params.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind }));
+        const toolName = claudeToolMetaSchema.safeParse(params.toolCall._meta).data?.claudeCode
+          .toolName;
         const optionId = await this.handlers.onPermission(
-          { tool: toolEvent(params.toolCall), options },
+          { tool: toolEvent(params.toolCall), options, ...(toolName && { toolName }) },
           signal,
         );
         return {
@@ -393,6 +407,7 @@ export class AcpSession implements EngineSession {
     }
     const caps = init.agentCapabilities;
     const mcpServers = acpMcpServers(options.mcpServers, caps?.mcpCapabilities?.http === true);
+    const meta = options.meta ? { _meta: options.meta } : {};
     const notices: string[] = [];
 
     let opened: acp.NewSessionResponse | null = null;
@@ -407,6 +422,7 @@ export class AcpSession implements EngineSession {
               sessionId: options.resumeId,
               cwd: options.cwd,
               mcpServers,
+              ...meta,
             }),
           );
           opened = { ...loaded, sessionId: options.resumeId };
@@ -427,7 +443,7 @@ export class AcpSession implements EngineSession {
       this.engineSessionId = null;
       opened = await this.call(
         "session/new",
-        this.conn.agent.request("session/new", { cwd: options.cwd, mcpServers }),
+        this.conn.agent.request("session/new", { cwd: options.cwd, mcpServers, ...meta }),
       );
     }
     this.engineSessionId = opened.sessionId;

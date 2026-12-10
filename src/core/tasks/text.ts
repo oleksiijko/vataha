@@ -1,6 +1,7 @@
 // Text the tasks service derives or sends to an engine. Nothing here names the product:
 // engines see only plain working notes (docs/ARCHITECTURE.md, section 9).
 
+import { isSafeBranchName, renderBranchTemplate } from "@shared/config";
 import type { BlockAccess, Isolation } from "@shared/contracts";
 import { randomHex } from "@shared/ids";
 import { BRANCH_PREFIX } from "../workspaces/git";
@@ -37,17 +38,23 @@ export function oneLine(text: string, max: number): string | null {
   return chars.length <= max ? line : `${chars.slice(0, max - 1).join("")}…`;
 }
 
-/** `vataha/<slug>-<first 6 of the id>`, always a valid git branch name. */
-export function branchName(title: string, taskId: string): string {
-  const slug = title
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32)
-    .replace(/-+$/, "");
-  return `${BRANCH_PREFIX}${slug || "task"}-${taskId.slice(0, 6)}`;
+/**
+ * `vataha/<slug>-<first 6 of the id>`, or the project's `branchTemplate` (section 19) with
+ * `{slug}` and `{id}` filled in; always a valid git branch name.
+ */
+export function branchName(title: string, taskId: string, template: string | null = null): string {
+  const slug =
+    title
+      .normalize("NFKD")
+      .replace(/\p{M}/gu, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32)
+      .replace(/-+$/, "") || "task";
+  const id = taskId.slice(0, 6);
+  const name = template === null ? "" : renderBranchTemplate(template, slug, id);
+  return isSafeBranchName(name) ? name : `${BRANCH_PREFIX}${slug}-${id}`;
 }
 
 export interface PreambleInput {
@@ -64,6 +71,7 @@ export function crewPreamble(input: PreambleInput): string {
     "Working notes for this task:",
     "- If you need a decision from the user, call ask_user; it returns their answer.",
     "- Call set_status with one short line whenever what you are doing changes.",
+    "- Record what the next agent would need to know with note_add: one fact per note, with the files it is about.",
   ];
   if (input.access === "read") {
     lines.push("- Do not change files. Read, run commands that change nothing, and report.");
@@ -137,6 +145,15 @@ export function checkFixPrompt(
     outcome.outputTail.trimEnd() || "(no output)",
     `--- END check output ${nonce} ---`,
   ].join("\n");
+}
+
+/**
+ * The project's `instructions` (section 19) as sent after a task session's preamble, ahead of
+ * the project notes and the task's prompt; null when there are none.
+ */
+export function projectInstructions(instructions: string): string | null {
+  const text = instructions.trim();
+  return text === "" ? null : `Instructions for this project:\n${text}`;
 }
 
 /** Sent by Continue after a failed or interrupted turn. */

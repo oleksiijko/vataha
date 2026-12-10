@@ -5,14 +5,10 @@
 // completes, with whatever is still unread then (so messages it already read with
 // room_read are not shown again, and nothing at all is sent when nothing is left).
 
+import type { Limits } from "@shared/config";
 import type { RoomMessage } from "@shared/contracts";
 import { randomHex } from "@shared/ids";
-import {
-  ROOM_DIGEST_MAX_BYTES,
-  ROOM_DIGEST_MAX_MESSAGES,
-  ROOM_MAX_DEPTH,
-  ROOM_MAX_WAKES_PER_HOUR,
-} from "@shared/limits";
+import { DEFAULT_LIMITS, ROOM_DIGEST_MAX_BYTES, ROOM_DIGEST_MAX_MESSAGES } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { getRoom, getSession, getTask, getTaskSession } from "../db/rows";
@@ -34,39 +30,59 @@ const HOUR_MS = 60 * 60 * 1000;
 // ─── Text shown to an engine ─────────────────────────────────────────────────────────────
 
 const CUT_NOTE = " … (cut — call room_read for the whole message)";
-const MARKER_REMOVED = "(line removed: it looked like a room messages marker)";
 // Every character an engine may read as a line break: CR, CRLF, NEL, U+2028, U+2029.
 const LINE_BREAK = /\r\n?|[\u0085\u2028\u2029]/g;
 // Characters that render as blank but are letters, so \p{L} would keep them.
 const FILLERS = /[\u115F\u1160\u3164\uFFA0\u2800]/g;
 
+/** The words of a fence's markers ("BEGIN <words> <nonce>"), as a regex source in lowercase letters and spaces. */
+export interface Fence {
+  words: string;
+  /** Named in the line that replaces a look-alike. */
+  label: string;
+}
+
+/** The fence around a room digest and room_read. */
+export const ROOM_FENCE: Fence = { words: "room messages?", label: "room messages" };
+
 /**
- * Whether a line could pass for the fence around the digest. The per-digest nonce is the
- * real guarantee; this only catches look-alikes, on a copy that is NFKD-normalised (NFKC
- * would keep "É" whole; decomposed, its mark can be dropped), without marks and format
- * characters, with blank fillers and every run of non-letters as one space. Letters
- * from other scripts that look Latin (Cyrillic "е") are not chased: the nonce covers them.
+ * Whether a line could pass for a marker of the fence. The per-prompt nonce is the real
+ * guarantee; this only catches look-alikes, on a copy that is NFKD-normalised (NFKC would
+ * keep "É" whole; decomposed, its mark can be dropped), without marks and format
+ * characters, with blank fillers and every run of non-letters as one space. Letters from
+ * other scripts that look Latin (Cyrillic "е") are not chased: the nonce covers them.
  */
-function looksLikeMarker(line: string): boolean {
+function looksLikeMarker(line: string, fence: Fence): boolean {
   const key = line
     .normalize("NFKD")
     .replace(/[\p{M}\p{Cf}]/gu, "")
     .replace(FILLERS, " ")
     .toLowerCase()
     .replace(/[^\p{L}]+/gu, " ");
-  return /(?:^| )(?:begin|end) room messages?(?: |$)/u.test(key);
+  return new RegExp(`(?:^| )(?:begin|end) ${fence.words}(?: |$)`, "u").test(key);
 }
 
-/** Member text as it may appear inside the fence: one kind of line break, no invisible characters. */
-export function neutralizeMessageText(text: string): string {
+/**
+ * Text from elsewhere (a member, an agent, a command) as it may appear inside `fence`: one
+ * kind of line break, no invisible characters, no line that looks like the fence's markers.
+ */
+export function neutralizeFencedText(text: string, fence: Fence): string {
   return text
     .replace(LINE_BREAK, "\n")
     .replace(/[\p{Cf}\p{Co}]/gu, "")
     .replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
     .split("\n")
-    .map((line) => (looksLikeMarker(line) ? MARKER_REMOVED : line))
+    .map((line) =>
+      looksLikeMarker(line, fence)
+        ? `(line removed: it looked like a ${fence.label} marker)`
+        : line,
+    )
     .join("\n");
 }
+
+/** Member text as it may appear inside the room fence. */
+export const neutralizeMessageText = (text: string): string =>
+  neutralizeFencedText(text, ROOM_FENCE);
 
 /** A name shown on one line, quoted. */
 const quotedName = (name: string) =>
@@ -162,11 +178,23 @@ export function fitMessages(
   return { messages, lines, omitted: unread.length - messages.length, cut };
 }
 
-const fence = (nonce: string, lines: readonly string[]) => [
-  `--- BEGIN room messages ${nonce} ---`,
+/**
+ * Lines from other agents between markers that carry a fresh nonce, so a line inside can
+ * never end the fence early. Pass the lines through `neutralizeFencedText` with the same fence.
+ */
+export const fence = (nonce: string, lines: readonly string[], of: Fence = ROOM_FENCE) => [
+  `--- BEGIN ${of.label} ${nonce} ---`,
   ...lines,
-  `--- END room messages ${nonce} ---`,
+  `--- END ${of.label} ${nonce} ---`,
 ];
+
+/**
+ * Text from outside the core (names, prompts, instructions) as an engine should see it: in
+ * `of`'s fence with a fresh nonce, with look-alike markers removed, the way room messages are.
+ */
+export function fenceText(of: Fence, text: string, nonce = randomHex(4)): string {
+  return fence(nonce, neutralizeFencedText(text, of).split("\n"), of).join("\n");
+}
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -237,6 +265,8 @@ export interface WakerDeps {
   /** The member's read mark moved. */
   readChanged(roomId: string): void;
   now(): number;
+  /** Section 19: the limits of a member's project (wake depth, wakes per hour); defaults when omitted. */
+  limitsFor?: (projectId: string) => Limits;
 }
 
 /** What naming a member in a message did. */
@@ -305,14 +335,15 @@ export function createWaker(deps: WakerDeps): Waker {
         ),
       ) + 1;
 
-    if (depth > ROOM_MAX_DEPTH) {
-      const reason = `Agents woke each other ${ROOM_MAX_DEPTH} times in a row without you.`;
+    const limits = deps.limitsFor?.(task.projectId) ?? DEFAULT_LIMITS;
+    if (depth > limits.roomMaxDepth) {
+      const reason = `Agents woke each other ${limits.roomMaxDepth} times in a row without you.`;
       deps.selfPause(roomId, reason);
       return { kind: "paused", reason };
     }
     const at = deps.now();
-    if (countWakesSince(db, roomId, taskId, at - HOUR_MS) >= ROOM_MAX_WAKES_PER_HOUR) {
-      const reason = `@${member.handle} was woken ${ROOM_MAX_WAKES_PER_HOUR} times in the last hour.`;
+    if (countWakesSince(db, roomId, taskId, at - HOUR_MS) >= limits.roomWakesPerHour) {
+      const reason = `@${member.handle} was woken ${limits.roomWakesPerHour} times in the last hour.`;
       deps.selfPause(roomId, reason);
       return { kind: "paused", reason };
     }

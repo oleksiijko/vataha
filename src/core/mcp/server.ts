@@ -238,18 +238,26 @@ export function createMcpServersFor(deps: {
   /** The core's origin, e.g. http://127.0.0.1:4747; read when a session starts. */
   baseUrl: () => string;
   connections: Pick<Connections, "enabled">;
+  /** Section 19: whether the session's agent gets the connection; every one when omitted. */
+  allowed?: (connectionId: string, sessionId: string) => boolean;
 }): (session: Session) => McpServerSpec[] {
   return (session) => {
     const key = getSessionMcpKey(deps.db, session.id);
     if (key === null) throw new Error(`Session ${session.id} has no MCP key`);
     const taken = new Set([BUILTIN_SERVER_NAME]);
     const builtin = builtinMcpSpec(deps.baseUrl(), key);
-    const external = deps.connections.enabled().map((c): McpServerSpec => {
-      const name = serverName(c.name, taken);
-      return c.transport === "stdio"
-        ? { name, transport: "stdio", ...c.config }
-        : { name, transport: "http", ...c.config };
-    });
+    // The setup chat gets only its own tools; the user's connections are for task work.
+    if (session.kind !== "task") return [builtin];
+    const allowed = deps.allowed ?? (() => true);
+    const external = deps.connections
+      .enabled()
+      .filter((c) => allowed(c.id, session.id))
+      .map((c): McpServerSpec => {
+        const name = serverName(c.name, taken);
+        return c.transport === "stdio"
+          ? { name, transport: "stdio", ...c.config }
+          : { name, transport: "http", ...c.config };
+      });
     return [builtin, ...external];
   };
 }

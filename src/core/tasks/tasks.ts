@@ -3,6 +3,7 @@
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { ProjectSettings } from "@shared/config";
 import type {
   Agent,
   Attention,
@@ -21,6 +22,8 @@ import type {
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
 import type { Bus } from "../bus";
+import { ALREADY_IN_WORKTREE, copyMatchingFiles } from "../config/copy-files";
+import { defaultSettings } from "../config/project-file";
 import { type Db, transaction } from "../db/db";
 import {
   getAgent,
@@ -33,6 +36,7 @@ import {
   insertRow,
   listAgents,
   listPendingRequests,
+  listProjects,
   listRoomMembers,
   listTasks,
   listTurns,
@@ -40,6 +44,7 @@ import {
   taskEventToRow,
   taskToRow,
 } from "../db/rows";
+import type { EngineRegistry } from "../engines/types";
 import { HttpError } from "../http/server";
 import { isInside, isSameOrInside, pathKey, realPath } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
@@ -66,7 +71,7 @@ import {
   deriveTitle,
   oneLine,
 } from "./text";
-import type { CreateTaskInput, TaskRuntime, WakeDigest } from "./types";
+import type { CreateTaskInput, SetupRun, TaskRuntime, WakeDigest } from "./types";
 
 export interface TaskServiceDeps {
   db: Db;
@@ -74,11 +79,18 @@ export interface TaskServiceDeps {
   sessions: SessionManager;
   /** Worktrees live in `<dataDir>/worktrees/<task id>`. */
   dataDir: string;
-  /** Section 7's limits; tests shorten them. */
+  /** Section 7's limits; tests shorten them. `checkTimeoutMs` wins over the project's limit. */
   setupTimeoutMs?: number;
   checkTimeoutMs?: number;
+  /**
+   * Section 19: a project's configuration (commands, copyFiles, branch template, default
+   * agent, instructions, limits). Without it, the projects row and the default limits.
+   */
+  settingsFor?: (project: Project) => ProjectSettings;
   /** How long delete, archive and stop wait for start steps and checks to wind down. */
   haltWaitMs?: number;
+  /** Engines as their driver in use sees them: one that cannot follow rules gets a notice. */
+  engines?: Pick<EngineRegistry, "get">;
 }
 
 /** What the service knows about a task beyond its row; lost on restart by design. */
@@ -87,6 +99,8 @@ interface Live {
   run: AbortController | null;
   /** The running check command. */
   check: AbortController | null;
+  /** A flow card's setup command, run for its flow outside the flow's queue. */
+  setup: AbortController | null;
   /** Fix rounds sent since the last turn that was not a check turn. */
   checkRounds: number;
   /** Start steps and check runs still in flight; halting waits for them to finish. */
@@ -128,7 +142,7 @@ const FAILED_DETAIL: Partial<Record<NonNullable<Turn["stopReason"]>, string>> = 
 export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const { db, bus, sessions } = deps;
   const setupTimeoutMs = deps.setupTimeoutMs ?? L.SETUP_COMMAND_TIMEOUT_MS;
-  const checkTimeoutMs = deps.checkTimeoutMs ?? L.CHECK_COMMAND_TIMEOUT_MS;
+  const settingsFor = deps.settingsFor ?? defaultSettings;
   const haltWaitMs = deps.haltWaitMs ?? L.HALT_WAIT_MS;
   /** Tasks a delete is working on: nothing may start or reach their agent meanwhile. */
   const removing = new Set<string>();
@@ -139,6 +153,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const lives = new Map<string, Live>();
   const sessionTasks = new Map<string, string | null>();
   const locks = new Map<string, Promise<void>>();
+  let disposed = false;
+  /** False during the boot pass: waiting tasks start only once the core listens (`releaseSlots`). */
+  let booted = false;
 
   // ─── Rows ──────────────────────────────────────────────────────────────────────────────
 
@@ -200,6 +217,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     });
     const saved = mustTask(taskId);
     bus.emit("task.updated", { task: saved });
+    // A slot freed up (section 19): a waiting task may start.
+    if (current.status === "working" && saved.status !== "working" && saved.parentTaskId === null) {
+      scheduleRelease(saved.projectId);
+    }
     return saved;
   }
 
@@ -217,11 +238,116 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const setSetupDone = (taskId: string, done: boolean) =>
     db.query("UPDATE tasks SET setup_done = ?2 WHERE id = ?1").run(taskId, done ? 1 : 0);
 
+  // ─── Slots and budgets (section 19) ────────────────────────────────────────────────────
+
+  const WAITING_FOR_SLOT = "Waiting for a free slot";
+
+  const waitingForSlot = (taskId: string): boolean =>
+    (db
+      .query<{ at: number | null }, [string]>(
+        "SELECT slot_requested_at AS at FROM tasks WHERE id = ?1",
+      )
+      .get(taskId)?.at ?? null) !== null;
+
+  const setSlotRequest = (taskId: string, at: number | null) =>
+    db.query("UPDATE tasks SET slot_requested_at = ?2 WHERE id = ?1").run(taskId, at);
+
+  /** Strictly later than every waiting task, so the queue keeps its order across restarts. */
+  const nextSlotStamp = () =>
+    Math.max(
+      Date.now(),
+      (db.query<{ at: number | null }, []>("SELECT MAX(slot_requested_at) AS at FROM tasks").get()
+        ?.at ?? 0) + 1,
+    );
+
+  /** Top-level tasks working in the project: a flow card counts once, its blocks not at all. */
+  const workingCount = (projectId: string, exceptId: string) =>
+    db
+      .query<{ n: number }, [string, string]>(
+        "SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?1 AND id != ?2 AND parent_task_id IS NULL AND status = 'working' AND archived_at IS NULL",
+      )
+      .get(projectId, exceptId)?.n ?? 0;
+
+  /** Starts waiting tasks of the project, first come first served, while slots are free. */
+  function releaseSlots(projectId: string): void {
+    if (disposed) return;
+    const project = getProject(db, projectId);
+    if (!project) return;
+    const max = settingsFor(project).limits.maxWorkingTasks;
+    for (;;) {
+      const next = db
+        .query<{ id: string }, [string]>(
+          "SELECT id FROM tasks WHERE project_id = ?1 AND slot_requested_at IS NOT NULL ORDER BY slot_requested_at, rowid LIMIT 1",
+        )
+        .get(projectId);
+      if (!next || workingCount(projectId, next.id) >= max) return;
+      setSlotRequest(next.id, null);
+      const task = getTask(db, next.id);
+      if (!task || task.archivedAt !== null || task.status !== "todo") continue;
+      try {
+        // A failure of the start steps is recorded on the task by `begin`.
+        begin(next.id, "start").done.catch(() => {});
+      } catch (error) {
+        write(next.id, {
+          status: "needs_you",
+          attention: {
+            kind: "failed",
+            detail:
+              oneLine(`The task could not start: ${messageOf(error)}`, DETAIL_MAX) ??
+              "The task could not start.",
+          },
+          activity: null,
+        });
+      }
+    }
+  }
+
+  /** After the current change has been announced, never inside it. */
+  const scheduleRelease = (projectId: string) => {
+    if (!booted) return;
+    queueMicrotask(() => {
+      try {
+        releaseSlots(projectId);
+      } catch (error) {
+        console.error(`[tasks] could not start waiting tasks of ${projectId}:`, error);
+      }
+    });
+  };
+
+  const budgetOffset = (taskId: string): number =>
+    db
+      .query<{ offset: number }, [string]>(
+        "SELECT budget_offset AS offset FROM tasks WHERE id = ?1",
+      )
+      .get(taskId)?.offset ?? 0;
+
+  /** The "Budget reached" line when the task used up its project's token budget, else null. */
+  function budgetReached(task: Task): string | null {
+    const project = getProject(db, task.projectId);
+    const budget = project ? settingsFor(project).limits.taskTokenBudget : null;
+    if (budget === null || !task.usage) return null;
+    const used = task.usage.totalTokens - budgetOffset(task.id);
+    if (used < budget) return null;
+    return `Budget reached: ${used.toLocaleString("en-US")} of ${budget.toLocaleString("en-US")} tokens used.`;
+  }
+
+  const budgetRefusal = (reached: string) =>
+    conflict(`${reached} Raise the project's budget, or continue the task with an override.`);
+
   const childIds = (taskId: string): string[] =>
     db
       .query<{ id: string }, [string]>("SELECT id FROM tasks WHERE parent_task_id = ?1")
       .all(taskId)
       .map((r) => r.id);
+
+  const ownsWorktree = (taskId: string): boolean =>
+    db
+      .query<{ own_worktree: number }, [string]>("SELECT own_worktree FROM tasks WHERE id = ?1")
+      .get(taskId)?.own_worktree === 1;
+
+  /** The task whose row holds the worktree: the task, or the flow card of a block task. */
+  const ownerIdOf = (task: Task): string =>
+    task.parentTaskId !== null && !ownsWorktree(task.id) ? task.parentTaskId : task.id;
 
   function liveOf(taskId: string): Live {
     let live = lives.get(taskId);
@@ -229,6 +355,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       live = {
         run: null,
         check: null,
+        setup: null,
         checkRounds: 0,
         work: new Set(),
         pending: new Map(),
@@ -282,13 +409,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const path = getProject(db, task.projectId)?.path;
       return `dir:${path === undefined ? "" : pathKey(path)}`;
     }
-    return `tree:${task.parentTaskId ?? task.id}`;
+    return `tree:${ownerIdOf(task)}`;
   }
 
   /** The folder a task writes in: its project folder without isolation, else its worktree. */
   function writeFolder(task: Task): string {
     if (task.isolation === "none") return resolve(getProject(db, task.projectId)?.path ?? "");
-    return join(worktreesDir, task.parentTaskId ?? task.id);
+    return join(worktreesDir, ownerIdOf(task));
   }
 
   const sameOrNested = (a: string, b: string) => isSameOrInside(a, b) || isInside(b, a);
@@ -336,21 +463,66 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     /** The task whose row holds the worktree: the task itself, or its flow card. */
     ownerId: string;
     setupNeeded: boolean;
+    /** What copyFiles copied into the worktree this time, and what it left out. */
+    copied: ReturnType<typeof copyMatchingFiles> | null;
   }
 
-  async function prepareWorkspace(task: Task, project: Project): Promise<Workspace> {
+  /** What copyFiles did, as the notice a task's or flow card's chat shows; null for nothing. */
+  function copiedNotice(copied: Workspace["copied"]): string | null {
+    if (!copied || copied.copied.length + copied.skipped.length === 0) return null;
+    return [
+      ...(copied.copied.length > 0
+        ? [`Copied into the worktree: ${copied.copied.join(", ")}`]
+        : []),
+      ...copied.skipped.map((s) => `Not copied: ${s.path} (${s.reason})`),
+    ].join("\n");
+  }
+
+  /** A flow card never prompts an engine: its chat only holds notices (engine id ""). */
+  function cardSession(taskId: string, cwd: string): Session {
+    return (
+      getTaskSession(db, taskId) ??
+      sessions.create({
+        kind: "task",
+        taskId,
+        engineId: "",
+        cwd,
+        model: null,
+        engineMode: null,
+        autonomy: "ask",
+        role: "crew",
+        preamble: null,
+        agentId: null,
+      })
+    );
+  }
+
+  /** A flow card's copyFiles report, on its chat, as a task's first prompt posts it. */
+  function noticeCardCopies(task: Task, workspace: Workspace): void {
+    if (task.kind !== "flow") return;
+    const text = copiedNotice(workspace.copied);
+    if (text) notice(cardSession(task.id, workspace.cwd).id, "info", text);
+  }
+
+  async function prepareWorkspace(
+    task: Task,
+    project: Project,
+    settings: ProjectSettings,
+  ): Promise<Workspace> {
     if (!existsSync(project.path)) {
       throw new Error(`The project folder ${project.path} no longer exists.`);
     }
     if (task.isolation === "none")
-      return { cwd: project.path, ownerId: task.id, setupNeeded: false };
+      return { cwd: project.path, ownerId: task.id, setupNeeded: false, copied: null };
     const repo = await repoOf(project.path);
     if (!repo) throw new Error(`${project.path} is no longer a git repository.`);
-    const owner = task.parentTaskId ? mustTask(task.parentTaskId) : task;
+    const ownerId = ownerIdOf(task);
+    const owner = ownerId === task.id ? task : mustTask(ownerId);
     if (!owner.baseSha) throw new Error("The task has no base commit to start from.");
     const path = owner.worktreePath ?? join(worktreesDir, owner.id);
-    const branch = owner.branch ?? branchName(owner.title, owner.id);
-    if (await ensureWorktree(repo.root, path, branch, owner.baseSha)) setSetupDone(owner.id, false);
+    const branch = owner.branch ?? branchName(owner.title, owner.id, settings.branchTemplate);
+    const created = await ensureWorktree(repo.root, path, branch, owner.baseSha);
+    if (created) setSetupDone(owner.id, false);
     if (!getTask(db, owner.id)) {
       // A delete finished while the worktree was being made: nothing else will remove it.
       await removeWorkspace({ ...owner, worktreePath: path, branch }, new Set([owner.id]));
@@ -358,10 +530,23 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
     write(owner.id, { worktreePath: path, branch });
     if (owner.id !== task.id) write(task.id, { worktreePath: path, branch });
+    const cwd = join(path, repo.prefix);
+    // Until the worktree's setup is done; existing files are never overwritten, so a retry
+    // after a failed start copies only what is still missing.
+    const copy =
+      settings.copyFiles.length > 0 && !setupDone(owner.id)
+        ? copyMatchingFiles(project.path, cwd, settings.copyFiles)
+        : null;
+    // In a worktree made before, "already has it" is an earlier copy of ours: not news.
+    const copied =
+      copy && !created
+        ? { ...copy, skipped: copy.skipped.filter((s) => s.reason !== ALREADY_IN_WORKTREE) }
+        : copy;
     return {
-      cwd: join(path, repo.prefix),
+      cwd,
       ownerId: owner.id,
-      setupNeeded: project.setupCommand !== null && !setupDone(owner.id),
+      setupNeeded: settings.setupCommand !== null && !setupDone(owner.id),
+      copied,
     };
   }
 
@@ -371,14 +556,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     return join(task.worktreePath, (await repoOf(project.path))?.prefix ?? "");
   }
 
-  /** Returns false when the user stopped it; throws when it failed. */
+  /** Runs the setup command and posts its report as a notice on the session. */
   async function runSetup(
     taskId: string,
     sessionId: string,
     command: string,
     workspace: Workspace,
     signal: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<SetupRun> {
     write(taskId, { activity: "Running setup" });
     const outcome = await runShellCommand(command, {
       cwd: workspace.cwd,
@@ -389,23 +574,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
       signal,
     });
-    if (outcome.aborted) return false;
+    if (outcome.aborted) return { status: "stopped" };
     const ok = outcome.exitCode === 0;
-    notice(
-      sessionId,
-      ok ? "info" : "error",
-      commandNotice("setup", command, outcome, setupTimeoutMs),
-    );
+    const report = commandNotice("setup", command, outcome, setupTimeoutMs);
+    notice(sessionId, ok ? "info" : "error", report);
     if (!ok) {
-      throw new Error(
-        outcome.timedOut
-          ? "The setup command ran out of time."
-          : `The setup command failed with exit code ${outcome.exitCode ?? "unknown"}.`,
-      );
+      const reason = outcome.timedOut
+        ? "The setup command ran out of time."
+        : `The setup command failed with exit code ${outcome.exitCode ?? "unknown"}.`;
+      return { status: "failed", reason, report };
     }
     setSetupDone(workspace.ownerId, true);
     write(taskId, { activity: null });
-    return true;
+    return { status: "done" };
   }
 
   function preambleFor(task: Task, instructions: string): string {
@@ -438,8 +619,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const task = mustTask(taskId);
     const project = mustProject(task);
     const agent = task.agentId ? getAgent(db, task.agentId) : null;
+    const settings = settingsFor(project);
     const sessionId = await withWorkspaceLock(workspaceKey(task), async () => {
-      const workspace = await prepareWorkspace(task, project);
+      const workspace = await prepareWorkspace(task, project, settings);
       if (signal.aborted) return null;
       let session = getTaskSession(db, taskId);
       // A session that never got its prompt is reused only while it would launch exactly as
@@ -453,16 +635,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           cwd: workspace.cwd,
           model: agent.model,
           engineMode: agent.engineMode,
-          autonomy: agent.autonomy,
+          // Section 19: a task with read access never runs freely; the user decides each
+          // command (the built-in read-only rules answer "ask").
+          autonomy: accessOf(taskId) === "read" ? "ask" : agent.autonomy,
           role: "crew",
           preamble: preambleFor(task, agent.instructions),
           agentId: agent.id,
         });
         sessionTasks.set(session.id, taskId);
+        // Section 19: rules act on the requests an engine sends; a command-line engine sends
+        // none, so say so once, before its first turn, where a deny rule would be expected.
+        const engine = deps.engines?.get(agent.engineId);
+        if (engine && !engine.followsRules && settings.rules.some((r) => r.decision === "deny")) {
+          notice(
+            session.id,
+            "info",
+            `${engine.label} does not ask before acting, so this project's rules cannot stop it.`,
+          );
+        }
       }
-      if (workspace.setupNeeded && project.setupCommand !== null) {
-        const ran = await runSetup(taskId, session.id, project.setupCommand, workspace, signal);
-        if (!ran) return null;
+      const copiedText = copiedNotice(workspace.copied);
+      if (copiedText) notice(session.id, "info", copiedText);
+      if (workspace.setupNeeded && settings.setupCommand !== null) {
+        const setup = await runSetup(taskId, session.id, settings.setupCommand, workspace, signal);
+        if (setup.status === "stopped") return null;
+        if (setup.status === "failed") throw new Error(setup.reason);
       }
       return session.id;
     });
@@ -479,7 +676,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (signal.aborted) await sessions.cancel(sessionId);
   }
 
-  function begin(taskId: string, mode: "start" | "resume"): { task: Task; done: Promise<void> } {
+  /** A task past its budget continues: held messages go out, or the finished turn's checks run. */
+  function continueAfterBudget(taskId: string, sessionId: string, live: Live) {
+    write(taskId, { status: "working", attention: null, activity: null });
+    if (sessions.release(sessionId)) return { task: mustTask(taskId), done: Promise.resolve() };
+    const done = runCheckGate(taskId, sessionId);
+    track(live, done);
+    return { task: mustTask(taskId), done };
+  }
+
+  function begin(
+    taskId: string,
+    mode: "start" | "resume",
+    options: { overrideBudget?: boolean } = {},
+  ): { task: Task; done: Promise<void> } {
     refuseIfRemoving(taskId);
     const task = mustTask(taskId);
     if (task.archivedAt !== null) throw conflict("The task is archived.");
@@ -492,19 +702,43 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const session = getTaskSession(db, taskId);
     const resumable =
       (task.status === "needs_you" &&
-        (task.attention?.kind === "failed" || task.attention?.kind === "interrupted")) ||
+        (task.attention?.kind === "failed" ||
+          task.attention?.kind === "interrupted" ||
+          task.attention?.kind === "budget")) ||
       // Stopped by a restart that cancelled the permission its turn waited on.
       (task.status === "review" &&
         session !== null &&
         listTurns(db, session.id).at(-1)?.status === "interrupted");
     if (mode === "resume" && !resumable) {
-      throw conflict("Only a failed or interrupted task can continue.");
+      throw conflict("Only a failed or interrupted task, or one past its budget, can continue.");
     }
+    // Section 19: past the budget, only a raised budget or an explicit override continues.
+    const overBudget = mode === "resume" ? budgetReached(task) : null;
+    if (overBudget && !options.overrideBudget) throw budgetRefusal(overBudget);
     const reached = session !== null && prompted(session.id);
     if (!reached && !(task.agentId && getAgent(db, task.agentId))) {
       throw conflict("The task has no agent. Choose one first.");
     }
     assertWriterFree(task);
+    if (overBudget) {
+      db.query("UPDATE tasks SET budget_offset = ?2 WHERE id = ?1").run(
+        taskId,
+        task.usage?.totalTokens ?? 0,
+      );
+    }
+    if (mode === "resume" && task.attention?.kind === "budget" && session !== null && reached) {
+      return continueAfterBudget(taskId, session.id, live);
+    }
+    // Section 19: past the project's limit of working tasks, a start waits in To do.
+    if (mode === "start" && task.parentTaskId === null) {
+      if (waitingForSlot(taskId)) return { task, done: Promise.resolve() };
+      const max = settingsFor(mustProject(task)).limits.maxWorkingTasks;
+      if (workingCount(task.projectId, taskId) >= max) {
+        setSlotRequest(taskId, nextSlotStamp());
+        const waiting = write(taskId, { activity: WAITING_FOR_SLOT }, { force: true });
+        return { task: waiting, done: Promise.resolve() };
+      }
+    }
 
     const controller = new AbortController();
     live.run = controller;
@@ -564,12 +798,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   async function checkGate(taskId: string, sessionId: string): Promise<void> {
     const task = mustTask(taskId);
     const project = getProject(db, task.projectId);
-    const command = project?.checkCommand ?? null;
+    const settings = project ? settingsFor(project) : null;
+    const command = settings?.checkCommand ?? null;
     // A read-only block changes nothing, so there is nothing for the gate to check.
-    if (!project || command === null || accessOf(taskId) === "read") {
+    if (!project || !settings || command === null || accessOf(taskId) === "read") {
       finalize(taskId, {}, { force: true });
       return;
     }
+    const checkTimeoutMs = deps.checkTimeoutMs ?? settings.limits.checkTimeoutMs;
     const live = liveOf(taskId);
     const controller = new AbortController();
     live.check?.abort();
@@ -623,7 +859,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return;
     }
     const summary = commandNotice("check", command, outcome, checkTimeoutMs);
-    if (rounds >= L.CHECK_MAX_ROUNDS) {
+    if (rounds >= settings.limits.checkRounds) {
       notice(sessionId, "error", summary);
       finalize(taskId, { checks: { status: "failed", summary, rounds } }, { check });
       return;
@@ -675,6 +911,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
   }
 
+  /** The check gate after a completed turn; a crash of the gate itself is recorded on the task. */
+  function runCheckGate(taskId: string, sessionId: string): Promise<void> {
+    return checkGate(taskId, sessionId).catch((error: unknown) => {
+      console.error(`[tasks] the check gate of ${taskId} failed:`, error);
+      if (!getTask(db, taskId)) return;
+      write(taskId, {
+        status: "needs_you",
+        attention: {
+          kind: "failed",
+          detail: `The check could not run: ${oneLine(messageOf(error), DETAIL_MAX)}`,
+        },
+        activity: null,
+      });
+    });
+  }
+
   function onTurn(turn: Turn) {
     const taskId = taskOfSession(turn.sessionId);
     if (!taskId || !getTask(db, taskId)) return;
@@ -702,6 +954,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (attention.kind !== "question") live.pending.delete(requestId);
     }
     live.toolTitles.clear();
+    // Section 19: the turn that reached the budget was allowed to finish; nothing queued
+    // starts and the checks wait until the user raises the budget or overrides it.
+    const reached = turn.status === "completed" ? budgetReached(mustTask(taskId)) : null;
+    if (reached) {
+      if (sessions.isBusy(turn.sessionId)) {
+        sessions.stop(turn.sessionId).catch((error: unknown) => {
+          console.error(`[tasks] could not hold the queue of ${taskId} at its budget:`, error);
+        });
+      }
+      write(
+        taskId,
+        { status: "needs_you", attention: { kind: "budget", detail: reached }, activity: null },
+        { force: true },
+      );
+      return;
+    }
     // Forced writes: the turn's usage changed the task payload even when its status did not.
     if (sessions.isBusy(turn.sessionId)) {
       const waiting = firstPending(live);
@@ -716,21 +984,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
     switch (turn.status) {
       case "completed":
-        track(
-          live,
-          checkGate(taskId, turn.sessionId).catch((error: unknown) => {
-            console.error(`[tasks] the check gate of ${taskId} failed:`, error);
-            if (!getTask(db, taskId)) return;
-            write(taskId, {
-              status: "needs_you",
-              attention: {
-                kind: "failed",
-                detail: `The check could not run: ${oneLine(messageOf(error), DETAIL_MAX)}`,
-              },
-              activity: null,
-            });
-          }),
-        );
+        track(live, runCheckGate(taskId, turn.sessionId));
         return;
       case "cancelled":
         finalize(taskId, {}, { force: true });
@@ -854,6 +1108,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       });
     }
   }
+  booted = true;
 
   const unsubscribe = [
     bus.on("turn.updated", ({ turn }) => onTurn(turn)),
@@ -863,11 +1118,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   // ─── The service ───────────────────────────────────────────────────────────────────────
 
-  function pickAgent(explicit: string | undefined): string {
+  function pickAgent(explicit: string | undefined, project: Project): string {
     if (explicit !== undefined) {
       if (!getAgent(db, explicit)) throw notFound("No such agent.");
       return explicit;
     }
+    // Section 19: the project's default agent, by name; a name no agent has is passed over.
+    const named = settingsFor(project).defaultAgent;
+    const byName = named
+      ? db
+          .query<{ id: string }, [string]>("SELECT id FROM agents WHERE name = ?1 COLLATE NOCASE")
+          .get(named)
+      : null;
+    if (byName) return byName.id;
     const last = db
       .query<{ agent_id: string }, []>(
         "SELECT agent_id FROM tasks WHERE agent_id IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -915,6 +1178,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const task = mustTask(taskId);
     if (task.archivedAt !== null) throw conflict("The task is archived.");
     if (liveOf(taskId).run) throw conflict("The task is still starting. Try again in a moment.");
+    const overBudget = budgetReached(task);
+    if (overBudget) throw budgetRefusal(overBudget);
     const session = getTaskSession(db, taskId);
     if (!session || !prompted(session.id)) {
       throw conflict(
@@ -951,6 +1216,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     abortStart(taskId, live);
     live.check?.abort();
     live.check = null;
+    live.setup?.abort();
     // Aborted work ends within a command's kill grace; a step stuck past that (an engine
     // that never answers a prompt) must not hold delete or archive forever.
     await Promise.race([Promise.all(live.work), Bun.sleep(haltWaitMs)]);
@@ -975,12 +1241,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   /**
    * What removing the task's worktree and branch would destroy: commits only its branch or
-   * its worktree's HEAD holds, and files not committed. A block task shares its flow card's
-   * worktree and a task with isolation "none" has none, so neither loses anything.
+   * its worktree's HEAD holds, and files not committed. A block task that shares its flow
+   * card's worktree and a task with isolation "none" have none, so neither loses anything; a
+   * race contender owns its worktree and is checked like any task.
    */
   async function unsavedWork(task: Task, family: Set<string>): Promise<Omit<UnsavedWork, "error">> {
     const none = { unmergedCommits: [], uncommittedFiles: [] };
-    if (task.parentTaskId !== null || task.worktreePath === null) return none;
+    if ((task.parentTaskId !== null && !ownsWorktree(task.id)) || task.worktreePath === null) {
+      return none;
+    }
     const project = getProject(db, task.projectId);
     const repo = project ? ((await repoOf(project.path))?.root ?? null) : null;
     if (repo === null) return none;
@@ -1031,13 +1300,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (parent && parent.projectId !== project.id) {
         throw badRequest("A block task must use its flow card's project.");
       }
+      if (parent) refuseIfRemoving(parent.id);
+      if (input.ownWorktreeFrom !== undefined && parent?.isolation !== "worktree") {
+        throw badRequest("Only a block task of a flow card with a worktree can have its own.");
+      }
       if (input.roomId && !getRoom(db, input.roomId)) throw notFound("No such room.");
       let agentId: string | null;
       if (kind === "flow") {
         agentId = input.agentId ?? null;
         if (agentId && !getAgent(db, agentId)) throw notFound("No such agent.");
       } else {
-        agentId = pickAgent(input.agentId);
+        agentId = pickAgent(input.agentId, project);
       }
 
       let workspace: Pick<Task, "isolation" | "baseRef" | "baseSha">;
@@ -1047,7 +1320,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         }
         if (input.baseRef !== undefined)
           throw badRequest("A block task uses its flow card's base.");
-        workspace = parent;
+        workspace =
+          input.ownWorktreeFrom !== undefined
+            ? { isolation: "worktree", baseRef: parent.branch, baseSha: input.ownWorktreeFrom }
+            : parent;
       } else {
         workspace = await resolveIsolation(project, input);
       }
@@ -1085,7 +1361,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         archivedAt: null,
       };
       transaction(db, () => {
-        insertRow(db, "tasks", { ...taskToRow(task), access: input.access ?? "write" });
+        insertRow(db, "tasks", {
+          ...taskToRow(task),
+          access: input.access ?? "write",
+          own_worktree: input.ownWorktreeFrom !== undefined ? 1 : 0,
+        });
         appendEvent(task.id, now, statusEvent(null, task));
       });
       const saved = mustTask(task.id);
@@ -1114,10 +1394,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     },
 
     begin: (taskId) => begin(taskId, "start"),
-    beginResume: (taskId) => begin(taskId, "resume"),
+    beginResume: (taskId, options) => begin(taskId, "resume", options),
     // Async, so a refusal arrives as a rejection like every other failure.
     start: async (taskId) => begin(taskId, "start").done,
-    resume: async (taskId) => begin(taskId, "resume").done,
+    resume: async (taskId, options) => begin(taskId, "resume", options).done,
+
+    releaseSlots(projectId) {
+      const ids = projectId ? [projectId] : listProjects(db).map((p) => p.id);
+      for (const id of ids) releaseSlots(id);
+    },
 
     send: (taskId, text) => deliver(taskId, { text, origin: "user" }),
 
@@ -1140,6 +1425,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
     async stop(taskId) {
       mustTask(taskId);
+      // A task waiting for a slot stops waiting and stays in To do.
+      if (waitingForSlot(taskId)) {
+        setSlotRequest(taskId, null);
+        write(taskId, { activity: null });
+        return;
+      }
       const live = liveOf(taskId);
       const session = getTaskSession(db, taskId);
       const running = session !== null && sessions.isBusy(session.id);
@@ -1179,7 +1470,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       // Archiving changes no status of its own: stopping the work above follows the stop
       // rules (a cancelled turn ends in review, a start stopped early goes back to todo).
       const now = Date.now();
-      for (const id of family) write(id, { archivedAt: now, activity: null });
+      for (const id of family) {
+        setSlotRequest(id, null);
+        write(id, { archivedAt: now, activity: null });
+      }
+      scheduleRelease(task.projectId);
     },
 
     async remove(taskId, options = {}) {
@@ -1191,9 +1486,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       // Marked first, so no start, message or wake slips in while the delete runs.
       for (const id of family) removing.add(id);
       try {
-        // Checked before anything stops, so a refusal changes nothing.
+        // Checked before anything stops, so a refusal changes nothing. A flow card's total
+        // includes the contenders that own their worktrees.
         if (!options.force) {
-          const unsaved = await unsavedWork(task, new Set(family));
+          const unsaved: Omit<UnsavedWork, "error"> = { unmergedCommits: [], uncommittedFiles: [] };
+          for (const id of family) {
+            const member = id === taskId ? task : getTask(db, id);
+            if (!member || (id !== taskId && !ownsWorktree(id))) continue;
+            const work = await unsavedWork(member, new Set(family));
+            unsaved.unmergedCommits.push(...work.unmergedCommits);
+            unsaved.uncommittedFiles.push(...work.uncommittedFiles);
+          }
           if (unsaved.unmergedCommits.length > 0 || unsaved.uncommittedFiles.length > 0) {
             throw new HttpError(
               409,
@@ -1204,13 +1507,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         }
         for (const id of family) await halt(id);
         // A block task works in its flow card's worktree; only the owner removes it. Read
-        // again: a start that was in flight may have just created the worktree.
-        if (task.parentTaskId === null) await removeWorkspace(mustTask(taskId), new Set(family));
+        // again: a start that was in flight may have just created the worktree. Race
+        // contenders own theirs, which go with the family.
+        for (const id of family.slice(1)) {
+          const child = getTask(db, id);
+          if (child && ownsWorktree(id)) await removeWorkspace(child, new Set(family));
+        }
+        if (task.parentTaskId === null || ownsWorktree(taskId)) {
+          await removeWorkspace(mustTask(taskId), new Set(family));
+        }
         db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
+        // A flow card's room is its run's; it goes with the card.
+        const room = task.kind === "flow" ? task.roomId : null;
+        if (room !== null) db.query("DELETE FROM rooms WHERE id = ?1").run(room);
         for (const id of family) {
           lives.delete(id);
           bus.emit("task.removed", { taskId: id });
         }
+        scheduleRelease(task.projectId);
+        if (room !== null) bus.emit("room.removed", { roomId: room });
       } finally {
         for (const id of family) removing.delete(id);
       }
@@ -1236,11 +1551,80 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
     },
 
+    sendFromFlow: (taskId, text, origin) => deliver(taskId, { text, origin }),
+
+    async ensureWorkspace(taskId) {
+      refuseIfRemoving(taskId);
+      const task = mustTask(taskId);
+      const project = mustProject(task);
+      const settings = settingsFor(project);
+      const workspace = await withWorkspaceLock(workspaceKey(task), () =>
+        prepareWorkspace(task, project, settings),
+      );
+      noticeCardCopies(task, workspace);
+      return {
+        cwd: workspace.cwd,
+        setupNeeded: workspace.setupNeeded && settings.setupCommand !== null,
+      };
+    },
+
+    async setUpWorkspace(taskId, signal) {
+      refuseIfRemoving(taskId);
+      const task = mustTask(taskId);
+      if (task.kind !== "flow") throw badRequest("Only a flow card's setup runs for its flow.");
+      const project = mustProject(task);
+      // The setup command in force: the approved project file's, else the project's.
+      const settings = settingsFor(project);
+      const { setupCommand } = settings;
+      const live = liveOf(taskId);
+      const own = new AbortController();
+      live.setup = own;
+      const stop = AbortSignal.any([signal, own.signal]);
+      // The same setup a task's first prompt runs, once per worktree, holding the same lock.
+      const work = withWorkspaceLock(workspaceKey(task), async (): Promise<SetupRun> => {
+        const workspace = await prepareWorkspace(task, project, settings);
+        noticeCardCopies(task, workspace);
+        if (!workspace.setupNeeded || setupCommand === null) return { status: "done" };
+        if (stop.aborted) return { status: "stopped" };
+        return runSetup(
+          taskId,
+          cardSession(taskId, workspace.cwd).id,
+          setupCommand,
+          workspace,
+          stop,
+        );
+      });
+      track(live, work);
+      try {
+        return await work;
+      } finally {
+        if (live.setup === own) live.setup = null;
+      }
+    },
+
+    setFlowCard(taskId, change) {
+      const task = mustTask(taskId);
+      if (task.kind !== "flow") throw badRequest("Only a flow card's status is set by its flow.");
+      return write(taskId, change);
+    },
+
+    async releaseWorkspace(taskId) {
+      const task = mustTask(taskId);
+      if (task.parentTaskId === null || !ownsWorktree(taskId)) {
+        throw badRequest("Only a block task with its own worktree releases it.");
+      }
+      await halt(taskId);
+      await removeWorkspace(mustTask(taskId), new Set([taskId]));
+      write(taskId, { worktreePath: null, branch: null, activity: null });
+    },
+
     async dispose() {
+      disposed = true;
       for (const off of unsubscribe) off();
       for (const live of lives.values()) {
         live.run?.abort();
         live.check?.abort();
+        live.setup?.abort();
       }
       // A killed command still runs in its folder until it exits, and Windows refuses to
       // remove a folder in use; as in `halt`, a step stuck past the wait does not hold the stop.

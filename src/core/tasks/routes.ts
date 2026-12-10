@@ -1,5 +1,6 @@
 // /api/tasks/** (docs/ARCHITECTURE.md, section 12).
 
+import { continueTaskSchema } from "@shared/config";
 import {
   deleteTaskQuerySchema,
   type ItemsPage,
@@ -67,8 +68,14 @@ export function taskRoutes(deps: {
     {
       method: "POST",
       path: "/api/tasks/:id/continue",
-      handler: ({ params }) => {
-        const { task, done } = tasks.beginResume(current(params.id).id);
+      handler: async ({ req, params }) => {
+        const id = current(params.id).id;
+        // The body is optional: `{ "overrideBudget": true }` continues past the budget.
+        const { overrideBudget } =
+          (await req.clone().text()).trim() === ""
+            ? { overrideBudget: false }
+            : await readBody(req, continueTaskSchema);
+        const { task, done } = tasks.beginResume(id, { overrideBudget });
         inBackground(done);
         return json(task, 202);
       },

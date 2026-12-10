@@ -13,7 +13,20 @@ export interface CreateTaskInput extends NewTask {
    * time; flow blocks with `access: "read"` run beside the writer.
    */
   access?: BlockAccess;
+  /**
+   * A block task with a worktree of its own (a race contender), branched from this commit
+   * of its flow card's branch, instead of the flow card's worktree.
+   */
+  ownWorktreeFrom?: string;
 }
+
+/** What the flow runner sets on a flow card; nothing else changes a flow card's status. */
+export type FlowCardChange = Pick<Task, "status" | "attention" | "activity">;
+
+/** How a setup command ended: `reason` is one line, `report` the notice with the output tail. */
+export type SetupRun =
+  | { status: "done" | "stopped" }
+  | { status: "failed"; reason: string; report: string };
 
 /** A batch of room messages for one member, already fenced as information (section 9). */
 export interface WakeDigest {
@@ -43,8 +56,12 @@ export interface TaskService {
   send(taskId: string, text: string): Promise<void>;
   /** Delivers a room digest: a new turn when idle, otherwise queued (section 9). */
   wake(taskId: string, digest: WakeDigest): Promise<void>;
-  /** After an interrupted or failed turn: loads the engine session again and carries on. */
-  resume(taskId: string): Promise<void>;
+  /**
+   * After an interrupted or failed turn: loads the engine session again and carries on.
+   * Past the project's token budget (section 19) it needs a raised budget or
+   * `overrideBudget`, which gives the task a fresh budget from its current usage.
+   */
+  resume(taskId: string, options?: { overrideBudget?: boolean }): Promise<void>;
   /** The `set_status` MCP tool: one live line on the card until the turn ends. */
   setStatus(taskId: string, text: string): void;
   /** Cancels the running turn and any running setup or check command. */
@@ -58,6 +75,29 @@ export interface TaskService {
    * refuses with 409 and the details of `UnsavedWork` when that would lose commits or files.
    */
   remove(taskId: string, options?: { force?: boolean }): Promise<void>;
+
+  // ─── For the flow runner (section 10) ───────────────────────────────────────────────────
+
+  /** A prompt from the flow runner to one of its block tasks: a reminder, or a debate's next round. */
+  sendFromFlow(taskId: string, text: string, origin: "flow" | "reminder"): Promise<void>;
+  /**
+   * Creates the task's workspace if it has none yet: the folder its agent works in, and
+   * whether the project's setup command still has to run there.
+   */
+  ensureWorkspace(taskId: string): Promise<{ cwd: string; setupNeeded: boolean }>;
+  /**
+   * Runs the project's setup command in a flow card's workspace if it still needs it, through
+   * the code a task's first prompt uses; its report is a notice on the card's chat. Stopped
+   * by `signal`, and by deleting or archiving the card.
+   */
+  setUpWorkspace(taskId: string, signal: AbortSignal): Promise<SetupRun>;
+  /** Sets a flow card's status. */
+  setFlowCard(taskId: string, change: FlowCardChange): Task;
+  /**
+   * Stops a block task that has a worktree of its own and deletes that worktree and its
+   * branch. The task and its history stay.
+   */
+  releaseWorkspace(taskId: string): Promise<void>;
 }
 
 /** The task service as `main.ts` builds it: the interface plus what its routes need. */
@@ -66,10 +106,21 @@ export interface TaskRuntime extends TaskService {
    * Validates synchronously (throws HttpError), marks the task `working` and returns it, then
    * prepares the workspace and sends the first prompt in `done`. A failure is recorded on the
    * task (`needs_you`, attention `failed`) before `done` rejects; a stop resolves it.
+   * Past the project's limit of working tasks (section 19) the task stays `todo` with the
+   * activity "Waiting for a free slot", and `done` resolves at once.
    */
   begin(taskId: string): { task: Task; done: Promise<void> };
   /** The same for `resume`: a never-prompted task runs the start steps again. */
-  beginResume(taskId: string): { task: Task; done: Promise<void> };
+  beginResume(
+    taskId: string,
+    options?: { overrideBudget?: boolean },
+  ): { task: Task; done: Promise<void> };
+  /**
+   * Section 19: starts tasks waiting for a free slot, first come first served, while the
+   * project's limit allows. Every project when none is named; `main.ts` calls it once the
+   * core listens, so waiting tasks start after a restart.
+   */
+  releaseSlots(projectId?: string): void;
   /** GET /api/tasks/:id/changes. */
   changes(taskId: string): Promise<Changes>;
   /** Stops listening to the bus, kills running setup and check commands and waits for them. */

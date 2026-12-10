@@ -5,27 +5,48 @@ import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { ExportDocument, ImportResult, ProjectConfigView } from "@shared/config";
 import {
+  type AdvisorView,
   type Agent,
+  type AgentRecord,
+  type ApplyTipResult,
   type Autonomy,
+  type Block,
+  type Engine,
   engineSchema,
+  type Flow,
+  type FlowRun,
+  type FlowRunView,
   type Item,
   type ItemsPage,
+  type NoteView,
   noContentSchema,
   okSchema,
   type Project,
   type RoomWithMembers,
   roomWithMembersSchema,
   type ServerFrame,
+  type SetupView,
   serverFrameSchema,
   type Task,
   type TaskStatus,
   taskSchema,
   unsavedWorkSchema,
 } from "@shared/contracts";
-import { CHECK_MAX_ROUNDS, ROOM_MAX_WAKES_PER_HOUR } from "@shared/limits";
+import {
+  CHECK_MAX_ROUNDS,
+  EARNED_MIN_FINISHED,
+  EARNED_MIN_PERMISSIONS,
+  ROOM_MAX_WAKES_PER_HOUR,
+} from "@shared/limits";
 import { z } from "zod";
+import { periodOf, projectMetrics } from "./advisor/metrics";
+import { DAY, HOUR, MINUTE, seeder } from "./advisor/test-kit";
 import { getTaskSession, listTaskEvents, listTurns } from "./db/rows";
+import { fakeEngine, fakeExecEngine } from "./engines/registry";
+import { blockAgentIds } from "./flows/graph";
+import { createPermissionPolicy } from "./policy/policy";
 import { makeTempDir, startTestCore, type TestCore } from "./testing";
 import { gitOk } from "./workspaces/git";
 import { bunLine, makeRepo, writeFiles } from "./workspaces/test-repo";
@@ -778,6 +799,699 @@ describe("(g) a core restart", () => {
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
       rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("wave 2: the advisor, configuration, project notes and flows together", () => {
+  let core: TestCore;
+  let api: ReturnType<typeof client>;
+  const dirs: string[] = [];
+  let agentCount = 0;
+
+  beforeAll(async () => {
+    core = await startTestCore();
+    api = client(core);
+  });
+
+  afterAll(async () => {
+    await core.dispose();
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const put = <T>(path: string, body: unknown) => api.request<T>("PUT", path, body);
+  const folder = (files: Record<string, string>) => {
+    const dir = makeTempDir("vataha-project-");
+    dirs.push(dir);
+    writeFiles(dir, files);
+    return dir;
+  };
+  const newProject = (path: string) => api.post<Project>("/api/projects", { path }, 201);
+  const newAgent = (autonomy: Autonomy) =>
+    api.post<Agent>(
+      "/api/agents",
+      { name: `Crew ${++agentCount}`, engineId: "fake", autonomy },
+      201,
+    );
+  const newTask = (project: Project, agent: Agent, prompt: string, isolation = "none") =>
+    api.post<Task>(
+      "/api/tasks",
+      { prompt, projectId: project.id, agentId: agent.id, isolation },
+      201,
+    );
+  const taskOf = async (id: string) => {
+    const task = (await api.get<Task[]>("/api/tasks")).find((t) => t.id === id);
+    if (!task) throw new Error(`No task ${id}`);
+    return task;
+  };
+  const settled = (id: string, status: TaskStatus, attention?: string) =>
+    eventually(async () => {
+      const task = await taskOf(id);
+      const match =
+        task.status === status && (attention === undefined || task.attention?.kind === attention);
+      return match ? task : undefined;
+    });
+  const agentText = async (taskId: string) =>
+    (await api.get<ItemsPage>(`/api/tasks/${taskId}/items?limit=200`)).items
+      .flatMap((i) => (i.kind === "agent_message" ? [i.text] : []))
+      .join("\n");
+  const advisorView = (project: Project) =>
+    api.get<AdvisorView>(`/api/advisor?projectId=${project.id}&days=7`);
+  /** Puts `.vataha/project.json` in the project and approves it, as the review card does. */
+  const approveProjectFile = async (project: Project, file: Record<string, unknown>) => {
+    writeFiles(project.path, { ".vataha/project.json": JSON.stringify(file) });
+    const { review } = await api.get<ProjectConfigView>(`/api/projects/${project.id}/config`);
+    if (!review) throw new Error("The project file was not offered for review");
+    expect(review.problem).toBeNull();
+    return api.post<ProjectConfigView>(`/api/projects/${project.id}/config/approve`, {
+      hash: review.hash,
+      decision: "approve",
+    });
+  };
+
+  test("a task waiting for a free slot is not waiting on the user; a used-up budget is", async () => {
+    const path = await makeRepo();
+    dirs.push(path);
+    const project = await newProject(path);
+    await put(`/api/projects/${project.id}/config`, {
+      limits: { maxWorkingTasks: 1, taskTokenBudget: 1_000 },
+    });
+    const agent = await newAgent("free");
+    const spender = await newTask(project, agent, "delay: 6000\nusage: 600 600", "worktree");
+    const queued = await newTask(project, agent, "reply: my turn", "worktree");
+    await api.post(`/api/tasks/${spender.id}/start`, undefined, 202);
+    await settled(spender.id, "working");
+    await api.post(`/api/tasks/${queued.id}/start`, undefined, 202);
+    const waiting = await eventually(async () => {
+      const task = await taskOf(queued.id);
+      return task.activity === "Waiting for a free slot" ? task : undefined;
+    });
+    expect(waiting.status).toBe("todo");
+    // Queued for a slot is the project's limit at work, not the user's to answer.
+    expect((await advisorView(project)).metrics.waitedForYou).toEqual({
+      value: 0,
+      reason: null,
+      sample: 0,
+    });
+
+    // The budget is reached when the turn completes: that task waits for the user, and its
+    // freed slot starts the queued one.
+    await settled(spender.id, "needs_you", "budget");
+    await settled(queued.id, "review");
+    const after = (await advisorView(project)).metrics.waitedForYou;
+    expect(after.sample).toBe(1);
+    expect(after.value).toBeGreaterThan(0);
+    const metrics = await projectMetrics(core.db, project.id, periodOf(7, Date.now()));
+    expect(metrics?.waiting.byReason.map((r) => r.kind)).toEqual(["budget"]);
+    const statuses = listTaskEvents(core.db, { taskId: queued.id })
+      .filter((e) => e.kind === "status")
+      .map((e) => (e.data as { to: TaskStatus }).to);
+    expect(statuses).toEqual(["todo", "working", "review"]);
+  });
+
+  test("a read-access task lists and adds notes; its engine's tool requests stay the user's", async () => {
+    const project = await newProject(folder({ "src/a.ts": "export const a = 1;\n" }));
+    const agent = await newAgent("free");
+    const reader = await core.services.tasks.create({
+      prompt: [
+        'mcp:note_add {"kind":"fact","title":"The entry point is src/a.ts","refs":[{"path":"src/a.ts"}]}',
+        'mcp:note_list {"paths":["src/a.ts"]}',
+      ].join("\n"),
+      projectId: project.id,
+      agentId: agent.id,
+      isolation: "none",
+      access: "read",
+    });
+    await api.post(`/api/tasks/${reader.id}/start`, undefined, 202);
+    await settled(reader.id, "review");
+    const text = await agentText(reader.id);
+    // A note is kept by the app, not written into the workspace: read access does not stop it.
+    expect(text).toContain('mcp:note_add -> Saved the note "The entry point is src/a.ts".');
+    expect(text).toMatch(
+      /mcp:note_list -> [\s\S]*\[fact\] The entry point is src\/a\.ts \(src\/a\.ts\)/,
+    );
+    expect(await api.get<NoteView[]>(`/api/projects/${project.id}/notes`)).toMatchObject([
+      { author: "agent", sourceTaskId: reader.id, freshness: "fresh" },
+    ]);
+
+    // An engine that asks before an MCP tool call sends kind "other": for a read task the
+    // built-in rule makes it the user's question, whatever the project allows.
+    const writer = await newTask(project, agent, "reply: done");
+    await api.post(`/api/tasks/${writer.id}/start`, undefined, 202);
+    await settled(writer.id, "review");
+    const policy = createPermissionPolicy({
+      db: core.db,
+      rulesFor: () => [{ scope: {}, match: { kind: "other" }, decision: "allow" }],
+    });
+    const decideFor = (taskId: string) => {
+      const session = getTaskSession(core.db, taskId);
+      if (!session) throw new Error(`No session for ${taskId}`);
+      return policy.decide({
+        sessionId: session.id,
+        taskId,
+        agentId: agent.id,
+        request: { kind: "other", title: "note_add", name: "note_add", command: null, paths: [] },
+      });
+    };
+    expect(decideFor(reader.id)).toBe("ask");
+    expect(decideFor(writer.id)).toBe("allow");
+  });
+
+  test("the first prompt: preamble, the project's instructions, the notes section, the task last", async () => {
+    const project = await newProject(folder({ "src/a.ts": "export const a = 1;\n" }));
+    await api.post<NoteView>(
+      `/api/projects/${project.id}/notes`,
+      {
+        kind: "fact",
+        title: "Sessions start in src/a.ts",
+        body: "Read it first.",
+        refs: [{ path: "src/a.ts" }],
+      },
+      201,
+    );
+    await approveProjectFile(project, {
+      instructions: "Answer in English.\nRun the tests before you finish.",
+    });
+    const task = await newTask(project, await newAgent("free"), "echo-prompt");
+    await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+    await settled(task.id, "review");
+
+    // The engine gets two blocks: the preamble with the project's instructions and the notes
+    // section after it, then the task's prompt alone, the text the agent acts on.
+    const echo = await agentText(task.id);
+    const begin = /--- BEGIN project notes ([0-9a-f]{8}) ---/.exec(echo);
+    if (!begin) throw new Error(`No notes section in: ${echo}`);
+    const at = (text: string) => {
+      const index = echo.indexOf(text);
+      expect(index).toBeGreaterThanOrEqual(0);
+      return index;
+    };
+    const order = [
+      at("Working notes for this task:"),
+      at("Instructions for this project:\nAnswer in English.\nRun the tests before you finish."),
+      at(begin[0]),
+      at("[fact] Sessions start in src/a.ts (src/a.ts)"),
+      at(`--- END project notes ${begin[1]} ---`),
+      at("Call note_list"),
+      at(" | echo-prompt"),
+    ];
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(echo.endsWith(" | echo-prompt")).toBe(true);
+    expect(echo.split("Instructions for this project:")).toHaveLength(2);
+    expect(echo.split("--- BEGIN project notes")).toHaveLength(2);
+    // Neither is shown as the user's words: the user's message is the task's prompt only.
+    const said = (await api.get<ItemsPage>(`/api/tasks/${task.id}/items?limit=200`)).items.flatMap(
+      (i) => (i.kind === "user_message" ? [i.text] : []),
+    );
+    expect(said).toEqual(["echo-prompt"]);
+  });
+
+  test("an applied earned_autonomy tip does not override a project file's deny rule", async () => {
+    const project = await newProject(folder({ "README.md": "hello\n" }));
+    const now = Date.now();
+    const seed = seeder(core.db);
+    const agent = seed.agent({
+      name: "Steady",
+      createdAt: now - 60 * DAY,
+      updatedAt: now - 60 * DAY,
+    });
+    for (let i = 0; i < EARNED_MIN_FINISHED; i++) {
+      const task = seed.task(project, agent, { createdAt: now - 2 * DAY });
+      seed.path(task, [
+        ["working", now - DAY],
+        ["review", now - DAY + HOUR],
+        ["done", now - HOUR],
+      ]);
+      if (i < EARNED_MIN_PERMISSIONS) seed.permission(task, now - DAY + MINUTE, "allow");
+    }
+    await approveProjectFile(project, {
+      checkCommand: bunLine("process.exit(0)"),
+      rules: [{ scope: {}, match: { command: ["rm"] }, decision: "deny" }],
+    });
+
+    const view = await advisorView(project);
+    const tipId = `earned_autonomy:agent:${agent.id}`;
+    expect(view.tips.map((t) => t.id)).toContain(tipId);
+    // The check command in force is the approved file's, not the projects row's.
+    expect(view.metrics.checksPassedFirstTime.reason).toBe("No check ran in this period.");
+    const applied = await api.post<ApplyTipResult>(
+      `/api/advisor/tips/${encodeURIComponent(tipId)}/apply`,
+    );
+    expect(applied.agent.autonomy).toBe("free");
+
+    // Rules come before autonomy: the deny rule still refuses, the rest runs freely.
+    const task = await newTask(
+      project,
+      applied.agent,
+      "permission-run: rm -rf build\npermission-run: ls",
+    );
+    await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+    await settled(task.id, "review");
+    const text = await agentText(task.id);
+    expect(text).toContain("permission: reject");
+    expect(text).toContain("permission: allow-once");
+    expect(text.indexOf("permission: reject")).toBeLessThan(text.indexOf("permission: allow-once"));
+    const notices = (
+      await api.get<ItemsPage>(`/api/tasks/${task.id}/items?limit=200`)
+    ).items.flatMap((i) => (i.kind === "notice" ? [i.text] : []));
+    expect(notices).toContain("Refused by rule: rm -rf build");
+  });
+
+  test("project rules match a tool by its real name, never its display title", async () => {
+    const project = await newProject(folder({ "README.md": "hello\n" }));
+    await put(`/api/projects/${project.id}/rules`, {
+      rules: [
+        { scope: {}, match: { command: ["mcp__github__create_issue"] }, decision: "deny" },
+        // Written against Claude Code's display title "files: read_file": never matched.
+        { scope: {}, match: { command: ["files", "read_file"] }, decision: "deny" },
+      ],
+    });
+    // As claude-agent-acp 0.117.0 asks: titled "<server>: <tool>", the name in _meta.
+    const task = await newTask(
+      project,
+      await newAgent("free"),
+      "mcp-permission: github create_issue\nmcp-permission: files read_file",
+    );
+    await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+    await settled(task.id, "review");
+    const text = await agentText(task.id);
+    expect(text.split("\n").filter((l) => l.startsWith("permission:"))).toEqual([
+      "permission: reject",
+      "permission: allow-once",
+    ]);
+  });
+
+  test("the setup chat goes through its own policy and gets no project instructions or notes", async () => {
+    const project = await newProject(folder({ "README.md": "hello\n" }));
+    await put(`/api/projects/${project.id}/config`, { instructions: "Answer in French." });
+    await put(`/api/projects/${project.id}/rules`, {
+      rules: [{ scope: {}, match: { kind: "other" }, decision: "deny" }],
+    });
+    await api.post("/api/setup/reset");
+    const view = await api.post<SetupView>("/api/setup/send", {
+      text: "echo-prompt\nmcp-permission: crew list_projects",
+    });
+    expect(view.session?.engineId).toBe("fake");
+    const texts = await eventually(async () => {
+      const found = (await api.get<SetupView>("/api/setup")).items.flatMap((i) =>
+        i.kind === "agent_message" ? [i.text] : [],
+      );
+      return found.some((t) => t.startsWith("permission:")) ? found : undefined;
+    });
+    const echo =
+      texts.find((t) => t.endsWith(" | echo-prompt\nmcp-permission: crew list_projects")) ?? "";
+    expect(echo).not.toBe("");
+    expect(echo).not.toContain("Instructions for this project");
+    expect(echo).not.toContain("project notes");
+    // The setup policy allows its own tool by name; a project's deny rule never reaches it.
+    expect(texts).toContain("permission: allow-once");
+  });
+
+  test("a flow card's chat reports what copyFiles copied, once, as a task's chat does", async () => {
+    const repo = await makeRepo({ "README.md": "hi\n", ".gitignore": ".env\n" });
+    dirs.push(repo);
+    writeFiles(repo, { ".env": "TOKEN=1\n" });
+    const project = await newProject(repo);
+    await put(`/api/projects/${project.id}/config`, { copyFiles: [".env", "missing.txt"] });
+    const check = (id: string): Block => ({
+      id,
+      name: id,
+      position: { x: 0, y: 0 },
+      type: "command",
+      command: bunLine("process.exit(require('fs').existsSync('.env')?0:7)"),
+      timeoutMs: 60_000,
+    });
+    const flow = await api.post<Flow>(
+      "/api/flows",
+      {
+        name: "Copies",
+        graph: {
+          blocks: [check("First"), check("Second")],
+          edges: [{ id: "e", from: "First", to: "Second", label: "ok" }],
+          startBlockId: "First",
+          maxSteps: 5,
+        },
+      },
+      201,
+    );
+    const run = await api.post<FlowRun>(
+      `/api/flows/${flow.id}/run`,
+      { projectId: project.id, goal: "Check the copy." },
+      201,
+    );
+    const done = await eventually(async () => {
+      const view = await api.get<FlowRunView>(`/api/flow-runs/${run.id}`);
+      return view.run.status === "completed" ? view : undefined;
+    });
+    expect(done.run.state.handoffs.map((h) => h.exitCode)).toEqual([0, 0]);
+    // The workspace is prepared at the start and before each block; the report comes once.
+    const notices = (
+      await api.get<ItemsPage>(`/api/tasks/${run.taskId}/items?limit=200`)
+    ).items.flatMap((i) => (i.kind === "notice" ? [i.text] : []));
+    expect(notices).toEqual(["Copied into the worktree: .env"]);
+  });
+
+  test("a flow run takes at most the project's flowMaxSteps, and each retry that many more", async () => {
+    const project = await newProject(folder({ "README.md": "hello\n" }));
+    await put(`/api/projects/${project.id}/config`, { limits: { flowMaxSteps: 1 } });
+    const agent = await newAgent("free");
+    const block = (id: string): Block => ({
+      id,
+      name: id,
+      position: { x: 0, y: 0 },
+      type: "agent",
+      agentId: agent.id,
+      instructions: `mcp:finish {"summary":"${id} done"}`,
+      access: "write",
+    });
+    const flow = await api.post<Flow>(
+      "/api/flows",
+      {
+        name: "Two steps",
+        graph: {
+          blocks: [block("First"), block("Second")],
+          edges: [{ id: "e1", from: "First", to: "Second" }],
+          startBlockId: "First",
+          maxSteps: 5,
+        },
+      },
+      201,
+    );
+    const run = await api.post<FlowRun>(
+      `/api/flows/${flow.id}/run`,
+      { projectId: project.id, goal: "Both steps." },
+      201,
+    );
+    const viewWhen = (status: FlowRun["status"]) =>
+      eventually(async () => {
+        const view = await api.get<FlowRunView>(`/api/flow-runs/${run.id}`);
+        return view.run.status === status ? view : undefined;
+      });
+    // The graph allows 5 steps, the project 1: the second block is past the limit.
+    const blocked = await viewWhen("blocked");
+    expect(blocked.run.state.blocked).toMatchObject({ kind: "max_steps", blockId: "Second" });
+    expect(blocked.run.state.blocked?.reason).toContain("Retry to allow 1 more.");
+    await api.post(`/api/flow-runs/${run.id}/retry`, {});
+    const done = await viewWhen("completed");
+    expect(done.run.state.steps).toBe(2);
+  });
+
+  test("an exported race and debate flow imports with every agent reference remapped", async () => {
+    const [builder, critic, judge] = [
+      await newAgent("ask"),
+      await newAgent("ask"),
+      await newAgent("ask"),
+    ];
+    if (!builder || !critic || !judge) throw new Error("No agents");
+    const base = { position: { x: 0, y: 0 }, instructions: "Do it." };
+    const race: Block = {
+      ...base,
+      id: "Race",
+      name: "Race",
+      type: "race",
+      contenders: [{ agentId: builder.id }, { agentId: critic.id }],
+      judge: { agentId: judge.id },
+    };
+    const debate: Block = {
+      ...base,
+      id: "Debate",
+      name: "Debate",
+      type: "debate",
+      authorAgentId: builder.id,
+      criticAgentId: critic.id,
+      maxRounds: 2,
+    };
+    const single = (b: Block) => ({ blocks: [b], edges: [], startBlockId: b.id, maxSteps: 20 });
+    await api.post<Flow>("/api/flows", { name: "Exported race", graph: single(race) }, 201);
+    await api.post<Flow>("/api/flows", { name: "Exported debate", graph: single(debate) }, 201);
+    const document = await api.get<ExportDocument>("/api/export");
+    const keys = new Set(document.agents.map((a) => a.key));
+    const exportedRefs = document.flows
+      .filter((f) => f.name.startsWith("Exported "))
+      .flatMap((f) => f.graph.blocks.flatMap(blockAgentIds));
+    expect(exportedRefs).toHaveLength(5);
+    // Keys, never this core's ids.
+    for (const ref of exportedRefs) expect(keys.has(ref)).toBe(true);
+
+    const other = await startTestCore();
+    try {
+      const to = client(other);
+      const result = await to.post<ImportResult>("/api/import", { document }, 201);
+      expect(result.plan.problems).toEqual([]);
+      const ids = new Set((await to.get<Agent[]>("/api/agents")).map((a) => a.id));
+      const imported = (await to.get<Flow[]>("/api/flows")).filter((f) =>
+        f.name.startsWith("Exported "),
+      );
+      expect(imported).toHaveLength(2);
+      for (const ref of imported.flatMap((f) => f.graph.blocks.flatMap(blockAgentIds))) {
+        expect(ids.has(ref)).toBe(true);
+      }
+      // A flow the flows service would refuse is left out of the import, with its reason.
+      const [first] = document.flows;
+      if (!first) throw new Error("Nothing was exported");
+      const twice = { ...first, name: "Twice", graph: single({ ...race, id: "Other" }) };
+      twice.graph.blocks.push(race);
+      const dry = await to.post<ImportResult>("/api/import", {
+        document: { ...document, flows: [twice] },
+        dryRun: true,
+      });
+      expect(dry.plan.problems).toEqual([
+        expect.stringContaining('was left out: Two blocks are named "Race".'),
+      ]);
+    } finally {
+      await other.dispose();
+    }
+  });
+
+  test("an engine that cannot follow rules: a notice before its first turn, and no earned_autonomy", async () => {
+    const exec = await startTestCore({}, { engines: [fakeEngine(), fakeExecEngine("codex")] });
+    try {
+      const to = client(exec);
+      const dir = folder({ "README.md": "hello\n" });
+      const project = await to.post<Project>("/api/projects", { path: dir }, 201);
+      const plain = await to.post<Project>(
+        "/api/projects",
+        { path: folder({ "README.md": "hello\n" }) },
+        201,
+      );
+      await to.request("PUT", `/api/projects/${project.id}/rules`, {
+        rules: [{ scope: {}, match: { command: ["rm"] }, decision: "deny" }],
+      });
+      const engines = await to.get<Engine[]>("/api/engines");
+      expect(engines.find((e) => e.id === "fake-codex")?.followsRules).toBe(false);
+      expect(engines.find((e) => e.id === "fake")?.followsRules).toBe(true);
+      const agentOn = (engineId: string, name: string) =>
+        to.post<Agent>("/api/agents", { name, engineId, autonomy: "ask" }, 201);
+      const codex = await agentOn("fake-codex", "Codex");
+      const acp = await agentOn("fake", "Acp");
+      const noticesOf = async (taskId: string) =>
+        (await to.get<ItemsPage>(`/api/tasks/${taskId}/items?limit=200`)).items.flatMap((i) =>
+          i.kind === "notice" ? [i.text] : [],
+        );
+      const run = async (on: Project, agent: Agent) => {
+        const task = await to.post<Task>(
+          "/api/tasks",
+          { prompt: "reply: done", projectId: on.id, agentId: agent.id, isolation: "none" },
+          201,
+        );
+        await to.post(`/api/tasks/${task.id}/start`, undefined, 202);
+        await eventually(async () => {
+          const now = (await to.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
+          return now?.status === "review" ? now : undefined;
+        });
+        return task;
+      };
+      const warning =
+        "Fake codex does not ask before acting, so this project's rules cannot stop it.";
+
+      const warned = await run(project, codex);
+      expect(await noticesOf(warned.id)).toEqual([warning]);
+      // One notice: a later turn of the same session adds none.
+      await to.post(`/api/tasks/${warned.id}/send`, { text: "reply: again" }, 200);
+      await eventually(async () => {
+        const items = (await to.get<ItemsPage>(`/api/tasks/${warned.id}/items?limit=200`)).items;
+        return items.some((i) => i.kind === "agent_message" && i.text === "again") || undefined;
+      });
+      expect(await noticesOf(warned.id)).toEqual([warning]);
+      // Not where no rule denies anything, nor for an engine that follows rules.
+      expect(await noticesOf((await run(plain, codex)).id)).toEqual([]);
+      expect(await noticesOf((await run(project, acp)).id)).toEqual([]);
+
+      // The same clean record earns the tip on the rule-following engine only.
+      const now = Date.now();
+      const seed = seeder(exec.db);
+      const earned = (engineId: string, name: string) => {
+        const agent = seed.agent({
+          name,
+          engineId,
+          createdAt: now - 60 * DAY,
+          updatedAt: now - 60 * DAY,
+        });
+        for (let i = 0; i < EARNED_MIN_FINISHED; i++) {
+          const task = seed.task(project, agent, { createdAt: now - 2 * DAY });
+          seed.path(task, [
+            ["working", now - DAY],
+            ["review", now - DAY + HOUR],
+            ["done", now - HOUR],
+          ]);
+          if (i < EARNED_MIN_PERMISSIONS) seed.permission(task, now - DAY + MINUTE, "allow");
+        }
+        return agent;
+      };
+      const steadyCodex = earned("fake-codex", "Steady codex");
+      const steadyAcp = earned("fake", "Steady acp");
+      const tipOf = (agent: Agent) => `earned_autonomy:agent:${agent.id}`;
+      const view = await to.get<AdvisorView>(`/api/advisor?projectId=${project.id}&days=7`);
+      expect(view.tips.map((t) => t.id)).toContain(tipOf(steadyAcp));
+      expect(view.tips.map((t) => t.id)).not.toContain(tipOf(steadyCodex));
+      await to.request(
+        "POST",
+        `/api/advisor/tips/${encodeURIComponent(tipOf(steadyCodex))}/apply`,
+        undefined,
+        409,
+      );
+      // Only projects where the agent has tasks that are not archived count: an agent whose
+      // record was earned elsewhere is held back by one open task in the denying project, and
+      // offered the tip again once that task is archived.
+      const wanderer = seed.agent({
+        name: "Wanderer",
+        engineId: "fake-codex",
+        createdAt: now - 60 * DAY,
+        updatedAt: now - 60 * DAY,
+      });
+      for (let i = 0; i < EARNED_MIN_FINISHED; i++) {
+        const task = seed.task(plain, wanderer, { createdAt: now - 2 * DAY });
+        seed.path(task, [
+          ["working", now - DAY],
+          ["review", now - DAY + HOUR],
+          ["done", now - HOUR],
+        ]);
+        if (i < EARNED_MIN_PERMISSIONS) seed.permission(task, now - DAY + MINUTE, "allow");
+      }
+      const visit = await to.post<Task>(
+        "/api/tasks",
+        { prompt: "reply: x", projectId: project.id, agentId: wanderer.id, isolation: "none" },
+        201,
+      );
+      const plainTips = async () =>
+        (await to.get<AdvisorView>(`/api/advisor?projectId=${plain.id}&days=7`)).tips.map(
+          (t) => t.id,
+        );
+      expect(await plainTips()).not.toContain(tipOf(wanderer));
+      await to.post(`/api/tasks/${visit.id}/archive`);
+      expect(await plainTips()).toContain(tipOf(wanderer));
+
+      // Without the deny rule the codex agent's record earns it too.
+      await to.request("PUT", `/api/projects/${project.id}/rules`, { rules: [] });
+      const after = await to.get<AdvisorView>(`/api/advisor?projectId=${project.id}&days=7`);
+      expect(after.tips.map((t) => t.id)).toContain(tipOf(steadyCodex));
+    } finally {
+      await exec.dispose();
+    }
+  });
+
+  test("a flow card's notice-only session is never opened, counted or swept at a restart", async () => {
+    const dataDir = makeTempDir();
+    const repo = await makeRepo();
+    dirs.push(dataDir, repo);
+    const first = await startTestCore({ dataDir });
+    let cardId = "";
+    let noticeSessionId = "";
+    try {
+      const to = client(first);
+      const project = await to.post<Project>("/api/projects", { path: repo }, 201);
+      await to.request("PATCH", `/api/projects/${project.id}`, {
+        setupCommand: bunLine("console.log('ready')"),
+      });
+      const agent = await to.post<Agent>(
+        "/api/agents",
+        { name: "Card builder", engineId: "fake", autonomy: "free" },
+        201,
+      );
+      const block: Block = {
+        id: "Build",
+        name: "Build",
+        position: { x: 0, y: 0 },
+        type: "agent",
+        agentId: agent.id,
+        instructions: 'mcp:finish {"summary":"built"}',
+        access: "write",
+      };
+      const flow = await to.post<Flow>(
+        "/api/flows",
+        {
+          name: "Setup first",
+          graph: { blocks: [block], edges: [], startBlockId: "Build", maxSteps: 5 },
+        },
+        201,
+      );
+      const run = await to.post<FlowRun>(
+        `/api/flows/${flow.id}/run`,
+        { projectId: project.id, goal: "Build it." },
+        201,
+      );
+      await eventually(async () => {
+        const view = await to.get<FlowRunView>(`/api/flow-runs/${run.id}`);
+        return view.run.status === "completed" || undefined;
+      });
+      cardId = run.taskId;
+      const notices = getTaskSession(first.db, cardId);
+      if (!notices) throw new Error("The setup report has no session");
+      noticeSessionId = notices.id;
+      expect(notices.engineId).toBe("");
+      const cardItems = (await to.get<ItemsPage>(`/api/tasks/${cardId}/items?limit=200`)).items;
+      expect(cardItems.map((i) => i.kind)).toEqual(["notice"]);
+
+      // Opening or resuming: refused before any turn exists.
+      await to.request("POST", `/api/tasks/${cardId}/send`, { text: "hello" }, 409);
+      await to.request("POST", `/api/tasks/${cardId}/continue`, undefined, 409);
+      await expect(
+        first.services.sessions.prompt(noticeSessionId, { text: "hello", origin: "user" }),
+      ).rejects.toThrow("only holds notices");
+      // A room message wakes members; the card is not one.
+      const card = (await to.get<Task[]>("/api/tasks")).find((t) => t.id === cardId);
+      if (!card?.roomId) throw new Error("The card has no room");
+      await to.post(`/api/rooms/${card.roomId}/messages`, { text: "Anyone there?" }, 201);
+      await Bun.sleep(200);
+      expect(listTurns(first.db, noticeSessionId)).toEqual([]);
+
+      // The Advisor and usage count turns, and the notice-only session has none: the card
+      // reports no usage, and only the block task's turns are in the agent's record.
+      expect(card.usage).toBeNull();
+      const blockTurns = (await to.get<Task[]>("/api/tasks"))
+        .filter((t) => t.parentTaskId === cardId)
+        .flatMap((t) => {
+          const session = getTaskSession(first.db, t.id);
+          return session ? listTurns(first.db, session.id) : [];
+        })
+        .filter((t) => t.status === "completed");
+      const records = await to.get<AgentRecord[]>("/api/advisor/agents");
+      expect(records.find((r) => r.agentId === agent.id)?.medianTurnMs.sample).toBe(
+        blockTurns.length,
+      );
+      expect(records.every((r) => r.agentId !== null)).toBe(true);
+      await to.get<AdvisorView>(`/api/advisor?projectId=${project.id}&days=7`);
+      expect((await to.get<Engine[]>("/api/engines")).map((e) => e.id)).not.toContain("");
+    } finally {
+      await first.stop();
+    }
+    // As a crash mid-run would leave the card: working.
+    const db = new Database(join(dataDir, "vataha.sqlite"), { strict: true });
+    db.query("UPDATE tasks SET status = 'working', attention = NULL WHERE id = ?1").run(cardId);
+    db.close();
+
+    // The restart sweep leaves the card and its notices as they were: its flow owns its
+    // status, and the notice-only session had no turn to interrupt.
+    const second = await startTestCore({ dataDir });
+    try {
+      const to = client(second);
+      const card = (await to.get<Task[]>("/api/tasks")).find((t) => t.id === cardId);
+      expect(card).toMatchObject({ status: "working", attention: null });
+      expect(listTurns(second.db, noticeSessionId)).toEqual([]);
+      const items = (await to.get<ItemsPage>(`/api/tasks/${cardId}/items?limit=200`)).items;
+      expect(items.map((i) => i.kind)).toEqual(["notice"]);
+    } finally {
+      await second.stop();
     }
   });
 });

@@ -52,12 +52,32 @@ export function realPath(path: string): string {
   return join(real, ...missing);
 }
 
+/** What a volume does with case when the disk cannot be asked: Windows and macOS ignore it. */
+const PLATFORM_IGNORES_CASE = IS_WINDOWS || process.platform === "darwin";
+
 /**
- * Whether the volume holding the existing folder `dir` ignores case, asked of the disk: the
- * nearest name in it with letters, spelled the other way, is the same folder. A path with no
- * letters on its volume falls back to the platform's default.
+ * Whether the volume holding `path` ignores case in names, asked of the disk: the nearest
+ * name in its existing part with letters, spelled the other way, is the same folder. Missing
+ * parts are skipped up to the nearest one that exists. With no letters on its volume, or
+ * nothing of the path left to ask (a removed drive, a folder deleted while it was read), the
+ * platform's default. Never throws for a missing path; a relative path is a caller's bug and
+ * throws. The one check for the core (folder comparison, the Advisor's overlap, notes' paths).
  */
-function ignoresCase(dir: string): boolean {
+export function ignoresCase(path: string): boolean {
+  if (!isAbsolute(path)) throw new Error(`Expected an absolute path, got "${path}"`);
+  try {
+    return volumeIgnoresCase(resolveParts(path).real);
+  } catch (error) {
+    if (!isFileSystemError(error)) throw error;
+    return PLATFORM_IGNORES_CASE;
+  }
+}
+
+/** An error from the file system (it carries a code such as ENOENT), not a bug. */
+const isFileSystemError = (error: unknown) =>
+  error instanceof Error && typeof (error as { code?: unknown }).code === "string";
+
+function volumeIgnoresCase(dir: string): boolean {
   const device = statSync(dir).dev;
   for (let at = dir; dirname(at) !== at; at = dirname(at)) {
     const name = at.slice(dirname(at).length).replace(/^[\\/]+/, "");
@@ -72,7 +92,7 @@ function ignoresCase(dir: string): boolean {
     const there = statSync(other);
     return there.dev === here.dev && there.ino === here.ino;
   }
-  return IS_WINDOWS || process.platform === "darwin";
+  return PLATFORM_IGNORES_CASE;
 }
 
 /**

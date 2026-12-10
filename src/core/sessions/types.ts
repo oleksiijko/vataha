@@ -1,8 +1,10 @@
 import type {
   Autonomy,
+  ITEM_BASE_KEYS,
   Item,
   ItemOfKind,
   ItemsPage,
+  ProposalItem,
   Session,
   SessionKind,
   TurnOrigin,
@@ -45,6 +47,11 @@ export interface CreateSessionInput {
 export interface PermissionPolicyRequest {
   kind: ItemOfKind<"tool_call">["toolKind"];
   title: string;
+  /**
+   * The tool's name, for rules to match: the engine's own when it gives one (Claude Code's
+   * `mcp__crew__propose_setup`, from `_meta.claudeCode.toolName`), otherwise the title.
+   */
+  name: string;
   /** The command the tool runs, as the engine gave it (text or argv); null when it gave none. */
   command: string | string[] | null;
   /** Files the tool call touches. */
@@ -132,11 +139,23 @@ export interface SessionManager {
    * prompt arrives.
    */
   stop(sessionId: string): Promise<void>;
+  /**
+   * Sends the prompts held by `stop` without a new prompt. Returns false when none are
+   * held. (Section 19: a task past its token budget continues this way.)
+   */
+  release(sessionId: string): boolean;
   /** Stops every child and keeps pending questions for the next start; called once at shutdown. */
   stopAll(): Promise<void>;
   /** Appends a `notice` item outside any turn (setup-command output, check results). Throws for an unknown session. */
   addNotice(sessionId: string, input: { level: "info" | "warning" | "error"; text: string }): Item;
+  /** Adds a `proposal` item (a plan card) to the running turn, or outside any turn. Throws for an unknown session. */
+  addProposal(sessionId: string, fields: ProposalFields): ProposalItem;
+  /** Changes a proposal item; throws 404 for an unknown one. */
+  updateProposal(itemId: string, patch: Partial<ProposalFields>): ProposalItem;
 }
+
+/** A proposal item without the fields every item has. */
+export type ProposalFields = Omit<ProposalItem, (typeof ITEM_BASE_KEYS)[number] | "kind">;
 
 /** A page of a session's items, as `rows.ts` `listItems` returns it minus the database. */
 export type ItemPager = (

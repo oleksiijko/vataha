@@ -9,6 +9,7 @@ import {
   setStatusInputSchema,
   type Task,
 } from "@shared/contracts";
+import { findHiddenChar, hiddenCharMessage } from "@shared/hidden-chars";
 import { randomHex } from "@shared/ids";
 import { ROOM_DIGEST_MAX_BYTES, ROOM_DIGEST_MAX_MESSAGES } from "@shared/limits";
 import { z } from "zod";
@@ -209,8 +210,12 @@ export function crewTools(deps: CrewToolDeps): McpTool[] {
       input: setStatusInputSchema,
       run(input, ctx) {
         const task = requireTask(ctx.task);
-        const line = input.text.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
+        // Line breaks and other controls fold to a space; a character the card cannot show
+        // is refused, so a Persian or emoji status keeps its joiners.
+        const line = input.text.replace(/[\s\p{Cc}]+/gu, " ").trim();
         if (line === "") throw new ToolError("Write the status line in visible text.");
+        const hidden = findHiddenChar(line, "line");
+        if (hidden) throw new ToolError(hiddenCharMessage(hidden));
         deps.tasks.setStatus(task.id, line);
         return "Status updated.";
       },

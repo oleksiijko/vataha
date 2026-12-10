@@ -5,6 +5,7 @@
 // stored data unreadable. Request schemas (write side) trim and enforce the caps in limits.ts.
 
 import { z } from "zod";
+import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "./hidden-chars";
 import { ID_PATTERN } from "./ids";
 import * as L from "./limits";
 
@@ -20,16 +21,39 @@ export const engineIdSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "Use lowercase letters, digits and dashes");
 
-const nameInput = z.string().trim().min(1, "Required").max(L.NAME_MAX);
-const titleInput = z.string().trim().min(1, "Required").max(L.TITLE_MAX);
-const promptInput = z.string().trim().min(1, "Required").max(L.PROMPT_MAX);
+/** Refuses characters that make the field read differently from what it is (hidden-chars.ts). */
+export const visibleAs = (kind: HiddenCharKind) => (text: string, ctx: z.RefinementCtx) => {
+  const hit = findHiddenChar(text, kind);
+  if (hit) ctx.addIssue({ code: "custom", message: hiddenCharMessage(hit) });
+};
+
+export const nameInput = z
+  .string()
+  .trim()
+  .min(1, "Required")
+  .max(L.NAME_MAX)
+  .superRefine(visibleAs("line"));
+const titleInput = z
+  .string()
+  .trim()
+  .min(1, "Required")
+  .max(L.TITLE_MAX)
+  .superRefine(visibleAs("line"));
+const promptInput = z
+  .string()
+  .trim()
+  .min(1, "Required")
+  .max(L.PROMPT_MAX)
+  .superRefine(visibleAs("text"));
+
 /** One line on every platform: `cmd /c` runs only the first line of a longer one. */
-const commandInput = z
+export const commandInput = z
   .string()
   .trim()
   .min(1)
   .max(L.COMMAND_MAX)
-  .refine((c) => !/[\r\n\u0085\u2028\u2029]/.test(c), "Use one line");
+  .refine((c) => !/[\r\n\u0085\u2028\u2029]/.test(c), { message: "Use one line", abort: true })
+  .superRefine(visibleAs("command"));
 /**
  * Absolute on macOS, Linux or Windows ("/…", "C:\…", "\\server\…"), or under the home folder
  * ("~/…"). The projects service expands "~" and then applies `path.isAbsolute` of the
@@ -40,14 +64,17 @@ const pathInput = z
   .trim()
   .min(1)
   .max(L.PATH_MAX)
-  .refine((p) => /^(?:[\\/]|[A-Za-z]:[\\/]|~[\\/])/.test(p), "Use an absolute path");
+  .refine((p) => /^(?:[\\/]|[A-Za-z]:[\\/]|~[\\/])/.test(p), "Use an absolute path")
+  // The user's own folder: a name with an emoji or a Persian word is ordinary.
+  .superRefine(visibleAs("line"));
 /** A git ref; a leading "-" would be read by git as an option. */
 const gitRefInput = z
   .string()
   .trim()
   .min(1)
   .max(200)
-  .regex(/^[^-\s]\S*$/, "Not a valid git ref");
+  .regex(/^[^-\s]\S*$/, "Not a valid git ref")
+  .superRefine(visibleAs("command"));
 const handleInput = z
   .string()
   .trim()
@@ -129,7 +156,16 @@ export const isolationSchema = z.enum(["worktree", "none"]);
 export type Isolation = z.infer<typeof isolationSchema>;
 
 export const attentionSchema = z.object({
-  kind: z.enum(["permission", "question", "failed", "interrupted", "room_paused", "gate"]),
+  /** "budget": the task's token budget is used up (section 19). */
+  kind: z.enum([
+    "permission",
+    "question",
+    "failed",
+    "interrupted",
+    "room_paused",
+    "gate",
+    "budget",
+  ]),
   detail: z.string(),
 });
 export type Attention = z.infer<typeof attentionSchema>;
@@ -214,7 +250,8 @@ export const sessionSchema = z.object({
 });
 export type Session = z.infer<typeof sessionSchema>;
 
-export const turnOriginSchema = z.enum(["user", "wake", "flow", "reminder", "check"]);
+/** `outcome`: the setup chat telling its agent how a plan it proposed was answered. */
+export const turnOriginSchema = z.enum(["user", "wake", "flow", "reminder", "check", "outcome"]);
 export type TurnOrigin = z.infer<typeof turnOriginSchema>;
 
 export const turnStatusSchema = z.enum([
@@ -330,15 +367,15 @@ export const setupRefSchema = z
  * Either the ref of an earlier operation in the same proposal or the id of an existing
  * object. A matching earlier ref wins.
  */
-const refOrId = z.string().min(1).max(64);
+const refOrId = z.string().min(1).max(64).superRefine(visibleAs("command"));
 
-const agentFields = {
+export const agentFields = {
   name: nameInput,
   engineId: engineIdSchema,
-  model: z.string().trim().min(1).max(200).nullable(),
-  engineMode: z.string().trim().min(1).max(200).nullable(),
+  model: z.string().trim().min(1).max(200).superRefine(visibleAs("command")).nullable(),
+  engineMode: z.string().trim().min(1).max(200).superRefine(visibleAs("command")).nullable(),
   autonomy: autonomySchema,
-  instructions: z.string().trim().max(L.INSTRUCTIONS_MAX),
+  instructions: z.string().trim().max(L.INSTRUCTIONS_MAX).superRefine(visibleAs("text")),
   color: agentColorSchema,
 };
 
@@ -357,6 +394,43 @@ const blockBase = {
 export const blockAccessSchema = z.enum(["write", "read"]);
 export type BlockAccess = z.infer<typeof blockAccessSchema>;
 
+/** A value a predicate compares with: what `finish.data` may hold. */
+export const flatValueSchema = z.union([
+  z.string().max(L.FINISH_DATA_MAX_BYTES),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+]);
+export type FlatValue = z.infer<typeof flatValueSchema>;
+
+export const predicateOpSchema = z.enum(["==", "!=", "<", ">", "contains"]);
+export type PredicateOp = z.infer<typeof predicateOpSchema>;
+
+/**
+ * Section 10: compares a value of the block before — its `outcome`, a field of its `finish`
+ * data ("data.<key>"), or a command's `exitCode` — combined with `all` or `any`.
+ */
+export type Predicate =
+  | { all: Predicate[] }
+  | { any: Predicate[] }
+  | { field: string; op: PredicateOp; value: FlatValue };
+export const predicateSchema: z.ZodType<Predicate> = z.lazy(() =>
+  z.union([
+    z.object({ all: z.array(predicateSchema).min(1).max(L.PREDICATE_MAX_ITEMS) }),
+    z.object({ any: z.array(predicateSchema).min(1).max(L.PREDICATE_MAX_ITEMS) }),
+    z.object({
+      field: z
+        .string()
+        .regex(
+          /^(?:outcome|exitCode|data\.[^\r\n]{1,64})$/,
+          'Use "outcome", "exitCode" or "data.<key>"',
+        ),
+      op: predicateOpSchema,
+      value: flatValueSchema,
+    }),
+  ]),
+);
+
 export const blockSchema = z.discriminatedUnion("type", [
   z.object({
     ...blockBase,
@@ -373,8 +447,42 @@ export const blockSchema = z.discriminatedUnion("type", [
     members: z.array(z.object({ agentId: refOrId, role: z.string(), access: blockAccessSchema })),
   }),
   z.object({ ...blockBase, type: z.literal("gate"), prompt: z.string() }),
+  /** The same job for 2–3 contenders, each in its own worktree; the judge picks one. */
+  z.object({
+    ...blockBase,
+    type: z.literal("race"),
+    instructions: z.string(),
+    contenders: z.array(z.object({ agentId: refOrId })),
+    judge: z.union([z.literal("user"), z.object({ agentId: refOrId })]),
+  }),
+  /** An author (write) works; a critic (read) approves or objects, at most `maxRounds` times. */
+  z.object({
+    ...blockBase,
+    type: z.literal("debate"),
+    instructions: z.string(),
+    authorAgentId: refOrId,
+    criticAgentId: refOrId,
+    maxRounds: z.number().int().default(L.DEBATE_DEFAULT_ROUNDS),
+  }),
+  /** Follows the edge labelled "yes" or "no". */
+  z.object({ ...blockBase, type: z.literal("condition"), when: predicateSchema }),
+  /** Follows "again" until `until` holds or `maxRounds` is reached, then "done". */
+  z.object({
+    ...blockBase,
+    type: z.literal("loop"),
+    until: predicateSchema,
+    maxRounds: z.number().int(),
+  }),
+  /** Runs one command line in the flow's workspace; follows "ok" (exit 0) or "failed". */
+  z.object({
+    ...blockBase,
+    type: z.literal("command"),
+    command: z.string(),
+    timeoutMs: z.number().int().default(L.FLOW_COMMAND_DEFAULT_TIMEOUT_MS),
+  }),
 ]);
 export type Block = z.infer<typeof blockSchema>;
+export type BlockType = Block["type"];
 
 export const flowGraphSchema = z.object({
   blocks: z.array(blockSchema),
@@ -390,9 +498,9 @@ export type FlowEdge = z.infer<typeof flowEdgeSchema>;
 export const flowGraphInputSchema = z
   .object({
     blocks: z.array(blockSchema).max(L.FLOW_MAX_BLOCKS),
-    edges: z.array(
-      flowEdgeSchema.extend({ label: z.string().trim().max(L.EDGE_LABEL_MAX).optional() }),
-    ),
+    edges: z
+      .array(flowEdgeSchema.extend({ label: z.string().trim().max(L.EDGE_LABEL_MAX).optional() }))
+      .max(L.FLOW_MAX_EDGES),
     startBlockId: z.string(),
     maxSteps: z.number().int().min(1).max(L.FLOW_MAX_STEPS_LIMIT).default(L.FLOW_DEFAULT_MAX_STEPS),
   })
@@ -434,6 +542,12 @@ export const flowGraphInputSchema = z
     if (!startValid) ctx.addIssue({ code: "custom", message: "The start block does not exist" });
   });
 
+/** Names of environment variables or headers a connection needs; the user fills in the values. */
+const secretNamesInput = z
+  .array(z.string().trim().min(1).max(200).superRefine(visibleAs("command")))
+  .max(50)
+  .default([]);
+
 export const setupOperationSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("add_project"),
@@ -443,6 +557,19 @@ export const setupOperationSchema = z.discriminatedUnion("op", [
     setupCommand: commandInput.optional(),
     checkCommand: commandInput.optional(),
   }),
+  z
+    .object({
+      op: z.literal("set_project_commands"),
+      ref: setupRefSchema,
+      project: refOrId,
+      /** null removes the command. */
+      setupCommand: commandInput.nullable().optional(),
+      checkCommand: commandInput.nullable().optional(),
+    })
+    .refine(
+      (op) => op.setupCommand !== undefined || op.checkCommand !== undefined,
+      "Set setupCommand, checkCommand or both",
+    ),
   z.object({
     op: z.literal("create_agent"),
     ref: setupRefSchema,
@@ -465,54 +592,128 @@ export const setupOperationSchema = z.discriminatedUnion("op", [
     baseRef: gitRefInput.optional(),
     start: z.boolean().default(false),
   }),
-  z.object({
-    op: z.literal("create_flow"),
-    ref: setupRefSchema,
-    name: nameInput,
-    graph: flowGraphInputSchema,
-  }),
-  z.object({
-    op: z.literal("run_flow"),
-    ref: setupRefSchema,
-    flow: refOrId,
-    project: refOrId,
-    goal: promptInput,
-    baseRef: gitRefInput.optional(),
-  }),
+  z
+    .object({
+      op: z.literal("create_flow"),
+      ref: setupRefSchema,
+      name: nameInput,
+      /** A whole graph; block agents may be refs. Give this or `template`. */
+      graph: flowGraphInputSchema.optional(),
+      /** A flow template id, with an agent (ref or id) for each of the template's roles. */
+      template: z.string().trim().min(1).max(64).superRefine(visibleAs("command")).optional(),
+      roles: z
+        .record(z.string().trim().min(1).max(64).superRefine(visibleAs("command")), refOrId)
+        .optional(),
+    })
+    .refine(
+      (op) => (op.graph === undefined) !== (op.template === undefined),
+      "Give either graph or template",
+    ),
   z.object({
     op: z.literal("create_room"),
     ref: setupRefSchema,
     name: nameInput,
     tasks: z.array(refOrId).max(20),
   }),
+  /** Created disabled when it needs values: secrets never pass through the setup chat. */
+  z.object({
+    op: z.literal("add_connection"),
+    ref: setupRefSchema,
+    name: nameInput,
+    connection: z.discriminatedUnion("transport", [
+      z.object({
+        transport: z.literal("stdio"),
+        command: commandInput,
+        args: z
+          .array(z.string().max(L.COMMAND_MAX).superRefine(visibleAs("command")))
+          .max(50)
+          .default([]),
+        envKeys: secretNamesInput,
+      }),
+      z.object({
+        transport: z.literal("http"),
+        url: z.url({ protocol: /^https?$/ }).superRefine(visibleAs("command")),
+        headerNames: secretNamesInput,
+      }),
+    ]),
+  }),
 ]);
 export type SetupOperation = z.infer<typeof setupOperationSchema>;
+export type SetupOperationKind = SetupOperation["op"];
+
+/** Refs name items within one plan, so two items may not share one. */
+function uniqueRefs(items: readonly SetupOperation[], ctx: z.RefinementCtx): void {
+  const refs = new Set<string>();
+  for (const item of items) {
+    if (refs.has(item.ref))
+      ctx.addIssue({ code: "custom", message: `Duplicate ref "${item.ref}"` });
+    refs.add(item.ref);
+  }
+}
+
+/** A plan that splits a task, or a goal typed in the setup chat, into smaller tasks (section 11). */
+export const breakDownSchema = z.object({
+  /** The task in To do being split; null for a goal typed in the chat. */
+  taskId: idSchema.nullable().default(null),
+  /** Create the parts as one linear flow instead of separate tasks. The user can change it. */
+  runInOrder: z.boolean().default(false),
+});
+export type BreakDown = z.infer<typeof breakDownSchema>;
+
+const setupItemsInput = z.array(setupOperationSchema).min(1).max(30);
 
 /** Input of the `propose_setup` MCP tool. */
 export const proposeSetupInputSchema = z
   .object({
-    summary: z.string().trim().min(1).max(2_000),
-    items: z.array(setupOperationSchema).min(1).max(30),
+    summary: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2_000)
+      .describe("One or two sentences for the user: what the plan sets up and why."),
+    items: setupItemsInput.describe(
+      "The operations in the order they run. Each has a short lowercase ref; a later item points at an earlier one by its ref, or at an existing object by its id.",
+    ),
+    breakDown: breakDownSchema
+      .optional()
+      .describe(
+        "Set only when splitting a task or a goal into smaller tasks: then every item is a create_task without start.",
+      ),
   })
-  .superRefine((input, ctx) => {
-    const refs = new Set<string>();
-    for (const item of input.items) {
-      if (refs.has(item.ref))
-        ctx.addIssue({ code: "custom", message: `Duplicate ref "${item.ref}"` });
-      refs.add(item.ref);
-    }
-  });
+  .superRefine((input, ctx) => uniqueRefs(input.items, ctx));
 export type ProposeSetupInput = z.infer<typeof proposeSetupInputSchema>;
+
+/** What a result's `id` names, so the plan card can link to it. */
+export const setupTargetSchema = z.enum(["project", "agent", "task", "flow", "room", "connection"]);
+export type SetupTarget = z.infer<typeof setupTargetSchema>;
 
 export const setupResultSchema = z.object({
   ref: z.string(),
   op: z.string(),
-  status: z.enum(["created", "failed", "skipped"]),
-  /** Id of the created object. */
+  /** "updated" for set_project_commands; "skipped" for items after a failed one. */
+  status: z.enum(["created", "updated", "failed", "skipped"]),
+  /** Id of the created or updated object (for a part of a run-in-order break down, the flow). */
   id: z.string().nullable(),
+  target: setupTargetSchema.nullable(),
+  /** Why the item failed, or what went wrong after it was created (a task that did not start). */
   error: z.string().nullable(),
 });
 export type SetupResult = z.infer<typeof setupResultSchema>;
+
+export const proposalStatusSchema = z.enum([
+  "pending",
+  "applying",
+  /** Every item was created. */
+  "applied",
+  /** Applying stopped at a failed item; the items before it exist. */
+  "failed",
+  "dismissed",
+  /** Replaced by a newer plan, or the chat was reset. */
+  "cancelled",
+  /** The app stopped while it was applied; `results` holds the items done before that. */
+  "interrupted",
+]);
+export type ProposalStatus = z.infer<typeof proposalStatusSchema>;
 
 // ─── Item union ──────────────────────────────────────────────────────────────────────────
 
@@ -526,8 +727,34 @@ const itemBase = z.object({
   updatedAt: timestampSchema,
 });
 
+/** A propose_setup call, shown as a plan card; answered through the proposals route. */
+export const proposalItemSchema = itemBase.extend({
+  kind: z.literal("proposal"),
+  proposalId: idSchema,
+  summary: z.string(),
+  /** As proposed; once applied, as the user edited them. */
+  items: z.array(setupOperationSchema),
+  status: proposalStatusSchema,
+  /** One per item, in order, written as each is applied. */
+  results: z.array(setupResultSchema).nullable(),
+  /**
+   * Who runs each create_task, by its ref: the agent `items` names (filled in when the plan
+   * left it out) and its autonomy.
+   */
+  agents: z.record(z.string(), z.object({ name: z.string(), autonomy: autonomySchema })).optional(),
+  /** Set for a break down; `runInOrder` is the switch as the user left it. */
+  breakDown: breakDownSchema.nullable().optional(),
+});
+export type ProposalItem = z.infer<typeof proposalItemSchema>;
+
 export const itemSchema = z.discriminatedUnion("kind", [
-  itemBase.extend({ kind: z.literal("user_message"), text: z.string(), queued: z.boolean() }),
+  itemBase.extend({
+    kind: z.literal("user_message"),
+    text: z.string(),
+    queued: z.boolean(),
+    /** Set when the app wrote it (a check result, a plan's outcome): a system line, not the user. */
+    origin: turnOriginSchema.exclude(["user"]).optional(),
+  }),
   itemBase.extend({ kind: z.literal("agent_message"), text: z.string() }),
   itemBase.extend({ kind: z.literal("agent_thought"), text: z.string() }),
   itemBase.extend({
@@ -578,15 +805,7 @@ export const itemSchema = z.discriminatedUnion("kind", [
     level: z.enum(["info", "warning", "error"]),
     text: z.string(),
   }),
-  /** A propose_setup call, shown as a plan card; answered through the proposals route. */
-  itemBase.extend({
-    kind: z.literal("proposal"),
-    proposalId: idSchema,
-    summary: z.string(),
-    items: z.array(setupOperationSchema),
-    status: z.enum(["pending", "accepted", "declined", "cancelled"]),
-    results: z.array(setupResultSchema).nullable(),
-  }),
+  proposalItemSchema,
 ]);
 export type Item = z.infer<typeof itemSchema>;
 export type ItemKind = Item["kind"];
@@ -659,6 +878,23 @@ export const flowRunStatusSchema = z.enum([
 ]);
 export type FlowRunStatus = z.infer<typeof flowRunStatusSchema>;
 
+export const verdictSchema = z.enum(["approve", "object"]);
+export type Verdict = z.infer<typeof verdictSchema>;
+
+/** A flat JSON object: what `finish.data` holds and predicates read. */
+export const flatDataSchema = z.record(z.string(), flatValueSchema);
+export type FlatData = z.infer<typeof flatDataSchema>;
+
+/** What a block task reported with `finish` (the tool or the `<finish>` text block). */
+export const finishResultSchema = z.object({
+  summary: z.string(),
+  outcome: z.string().nullable(),
+  next: z.string().nullable(),
+  verdict: verdictSchema.nullable(),
+  data: flatDataSchema.nullable(),
+});
+export type FinishResult = z.infer<typeof finishResultSchema>;
+
 /** What one finished block handed to the next ones. A gate's note has no task. */
 export const flowHandoffSchema = z.object({
   blockId: z.string(),
@@ -667,27 +903,105 @@ export const flowHandoffSchema = z.object({
   outcome: z.string().nullable(),
   next: z.string().nullable(),
   at: timestampSchema,
+  /** Who produced it; predicates read the newest handoffs that are not gate notes. */
+  source: z.enum(["agent", "command", "gate"]).optional(),
+  /** The step that produced it; the handoffs of one step are read together. */
+  step: count.optional(),
+  verdict: verdictSchema.nullable().optional(),
+  data: flatDataSchema.nullable().optional(),
+  /** A command block's exit code; null when it timed out or could not run. */
+  exitCode: z.number().int().nullable().optional(),
 });
 export type FlowHandoff = z.infer<typeof flowHandoffSchema>;
+
+/** A block in progress. A run executes one block at a time. */
+export const flowActiveSchema = z.object({
+  blockId: z.string(),
+  taskIds: z.array(idSchema),
+  startedAt: timestampSchema,
+  /** Tasks that got their one reminder turn since their last prompt. */
+  reminded: z.array(idSchema).optional(),
+  /** Results reported so far, one per task. */
+  results: z.array(z.object({ taskId: idSchema, result: finishResultSchema })).optional(),
+  /** Race contenders that ended without a result; the judge picks among the others. */
+  failed: z.array(idSchema).optional(),
+  /**
+   * Race: its contenders, the judge agent's task once judging started, and the results the
+   * judge was shown under each letter; its answer is read against that list only.
+   */
+  race: z
+    .object({
+      contenders: z.array(idSchema),
+      judgeTaskId: idSchema.nullable(),
+      shown: z.array(z.object({ letter: z.string(), taskId: idSchema })).optional(),
+    })
+    .optional(),
+  /** Debate: whose turn it is, the round, and the objections so far. */
+  debate: z
+    .object({
+      authorTaskId: idSchema,
+      criticTaskId: idSchema.nullable(),
+      phase: z.enum(["author", "critic"]),
+      round: z.number().int().positive(),
+      /** HEAD of the flow's workspace when the block started; the critic sees the diff since. */
+      baseSha: z.string().nullable(),
+      objections: z.array(z.string()),
+    })
+    .optional(),
+  /** A command block: the command line while it runs. */
+  command: z.string().optional(),
+  /** The project's setup command runs in the flow's workspace; the block starts after it. */
+  preparing: z.boolean().optional(),
+});
+export type FlowActive = z.infer<typeof flowActiveSchema>;
 
 export const flowRunStateSchema = z.object({
   goal: z.string(),
   projectId: idSchema,
-  /** Blocks executed so far; bounded by the snapshot's maxSteps. */
+  /** Blocks executed so far; bounded by `stepLimit` (the snapshot's maxSteps unless raised). */
   steps: count,
-  active: z.array(
-    z.object({ blockId: z.string(), taskIds: z.array(idSchema), startedAt: timestampSchema }),
-  ),
+  active: z.array(flowActiveSchema),
   handoffs: z.array(flowHandoffSchema),
-  waiting: z.object({ blockId: z.string(), since: timestampSchema }).nullable(),
+  /**
+   * The user decides: approve a gate (`gate`), pick a race's winner (`pick`, options are
+   * contender task ids), or choose the way on (`branch`, options are edge labels or block
+   * names) when a predicate cannot be decided or an agent's `next` matches no edge.
+   */
+  waiting: z
+    .object({
+      blockId: z.string(),
+      since: timestampSchema,
+      kind: z.enum(["gate", "pick", "branch"]).optional(),
+      reason: z.string().optional(),
+      options: z.array(z.string()).optional(),
+    })
+    .nullable(),
+  /**
+   * The run cannot go on by itself; the user retries, skips or stops. `kind` says what retry
+   * does: run the block again (`failed`), send the debate back once more (`debate`, with
+   * its `objections`), or allow `maxSteps` more steps (`max_steps`).
+   */
   blocked: z
     .object({
       blockId: z.string(),
       taskId: idSchema.nullable(),
       reason: z.string(),
       since: timestampSchema,
+      kind: z.enum(["failed", "debate", "max_steps"]).optional(),
+      objections: z.array(z.string()).optional(),
     })
     .nullable(),
+  /** The step limit; starts at the snapshot's maxSteps and grows when the user retries past it. */
+  stepLimit: count.optional(),
+  /** Rounds a loop block has taken since it last went "done", by block id. */
+  loops: z.record(z.string(), count).optional(),
+  /** Race contenders whose worktrees and branches are removed when the run ends. */
+  contenders: z.array(idSchema).optional(),
+  /**
+   * The block a condition or loop reads: the last block that did work (or was skipped, then
+   * it handed on nothing), at the step it ran. Gates and control blocks pass it through.
+   */
+  inputsFrom: z.object({ blockId: z.string(), step: count }).nullable().optional(),
 });
 export type FlowRunState = z.infer<typeof flowRunStateSchema>;
 
@@ -719,12 +1033,41 @@ export const flowEventSchema = z.discriminatedUnion("kind", [
   }),
   flowEventBase.extend({
     kind: z.literal("block_finished"),
+    /** One per result; a command block has no task. */
     data: z.object({
       blockId: z.string(),
-      taskId: idSchema,
+      taskId: idSchema.nullable(),
       summary: z.string(),
       next: z.string().nullable(),
     }),
+  }),
+  /** The project's setup command ran in the flow's workspace before a block. */
+  flowEventBase.extend({
+    kind: z.literal("setup"),
+    data: z.object({ blockId: z.string(), outcome: z.enum(["done", "failed", "stopped"]) }),
+  }),
+  /** A control block decided (or an agent's `next` chose) the way on. */
+  flowEventBase.extend({
+    kind: z.literal("decided"),
+    data: z.object({ blockId: z.string(), label: z.string(), detail: z.string() }),
+  }),
+  /** The user must pick a race's winner or the way on. */
+  flowEventBase.extend({
+    kind: z.literal("waiting"),
+    data: z.object({
+      blockId: z.string(),
+      kind: z.enum(["pick", "branch"]),
+      reason: z.string(),
+    }),
+  }),
+  flowEventBase.extend({
+    kind: z.literal("picked"),
+    data: z.object({ blockId: z.string(), choice: z.string(), by: z.enum(["user", "judge"]) }),
+  }),
+  /** A debate's critic objected in this round. */
+  flowEventBase.extend({
+    kind: z.literal("objected"),
+    data: z.object({ blockId: z.string(), taskId: idSchema, round: z.number().int().positive() }),
   }),
   flowEventBase.extend({
     kind: z.literal("reminded"),
@@ -828,6 +1171,12 @@ export const engineDefinitionSchema = z.object({
   /** One line shown when the binary is missing. */
   installHint: z.string(),
   builtin: z.boolean(),
+  /**
+   * The ACP `_meta` that opens a session with the engine's own tools turned off and no MCP
+   * servers but the ones it is handed. Absent when the engine has no such option; only an
+   * engine that has it can run the setup chat (section 11).
+   */
+  toolsOff: z.record(z.string(), z.json()).optional(),
 });
 export type EngineDefinition = z.infer<typeof engineDefinitionSchema>;
 
@@ -862,8 +1211,12 @@ export const engineSchema = engineDefinitionSchema.extend({
   modes: z.array(engineChoiceSchema),
   /** The driver in use; a setting when `drivers` has more than one. */
   driver: engineDriverSchema,
-  /** False when the engine never stops to ask: "Ask first" then runs it read-only. */
-  asksPermission: z.boolean(),
+  /**
+   * False when the driver in use (a command line) never stops to ask: Vataha gets no
+   * permission requests to decide, so project rules (section 19) never reach the engine under
+   * either autonomy, and "Ask first" runs it read-only.
+   */
+  followsRules: z.boolean(),
   /** False when Vataha's built-in MCP server cannot be handed to the engine. */
   mcp: z.boolean(),
   /** Model id → the mode ids it accepts; a model not listed accepts every mode. */
@@ -1021,7 +1374,9 @@ export const unsavedWorkSchema = errorBodySchema.extend({
 export type UnsavedWork = z.infer<typeof unsavedWorkSchema>;
 
 /** Body of /api/tasks/:id/send and /api/setup/send. */
-export const sendMessageSchema = z.object({ text: z.string().trim().min(1).max(L.MESSAGE_MAX) });
+export const sendMessageSchema = z.object({
+  text: z.string().trim().min(1).max(L.MESSAGE_MAX).superRefine(visibleAs("text")),
+});
 export type SendMessage = z.infer<typeof sendMessageSchema>;
 
 /** `before` is an item seq; pages go backwards from the newest item. */
@@ -1059,16 +1414,39 @@ export const permissionAnswerSchema = z.object({ optionId: z.string().min(1).nul
 export type PermissionAnswer = z.infer<typeof permissionAnswerSchema>;
 
 export const questionAnswerSchema = z.object({
-  answer: z.string().trim().min(1).max(L.MESSAGE_MAX),
+  answer: z.string().trim().min(1).max(L.MESSAGE_MAX).superRefine(visibleAs("text")),
 });
 export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;
 
 export const proposalAnswerSchema = z.discriminatedUnion("decision", [
-  /** Perform the operations whose refs are listed, in proposal order. */
-  z.object({ decision: z.literal("accept"), refs: z.array(setupRefSchema).min(1) }),
-  z.object({ decision: z.literal("decline") }),
+  /** Performs the items in order; stops at the first one that fails. */
+  z
+    .object({
+      decision: z.literal("apply"),
+      /** The items as the user edited, removed and reordered them; the proposed ones when omitted. */
+      items: setupItemsInput.optional(),
+      /** For a break down: the run-in-order switch; the proposed value when omitted. */
+      runInOrder: z.boolean().optional(),
+    })
+    .superRefine((answer, ctx) => uniqueRefs(answer.items ?? [], ctx)),
+  /** Creates nothing. */
+  z.object({ decision: z.literal("dismiss") }),
 ]);
 export type ProposalAnswer = z.infer<typeof proposalAnswerSchema>;
+
+/** What `POST /api/setup/proposals/:id/answer` answers: the plan card after the answer. */
+export const proposalOutcomeSchema = okSchema.extend({ proposal: proposalItemSchema });
+export type ProposalOutcome = z.infer<typeof proposalOutcomeSchema>;
+
+/** `GET /api/tasks/:id/break-down`: what an applied break down of the task created. */
+export const breakDownLinkSchema = z.object({
+  proposalId: idSchema,
+  /** The parts, when they were created as tasks. */
+  taskIds: z.array(idSchema),
+  /** The flow, when the parts were created to run in order. */
+  flowId: z.string().nullable(),
+});
+export type BreakDownLink = z.infer<typeof breakDownLinkSchema>;
 
 // ─── API: rooms ──────────────────────────────────────────────────────────────────────────
 
@@ -1090,7 +1468,7 @@ export type RoomMessagesPage = z.infer<typeof roomMessagesPageSchema>;
 
 /** A user post; "@handle" in the text names a member. */
 export const postRoomMessageSchema = z.object({
-  text: z.string().trim().min(1).max(L.ROOM_MESSAGE_MAX),
+  text: z.string().trim().min(1).max(L.ROOM_MESSAGE_MAX).superRefine(visibleAs("text")),
 });
 export type PostRoomMessage = z.infer<typeof postRoomMessageSchema>;
 
@@ -1129,6 +1507,69 @@ export type ApproveGate = z.infer<typeof approveGateSchema>;
 
 export const flowRunViewSchema = z.object({ run: flowRunSchema, events: z.array(flowEventSchema) });
 export type FlowRunView = z.infer<typeof flowRunViewSchema>;
+
+/** A race's winner (a contender task id), or the way on (an edge label or block name). */
+export const pickFlowSchema = z
+  .object({
+    taskId: idSchema.optional(),
+    branch: z.string().trim().min(1).max(L.NAME_MAX).optional(),
+  })
+  .refine((p) => (p.taskId === undefined) !== (p.branch === undefined), "Give taskId or branch");
+export type PickFlow = z.infer<typeof pickFlowSchema>;
+
+/**
+ * Input of the `finish` tool, and of the `<finish>{json}</finish>` block an engine without
+ * MCP ends its final message with (section 10).
+ */
+export const finishInputSchema = z.object({
+  summary: z.string().trim().min(1).max(L.SUMMARY_MAX),
+  outcome: z.string().trim().min(1).max(L.OUTCOME_MAX).optional(),
+  next: z.string().trim().min(1).max(L.NAME_MAX).optional(),
+  verdict: verdictSchema.optional(),
+  data: flatDataSchema
+    .refine(
+      (d) => new TextEncoder().encode(JSON.stringify(d)).length <= L.FINISH_DATA_MAX_BYTES,
+      `data must be at most ${L.FINISH_DATA_MAX_BYTES} bytes as JSON`,
+    )
+    .optional(),
+});
+export type FinishInput = z.infer<typeof finishInputSchema>;
+
+/**
+ * One moment of a run for the replay (section 17): a runner decision, a status change of
+ * one of its hidden tasks, or a room message (who to whom, never its text).
+ */
+export const flowReplayEntrySchema = z.discriminatedUnion("source", [
+  z.object({ source: z.literal("flow"), at: timestampSchema, event: flowEventSchema }),
+  z.object({ source: z.literal("task"), at: timestampSchema, event: taskEventSchema }),
+  z.object({
+    source: z.literal("room"),
+    at: timestampSchema,
+    messageId: z.number().int().positive(),
+    senderTaskId: idSchema.nullable(),
+    mentions: z.array(idSchema),
+  }),
+]);
+export type FlowReplayEntry = z.infer<typeof flowReplayEntrySchema>;
+
+/** `before` is the cursor of the previous page; pages go backwards from the newest entry. */
+export const flowReplayQuerySchema = z.object({
+  before: z.string().max(100).optional(),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(L.FLOW_REPLAY_PAGE_MAX)
+    .default(L.FLOW_REPLAY_PAGE_DEFAULT),
+});
+export type FlowReplayQuery = z.infer<typeof flowReplayQuerySchema>;
+
+/** One page, oldest first; `before` fetches the page before it, null on the first page. */
+export const flowReplayPageSchema = z.object({
+  entries: z.array(flowReplayEntrySchema),
+  before: z.string().nullable(),
+});
+export type FlowReplayPage = z.infer<typeof flowReplayPageSchema>;
 
 // ─── API: setup chat ─────────────────────────────────────────────────────────────────────
 
@@ -1204,6 +1645,7 @@ export const roomPostInputSchema = z.object({
     .trim()
     .min(1, "Write the message in text")
     .max(L.ROOM_MESSAGE_MAX)
+    .superRefine(visibleAs("text"))
     .describe("The message for the room."),
   to: z
     .array(
@@ -1246,10 +1688,288 @@ export const setStatusInputSchema = z.object({
 });
 export type SetStatusInput = z.infer<typeof setStatusInputSchema>;
 
+// ─── Notes ───────────────────────────────────────────────────────────────────────────────
+// Project notes (section 20): short facts about a project, tied to files. The same input
+// schema serves the HTTP API and the note_add MCP tool, so its descriptions are written for
+// the agent.
+
+export const noteKindSchema = z.enum(["fact", "decision", "caution", "module"]);
+export type NoteKind = z.infer<typeof noteKindSchema>;
+
+export const noteAuthorSchema = z.enum(["agent", "user"]);
+export type NoteAuthor = z.infer<typeof noteAuthorSchema>;
+
+/**
+ * Computed when notes are read, never stored: `fresh` when every file still has the hash it
+ * was checked at, `stale` when one differs or is gone, `unchecked` when one cannot be read.
+ */
+export const noteFreshnessSchema = z.enum(["fresh", "stale", "unchecked"]);
+export type NoteFreshness = z.infer<typeof noteFreshnessSchema>;
+
+/**
+ * A file a note is about: relative to the project folder, with `/` separators, and the
+ * sha-256 (hex) of its bytes when the note was checked, CRLF read as LF.
+ */
+export const noteRefSchema = z.object({
+  path: z.string(),
+  line: z.number().int().positive().optional(),
+  hash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type NoteRef = z.infer<typeof noteRefSchema>;
+
+export const noteSchema = z.object({
+  id: idSchema,
+  projectId: idSchema,
+  kind: noteKindSchema,
+  title: z.string(),
+  body: z.string(),
+  refs: z.array(noteRefSchema),
+  author: noteAuthorSchema,
+  /** The task whose agent wrote it; null for the user's notes and once that task is deleted. */
+  sourceTaskId: idSchema.nullable(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type Note = z.infer<typeof noteSchema>;
+
+/** A note as the API answers it. */
+export const noteViewSchema = noteSchema.extend({ freshness: noteFreshnessSchema });
+export type NoteView = z.infer<typeof noteViewSchema>;
+
+/**
+ * What makes two notes "the same": the title in NFC, trimmed, whitespace collapsed and case
+ * folded through upper case, so "Straße" and "STRASSE" or "σοφος" and "σοφοσ" are one title.
+ */
+export const noteTitleKey = (title: string) =>
+  title.normalize("NFC").trim().replace(/\s+/g, " ").toUpperCase().toLowerCase();
+
+const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
+
+const noteTitleInput = z
+  .string()
+  .trim()
+  .min(1, "Write a title")
+  .max(L.TITLE_MAX)
+  .refine((t) => !/[\r\n\t]/.test(t), "Write the title on one line")
+  .superRefine(visibleAs("line"))
+  .describe("One line that states the point, e.g. 'Task status is derived only in tasks.ts'.");
+
+const noteBodyInput = z
+  .string()
+  .overwrite((t) => t.replace(/\r\n?/g, "\n"))
+  .trim()
+  .refine((t) => utf8Bytes(t) <= L.NOTE_BODY_MAX_BYTES, `Keep the text within 2 KB`)
+  .superRefine(visibleAs("text"))
+  .describe("The details the next agent needs, at most 2 KB.");
+
+/** A ref as the user or an agent writes it; the core adds the hash. */
+const noteRefInput = z.object({
+  path: z
+    .string()
+    // Before trimming, so a tab or a line break anywhere is refused.
+    .superRefine(visibleAs("line"))
+    .trim()
+    .min(1)
+    .max(L.PATH_MAX)
+    .describe("A file in the project, relative to the project folder."),
+  line: z.number().int().min(1).optional().describe("A line in that file, when it matters."),
+});
+
+export type NoteRefInput = z.infer<typeof noteRefInput>;
+
+const noteRefsInput = z
+  .array(noteRefInput)
+  .max(L.NOTE_REFS_MAX)
+  .describe(`The files the note is about, at most ${L.NOTE_REFS_MAX}.`);
+
+const FACT_NEEDS_REF = "A fact needs at least one file in refs";
+
+/** Body of POST /api/projects/:id/notes and input of the note_add MCP tool. */
+export const noteInputSchema = z
+  .object({
+    kind: noteKindSchema.describe(
+      "fact: how the code works; decision: a choice made and why; caution: a trap to avoid; module: what a part of the project is for.",
+    ),
+    title: noteTitleInput,
+    body: noteBodyInput.default(""),
+    refs: noteRefsInput.default([]),
+  })
+  .refine((n) => n.kind !== "fact" || n.refs.length > 0, {
+    message: FACT_NEEDS_REF,
+    path: ["refs"],
+  });
+export type NoteInput = z.infer<typeof noteInputSchema>;
+
+/** Body of PATCH /api/notes/:id. A fact still needs a file afterwards. */
+export const notePatchSchema = z
+  .object({
+    kind: noteKindSchema.optional(),
+    title: noteTitleInput.optional(),
+    body: noteBodyInput.optional(),
+    refs: noteRefsInput.optional(),
+  })
+  .refine(hasAnyField, NOTHING_TO_UPDATE);
+export type NotePatch = z.infer<typeof notePatchSchema>;
+
+/** Query of GET /api/projects/:id/notes: words searched in titles, text and files. */
+export const notesQuerySchema = z.object({ query: z.string().trim().max(L.TITLE_MAX).optional() });
+export type NotesQuery = z.infer<typeof notesQuerySchema>;
+
+/** Input of the note_list MCP tool. */
+export const noteListInputSchema = z.object({
+  paths: z
+    .array(z.string().trim().min(1).max(L.PATH_MAX))
+    .max(L.NOTE_REFS_MAX)
+    .optional()
+    .describe("Only notes about files at or under these paths, relative to the project folder."),
+  query: z
+    .string()
+    .trim()
+    .max(L.TITLE_MAX)
+    .optional()
+    .describe("Only notes whose title, text or files contain these words."),
+});
+export type NoteListInput = z.infer<typeof noteListInputSchema>;
+
 // ─── API: settings ───────────────────────────────────────────────────────────────────────
 
 export const settingValueSchema = z.object({ value: z.json() });
 export type SettingValue = z.infer<typeof settingValueSchema>;
+
+// ─── API: advisor (section 16) ───────────────────────────────────────────────────────────
+
+export const advisorDaysSchema = z.union([z.literal(7), z.literal(30)]);
+export type AdvisorDays = z.infer<typeof advisorDaysSchema>;
+
+/** Query of `GET /api/advisor`. */
+export const advisorQuerySchema = z.object({
+  projectId: idSchema,
+  days: z
+    .enum(["7", "30"], "Use 7 or 30")
+    .default("7")
+    .transform((d) => (d === "30" ? 30 : 7) as AdvisorDays),
+});
+export type AdvisorQuery = z.infer<typeof advisorQuerySchema>;
+
+/**
+ * One measured number. `value` is null when it cannot be computed (no usage reported, no
+ * checks configured, nothing happened yet) and `reason` then says why; it is never a zero
+ * standing in for "unknown". With a value, `reason` may carry a caveat ("2 finished tasks
+ * reported no usage"). `sample` is how many things the value is computed from.
+ */
+export const figureSchema = z.object({
+  value: z.number().nullable(),
+  reason: z.string().nullable(),
+  sample: count,
+});
+export type Figure = z.infer<typeof figureSchema>;
+
+export const tipRuleSchema = z.enum([
+  "waiting_on_you",
+  "review_backlog",
+  "checks_fail_first",
+  "rework",
+  "cost_outlier",
+  "file_overlap",
+  "earned_autonomy",
+]);
+export type TipRule = z.infer<typeof tipRuleSchema>;
+
+export const tipSubjectKindSchema = z.enum(["project", "agent", "task", "flow", "block"]);
+
+/** `<rule>:<subject kind>:<subject>`; stable, so a dismissal sticks. */
+export const tipIdSchema = z
+  .string()
+  .max(200)
+  .regex(
+    new RegExp(
+      `^(${tipRuleSchema.options.join("|")}):(${tipSubjectKindSchema.options.join("|")}):[A-Za-z0-9+_-]{1,120}$`,
+    ),
+    "Not a tip id",
+  );
+
+export const tipActionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("set_agent_autonomy"),
+    agentId: idSchema,
+    autonomy: z.literal("free"),
+  }),
+  /** Navigation in the UI; no route performs it. */
+  z.object({ type: z.literal("open"), route: z.string(), label: z.string() }),
+]);
+export type TipAction = z.infer<typeof tipActionSchema>;
+
+export const tipSchema = z.object({
+  id: tipIdSchema,
+  rule: tipRuleSchema,
+  severity: z.enum(["info", "warning"]),
+  /** One sentence that states the number. */
+  title: z.string(),
+  /** The raw numbers behind the title (durations in ms, shares 0–1). */
+  evidence: z.record(z.string(), z.union([z.number(), z.string()])),
+  subject: z.object({ kind: tipSubjectKindSchema, id: z.string() }),
+  action: tipActionSchema,
+});
+export type Tip = z.infer<typeof tipSchema>;
+
+/** `GET /api/advisor`: the four figures of the screen and the tips, most serious first. */
+export const advisorViewSchema = z.object({
+  projectId: idSchema,
+  days: advisorDaysSchema,
+  computedAt: timestampSchema,
+  metrics: z.object({
+    /** Milliseconds tasks spent in Needs you during the period. */
+    waitedForYou: figureSchema,
+    /** Tasks in Review now (flow blocks left out). */
+    inReviewNow: figureSchema,
+    /** Share (0–1) of checked tasks whose first check round passed. */
+    checksPassedFirstTime: figureSchema,
+    /** Median tokens of the tasks finished in the period that reported usage. */
+    tokensPerFinishedTask: figureSchema,
+    /** Tasks marked done in the period. */
+    finishedTasks: count,
+  }),
+  /** Dismissed tips are left out. */
+  tips: z.array(tipSchema),
+  /** False below ADVISOR_ENOUGH_FINISHED finished tasks: "Not enough finished work yet". */
+  enoughData: z.boolean(),
+});
+export type AdvisorView = z.infer<typeof advisorViewSchema>;
+
+/** One agent's record over ADVISOR_RECORD_DAYS, across projects (`GET /api/advisor/agents`). */
+export const agentRecordSchema = z.object({
+  agentId: idSchema,
+  days: count,
+  finishedTasks: count,
+  /** Share (0–1) of its checked tasks whose first check round passed. */
+  checksPassedFirstTime: figureSchema,
+  /** Median wall-clock time of its completed turns, in ms. */
+  medianTurnMs: figureSchema,
+  /** Median tokens per finished task, over the tasks that reported usage. */
+  tokensPerFinishedTask: figureSchema,
+  permissionsAsked: count,
+  permissionsRefused: count,
+  /** Whether `earned_autonomy` holds now. */
+  earnedAutonomy: z.boolean(),
+  /** The `earned_autonomy` tip, when it holds and was not dismissed. */
+  tip: tipSchema.nullable(),
+});
+export type AgentRecord = z.infer<typeof agentRecordSchema>;
+
+/** `POST /api/advisor/tips/:id/apply`: the changed agent and the request that undoes it. */
+export const applyTipResultSchema = z.object({
+  agent: agentSchema,
+  undo: z.object({
+    method: z.literal("PATCH"),
+    path: z.string(),
+    body: z.object({ autonomy: autonomySchema }),
+  }),
+});
+export type ApplyTipResult = z.infer<typeof applyTipResultSchema>;
+
+/** `POST /api/advisor/tips/:id/dismiss`: hidden until `until`. */
+export const dismissTipResultSchema = z.object({ id: tipIdSchema, until: timestampSchema });
+export type DismissTipResult = z.infer<typeof dismissTipResultSchema>;
 
 // ─── WebSocket ───────────────────────────────────────────────────────────────────────────
 
@@ -1283,6 +2003,7 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("turn.updated"), turn: turnSchema }),
   z.object({ t: z.literal("room.updated"), room: roomWithMembersSchema }),
   z.object({ t: z.literal("room.message"), message: roomMessageSchema }),
+  z.object({ t: z.literal("room.removed"), roomId: idSchema }),
   z.object({ t: z.literal("flow.updated"), flow: flowSchema }),
   z.object({ t: z.literal("flow.removed"), flowId: idSchema }),
   z.object({ t: z.literal("flow_run.updated"), run: flowRunSchema }),
@@ -1290,6 +2011,8 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("engine.removed"), engineId: z.string() }),
   z.object({ t: z.literal("project.updated"), project: projectSchema }),
   z.object({ t: z.literal("project.removed"), projectId: idSchema }),
+  /** A note of this project was added, changed or deleted: fetch its notes again. */
+  z.object({ t: z.literal("notes.updated"), projectId: idSchema }),
   z.object({ t: z.literal("agent.updated"), agent: agentSchema }),
   z.object({ t: z.literal("agent.removed"), agentId: idSchema }),
 ]);

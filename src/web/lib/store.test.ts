@@ -69,7 +69,7 @@ describe("applyFrame", () => {
       models: [],
       modes: [],
       driver: "acp",
-      asksPermission: true,
+      followsRules: true,
       mcp: true,
       modeSupport: {},
     };
