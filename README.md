@@ -44,14 +44,14 @@ core listens on `127.0.0.1:4747` (set `VATAHA_PORT`).
 
 ## Engines
 
-| Engine                       | How Vataha runs it                           |
-| ---------------------------- | -------------------------------------------- |
-| Claude Code                  | `@zed-industries/claude-agent-acp` (bundled) |
-| Codex                        | `@zed-industries/codex-acp` (bundled)        |
-| Gemini CLI                   | `gemini --acp`                               |
-| Antigravity                  | `agy acp`                                    |
-| Grok Build (formerly Cursor) | its ACP server (experimental until verified) |
-| Custom                       | any command that speaks ACP over stdio       |
+| Engine                       | How Vataha runs it                                |
+| ---------------------------- | ------------------------------------------------- |
+| Claude Code                  | `@agentclientprotocol/claude-agent-acp` (bundled) |
+| Codex                        | `@zed-industries/codex-acp` (bundled)             |
+| Gemini CLI                   | `gemini --acp`                                    |
+| Antigravity                  | `agy acp`                                         |
+| Grok Build (formerly Cursor) | its ACP server (experimental until verified)      |
+| Custom                       | any command that speaks ACP over stdio            |
 
 Each engine uses your own login and subscription.
 

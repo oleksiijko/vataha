@@ -11,6 +11,7 @@ import {
 } from "@shared/contracts";
 import { z } from "zod";
 import pkg from "../../../package.json" with { type: "json" };
+import { keyInHeader } from "../mcp/builtin";
 import {
   OWN_PROCESS_GROUP,
   resolveExecutable,
@@ -19,6 +20,7 @@ import {
 } from "../platform/process";
 import type { McpServerSpec } from "../sessions/types";
 import { messageOf } from "./detect";
+import type { EngineSession } from "./engine-session";
 
 /** Handshake requests (initialize, session/new, …) that take longer than this fail the turn. */
 export const HANDSHAKE_TIMEOUT_MS = 90_000;
@@ -246,13 +248,15 @@ export function acpMcpServers(specs: McpServerSpec[], http: boolean): acp.McpSer
       return { name: spec.name, command: spec.command, args: spec.args, env: pairs(spec.env) };
     }
     if (http) return { type: "http", name: spec.name, url: spec.url, headers: pairs(spec.headers) };
-    const env = spec.headers
-      ? [{ name: "VATAHA_MCP_HEADERS", value: JSON.stringify(spec.headers) }]
+    // The shim's arguments are visible to every user (`ps`): the key goes in a header.
+    const shim = keyInHeader(spec);
+    const env = shim.headers
+      ? [{ name: "VATAHA_MCP_HEADERS", value: JSON.stringify(shim.headers) }]
       : [];
     return {
       name: spec.name,
       command: process.execPath,
-      args: [CLI_ENTRY, "mcp-shim", spec.url],
+      args: [CLI_ENTRY, "mcp-shim", shim.url],
       env,
     };
   });
@@ -261,7 +265,7 @@ export function acpMcpServers(specs: McpServerSpec[], http: boolean): acp.McpSer
 // ─── Session ─────────────────────────────────────────────────────────────────────────────
 
 /** One engine child speaking ACP over stdio, holding one engine session. */
-export class AcpSession {
+export class AcpSession implements EngineSession {
   private closing = false;
   private stopping: Promise<void> = Promise.resolve();
   private replaying = false;

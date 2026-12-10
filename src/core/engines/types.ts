@@ -1,4 +1,4 @@
-import type { CustomEngineInput, Engine, EngineChoice } from "@shared/contracts";
+import type { CustomEngineInput, Engine, EngineChoice, EngineDriver } from "@shared/contracts";
 
 /**
  * Built-in and custom engine definitions, their detection status and the models and modes
@@ -8,13 +8,16 @@ import type { CustomEngineInput, Engine, EngineChoice } from "@shared/contracts"
  */
 export interface EngineRegistry {
   list(): Engine[];
-  get(engineId: string): Engine | null;
+  /** The engine with its driver in use, or with `driver` when it has that one. */
+  get(engineId: string, driver?: EngineDriver): Engine | null;
   /** Runs detection now for one engine, or for all. */
   refresh(engineId?: string): Promise<Engine[]>;
   /** Stores a custom engine (in settings); throws when the id is taken. */
   addCustom(input: CustomEngineInput): Engine;
   /** Throws for built-in engines and unknown ids. */
   removeCustom(engineId: string): void;
+  /** Switches an engine between its drivers (stored in settings); throws for one it lacks. */
+  setDriver(engineId: string, driver: EngineDriver): Engine;
   /** Caches what an engine reported for a session, for the pickers. */
   rememberChoices(
     engineId: string,

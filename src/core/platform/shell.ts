@@ -2,12 +2,16 @@
 // (docs/ARCHITECTURE.md, sections 7 and 18). Every other program is spawned from an argv
 // array, never through a shell.
 
-import { OWN_PROCESS_GROUP, resolveExecutable, stopOnCoreExit, stopProcessTree } from "./process";
+import {
+  exitThenDrain,
+  OWN_PROCESS_GROUP,
+  resolveExecutable,
+  stopOnCoreExit,
+  stopProcessTree,
+} from "./process";
 
 const IS_WINDOWS = process.platform === "win32";
 const KILL_GRACE_MS = 3_000;
-/** How long output is still read once the command exited. */
-const OUTPUT_AFTER_EXIT_MS = 1_000;
 
 export interface ShellResult {
   /** null when the command was killed. */
@@ -31,17 +35,21 @@ export interface ShellOptions {
 }
 
 /**
- * `sh -c <line>` on macOS and Linux, `cmd.exe /d /s /c "<line>"` on Windows. The line is one
- * argument the user wrote in the project settings: callers must never build it from agent or
- * room text.
+ * `sh -c <line>` on macOS and Linux, `cmd.exe /d /s /c "<line>"` on Windows, the shell found
+ * on the command's own PATH. The line is one argument the user wrote in the project settings:
+ * callers must never build it from agent or room text.
  */
-function shellArgv(commandLine: string): string[] {
-  if (IS_WINDOWS) {
-    const cmd = process.env.ComSpec || resolveExecutable("cmd.exe") || "cmd.exe";
-    // With verbatim arguments, /s strips exactly the outer quotes and cmd runs the rest as typed.
-    return [cmd, "/d", "/s", "/c", `"${commandLine}"`];
+function shellArgv(commandLine: string, env: Record<string, string | undefined>): string[] {
+  const shell = IS_WINDOWS
+    ? env.ComSpec || env.COMSPEC || resolveExecutable("cmd.exe", env)
+    : resolveExecutable("sh", env);
+  if (!shell) {
+    throw new Error(
+      `No shell to run the command: ${IS_WINDOWS ? "cmd.exe" : "sh"} is not on the PATH Vataha was started with.`,
+    );
   }
-  return [resolveExecutable("sh") ?? "/bin/sh", "-c", commandLine];
+  // With verbatim arguments, /s strips exactly the outer quotes and cmd runs the rest as typed.
+  return IS_WINDOWS ? [shell, "/d", "/s", "/c", `"${commandLine}"`] : [shell, "-c", commandLine];
 }
 
 /**
@@ -53,9 +61,10 @@ export async function runShellCommand(
   commandLine: string,
   options: ShellOptions,
 ): Promise<ShellResult> {
-  const proc = Bun.spawn(shellArgv(commandLine), {
+  const env = options.env ?? process.env;
+  const proc = Bun.spawn(shellArgv(commandLine, env), {
     cwd: options.cwd,
-    env: options.env ?? process.env,
+    env,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -105,29 +114,12 @@ export async function runShellCommand(
       if (options.onOutput) options.onOutput(decoder.decode(value, { stream: true }));
     }
   };
-  const output = Promise.all(readers.map(drain)).then(
-    () => true,
-    () => true,
-  );
+  const output = Promise.all(readers.map(drain));
 
   try {
-    // The result is the shell's exit, not the pipes closing: a child it left behind can hold
-    // them open. A timeout or an abort stops the tree, so the exit comes within the time
-    // limit plus the grace period.
-    const exitCode = await proc.exited;
-    const closed = await Promise.race([output, Bun.sleep(OUTPUT_AFTER_EXIT_MS).then(() => false)]);
-    if (!closed) {
-      // Something still holds the output. A leftover in the command's own process group is
-      // stopped; a descendant that left the group (setsid, a detached child) cannot be
-      // stopped portably, so reading simply ends here and the call returns on time.
-      for (const reader of readers) reader.cancel().catch(() => {});
-      if (!stopping) {
-        stopping = true;
-        stopProcessTree(proc, 0).catch((error: unknown) =>
-          console.error(`[shell] could not stop what process ${proc.pid} left behind:`, error),
-        );
-      }
-    }
+    // A timeout or an abort stops the tree, so the exit comes within the time limit plus the
+    // grace period.
+    const exitCode = await exitThenDrain(proc, readers, output, () => stopping);
     const all = Buffer.concat(chunks);
     const outputTail = all
       .subarray(Math.max(0, all.byteLength - options.tailBytes))
