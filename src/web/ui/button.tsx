@@ -2,6 +2,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { Slot } from "radix-ui";
 import type * as React from "react";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 
 /**
  * Sizes follow DESIGN.md density: `default` 32 px, `sm` 28 px, `lg` 36 px (dialogs).
@@ -34,18 +35,55 @@ const buttonVariants = cva(
 );
 
 type ButtonProps = React.ComponentProps<"button"> &
-  VariantProps<typeof buttonVariants> & { asChild?: boolean };
+  VariantProps<typeof buttonVariants> & {
+    asChild?: boolean;
+    /**
+     * Why the button cannot be used right now. Setting it disables the button but keeps it
+     * focusable, and a tooltip says why (DESIGN.md: a disabled control says why).
+     */
+    disabledReason?: string;
+  };
 
-function Button({ className, variant, size, asChild = false, type, ...props }: ButtonProps) {
+function Button({
+  className,
+  variant,
+  size,
+  asChild = false,
+  type,
+  disabledReason,
+  onClick,
+  ...props
+}: ButtonProps) {
   const Comp = asChild ? Slot.Root : "button";
-  return (
+  const blocked = disabledReason !== undefined;
+  const button = (
     <Comp
       data-slot="button"
       data-variant={variant ?? "default"}
       type={asChild ? undefined : (type ?? "button")}
-      className={cn(buttonVariants({ variant, size }), className)}
+      aria-disabled={blocked || undefined}
+      className={cn(
+        buttonVariants({ variant, size }),
+        "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+        className,
+      )}
+      onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
+        // Also stops a submit button from submitting its form.
+        if (blocked) {
+          event.preventDefault();
+          return;
+        }
+        onClick?.(event);
+      }}
       {...props}
     />
+  );
+  if (!blocked) return button;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent>{disabledReason}</TooltipContent>
+    </Tooltip>
   );
 }
 

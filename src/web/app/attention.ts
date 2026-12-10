@@ -2,13 +2,14 @@ import type { Task } from "@shared/contracts";
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
-import { useInboxCount, useTasks } from "@/lib/data";
+import { useTasks } from "@/lib/data";
+import { useInboxCount } from "@/lib/inbox";
 import { notifySystem } from "@/lib/notify";
 import { statusLabel } from "@/ui/status";
 
 /** "(2) Vataha" while two tasks need the user. */
 export function useDocumentTitleCount(): void {
-  const count = useInboxCount().data ?? 0;
+  const count = useInboxCount();
   useEffect(() => {
     document.title = count > 0 ? `(${count}) Vataha` : "Vataha";
   }, [count]);

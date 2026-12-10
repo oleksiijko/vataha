@@ -1,9 +1,10 @@
 import type { Task, TaskStatus } from "@shared/contracts";
 import { ChevronsUpDown, PanelLeftClose, PanelLeftOpen, Plus } from "lucide-react";
 import type * as React from "react";
-import { NavLink, useNavigate } from "react-router";
+import { NavLink } from "react-router";
 import { setCurrentProjectId, useCurrentProject } from "@/lib/current-project";
-import { useInboxCount, useProjects, useStateQuery, useTasks } from "@/lib/data";
+import { useProjects, useStateQuery, useTasks } from "@/lib/data";
+import { useInboxCount } from "@/lib/inbox";
 import { useLiveStatus } from "@/lib/live";
 import { cn } from "@/lib/utils";
 import {
@@ -22,6 +23,7 @@ import { ScrollArea } from "@/ui/scroll-area";
 import { ListSkeleton } from "@/ui/states";
 import { needsYouEdge, StatusGlyph } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
+import { openAddProject } from "./dialog-store";
 import { FOOTER_NAV, MAIN_NAV, type NavEntry, navShortcut, SHORTCUTS } from "./nav";
 
 type SidebarProps = {
@@ -34,6 +36,7 @@ type SidebarProps = {
 
 /** DESIGN.md section 4: switcher, navigation, the Active groups, then Agents and Settings. */
 export function Sidebar({ rail, onToggle, tipCount }: SidebarProps) {
+  const inboxCount = useInboxCount();
   return (
     <nav
       aria-label="Main"
@@ -47,7 +50,7 @@ export function Sidebar({ rail, onToggle, tipCount }: SidebarProps) {
       <ul className="flex flex-col gap-0.5">
         {MAIN_NAV.map((entry) => (
           <li key={entry.to}>
-            <NavRow entry={entry} rail={rail} />
+            <NavRow entry={entry} rail={rail} inboxCount={inboxCount} />
           </li>
         ))}
       </ul>
@@ -82,10 +85,19 @@ const rowClass =
  * A navigation row. Inbox carries the needs-you count in warning; Advisor its open tips,
  * muted, because tips are never urgent. Neither shows at zero.
  */
-function NavRow({ entry, rail, tipCount }: { entry: NavEntry; rail: boolean; tipCount?: number }) {
-  const inbox = useInboxCount().data ?? 0;
+function NavRow({
+  entry,
+  rail,
+  tipCount,
+  inboxCount,
+}: {
+  entry: NavEntry;
+  rail: boolean;
+  tipCount?: number;
+  inboxCount?: number;
+}) {
   const urgent = entry.to === "/inbox";
-  const raw = urgent ? inbox : entry.to === "/advisor" ? (tipCount ?? 0) : 0;
+  const raw = urgent ? (inboxCount ?? 0) : entry.to === "/advisor" ? (tipCount ?? 0) : 0;
   const count = raw > 0 ? raw : null;
   const countLabel = urgent ? `${count} need you` : `${count} open tips`;
   const Icon = entry.icon;
@@ -136,7 +148,6 @@ function NavRow({ entry, rail, tipCount }: { entry: NavEntry; rail: boolean; tip
 function ProjectSwitcher({ rail }: { rail: boolean }) {
   const projects = useProjects().data ?? [];
   const current = useCurrentProject();
-  const navigate = useNavigate();
   const name = current?.name ?? "No project";
   const initial = Array.from(name)[0]?.toUpperCase() ?? "?";
 
@@ -184,7 +195,7 @@ function ProjectSwitcher({ rail }: { rail: boolean }) {
             <DropdownMenuSeparator />
           </>
         )}
-        <DropdownMenuItem onSelect={() => navigate("/settings#projects")}>
+        <DropdownMenuItem onSelect={openAddProject}>
           <Plus />
           Add project
         </DropdownMenuItem>

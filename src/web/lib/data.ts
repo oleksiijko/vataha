@@ -1,4 +1,4 @@
-import type { FlowRunView, State, Task } from "@shared/contracts";
+import type { BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "./api";
 import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
@@ -55,6 +55,15 @@ export function connectStore(client: QueryClient = queryClient): () => void {
   };
 }
 
+/**
+ * Folds an action's answer into the cache right away, as the matching live frame would, so
+ * the screen follows the action even while the socket is slow. The frame still arrives
+ * and is a no-op then; an older copy never overwrites a newer one.
+ */
+export function applyLocally(frame: BusEventFrame, client: QueryClient = queryClient): void {
+  client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
+}
+
 function useAppState<T>(select: (state: State) => T) {
   return useQuery({ queryKey: STATE_KEY, queryFn: loadState, select });
 }
@@ -79,10 +88,6 @@ export const useFlows = () => useAppState((s) => s.flows);
 export const useFlow = (id: string | undefined) =>
   useAppState((s) => s.flows.find((flow) => flow.id === id) ?? null);
 export const useEngines = () => useAppState((s) => s.engines);
-
-/** How many open tasks need the user: the inbox count and the tab-title count. */
-export const useInboxCount = () =>
-  useAppState((s) => s.tasks.filter((task) => isOpen(task) && task.status === "needs_you").length);
 
 /** A flow run with its events; kept current by `flow_run.updated` frames. */
 export const useFlowRun = (id: string | undefined) =>
