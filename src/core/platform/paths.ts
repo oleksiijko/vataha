@@ -11,10 +11,12 @@ const IS_WINDOWS = process.platform === "win32";
  * `path` made absolute with symlinks resolved, in the part of it that exists. Resolving also
  * gives that part the case it has on disk wherever the file system ignores case, so two
  * spellings of one folder come out the same; a part that does not exist is kept as written.
+ * The native resolver is the one that also expands Windows short names (`C:\Users\RUNNER~1`
+ * is `C:\Users\runneradmin`, the form git reports); the plain one keeps them.
  */
 export function realPath(path: string): string {
   const full = resolve(path);
-  if (existsSync(full)) return realpathSync(full);
+  if (existsSync(full)) return realpathSync.native(full);
   const parent = dirname(full);
   return parent === full ? full : join(realPath(parent), basename(full));
 }

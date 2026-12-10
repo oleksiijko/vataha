@@ -1,6 +1,6 @@
 // /api/projects/** (docs/ARCHITECTURE.md, sections 4 and 12).
 
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import {
@@ -15,7 +15,7 @@ import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import { getProject, insertRow, listProjects, projectToRow } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
-import { isSameOrInside, samePath } from "../platform/paths";
+import { isSameOrInside, realPath, samePath } from "../platform/paths";
 import { listBranches, repoOf } from "../workspaces/git";
 
 /**
@@ -25,12 +25,8 @@ import { listBranches, repoOf } from "../workspaces/git";
 function projectFolder(path: string, dataDir: string): string {
   const expanded = /^~[\\/]/.test(path) ? join(homedir(), path.slice(2)) : path;
   if (!isAbsolute(expanded)) throw new HttpError(400, `${expanded} is not an absolute path.`);
-  let real: string;
-  try {
-    real = realpathSync(expanded);
-  } catch {
-    throw new HttpError(400, `There is no folder at ${expanded}.`);
-  }
+  if (!existsSync(expanded)) throw new HttpError(400, `There is no folder at ${expanded}.`);
+  const real = realPath(expanded);
   if (!statSync(real).isDirectory())
     throw new HttpError(400, `${expanded} is a file, not a folder.`);
   if (isSameOrInside(real, dataDir)) {

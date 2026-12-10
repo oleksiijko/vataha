@@ -25,13 +25,16 @@ import {
 import type { CreateSessionInput, PermissionPolicy } from "./types";
 
 const cleanups: (() => void | Promise<void>)[] = [];
+const dirs: string[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  // Folders go last: Windows refuses to remove a folder an engine still runs in.
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 function tempDir(): string {
   const dir = makeTempDir();
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  dirs.push(dir);
   return dir;
 }
 

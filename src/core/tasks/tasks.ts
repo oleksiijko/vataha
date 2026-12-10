@@ -1,7 +1,7 @@
 // The task service (docs/ARCHITECTURE.md, sections 4, 6 and 7): task lifecycle, workspaces,
 // the setup command, the check gate, and the one place task status is derived.
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type {
   Agent,
@@ -39,7 +39,7 @@ import {
   taskToRow,
 } from "../db/rows";
 import { HttpError } from "../http/server";
-import { isInside, isSameOrInside, pathKey } from "../platform/paths";
+import { isInside, isSameOrInside, pathKey, realPath } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
 import type { PromptInput, SessionManager } from "../sessions/types";
 import {
@@ -128,7 +128,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const refuseIfRemoving = (taskId: string) => {
     if (removing.has(taskId)) throw conflict("The task is being deleted.");
   };
-  const worktreesDir = join(realpathSync(deps.dataDir), "worktrees");
+  const worktreesDir = join(realPath(deps.dataDir), "worktrees");
   const lives = new Map<string, Live>();
   const sessionTasks = new Map<string, string | null>();
   const locks = new Map<string, Promise<void>>();
