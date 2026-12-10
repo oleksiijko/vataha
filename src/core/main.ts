@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "bun";
+import { type Advisor, createAdvisor } from "./advisor/advisor";
+import { advisorRoutes } from "./advisor/routes";
 import { type Bus, createBus } from "./bus";
 import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
@@ -112,6 +114,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let server: Server<SocketData> | null = null;
   let tasks: TaskRuntime | null = null;
   let rooms: Rooms | null = null;
+  let advisor: Advisor | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
     const bus = createBus();
@@ -143,6 +146,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     rooms = roomService;
     const mcpTools = createMcpToolRegistry();
     registerCrewTools(mcpTools, { db, rooms: roomService, tasks: taskRuntime, sessions });
+    const advisorService = createAdvisor({ db, bus });
+    advisor = advisorService;
 
     // Feature areas add their routes here: one import and one line each.
     const routes = [
@@ -156,6 +161,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...roomRoutes({ rooms: roomService }),
       ...connectionRoutes({ connections }),
       ...mcpRoutes({ db, registry: mcpTools }),
+      ...advisorRoutes({ advisor: advisorService }),
     ];
     // After the task service subscribed to the bus, so it hears about these turns.
     markInterruptedTurns(db, bus);
@@ -183,6 +189,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       services: { sessions, tasks: taskRuntime, rooms: roomService, mcpTools },
       async stop() {
         try {
+          advisorService.dispose();
           roomService.dispose();
           taskRuntime.dispose();
           await sessions.stopAll();
@@ -194,6 +201,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       },
     };
   } catch (error) {
+    advisor?.dispose();
     rooms?.dispose();
     tasks?.dispose();
     await server?.stop(true);

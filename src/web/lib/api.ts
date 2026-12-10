@@ -1,12 +1,17 @@
 import {
   type AddRoomMember,
+  type AdvisorDays,
   type AgentPatch,
   type ApproveGate,
+  advisorViewSchema,
+  agentRecordSchema,
   agentSchema,
+  applyTipResultSchema,
   branchesSchema,
   type ConnectionPatch,
   type CustomEngineInput,
   changesSchema,
+  dismissTipResultSchema,
   engineSchema,
   errorBodySchema,
   type FlowPatch,
@@ -303,5 +308,18 @@ export const api = {
     get: (signal?: AbortSignal) => request("GET", "/api/settings", settingsSchema, { signal }),
     set: (key: string, body: SettingValue) =>
       request("PUT", `/api/settings/${id(key)}`, settingsSchema, { body }),
+  },
+
+  advisor: {
+    view: (projectId: string, days: AdvisorDays, signal?: AbortSignal) =>
+      request("GET", `/api/advisor?projectId=${id(projectId)}&days=${days}`, advisorViewSchema, {
+        signal,
+      }),
+    agents: (signal?: AbortSignal) =>
+      request("GET", "/api/advisor/agents", z.array(agentRecordSchema), { signal }),
+    apply: (tipId: string) =>
+      request("POST", `/api/advisor/tips/${id(tipId)}/apply`, applyTipResultSchema),
+    dismiss: (tipId: string) =>
+      request("POST", `/api/advisor/tips/${id(tipId)}/dismiss`, dismissTipResultSchema),
   },
 };
