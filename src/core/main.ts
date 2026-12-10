@@ -192,7 +192,12 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const mcpTools = createMcpToolRegistry();
     registerCrewTools(mcpTools, { db, rooms: roomService, tasks: taskRuntime, sessions });
     registerNoteTools(mcpTools, { notes });
-    const advisorService = createAdvisor({ db, bus });
+    const advisorService = createAdvisor({
+      db,
+      bus,
+      // The check command may come from the approved project file, not the projects row.
+      checkCommandOf: (project) => projectConfig.settingsFor(project).checkCommand,
+    });
     advisor = advisorService;
 
     // Feature areas add their routes here: one import and one line each.

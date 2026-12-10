@@ -3,7 +3,13 @@
 // only: nothing here calls a model or changes a row. Durations are medians, never means, and
 // a number nobody reported stays unknown — the callers turn it into null with a reason.
 
-import { type Agent, type Attention, attentionSchema, usageSchema } from "@shared/contracts";
+import {
+  type Agent,
+  type Attention,
+  attentionSchema,
+  type Project,
+  usageSchema,
+} from "@shared/contracts";
 import * as L from "@shared/limits";
 import { z } from "zod";
 import type { Db } from "../db/db";
@@ -542,11 +548,16 @@ export interface ProjectMetrics {
   overlap: OverlapMetric;
 }
 
-/** Everything the rules read for a project; null when the project does not exist. */
+/**
+ * Everything the rules read for a project; null when the project does not exist.
+ * `checkCommandOf` gives the check command in force: with section 19 it may come from the
+ * approved project file rather than the projects row.
+ */
 export async function projectMetrics(
   db: Db,
   projectId: string,
   period: Period,
+  checkCommandOf: (project: Project) => string | null = (project) => project.checkCommand,
 ): Promise<ProjectMetrics | null> {
   const project = getProject(db, projectId);
   if (!project) return null;
@@ -566,7 +577,7 @@ export async function projectMetrics(
   return {
     projectId,
     period,
-    hasCheckCommand: project.checkCommand !== null,
+    hasCheckCommand: checkCommandOf(project) !== null,
     agents: new Map(listAgents(db).map((a) => [a.id, a])),
     waiting: waitingMetric(db, scope),
     review: reviewMetric(db, projectId, period.now),

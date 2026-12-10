@@ -10,6 +10,7 @@ import {
   type DismissTipResult,
   type Figure,
   idSchema,
+  type Project,
   type Tip,
   timestampSchema,
   tipIdSchema,
@@ -138,7 +139,13 @@ interface ProjectAnswer {
   tips: Tip[];
 }
 
-export function createAdvisor(deps: { db: Db; bus: Bus; now?: () => number }): Advisor {
+export function createAdvisor(deps: {
+  db: Db;
+  bus: Bus;
+  now?: () => number;
+  /** The check command in force for a project (section 19); the projects row when omitted. */
+  checkCommandOf?: (project: Project) => string | null;
+}): Advisor {
   const { db, bus } = deps;
   const now = deps.now ?? Date.now;
   const projects = new Map<string, Cached<Promise<ProjectAnswer>>>();
@@ -206,7 +213,7 @@ export function createAdvisor(deps: { db: Db; bus: Bus; now?: () => number }): A
   }
 
   async function computeProject(projectId: string, days: AdvisorDays): Promise<ProjectAnswer> {
-    const metrics = await projectMetrics(db, projectId, periodOf(days, now()));
+    const metrics = await projectMetrics(db, projectId, periodOf(days, now()), deps.checkCommandOf);
     if (!metrics) throw new HttpError(404, "No such project.");
     return {
       view: {
