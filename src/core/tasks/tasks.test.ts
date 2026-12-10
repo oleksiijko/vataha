@@ -152,6 +152,15 @@ async function waitFor(check: () => boolean, label: string, ms = 5_000) {
   }
 }
 
+/** Checks `check` until `ms` passed, failing as soon as it turns false. */
+async function stays(check: () => boolean, label: string, ms: number) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (!check()) throw new Error(`No longer true: ${label}`);
+    await Bun.sleep(10);
+  }
+}
+
 async function expectHttp(promise: Promise<unknown> | (() => unknown), status: number) {
   try {
     await (typeof promise === "function" ? promise() : promise);
@@ -759,8 +768,7 @@ describe("check gate", () => {
     await waitFor(() => h.task(task.id).activity === "Running checks", "the check");
     await h.tasks.stop(task.id);
     expect(h.task(task.id)).toMatchObject({ status: "review", checks: null, activity: null });
-    await Bun.sleep(50);
-    expect(h.sessions.prompts).toHaveLength(1);
+    await stays(() => h.sessions.prompts.length === 1, "no fix turn after the stop", 300);
     expect(checkEvents(h, task.id)).toEqual([]);
   });
 
@@ -772,7 +780,14 @@ describe("check gate", () => {
     h.sessions.finish(session, "completed");
     await waitFor(() => h.task(task.id).activity === "Running checks", "the check");
     await h.tasks.send(task.id, "one more thing");
-    await Bun.sleep(500);
+    // The check would have finished after 300 ms; its result must never arrive.
+    await stays(
+      () =>
+        h.sessions.prompts.every((p) => p.input.origin === "user") &&
+        h.task(task.id).checks === null,
+      "the dropped check stays dropped",
+      800,
+    );
     expect(h.sessions.prompts.map((p) => p.input.origin)).toEqual(["user", "user"]);
     expect(h.task(task.id)).toMatchObject({ status: "working", checks: null });
   });
@@ -973,9 +988,6 @@ describe("changes, archive and remove", () => {
     await h.start(task.id);
     await h.start(sibling.id);
     const { worktreePath, branch } = h.task(task.id);
-    h.db
-      .query("UPDATE tasks SET branch = ?2 WHERE id = ?1")
-      .run(sibling.id, h.task(sibling.id).branch ?? "");
     await h.tasks.remove(task.id);
     expect(h.removed).toEqual([task.id]);
     expect(getTask(h.db, task.id)).toBeNull();

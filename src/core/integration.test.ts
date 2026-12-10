@@ -412,8 +412,10 @@ describe("the integrated core", () => {
     test("(e) a message that names nobody wakes nobody", async () => {
       const turns = turnsOf(b.id).length;
       await api.post(`/api/rooms/${room.id}/messages`, { text: "just so you know" }, 201);
-      await Bun.sleep(300);
-      expect(turnsOf(b.id)).toHaveLength(turns);
+      // Nothing to wait for: check for a while that no turn appears.
+      for (const end = Date.now() + 300; Date.now() < end; await Bun.sleep(20)) {
+        expect(turnsOf(b.id)).toHaveLength(turns);
+      }
       expect(turnsOf(a.id)).toHaveLength(1);
     });
 
