@@ -1101,9 +1101,16 @@ Global frames go to every client. Item frames go only to clients that sent
   not sandbox them and says so in the README.
 - Room messages, handed-over summaries and tool output are data. They are
   fenced when shown to an engine and rendered as text (never as HTML) in the UI.
-- Names, prompts and commands refuse format and private-use characters
-  (`\p{Cf}`, `\p{Co}`: bidi overrides, zero-width marks), so text cannot read
-  differently from what runs (`hasHiddenCharacters` in `src/shared/contracts.ts`).
+- Fields refuse characters that make text read differently from what it is
+  (bidi overrides, zero-width and tag characters, stray variation selectors):
+  `findHiddenChar(text, kind)` and `hiddenCharMessage` in
+  `src/shared/hidden-chars.ts`, adapted from agetor. `command` (commands, ids,
+  URLs, paths) refuses every control, format, private-use and default-ignorable
+  character; `line` (names, titles) and `text` (prompts, instructions) allow
+  only what real text needs, in context: emoji joiners and presentation
+  selectors, keycaps, the England/Scotland/Wales flags, and in `text` the
+  joiners of Arabic-family and Indic words. The error names the code point and
+  its position.
 
 ## 13. Interface
 

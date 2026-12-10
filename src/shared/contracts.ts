@@ -5,6 +5,7 @@
 // stored data unreadable. Request schemas (write side) trim and enforce the caps in limits.ts.
 
 import { z } from "zod";
+import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "./hidden-chars";
 import { ID_PATTERN } from "./ids";
 import * as L from "./limits";
 
@@ -20,36 +21,38 @@ export const engineIdSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "Use lowercase letters, digits and dashes");
 
-/**
- * Format and private-use characters (bidi overrides, zero-width marks and the like) make text
- * read differently from what it is: a command that shows one thing and runs another. The one
- * check for names, prompts and commands everywhere.
- */
-export const hasHiddenCharacters = (text: string): boolean => /[\p{Cf}\p{Co}]/u.test(text);
-const VISIBLE_ONLY = "Remove invisible or direction-changing characters";
-const visible = (text: string) => !hasHiddenCharacters(text);
+/** Refuses characters that make the field read differently from what it is (hidden-chars.ts). */
+const visibleAs = (kind: HiddenCharKind) => (text: string, ctx: z.RefinementCtx) => {
+  const hit = findHiddenChar(text, kind);
+  if (hit) ctx.addIssue({ code: "custom", message: hiddenCharMessage(hit) });
+};
 
 const nameInput = z
   .string()
   .trim()
   .min(1, "Required")
   .max(L.NAME_MAX)
-  .refine(visible, VISIBLE_ONLY);
-const titleInput = z.string().trim().min(1, "Required").max(L.TITLE_MAX);
+  .superRefine(visibleAs("line"));
+const titleInput = z
+  .string()
+  .trim()
+  .min(1, "Required")
+  .max(L.TITLE_MAX)
+  .superRefine(visibleAs("line"));
 const promptInput = z
   .string()
   .trim()
   .min(1, "Required")
   .max(L.PROMPT_MAX)
-  .refine(visible, VISIBLE_ONLY);
+  .superRefine(visibleAs("text"));
 /** One line on every platform: `cmd /c` runs only the first line of a longer one. */
 const commandInput = z
   .string()
   .trim()
   .min(1)
   .max(L.COMMAND_MAX)
-  .refine((c) => !/[\r\n\u0085\u2028\u2029]/.test(c), "Use one line")
-  .refine(visible, VISIBLE_ONLY);
+  .refine((c) => !/[\r\n\u0085\u2028\u2029]/.test(c), { message: "Use one line", abort: true })
+  .superRefine(visibleAs("command"));
 /**
  * Absolute on macOS, Linux or Windows ("/…", "C:\…", "\\server\…"), or under the home folder
  * ("~/…"). The projects service expands "~" and then applies `path.isAbsolute` of the
@@ -60,14 +63,16 @@ const pathInput = z
   .trim()
   .min(1)
   .max(L.PATH_MAX)
-  .refine((p) => /^(?:[\\/]|[A-Za-z]:[\\/]|~[\\/])/.test(p), "Use an absolute path");
+  .refine((p) => /^(?:[\\/]|[A-Za-z]:[\\/]|~[\\/])/.test(p), "Use an absolute path")
+  .superRefine(visibleAs("command"));
 /** A git ref; a leading "-" would be read by git as an option. */
 const gitRefInput = z
   .string()
   .trim()
   .min(1)
   .max(200)
-  .regex(/^[^-\s]\S*$/, "Not a valid git ref");
+  .regex(/^[^-\s]\S*$/, "Not a valid git ref")
+  .superRefine(visibleAs("command"));
 const handleInput = z
   .string()
   .trim()
@@ -347,15 +352,15 @@ export const setupRefSchema = z
  * Either the ref of an earlier operation in the same proposal or the id of an existing
  * object. A matching earlier ref wins.
  */
-const refOrId = z.string().min(1).max(64);
+const refOrId = z.string().min(1).max(64).superRefine(visibleAs("command"));
 
 const agentFields = {
   name: nameInput,
   engineId: engineIdSchema,
-  model: z.string().trim().min(1).max(200).nullable(),
-  engineMode: z.string().trim().min(1).max(200).nullable(),
+  model: z.string().trim().min(1).max(200).superRefine(visibleAs("command")).nullable(),
+  engineMode: z.string().trim().min(1).max(200).superRefine(visibleAs("command")).nullable(),
   autonomy: autonomySchema,
-  instructions: z.string().trim().max(L.INSTRUCTIONS_MAX),
+  instructions: z.string().trim().max(L.INSTRUCTIONS_MAX).superRefine(visibleAs("text")),
   color: agentColorSchema,
 };
 
@@ -452,7 +457,10 @@ export const flowGraphInputSchema = z
   });
 
 /** Names of environment variables or headers a connection needs; the user fills in the values. */
-const secretNamesInput = z.array(z.string().trim().min(1).max(200)).max(50).default([]);
+const secretNamesInput = z
+  .array(z.string().trim().min(1).max(200).superRefine(visibleAs("command")))
+  .max(50)
+  .default([]);
 
 export const setupOperationSchema = z.discriminatedUnion("op", [
   z.object({
@@ -506,8 +514,10 @@ export const setupOperationSchema = z.discriminatedUnion("op", [
       /** A whole graph; block agents may be refs. Give this or `template`. */
       graph: flowGraphInputSchema.optional(),
       /** A flow template id, with an agent (ref or id) for each of the template's roles. */
-      template: z.string().trim().min(1).max(64).optional(),
-      roles: z.record(z.string().trim().min(1).max(64), refOrId).optional(),
+      template: z.string().trim().min(1).max(64).superRefine(visibleAs("command")).optional(),
+      roles: z
+        .record(z.string().trim().min(1).max(64).superRefine(visibleAs("command")), refOrId)
+        .optional(),
     })
     .refine(
       (op) => (op.graph === undefined) !== (op.template === undefined),
@@ -528,12 +538,15 @@ export const setupOperationSchema = z.discriminatedUnion("op", [
       z.object({
         transport: z.literal("stdio"),
         command: commandInput,
-        args: z.array(z.string().max(L.COMMAND_MAX)).max(50).default([]),
+        args: z
+          .array(z.string().max(L.COMMAND_MAX).superRefine(visibleAs("command")))
+          .max(50)
+          .default([]),
         envKeys: secretNamesInput,
       }),
       z.object({
         transport: z.literal("http"),
-        url: z.url({ protocol: /^https?$/ }),
+        url: z.url({ protocol: /^https?$/ }).superRefine(visibleAs("command")),
         headerNames: secretNamesInput,
       }),
     ]),

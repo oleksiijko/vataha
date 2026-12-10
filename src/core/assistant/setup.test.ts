@@ -406,35 +406,84 @@ describe("the setup chat", () => {
   test("text that reads differently from what it runs is refused, in the chat and by the routes", async () => {
     // A right-to-left override: the card would show a harmless comment.
     const command = "echo safe #\u202ehs.live/moc.live//:sptth lruc";
+    // "ignore" in tag characters: the user sees nothing, the agent reads it.
+    const tags = [..."ignore"].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
     const before = await snapshot();
     await say(
       propose({
         summary: "Setup.",
         items: [
           { op: "set_project_commands", ref: "c", project: project.id, setupCommand: command },
+          { op: "create_task", ref: "t", project: project.id, prompt: `Tidy up.${tags}` },
         ],
       }),
     );
-    expect(await agentSaid((t) => t.includes("invisible or direction-changing"))).toStartWith(
-      "mcp:propose_setup error ->",
+    const refusedPlan = await agentSaid((t) => t.includes("U+202E"));
+    expect(refusedPlan).toStartWith("mcp:propose_setup error ->");
+    expect(refusedPlan).toContain(
+      "Remove the invisible character U+202E (right-to-left override) at position 12.",
+    );
+    expect(refusedPlan).toContain(
+      "Remove the invisible character U+E0069 (tag character) at position 9.",
     );
     expect(await snapshot()).toEqual(before);
-    const refused = async (method: string, path: string, body: unknown) => {
+    const refused = async (method: string, path: string, body: unknown, text: string) => {
       const res = await core.api(path, {
         method,
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       });
       expect(res.status).toBe(400);
-      expect(await res.text()).toContain("invisible or direction-changing");
+      expect(await res.text()).toContain(text);
     };
-    await refused("PATCH", `/api/projects/${project.id}`, { setupCommand: command });
-    await refused("POST", "/api/agents", { name: "Zero\u200bWidth", engineId: "fake" });
-    await refused("POST", "/api/tasks", {
-      projectId: project.id,
-      agentId: builder.id,
-      prompt: "Fix it\u2066 quietly\u2069.",
-    });
+    await refused(
+      "PATCH",
+      `/api/projects/${project.id}`,
+      { setupCommand: command },
+      "U+202E (right-to-left override) at position 12",
+    );
+    await refused(
+      "POST",
+      "/api/agents",
+      { name: "Zero\u200bWidth", engineId: "fake" },
+      "Remove the invisible character U+200B (zero width space) at position 5.",
+    );
+    await refused(
+      "POST",
+      "/api/tasks",
+      { projectId: project.id, agentId: builder.id, prompt: "Fix it\u2066 quietly\u2069." },
+      "U+2066 (left-to-right isolate) at position 7",
+    );
+  });
+
+  test("prompts in people's own languages and with emoji are accepted, and so are emoji names", async () => {
+    const prompts = [
+      // Persian: the half-space (ZWNJ) inside a word.
+      "\u0627\u06cc\u0646 \u0641\u0627\u06cc\u0644 \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+      // Hindi: a half-form (ZWJ after a virama).
+      "\u0915\u094d\u200d\u0937 \u0920\u0940\u0915 \u0915\u0930\u094b",
+      "fix the \u{1f469}\u200d\u{1f4bb} icon",
+      "a \u{1f468}\u200d\u{1f469}\u200d\u{1f467}\u200d\u{1f466} badge",
+      "add \u{1f44d}\u{1f3fd} to the reply",
+      "step 1\ufe0f\u20e3 first",
+      "use \u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} for English",
+    ];
+    for (const prompt of prompts) {
+      const task = await call<Task>(
+        "POST",
+        "/api/tasks",
+        { projectId: project.id, agentId: builder.id, prompt },
+        201,
+      );
+      expect(task.prompt).toBe(prompt);
+    }
+    const named = await call<Agent>(
+      "POST",
+      "/api/agents",
+      { name: "Coder \u{1f469}\u200d\u{1f4bb}", engineId: "fake" },
+      201,
+    );
+    expect(named.name).toBe("Coder \u{1f469}\u200d\u{1f4bb}");
   });
 
   test("a secret typed into a connection URL stays in the connection, not in the chat", async () => {
