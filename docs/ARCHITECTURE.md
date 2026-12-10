@@ -166,6 +166,12 @@ recorded in `_migrations`; an applied migration is never edited.
 | `review`    | The agent stopped and there is something to look at | a turn completes with nothing queued and the check gate has run                                                     |
 | `done`      | Accepted by the user                                | the user marks it done                                                                                              |
 
+**Stop** (`POST /api/tasks/:id/stop`) means stop: it ends the running turn
+through the session manager's `stop`, which holds the queue. Held messages stay
+visible as queued and go out first when the user writes again. A stop before
+the prompt reached the agent takes the task back to `todo`; a turn that ends
+`cancelled` takes it to `review`.
+
 `attention` says why a task needs the user:
 `{ kind: "permission" | "question" | "failed" | "interrupted" | "room_paused" | "gate", detail }`.
 `activity` is one short live line for the card ("Editing src/api.ts"); it is the
@@ -362,7 +368,7 @@ interface TaskService {
   wake(taskId: string, digest: WakeDigest): Promise<void>;
   resume(taskId: string): Promise<void>; // POST /tasks/:id/continue after a failed or interrupted turn
   setStatus(taskId: string, text: string): void; // set_status
-  stop(taskId: string): Promise<void>;
+  stop(taskId: string): Promise<void>; // ends the turn, holds the queue
   markDone(taskId: string): void;
   archive(taskId: string): Promise<void>;
   remove(taskId: string): Promise<void>;

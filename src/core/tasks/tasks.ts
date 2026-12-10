@@ -1049,7 +1049,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
       if (running && session) {
         try {
-          await sessions.cancel(session.id);
+          // Stop means stop: the turn ends and queued messages are held until the user
+          // writes again, instead of starting the next one.
+          await sessions.stop(session.id);
         } catch (error) {
           throw new HttpError(502, `The agent could not be stopped: ${messageOf(error)}`);
         }

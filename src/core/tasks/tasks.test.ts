@@ -511,6 +511,25 @@ describe("status", () => {
     await expectHttp(h.tasks.stop(task.id), 409);
   });
 
+  test("stop holds queued messages; they go out first when the user writes again", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    await h.tasks.send(task.id, "also update the docs");
+    await h.tasks.stop(task.id);
+    expect(h.sessions.running(session)).toBeNull();
+    expect(h.sessions.stopped).toContain(session);
+    expect(h.task(task.id).status).toBe("review");
+
+    await h.tasks.send(task.id, "now go on");
+    expect(h.task(task.id).status).toBe("working");
+    h.sessions.finish(session, "completed");
+    expect(h.sessions.running(session)).not.toBeNull();
+    h.sessions.finish(session, "completed");
+    expect(h.task(task.id).status).toBe("review");
+  });
+
   test("continue is for failed or interrupted work and asks the agent to carry on", async () => {
     const h = await harness();
     const task = await h.create();

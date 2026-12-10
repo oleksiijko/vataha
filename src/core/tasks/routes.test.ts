@@ -204,8 +204,9 @@ describe("tasks", () => {
     const changes = await call<{ comparable: boolean }>("GET", `/api/tasks/${id}/changes`);
     expect(changes.body.comparable).toBe(true);
 
-    expect((await call<Task>("POST", `/api/tasks/${id}/stop`)).body.status).toBe("working");
-    sessions.finish(session, "completed");
+    // Stop means stop: the queued "and docs" is held, not started.
+    expect((await call<Task>("POST", `/api/tasks/${id}/stop`)).body.status).toBe("review");
+    expect(sessions.running(session)).toBeNull();
     expect((await call<Task>("GET", "/api/tasks")).body).toBeArray();
     expect((await call<Task>("POST", `/api/tasks/${id}/done`)).body.status).toBe("done");
     expect((await call<Task>("POST", `/api/tasks/${id}/archive`)).body.archivedAt).not.toBeNull();

@@ -21,6 +21,8 @@ interface SessionState {
   queue: PromptInput[];
   /** A queued prompt about to start; counts as busy while the ended turn is announced. */
   next: PromptInput | null;
+  /** Held by `stop`: the queue waits for the next prompt, as in the real manager. */
+  held: boolean;
   seq: number;
 }
 
@@ -114,7 +116,7 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
         session.id,
         input.agentId ?? null,
       );
-      states.set(session.id, { running: null, queue: [], next: null, seq: 0 });
+      states.set(session.id, { running: null, queue: [], next: null, held: false, seq: 0 });
       fake.created.push(input);
       return session;
     },
@@ -127,8 +129,16 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
         throw error;
       }
       const st = state(sessionId);
+      st.held = false;
       if (st.running || st.next) {
         st.queue.push(input);
+        return { queued: true };
+      }
+      const first = st.queue.shift();
+      if (first) {
+        // Prompts held by `stop` go out first.
+        st.queue.push(input);
+        startTurn(sessionId, first);
         return { queued: true };
       }
       return { turnId: startTurn(sessionId, input).id };
@@ -151,13 +161,16 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
 
     isBusy(sessionId) {
       const st = states.get(sessionId);
-      return st !== undefined && (st.running !== null || st.queue.length > 0 || st.next !== null);
+      return (
+        st !== undefined &&
+        (st.running !== null || (st.queue.length > 0 && !st.held) || st.next !== null)
+      );
     },
 
     async stop(sessionId) {
       fake.stopped.push(sessionId);
       const st = state(sessionId);
-      st.queue = [];
+      if (st.queue.length > 0) st.held = true;
       if (st.running) fake.finish(sessionId, "cancelled", { stopReason: "cancelled" });
     },
 
@@ -195,7 +208,7 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
         ended.endedAt,
       );
       st.running = null;
-      st.next = st.queue.shift() ?? null;
+      st.next = st.held ? null : (st.queue.shift() ?? null);
       bus.emit("turn.updated", { turn: ended });
       const next = st.next;
       st.next = null;
