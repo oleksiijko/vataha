@@ -53,6 +53,18 @@ describe("handles", () => {
     expect(uniqueHandle("x".repeat(40), ["x".repeat(40)])).toBe(`${"x".repeat(38)}-2`);
   });
 
+  test("are cut by characters, never in the middle of one", () => {
+    const astral = "\u{20000}"; // a CJK letter outside the Basic Multilingual Plane
+    const long = handleFromName(`${"a".repeat(39)}${astral}b`);
+    expect([...long]).toHaveLength(40);
+    expect(long.endsWith(astral)).toBe(true);
+    const unique = uniqueHandle(astral.repeat(40), [astral.repeat(40)]);
+    expect(unique).toBe(`${astral.repeat(38)}-2`);
+    const task = kit.task(`${"a".repeat(39)}${astral}b`);
+    const room = rooms.createWithMembers({ name: "Team", taskIds: [task.id] });
+    expect(room.members[0]?.handle).toBe(long);
+  });
+
   test("two tasks of one agent get distinct handles", () => {
     const a = kit.task("Reviewer");
     const b = kit.task("Reviewer");

@@ -33,18 +33,39 @@ const HOUR_MS = 60 * 60 * 1000;
 
 // ─── Text shown to an engine ─────────────────────────────────────────────────────────────
 
-// A message could contain a line that looks like the fence around it. The nonce already
-// makes such a line wrong, but the phrase is rewritten too so no line can pass for a marker.
-const FENCE_PHRASE = /(BEGIN|END)[\s_-]*room[\s_-]*messages/giu;
 const CUT_NOTE = " … (cut — call room_read for the whole message)";
+const MARKER_REMOVED = "(line removed: it looked like a room messages marker)";
+// Every character an engine may read as a line break: CR, CRLF, NEL, U+2028, U+2029.
+const LINE_BREAK = /\r\n?|[\u0085\u2028\u2029]/g;
+// Characters that render as blank but are letters, so \p{L} would keep them.
+const FILLERS = /[\u115F\u1160\u3164\uFFA0\u2800]/g;
+
+/**
+ * Whether a line could pass for the fence around the digest. The per-digest nonce is the
+ * real guarantee; this only catches look-alikes, on a copy that is NFKD-normalised (NFKC
+ * would keep "É" whole; decomposed, its mark can be dropped), without marks and format
+ * characters, with blank fillers and every run of non-letters as one space. Letters
+ * from other scripts that look Latin (Cyrillic "е") are not chased: the nonce covers them.
+ */
+function looksLikeMarker(line: string): boolean {
+  const key = line
+    .normalize("NFKD")
+    .replace(/[\p{M}\p{Cf}]/gu, "")
+    .replace(FILLERS, " ")
+    .toLowerCase()
+    .replace(/[^\p{L}]+/gu, " ");
+  return /(?:^| )(?:begin|end) room messages?(?: |$)/u.test(key);
+}
 
 /** Member text as it may appear inside the fence: one kind of line break, no invisible characters. */
 export function neutralizeMessageText(text: string): string {
   return text
-    .replace(/\r\n?/g, "\n")
+    .replace(LINE_BREAK, "\n")
     .replace(/[\p{Cf}\p{Co}]/gu, "")
     .replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
-    .replace(FENCE_PHRASE, "(room messages marker removed)");
+    .split("\n")
+    .map((line) => (looksLikeMarker(line) ? MARKER_REMOVED : line))
+    .join("\n");
 }
 
 /** A name shown on one line, quoted. */

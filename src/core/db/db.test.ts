@@ -47,8 +47,25 @@ describe("migrations", () => {
     );
     const applied = db.query<{ name: string }, []>("SELECT name FROM _migrations").all();
     const names = readMigrations(MIGRATIONS_DIR).map((m) => m.name);
-    expect(names[0]).toBe("001_init.sql");
     expect(applied.map((row) => row.name)).toEqual(names);
+  });
+
+  test("the shipped migrations are unique, in order, and include the known ones", () => {
+    const names = readMigrations(MIGRATIONS_DIR).map((m) => m.name);
+    const ids = names.map((name) => name.slice(0, 3));
+    expect(names[0]).toBe("001_init.sql");
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort()).toEqual(ids);
+    for (const name of names) expect(name).toMatch(/^\d{3}_[a-z0-9_]+\.sql$/);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "001_init.sql",
+        "010_session_launch.sql",
+        "020_task_workspace.sql",
+        "021_task_events.sql",
+        "030_room_wakes.sql",
+      ]),
+    );
   });
 
   test("reopening applies nothing new", () => {

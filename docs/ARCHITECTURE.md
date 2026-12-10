@@ -602,8 +602,13 @@ Implementation notes (`src/core/rooms`):
 - The digest shows `[HH:MM] <handle> → @<named>: text` lines, the newest 20
   messages / 8 KB, and `(N earlier messages not shown — call room_read to see
   them.)`. The read mark moves only when every unread message was shown
-  whole. Lines inside a message that spell a fence marker are rewritten, and
-  invisible and control characters are removed.
+  whole. The per-digest nonce is what makes the fence safe. On top of it, a
+  line inside a message that looks like a marker (checked on an NFKD copy
+  without marks, format or filler characters, non-letters as spaces) is
+  replaced by a note, every kind of line break (CR, NEL, U+2028, U+2029)
+  becomes `\n` before continuation lines are indented, and invisible and
+  control characters are removed. Look-alike letters from other scripts are
+  left to the nonce.
 - `room_read` returns the oldest unread messages within the same caps and
   marks only those as read.
 - Resuming a room records its newest message id in `resumed_after` and clears

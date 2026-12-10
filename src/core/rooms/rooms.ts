@@ -76,6 +76,8 @@ export interface Rooms extends RoomService {
 }
 
 const casefold = (handle: string) => handle.normalize("NFKC").toLowerCase();
+/** The first `max` characters (code points, as HANDLE_PATTERN counts them). */
+const firstChars = (text: string, max: number) => [...text].slice(0, max).join("");
 
 /** The agent's name as a handle: whitespace to dashes, other punctuation dropped. */
 export function handleFromName(name: string): string {
@@ -83,9 +85,8 @@ export function handleFromName(name: string): string {
     .normalize("NFKC")
     .trim()
     .replace(/\s+/gu, "-")
-    .replace(/[^\p{L}\p{N}_-]/gu, "")
-    .slice(0, HANDLE_MAX);
-  return handle === "" ? "agent" : handle;
+    .replace(/[^\p{L}\p{N}_-]/gu, "");
+  return handle === "" ? "agent" : firstChars(handle, HANDLE_MAX);
 }
 
 /** `base`, or `base-2`, `base-3`… — the first one nobody in `taken` uses (case-insensitive). */
@@ -94,7 +95,7 @@ export function uniqueHandle(base: string, taken: Iterable<string>): string {
   if (!used.has(casefold(base))) return base;
   for (let n = 2; ; n++) {
     const suffix = `-${n}`;
-    const candidate = base.slice(0, HANDLE_MAX - suffix.length) + suffix;
+    const candidate = firstChars(base, HANDLE_MAX - suffix.length) + suffix;
     if (!used.has(casefold(candidate))) return candidate;
   }
 }
