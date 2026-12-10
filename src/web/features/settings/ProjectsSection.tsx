@@ -208,6 +208,8 @@ const CHECK_DESCRIPTION =
   "Runs when an agent finishes, before the task goes to review. If it fails, the agent gets the output and tries again, up to twice.";
 
 function ProjectFormView({ project }: { project: Project }) {
+  // The project as the form was filled from it; `project` is the live one.
+  const [base, setBase] = useState(project);
   const [form, setForm] = useState<ProjectForm>(() => formFromProject(project));
   // `form` holds a refusal that names no field.
   const [errors, setErrors] = useState<ProjectFormErrors & { form?: string }>({});
@@ -218,6 +220,7 @@ function ProjectFormView({ project }: { project: Project }) {
     onMutate: () => setSaved(false),
     onSuccess: (next) => {
       applyLocally({ t: "project.updated", project: next });
+      setBase(next);
       setForm(formFromProject(next));
       setSaved(true);
     },
@@ -228,7 +231,20 @@ function ProjectFormView({ project }: { project: Project }) {
     },
   });
 
-  const patch = toProjectPatch(form, project);
+  const patch = toProjectPatch(form, base);
+  const changedElsewhere = toProjectPatch(formFromProject(project), base) !== null;
+  const reload = () => {
+    setBase(project);
+    setForm(formFromProject(project));
+    setErrors({});
+    save.reset();
+  };
+  // Nothing edited here: follow the other window's change (state set during render).
+  if (changedElsewhere && !patch && !save.isPending) {
+    setBase(project);
+    setForm(formFromProject(project));
+  }
+
   const set = (field: keyof ProjectForm, value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
     setErrors((current) => ({ ...current, [field]: undefined }));
@@ -293,6 +309,14 @@ function ProjectFormView({ project }: { project: Project }) {
           />
         </Field>
       </fieldset>
+      {changedElsewhere && patch && (
+        <Callout tone="warning" className="flex flex-wrap items-center justify-between gap-2">
+          <p>This project was changed in another window.</p>
+          <Button type="button" variant="outline" size="sm" onClick={reload}>
+            Reload
+          </Button>
+        </Callout>
+      )}
       <div className="flex flex-wrap items-center justify-end gap-3">
         <p aria-live="polite" className="mr-auto text-meta">
           {errors.form ? (
@@ -306,15 +330,7 @@ function ProjectFormView({ project }: { project: Project }) {
           ) : null}
         </p>
         {patch && (
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              setForm(formFromProject(project));
-              setErrors({});
-              save.reset();
-            }}
-          >
+          <Button type="button" variant="ghost" onClick={reload}>
             Discard changes
           </Button>
         )}

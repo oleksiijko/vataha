@@ -1,5 +1,6 @@
 import type { Project, ProjectPatch } from "@shared/contracts";
 import { COMMAND_MAX, NAME_MAX, PATH_MAX } from "@shared/limits";
+import { changedFields } from "@/lib/changed-fields";
 
 /** The same rule as the core's `pathInput`: absolute on any platform, or under "~/". */
 const ABSOLUTE = /^(?:[\\/]|[A-Za-z]:[\\/]|~[\\/])/;
@@ -46,15 +47,19 @@ export function validateProjectForm(form: ProjectForm): ProjectFormErrors {
   return errors;
 }
 
-/** Only what changed; an emptied command is sent as null, which removes it. */
-export function toProjectPatch(form: ProjectForm, project: Project): ProjectPatch | null {
-  const patch: ProjectPatch = {};
-  const name = form.name.trim();
-  if (name !== project.name) patch.name = name;
-  const setup = form.setupCommand.trim() || null;
-  if (setup !== project.setupCommand) patch.setupCommand = setup;
-  const check = form.checkCommand.trim() || null;
-  if (check !== project.checkCommand) patch.checkCommand = check;
+const projectValues = (form: ProjectForm): Required<ProjectPatch> => ({
+  name: form.name.trim(),
+  setupCommand: form.setupCommand.trim() || null,
+  checkCommand: form.checkCommand.trim() || null,
+});
+
+/**
+ * What the user changed, against `base`, the project as the form was filled from it (not
+ * as it is now: another window may have changed it since). An emptied command is sent as
+ * null, which removes it.
+ */
+export function toProjectPatch(form: ProjectForm, base: Project): ProjectPatch | null {
+  const patch = changedFields(projectValues(form), projectValues(formFromProject(base)));
   return Object.keys(patch).length > 0 ? patch : null;
 }
 

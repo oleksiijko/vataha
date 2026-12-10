@@ -3,6 +3,7 @@ import type { PublicConnection } from "@shared/contracts";
 import { sampleEngine } from "@/app/preview/sample-data";
 import {
   commandError,
+  formFromProject,
   pathError,
   toProjectPatch,
   validateProjectForm,
@@ -340,6 +341,22 @@ describe("project form", () => {
       toProjectPatch({ ...form, setupCommand: "  ", checkCommand: "bun test" }, project),
     ).toEqual({ setupCommand: null, checkCommand: "bun test" });
     expect(validateProjectForm({ ...form, name: " " }).name).toBe("Give the project a name.");
+  });
+
+  test("the patch is against the project the form was filled from, not the live one", () => {
+    const base = {
+      id: "prj000000001",
+      name: "Acme",
+      path: "/srv/acme",
+      setupCommand: null,
+      checkCommand: "bun run old",
+      createdAt: NOW,
+    };
+    // Another window changed the check command; here only the name was edited.
+    const live = { ...base, checkCommand: "bun run new" };
+    const form = { ...formFromProject(base), name: "Acme renamed" };
+    expect(toProjectPatch(form, base)).toEqual({ name: "Acme renamed" });
+    expect(toProjectPatch(formFromProject(live), base)).toEqual({ checkCommand: "bun run new" });
   });
 });
 

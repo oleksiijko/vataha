@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import type { Engine, PublicConnection } from "@shared/contracts";
+import type { Engine, Project, PublicConnection } from "@shared/contracts";
 import { sampleEngine } from "../src/web/app/preview/sample-data";
 import { openApp, SAMPLE, token } from "./support";
 
@@ -141,6 +141,17 @@ const card = (page: Page, label: string) => page.getByRole("article", { name: la
 async function coreGet<T>(page: Page, path: string): Promise<T> {
   const response = await page.request.get(path, {
     headers: { Authorization: `Bearer ${token()}` },
+  });
+  expect(response.ok()).toBe(true);
+  return (await response.json()) as T;
+}
+
+/** Changes something in the core as another window would. */
+async function coreSend<T>(page: Page, method: "POST" | "PATCH", path: string, body: unknown) {
+  const response = await page.request.fetch(path, {
+    method,
+    headers: { Authorization: `Bearer ${token()}` },
+    data: body,
   });
   expect(response.ok()).toBe(true);
   return (await response.json()) as T;
@@ -554,6 +565,57 @@ test.describe("settings, against the real core", () => {
       await expect(page.getByText("No projects yet")).toBeVisible();
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("saving a project sends only what changed here, and says when another window changed it", async ({
+    page,
+  }) => {
+    const folder = mkdtempSync(join(tmpdir(), "vataha-race-"));
+    try {
+      const project = await coreSend<Project>(page, "POST", "/api/projects", {
+        path: folder,
+        name: "Race app",
+        checkCommand: "bun run old",
+      });
+      await openApp(page, `/settings?section=projects&project=${project.id}`, { sample: false });
+      const check = page.getByLabel("Check command");
+      await expect(check).toHaveValue("bun run old");
+
+      // Untouched, the form follows the other window.
+      await coreSend(page, "PATCH", `/api/projects/${project.id}`, { setupCommand: "bun i" });
+      await expect(page.getByLabel("Setup command")).toHaveValue("bun i");
+      await expect(page.getByText("This project was changed in another window.")).toHaveCount(0);
+
+      // Edited here, then changed there: said, and the save keeps their change.
+      await page.getByLabel("Name", { exact: true }).fill("Race app renamed");
+      await coreSend(page, "PATCH", `/api/projects/${project.id}`, {
+        checkCommand: "bun run from-b",
+      });
+      await expect(page.getByText("This project was changed in another window.")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(page.getByText("Saved.")).toBeVisible();
+      const after = (await coreGet<Project[]>(page, "/api/projects")).find(
+        (p) => p.id === project.id,
+      );
+      expect(after?.name).toBe("Race app renamed");
+      expect(after?.checkCommand).toBe("bun run from-b");
+      expect(after?.setupCommand).toBe("bun i");
+      await expect(check).toHaveValue("bun run from-b");
+
+      // Reload takes the other window's version and drops the edits made here.
+      await page.getByLabel("Name", { exact: true }).fill("Mine");
+      await coreSend(page, "PATCH", `/api/projects/${project.id}`, { name: "Theirs" });
+      await page.getByRole("button", { name: "Reload" }).click();
+      await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Theirs");
+      await expect(page.getByText("This project was changed in another window.")).toHaveCount(0);
+
+      await page.request.delete(`/api/projects/${project.id}`, {
+        headers: { Authorization: `Bearer ${token()}` },
+      });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
     }
   });
 
