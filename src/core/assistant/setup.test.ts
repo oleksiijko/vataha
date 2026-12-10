@@ -673,6 +673,16 @@ describe("the setup chat", () => {
     );
     expect(message.text).toContain("The user applied the plan");
     expect(message.text).toContain('late (create_agent "Latecomer"): created');
+    // The app wrote it, not the user: a system line, on a turn of its own origin.
+    expect(message.origin).toBe("outcome");
+    const turnId = await eventually(async () => {
+      const item = (await view()).items.find((i) => i.id === message.id);
+      return item?.turnId ?? undefined;
+    });
+    const turn = core.db
+      .query<{ origin: string }, [string]>("SELECT origin FROM turns WHERE id = ?1")
+      .get(turnId);
+    expect(turn?.origin).toBe("outcome");
   });
 
   test("reset ends the session: the old MCP key stops working, the new one works", async () => {

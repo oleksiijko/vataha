@@ -272,7 +272,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
     try {
       await sessions.prompt(row.session_id, {
         text: outcomeMessage(summary, text),
-        origin: "user",
+        origin: "outcome",
       });
     } catch (error) {
       console.error(`[setup] the outcome of plan ${row.id} could not be sent:`, error);

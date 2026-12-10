@@ -245,7 +245,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       .map(itemFromRow)
       .flatMap((item): Queued[] =>
         item.kind === "user_message"
-          ? [{ text: item.text, origin: "user", wakeDepth: 0, digest: null, item }]
+          ? [{ text: item.text, origin: item.origin ?? "user", wakeDepth: 0, digest: null, item }]
           : [],
       );
     const live: Live = {
@@ -565,7 +565,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     } else if (entry.digest) {
       addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
     } else {
-      addItem(live.session.id, turn.id, { kind: "user_message", text: entry.text, queued: false });
+      addItem(live.session.id, turn.id, {
+        kind: "user_message",
+        text: entry.text,
+        queued: false,
+        ...(entry.origin !== "user" && { origin: entry.origin }),
+      });
     }
     const running: RunningTurn = { turn, cancelRequested: false, done: Promise.resolve() };
     live.turn = running;
@@ -672,6 +677,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       kind: "user_message",
       text: input.text,
       queued: true,
+      ...(input.origin !== "user" && { origin: input.origin }),
     });
     live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest: null, item });
   }

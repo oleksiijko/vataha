@@ -234,7 +234,8 @@ export const sessionSchema = z.object({
 });
 export type Session = z.infer<typeof sessionSchema>;
 
-export const turnOriginSchema = z.enum(["user", "wake", "flow", "reminder", "check"]);
+/** `outcome`: the setup chat telling its agent how a plan it proposed was answered. */
+export const turnOriginSchema = z.enum(["user", "wake", "flow", "reminder", "check", "outcome"]);
 export type TurnOrigin = z.infer<typeof turnOriginSchema>;
 
 export const turnStatusSchema = z.enum([
@@ -646,7 +647,13 @@ export const proposalItemSchema = itemBase.extend({
 export type ProposalItem = z.infer<typeof proposalItemSchema>;
 
 export const itemSchema = z.discriminatedUnion("kind", [
-  itemBase.extend({ kind: z.literal("user_message"), text: z.string(), queued: z.boolean() }),
+  itemBase.extend({
+    kind: z.literal("user_message"),
+    text: z.string(),
+    queued: z.boolean(),
+    /** Set when the app wrote it (a check result, a plan's outcome): a system line, not the user. */
+    origin: turnOriginSchema.exclude(["user"]).optional(),
+  }),
   itemBase.extend({ kind: z.literal("agent_message"), text: z.string() }),
   itemBase.extend({ kind: z.literal("agent_thought"), text: z.string() }),
   itemBase.extend({
