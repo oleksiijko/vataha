@@ -62,7 +62,7 @@ export interface ProjectContext {
 
 /** Tasks waited for the user longer than the limit for the period. */
 export function waitingOnYou(waiting: WaitingMetric, ctx: ProjectContext): Tip | null {
-  if (waiting.waits < L.WAITING_MIN_WAITS) return null;
+  if (waiting.waits < L.WAITING_MIN_WAITS || waiting.tasks < L.WAITING_MIN_TASKS) return null;
   const limitMs = L.WAITING_LIMIT_PER_DAY_MS * ctx.days;
   if (waiting.totalMs <= limitMs) return null;
   const reason = waiting.byReason[0];

@@ -102,6 +102,28 @@ describe("the advisor service", () => {
     expect(await statusOf(() => advisor.view("nosuchproject", 7))).toBe(404);
   });
 
+  test("one or two tasks never make a tip, however much they wait or sit in Review", async () => {
+    const solo = seed.project();
+    const agent = seed.agent({ name: "Solo" });
+    const task = seed.task(solo, agent, { createdAt: NOW - 6 * DAY });
+    const steps: Array<[Task["status"], number, NonNullable<Task["attention"]>["kind"]?]> = [];
+    for (let i = 0; i < 5; i++) {
+      const at = NOW - 5 * DAY + i * 3 * HOUR;
+      steps.push(["working", at], ["needs_you", at + MINUTE, "permission"], ["working", at + HOUR]);
+    }
+    seed.path(task, [...steps, ["review", NOW - 4 * DAY]]);
+    const duo = seed.project();
+    for (let i = 0; i < 2; i++) {
+      seed.path(seed.task(duo, agent, { createdAt: NOW - 5 * DAY }), [
+        ["working", NOW - 4 * DAY],
+        ["review", NOW - 3 * DAY],
+      ]);
+    }
+    seeded(agent);
+    expect((await advisor.view(solo.id, 7)).tips).toEqual([]);
+    expect((await advisor.view(duo.id, 7)).tips).toEqual([]);
+  });
+
   test("applying earned_autonomy changes the agent and returns the undo", async () => {
     const mira = seed.agent({ name: "Mira" });
     seedCleanRecord(seed, project, mira, NOW);

@@ -33,13 +33,14 @@ export const ADVISOR_CACHE_MS = MINUTE;
 export const ADVISOR_DISMISS_MS = 7 * DAY;
 /** Below this many finished (done) tasks the screen says "Not enough finished work yet". */
 export const ADVISOR_ENOUGH_FINISHED = 5;
-/** `waiting_on_you`: total waiting above this much per day of the period, over enough waits. */
+/** `waiting_on_you`: total waiting above this much per day of the period, over enough waits and tasks. */
 export const WAITING_LIMIT_PER_DAY_MS = 20 * MINUTE;
 export const WAITING_MIN_WAITS = 5;
+export const WAITING_MIN_TASKS = 3;
 /** `review_backlog`: this many tasks in Review now, or a median stay this long over enough tasks. */
 export const REVIEW_BACKLOG_MIN_TASKS = 4;
 export const REVIEW_STALE_MS = DAY;
-export const REVIEW_STALE_MIN_TASKS = 2;
+export const REVIEW_STALE_MIN_TASKS = 3;
 /** `checks_fail_first`: first check round failed in more than this share of checked tasks. */
 export const CHECKS_FAIL_FIRST_SHARE = 0.5;
 export const CHECKS_MIN_TASKS = 5;

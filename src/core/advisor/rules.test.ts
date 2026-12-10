@@ -131,6 +131,8 @@ describe("waiting_on_you", () => {
   test("stays silent at the limit and below the sample size", () => {
     expect(waitingOnYou({ ...over, totalMs: limit }, ctx)).toBeNull();
     expect(waitingOnYou({ ...over, waits: L.WAITING_MIN_WAITS - 1 }, ctx)).toBeNull();
+    // Many waits of one or two tasks are still one or two tasks.
+    expect(waitingOnYou({ ...over, waits: 50, tasks: L.WAITING_MIN_TASKS - 1 }, ctx)).toBeNull();
   });
 
   test("the limit grows with the period", () => {
@@ -166,12 +168,12 @@ describe("review_backlog", () => {
 
   test("fires when the tasks in Review have waited too long, offering flows when checks exist", () => {
     const tip = valid(
-      reviewBacklog(review({ count: 2, medianMs: L.REVIEW_STALE_MS, longestMs: 2 * DAY }), {
+      reviewBacklog(review({ count: 3, medianMs: L.REVIEW_STALE_MS, longestMs: 2 * DAY }), {
         projectId,
         hasCheckCommand: true,
       }),
     );
-    expect(tip?.title).toBe("2 tasks in Review have waited a median of 1 d; the longest for 2 d.");
+    expect(tip?.title).toBe("3 tasks in Review have waited a median of 1 d; the longest for 2 d.");
     expect(tip?.action).toEqual({ type: "open", route: "/flows", label: "Open flows" });
   });
 
@@ -179,13 +181,14 @@ describe("review_backlog", () => {
     expect(
       reviewBacklog(review({ count: 3, medianMs: HOUR, longestMs: HOUR }), noCheck),
     ).toBeNull();
+    // Two tasks never make a tip, however long they wait.
     expect(
-      reviewBacklog(review({ count: 1, medianMs: 3 * DAY, longestMs: 3 * DAY }), noCheck),
+      reviewBacklog(review({ count: 2, medianMs: 3 * DAY, longestMs: 3 * DAY }), noCheck),
     ).toBeNull();
-    // Two in review, but only one has a recorded entry: too few to time.
+    // Three in review, but only two have a recorded entry: too few to time.
     expect(
       reviewBacklog(
-        review({ count: 2, untimed: 1, medianMs: 3 * DAY, longestMs: 3 * DAY }),
+        review({ count: 3, untimed: 1, medianMs: 3 * DAY, longestMs: 3 * DAY }),
         noCheck,
       ),
     ).toBeNull();
@@ -323,6 +326,7 @@ test("project tips come most serious first and leave out agents that did not wor
     waiting: waiting({
       totalMs: limit + 1,
       waits: 10,
+      tasks: 4,
       byReason: [{ kind: "permission", ms: limit + 1, waits: 10 }],
     }),
     review: { count: 0, medianMs: null, longestMs: null, longest: null, untimed: 0 },
