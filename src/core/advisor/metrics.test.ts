@@ -1,5 +1,5 @@
 import type { SQLQueryBindings } from "bun:sqlite";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { Project, Task } from "@shared/contracts";
@@ -460,12 +460,18 @@ describe("files changed by more than one active task", () => {
     });
   });
 
-  test("stops waiting for git at the deadline", async () => {
-    expect(await overlapMetric(db, project.id, { timeoutMs: 0 })).toEqual({
-      pairs: [],
-      compared: 0,
-      unread: 2,
-    });
+  test("a deadline that has already passed starts no git", async () => {
+    const spawn = spyOn(Bun, "spawn");
+    try {
+      expect(await overlapMetric(db, project.id, { timeoutMs: 0 })).toEqual({
+        pairs: [],
+        compared: 0,
+        unread: 2,
+      });
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      spawn.mockRestore();
+    }
   });
 
   test("a worktree git cannot read is counted as unread", async () => {

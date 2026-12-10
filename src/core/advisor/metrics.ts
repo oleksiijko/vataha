@@ -442,7 +442,7 @@ const byAge = (x: Workspace["owner"], y: Workspace["owner"]) =>
  * its top-level task (a flow's card; the oldest when several), and the worktrees of one card
  * (a race's contenders) count as that card, never as a pair. At most `maxTasks` worktrees, the most recently
  * active, within `timeoutMs`: at the deadline the reads still running are stopped, git and its
- * children with them, so nothing of this call outlives it.
+ * children with them, so nothing of this call outlives it; with no time left none starts.
  */
 export async function overlapMetric(
   db: Db,
@@ -483,6 +483,9 @@ export async function overlapMetric(
     known.updatedAt = Math.max(known.updatedAt, row.updatedAt);
   }
   const workspaces = [...byPath.values()].sort((x, y) => y.updatedAt - x.updatedAt);
+  // A deadline that has already passed starts no read: git would be stopped at once, or
+  // would race the timer and sometimes win.
+  if (timeoutMs <= 0) return { pairs: [], compared: 0, unread: workspaces.length };
   const chosen = workspaces.slice(0, maxTasks).map((w) => ({ workspace: w, read: readChanges(w) }));
 
   const timer = setTimeout(() => {
