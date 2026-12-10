@@ -951,7 +951,13 @@ tests in Chromium, Firefox and WebKit.
   Windows.
 - The only commands that go through a shell are the ones the user typed (setup
   and check). `platform/shell.ts` runs them with `sh -c` on macOS and Linux
-  and `cmd.exe /d /s /c` on Windows.
+  and `cmd.exe /d /s /c` on Windows. The result comes from the shell's exit,
+  not from its output closing: after the exit the output is read for at most
+  one more second, and what is still running in the command's process group
+  is then stopped. "Exited 0 with the output still held" is exit 0. A
+  descendant that left the group (or any leftover on Windows, where there is
+  no group to signal once the shell exited) cannot be stopped portably; the
+  call still returns within the limit plus the kill grace plus one second.
 - `platform/process.ts` stops a process together with its children: the
   process group on macOS and Linux, `taskkill /T /F` on Windows. Nothing else
   sends signals.

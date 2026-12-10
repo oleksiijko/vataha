@@ -6,6 +6,8 @@ import { OWN_PROCESS_GROUP, resolveExecutable, stopOnCoreExit, stopProcessTree }
 
 const IS_WINDOWS = process.platform === "win32";
 const KILL_GRACE_MS = 3_000;
+/** How long output is still read once the command exited. */
+const OUTPUT_AFTER_EXIT_MS = 1_000;
 
 export interface ShellResult {
   /** null when the command was killed. */
@@ -42,7 +44,11 @@ function shellArgv(commandLine: string): string[] {
   return [resolveExecutable("sh") ?? "/bin/sh", "-c", commandLine];
 }
 
-/** Runs a user-typed command line; a timeout or an abort stops its whole process tree. */
+/**
+ * Runs a user-typed command line; a timeout or an abort stops its whole process tree. The
+ * call returns within the time limit plus the kill grace period plus one second, whatever
+ * the command leaves running.
+ */
 export async function runShellCommand(
   commandLine: string,
   options: ShellOptions,
@@ -85,24 +91,43 @@ export async function runShellCommand(
   const keep = options.tailBytes * 2;
   const chunks: Uint8Array[] = [];
   let kept = 0;
-  const collect = async (stream: ReadableStream<Uint8Array>) => {
+  const readers = [proc.stdout.getReader(), proc.stderr.getReader()];
+  const drain = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
     const decoder = new TextDecoder();
-    for await (const chunk of stream) {
-      chunks.push(chunk);
-      kept += chunk.byteLength;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      chunks.push(value);
+      kept += value.byteLength;
       while (chunks.length > 1 && kept - (chunks[0]?.byteLength ?? 0) >= keep) {
         kept -= chunks.shift()?.byteLength ?? 0;
       }
-      if (options.onOutput) options.onOutput(decoder.decode(chunk, { stream: true }));
+      if (options.onOutput) options.onOutput(decoder.decode(value, { stream: true }));
     }
   };
+  const output = Promise.all(readers.map(drain)).then(
+    () => true,
+    () => true,
+  );
 
   try {
-    const [, , exitCode] = await Promise.all([
-      collect(proc.stdout),
-      collect(proc.stderr),
-      proc.exited,
-    ]);
+    // The result is the shell's exit, not the pipes closing: a child it left behind can hold
+    // them open. A timeout or an abort stops the tree, so the exit comes within the time
+    // limit plus the grace period.
+    const exitCode = await proc.exited;
+    const closed = await Promise.race([output, Bun.sleep(OUTPUT_AFTER_EXIT_MS).then(() => false)]);
+    if (!closed) {
+      // Something still holds the output. A leftover in the command's own process group is
+      // stopped; a descendant that left the group (setsid, a detached child) cannot be
+      // stopped portably, so reading simply ends here and the call returns on time.
+      for (const reader of readers) reader.cancel().catch(() => {});
+      if (!stopping) {
+        stopping = true;
+        stopProcessTree(proc, 0).catch((error: unknown) =>
+          console.error(`[shell] could not stop what process ${proc.pid} left behind:`, error),
+        );
+      }
+    }
     const all = Buffer.concat(chunks);
     const outputTail = all
       .subarray(Math.max(0, all.byteLength - options.tailBytes))

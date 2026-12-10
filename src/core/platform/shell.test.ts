@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { realpathSync, rmSync } from "node:fs";
 import { makeTempDir } from "../testing";
 import { bunLine } from "../workspaces/test-repo";
+import { isProcessRunning } from "./process";
 import { runShellCommand } from "./shell";
 
 const cwd = makeTempDir();
@@ -72,4 +73,40 @@ test("an abort stops the command", async () => {
     signal: already.signal,
   });
   expect(skipped).toMatchObject({ exitCode: null, aborted: true });
+});
+
+/** The pid a test command printed on a line of its own after `pid=`. */
+const printedPid = (output: string) => Number(/pid=(\d+)/.exec(output)?.[1] ?? 0);
+
+test("a command that exits 0 while a child still holds its output is exit 0, on time", async () => {
+  const started = Date.now();
+  const result = await run(
+    bunLine(
+      "const c = Bun.spawn([process.execPath, '-e', 'Bun.sleepSync(20000)'], { stdout: 'inherit', stderr: 'inherit' }); console.log('pid=' + c.pid); process.exit(0)",
+    ),
+  );
+  expect(result).toMatchObject({ exitCode: 0, timedOut: false, aborted: false });
+  expect(result.outputTail).toContain("pid=");
+  expect(Date.now() - started).toBeLessThan(5_000);
+  // The leftover child of the command's own process group is stopped too. Windows has no
+  // process group to signal once the shell exited, so there it runs out on its own.
+  if (process.platform === "win32") return;
+  const pid = printedPid(result.outputTail);
+  const deadline = Date.now() + 3_000;
+  while (isProcessRunning(pid) && Date.now() < deadline) await Bun.sleep(20);
+  expect(isProcessRunning(pid)).toBe(false);
+});
+
+test("the call returns on time even when a descendant left the process group", async () => {
+  const started = Date.now();
+  // `detached` makes the helper lead a group of its own, out of reach of the group kill; it
+  // keeps the output open for 6 seconds and then ends by itself.
+  const result = await run(
+    bunLine(
+      "Bun.spawn([process.execPath, '-e', 'Bun.sleepSync(6000)'], { stdout: 'inherit', stderr: 'inherit', detached: true }); Bun.sleepSync(30000)",
+    ),
+    { timeoutMs: 500 },
+  );
+  expect(result).toMatchObject({ exitCode: null, timedOut: true });
+  expect(Date.now() - started).toBeLessThan(5_000);
 });
