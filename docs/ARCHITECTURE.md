@@ -1086,19 +1086,60 @@ type ProjectFile = {
 
 A file in a repository can carry commands, so it is never trusted by being
 there. Vataha stores the hash the user last approved. A new or changed file
-shows one review card in the Inbox — what changed, as plain rows — and is
-ignored until approved. There is one source at a time, never a merge: when the
-file exists Settings edits write it, otherwise they write the database row;
-"Save to repository" creates the file.
+shows one review card in the Inbox — what changed, as plain rows (field, was,
+will be) — and is ignored until approved. There is one source at a time, never
+a merge: with an approved file Settings edits write it, otherwise they write
+the database row; "Save to repository" creates the file.
 
-**Limits**, per project, with defaults in `src/shared/limits.ts`:
+As built (`core/config/`, migration 060):
+
+- The core reads the file whenever it reads the project's configuration (a
+  task start, `GET /api/projects/:id/config`, `GET /api/config/reviews`); there
+  is no file watcher. A new version is announced once with `project.updated`.
+- A changed file waits for review while the approved version stays in use.
+  Approving or dismissing names the file's sha256, so a file that changed
+  meanwhile is answered with 409. A dismissed version stays ignored until the
+  file changes again. A file that is not valid JSON, breaks the schema or
+  carries a rule that `ruleProblem` refuses can only be dismissed. A symlinked
+  file or `.vataha` folder, or a file over 256 KB, is never read.
+- While the file is the source, Settings edits are refused (409) when the disk
+  holds a version the user has not approved, and the project row's setup and
+  check commands cannot be changed through `PATCH /api/projects/:id` (409).
+  When the file is deleted, the database row is the source again.
+- `copyFiles` runs once per worktree, before its setup command: matches are
+  copied only from inside the project (a link is followed only to a file
+  inside it), never over an existing file and never through a link in the
+  worktree; at most 1,000 files and 100 MB, otherwise nothing is copied. A
+  notice in the task lists what was copied and what was left out.
+- `branchTemplate` must contain `{id}` and no other placeholder than `{slug}`;
+  the rendered name must be a safe git ref. A branch outside `vataha/` is not
+  deleted with its task.
+- `instructions` are appended to the first prompt as "Instructions for this
+  project:". `defaultAgent` names an agent (case-insensitive); a name no agent
+  has is passed over.
+
+**Limits**, per project, with defaults in `src/shared/limits.ts`
+(`DEFAULT_LIMITS`, `LIMIT_RANGES`); the read sites call
+`ProjectConfigService.limitsFor(projectId)`:
 
 - tasks working at once (default 4): extra tasks wait in To do with "Waiting
-  for a free slot" and start in order;
-- token budget per task (off by default): when it is reached the turn is
-  allowed to finish and the task needs the user, "Budget reached";
+  for a free slot" and start in order. Only a start waits; a top-level task in
+  status `working` holds a slot (a flow card counts once, its blocks and
+  subtasks never wait). Waiting tasks start first come first served when a
+  task leaves `working`, is archived or deleted, when the limit is raised, and
+  after a core restart once the core listens (`tasks.slot_requested_at`). Stop
+  takes a task out of the queue. A released task whose start fails needs the
+  user with "failed";
+- token budget per task (off by default): the summed turn usage minus
+  `tasks.budget_offset`. When a completed turn reaches it, queued messages are
+  held, the check waits and the task needs the user, attention `budget`
+  ("Budget reached"). Messages are refused (409). `POST
+  /api/tasks/:id/continue` continues after the budget was raised, or with
+  `{ "overrideBudget": true }`, which starts a fresh budget from the current
+  usage. An engine that reports no usage is never stopped;
 - check rounds and the check time limit;
-- room wake depth and wakes per hour; flow `maxSteps`.
+- room wake depth and wakes per hour; flow `maxSteps`. There is no flow runner
+  yet: it must use `min(graph.maxSteps, limitsFor(projectId).flowMaxSteps)`.
 
 **Permission rules.** The core evaluates them when an engine asks for
 permission, before the user is asked. The first matching rule wins. No match
@@ -1117,15 +1158,28 @@ type PermissionRule = {
 ```
 
 - An `allow` rule with `command` matches only one plain command whose argv
-  starts with the rule's argv. A command line with `;`, `&&`, `|`, backticks,
-  `$(` or a redirect never matches, and neither does one whose program is a
-  shell or a launcher (`sh`, `bash`, `cmd`, `powershell`, `env`, `xargs`,
-  `npx`-style runners unless named in the rule). Such requests are asked as
-  usual.
-- A `deny` rule matches loosely — the command text contains the rule's words
-  — because refusing too much is safe.
-- A `path` rule matches only when every location in the request resolves
-  inside the project and matches the glob.
+  starts with the rule's argv. A command line with `;`, `&&`, `||`, `|`, `&`,
+  backticks, `$`, a redirect, a line break, a leading variable assignment or a
+  word a shell would expand (`~`, `*`, `?`, `[`, `{`, `#`, `!`, `%`, `^`, `@`,
+  `,`) never matches, and neither does one whose program is a shell, an
+  interpreter, a launcher or a package runner (`sh`, `bash`, `cmd`,
+  `powershell`, `env`, `xargs`, `sudo`, `nohup`, `time`, `python`, `node`,
+  `npx`, `bun x`, …) unless the rule names it together with what it runs
+  (`["npx", "tsc"]`). Quotes must wrap a whole word; on Windows single quotes
+  are not quotes. Whatever the tokenizer cannot read is asked as usual.
+- `ruleProblem` refuses, when rules are saved or a file is reviewed, an allow
+  rule that could never match as written or would allow anything: no kind,
+  command or path; `execute` without a command; a launcher or runner without
+  what it runs.
+- A `deny` rule matches loosely — the rule's words appear in order in the
+  command or the title, case and quotes ignored — because refusing too much is
+  safe. It can still be evaded by a command that builds its words at run time.
+- A `path` allow rule matches only when every location in the request resolves
+  inside the project (symlinks and `..` followed) and matches the glob, case
+  kept. A deny path glob matches any location, ignoring case.
+- Tool kinds map to rule kinds: read and search → `read`; edit, delete and
+  move → `edit`; execute, fetch; anything else → `other`.
+- A task with read access gets a built-in first rule that refuses `edit`.
 - Rules act on the requests an engine sends. An engine set to work freely may
   not ask at all, and the rule editor says so beside "Work freely".
 - Every automatic answer is written into the session as an item ("Allowed by
@@ -1133,21 +1187,30 @@ type PermissionRule = {
 
 `core/policy/policy.ts` exports the pure function `decide(request, rules,
 agent)`, returning `"allow" | "deny" | "ask"`. SessionManager calls it through
-an injected `PermissionPolicy`; the default policy always returns `"ask"`.
+an injected `PermissionPolicy` (`createPermissionPolicy`); the default policy
+always returns `"ask"`.
 
 **Per agent**: environment variables and extra engine arguments, under
-"Advanced", and which connections it gets (`connections.agent_ids`, null for
-every agent).
+"Advanced" — `GET/PATCH /api/agents/:id/launch` (`agent_launch`); values are
+never returned, only the names; `VATAHA_` names are reserved. Which
+connections an agent gets: `GET/PUT /api/connections/:id/agents`
+(`connections.agent_ids`, null for every agent).
 
 **Notifications**: a browser notification when something needs the user, off
-until the user turns it on.
+until the user turns it on (`notifications` in `/api/settings`).
 
 **Export and import**: agents and flows as one JSON file — `GET /api/export`,
-`POST /api/import` with a preview before anything is written. Secrets are
-never exported.
+`POST /api/import` with `{ document, dryRun }`. A dry run returns the plan
+(create, rename on a name clash, skip for an identical item, problems) and
+writes nothing; without it the plan is made again and applied in one
+transaction. An item with a problem (invalid, hidden characters, a flow using
+an agent that is not imported) is left out and named. Agent arguments travel,
+variables never do. Flows are read and written through an injected
+`FlowStore` (`CoreServices.flowStore`).
 
 Routes: `GET/PUT /api/projects/:id/config`, `POST
-/api/projects/:id/config/approve`, `GET/PUT /api/projects/:id/rules`.
+/api/projects/:id/config/approve`, `POST /api/projects/:id/config/save`,
+`GET/PUT /api/projects/:id/rules`, `GET /api/config/reviews`.
 
 ## 20. Project notes
 
