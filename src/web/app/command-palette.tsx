@@ -1,4 +1,4 @@
-import { Keyboard, Monitor, Moon, Sun } from "lucide-react";
+import { Keyboard, Monitor, Moon, Plus, Sun } from "lucide-react";
 import { useNavigate } from "react-router";
 import { useAgents, useFlows, useRooms, useTasks } from "@/lib/data";
 import { THEME_LABELS, type ThemePreference, useTheme } from "@/lib/theme";
@@ -49,6 +49,14 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
         <CommandList>
           <CommandEmpty>Nothing matches.</CommandEmpty>
           <CommandGroup heading="Go to">
+            <CommandItem value="New room" onSelect={() => go("/rooms?new=1")}>
+              <Plus />
+              New room
+            </CommandItem>
+            <CommandItem value="New agent" onSelect={() => go("/agents?new=1")}>
+              <Plus />
+              New agent
+            </CommandItem>
             {ALL_NAV.map((entry) => (
               <CommandItem
                 key={entry.to}
@@ -81,7 +89,7 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
                 <CommandItem
                   key={agent.id}
                   value={`agent ${agent.id} ${agent.name}`}
-                  onSelect={() => go(`/agents#${agent.id}`)}
+                  onSelect={() => go(`/agents?agent=${agent.id}`)}
                 >
                   <AgentAvatar name={agent.name} color={agent.color} size="sm" />
                   <span className="truncate">{agent.name}</span>
