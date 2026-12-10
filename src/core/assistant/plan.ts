@@ -598,7 +598,13 @@ async function applyItem(item: SetupOperation, resolve: Resolve, deps: PlanDeps)
  * Carries the items out in order and stops at the first failure: the items before it stay,
  * the ones after it are skipped. Never throws; every failure is in the results.
  */
-export async function applyPlan(plan: Plan, deps: PlanDeps, flowName: string): Promise<Applied> {
+export async function applyPlan(
+  plan: Plan,
+  deps: PlanDeps,
+  flowName: string,
+  /** Called after each item with the results so far, so a stop part way leaves a record. */
+  onResult: (results: SetupResult[]) => void = () => {},
+): Promise<Applied> {
   const results: SetupResult[] = [];
   const result = (item: SetupOperation, fields: Partial<SetupResult>): SetupResult => ({
     ref: item.ref,
@@ -654,6 +660,7 @@ export async function applyPlan(plan: Plan, deps: PlanDeps, flowName: string): P
       failed = true;
       results.push(result(item, { status: "failed", error: failureText(error) }));
     }
+    onResult([...results]);
   }
   return { results, failed };
 }

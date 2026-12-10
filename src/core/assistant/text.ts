@@ -79,6 +79,14 @@ export const RELEASED = {
     "Applying this plan was interrupted when the app stopped. Some items may have been created; check before trying again.",
 } as const;
 
+/** The answer to a plan the app stopped in the middle of: what its record says was made. */
+export function interruptedText(results: readonly SetupResult[]): string {
+  const made = results.filter((r) => r.status === "created" || r.status === "updated");
+  if (made.length === 0) return "This plan was interrupted before any item was created.";
+  const list = made.map((r) => `${r.ref} (${r.target ?? r.op}${r.id ? ` ${r.id}` : ""})`);
+  return `This plan was interrupted; these items were created: ${list.join(", ")}.`;
+}
+
 // ─── Outcomes ────────────────────────────────────────────────────────────────────────────
 
 function label(item: SetupOperation): string {

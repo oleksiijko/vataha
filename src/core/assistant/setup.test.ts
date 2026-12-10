@@ -27,6 +27,7 @@ import type {
   ProposalOutcome,
   PublicConnection,
   RoomWithMembers,
+  SetupResult,
   SetupView,
   Task,
 } from "@shared/contracts";
@@ -1088,43 +1089,88 @@ describe("without flows or engines", () => {
     await Promise.all(cores.splice(0).map((c) => c.dispose()));
   });
 
-  test("a plan left applying when the app stopped is marked failed at the next start", async () => {
+  test("a plan the app stopped in the middle of says which items it created", async () => {
     const dataDir = makeTempDir("vataha-setup-restart-");
-    const first = await startTestCore({ dataDir });
+    const projectDir = makeTempDir("vataha-setup-restart-project-");
+    const first = await startTestCore({ dataDir }, { setupFlows: fakeFlows });
     const firstCall = clientOf(first);
+    const keeper = await firstCall<Agent>(
+      "POST",
+      "/api/agents",
+      { name: "Keeper", engineId: "fake" },
+      201,
+    );
+    const project = await firstCall<Project>("POST", "/api/projects", { path: projectDir }, 201);
     await firstCall("POST", "/api/setup/send", {
       text: propose({
         summary: "Cut short.",
-        items: [{ op: "create_agent", ref: "cut", name: "Cut short", engineId: "fake" }],
+        items: [
+          { op: "create_agent", ref: "made", name: "Made first", engineId: "fake" },
+          {
+            op: "create_task",
+            ref: "t",
+            project: project.id,
+            agent: keeper.id,
+            prompt: "Made second.",
+          },
+          {
+            op: "create_flow",
+            ref: "f",
+            name: "Never made",
+            template: "build-review",
+            roles: { builder: keeper.id, reviewer: "made" },
+          },
+        ],
       }),
     });
-    const proposal = await eventually(async () => {
-      const found = (await firstCall<SetupView>("GET", "/api/setup")).items.find(
-        (i): i is ProposalItem => i.kind === "proposal",
-      );
-      return found;
+    const proposal = await eventually(async () =>
+      (await firstCall<SetupView>("GET", "/api/setup")).items.find(
+        (i): i is ProposalItem => i.kind === "proposal" && i.status === "pending",
+      ),
+    );
+    // The app stops while the flow, the third item, is being created.
+    holdFlows();
+    const applying = firstCall("POST", `/api/setup/proposals/${proposal.proposalId}/answer`, {
+      decision: "apply",
+    }).catch(() => undefined);
+    const written = await eventually(() => {
+      const row = first.db
+        .query<{ results: string | null }, [string]>(
+          "SELECT results FROM setup_proposals WHERE id = ?1",
+        )
+        .get(proposal.proposalId);
+      const results = row?.results ? (JSON.parse(row.results) as SetupResult[]) : [];
+      return results.length === 2 ? results : undefined;
     });
-    // As if the app stopped halfway through applying it.
-    first.db
-      .query("UPDATE setup_proposals SET status = 'applying' WHERE id = ?1")
-      .run(proposal.proposalId);
     await first.stop();
+    await applying;
+    // Left waiting: the stopped core never gets to create the flow.
+    flowGate = null;
 
     const second = await startTestCore({ dataDir });
     cores.push(second);
-    const call = clientOf(second);
-    const items = (await call<SetupView>("GET", "/api/setup")).items;
-    const card = items.find((i): i is ProposalItem => i.kind === "proposal");
-    expect(card?.status).toBe("failed");
-    expect(items.some((i) => i.kind === "notice" && i.text.includes("interrupted"))).toBe(true);
-    await call(
-      "POST",
-      `/api/setup/proposals/${proposal.proposalId}/answer`,
-      { decision: "apply" },
-      409,
-    );
-    const reset = await call<SetupView>("POST", "/api/setup/reset");
-    expect(reset.items).toEqual([]);
+    try {
+      const call = clientOf(second);
+      const items = (await call<SetupView>("GET", "/api/setup")).items;
+      const card = items.find((i): i is ProposalItem => i.kind === "proposal");
+      expect(card?.status).toBe("interrupted");
+      expect(card?.results).toEqual(written);
+      expect(items.some((i) => i.kind === "notice" && i.text.includes("interrupted"))).toBe(true);
+      const [agentId, taskId] = written.map((r) => r.id);
+      const again = await second.api(`/api/setup/proposals/${proposal.proposalId}/answer`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision: "apply" }),
+      });
+      expect(again.status).toBe(409);
+      expect(await again.text()).toContain(
+        `This plan was interrupted; these items were created: made (agent ${agentId}), t (task ${taskId}).`,
+      );
+      const reset = await call<SetupView>("POST", "/api/setup/reset");
+      expect(reset.items).toEqual([]);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
   });
 
   test("with no engine that can run it installed, the chat says which engines can", async () => {

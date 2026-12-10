@@ -9,7 +9,7 @@ CREATE TABLE setup_proposals (
   item_id        TEXT NOT NULL,
   source_task_id TEXT REFERENCES tasks (id) ON DELETE SET NULL,
   status         TEXT NOT NULL CHECK (
-    status IN ('pending', 'applying', 'applied', 'failed', 'dismissed', 'cancelled')
+    status IN ('pending', 'applying', 'applied', 'failed', 'dismissed', 'cancelled', 'interrupted')
   ),
   results        TEXT CHECK (results IS NULL OR json_valid(results)),
   created_at     INTEGER NOT NULL,

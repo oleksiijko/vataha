@@ -19,6 +19,7 @@ import {
   proposalStatusSchema,
   type Session,
   type SetupOperation,
+  type SetupResult,
   type SetupView,
   setupResultSchema,
 } from "@shared/contracts";
@@ -49,6 +50,7 @@ import {
 } from "./plan";
 import {
   breakDownPrompt,
+  interruptedText,
   type OutcomeInput,
   outcomeMessage,
   outcomeText,
@@ -97,7 +99,7 @@ interface Waiter {
   release(text: string): void;
 }
 
-const ANSWERED: Record<Exclude<ProposalStatus, "pending">, string> = {
+const ANSWERED: Record<Exclude<ProposalStatus, "pending" | "interrupted">, string> = {
   applying: "This plan is being applied.",
   applied: "This plan was applied already.",
   failed: "This plan was applied already; it stopped at a failed item.",
@@ -164,6 +166,8 @@ export function createSetupService(deps: SetupDeps): SetupService {
       )
       .all(sessionId);
   const statusOf = (row: ProposalRow): ProposalStatus => proposalStatusSchema.parse(row.status);
+  const resultsOf = (row: ProposalRow): SetupResult[] =>
+    z.array(setupResultSchema).parse(JSON.parse(row.results ?? "[]"));
   /** Moves a pending plan on; false when another answer got there first. */
   const claim = (id: string, status: Exclude<ProposalStatus, "pending">) =>
     db
@@ -173,7 +177,9 @@ export function createSetupService(deps: SetupDeps): SetupService {
       .run(id, status, Date.now()).changes === 1;
   const alreadyAnswered = (id: string) => {
     const row = getRow(id);
-    const status = row ? statusOf(row) : "cancelled";
+    if (!row) return new HttpError(409, ANSWERED.cancelled);
+    const status = statusOf(row);
+    if (status === "interrupted") return new HttpError(409, interruptedText(resultsOf(row)));
     return new HttpError(409, status === "pending" ? ANSWERED.applying : ANSWERED[status]);
   };
 
@@ -321,7 +327,13 @@ export function createSetupService(deps: SetupDeps): SetupService {
       "Parts";
     let applied: Applied;
     try {
-      applied = await applyPlan(plan, deps, flowName);
+      applied = await applyPlan(plan, deps, flowName, (results) => {
+        db.query("UPDATE setup_proposals SET results = ?2 WHERE id = ?1").run(
+          row.id,
+          JSON.stringify(results),
+        );
+        sessions.updateProposal(item.id, { results });
+      });
     } catch (error) {
       // applyPlan reports failures in its results, so this is a bug; the plan must not stay
       // "applying" for ever.
@@ -416,13 +428,13 @@ export function createSetupService(deps: SetupDeps): SetupService {
   }
 
   // A plan that was being applied when the app stopped can never finish: say so, or the card
-  // stays "applying" and blocks a reset for good.
+  // stays "applying" and blocks a reset for good. Its results say what was done before.
   for (const row of db
     .query<ProposalRow, []>("SELECT * FROM setup_proposals WHERE status = 'applying'")
     .all()) {
-    db.query("UPDATE setup_proposals SET status = 'failed' WHERE id = ?1").run(row.id);
+    db.query("UPDATE setup_proposals SET status = 'interrupted' WHERE id = ?1").run(row.id);
     if (getItem(db, row.item_id)?.kind !== "proposal") continue;
-    sessions.updateProposal(row.item_id, { status: "failed" });
+    sessions.updateProposal(row.item_id, { status: "interrupted", results: resultsOf(row) });
     if (row.session_id) {
       sessions.addNotice(row.session_id, { level: "warning", text: RELEASED.interrupted });
     }
@@ -537,9 +549,8 @@ export function createSetupService(deps: SetupDeps): SetupService {
         )
         .get(taskId);
       if (!row) return null;
-      const results = z.array(setupResultSchema).parse(JSON.parse(row.results ?? "[]"));
       const ids = (target: string) =>
-        results.flatMap((r) => (r.target === target && r.id !== null ? [r.id] : []));
+        resultsOf(row).flatMap((r) => (r.target === target && r.id !== null ? [r.id] : []));
       return { proposalId: row.id, taskIds: ids("task"), flowId: ids("flow")[0] ?? null };
     },
 

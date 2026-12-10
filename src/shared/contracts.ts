@@ -611,6 +611,8 @@ export const proposalStatusSchema = z.enum([
   "dismissed",
   /** Replaced by a newer plan, or the chat was reset. */
   "cancelled",
+  /** The app stopped while it was applied; `results` holds the items done before that. */
+  "interrupted",
 ]);
 export type ProposalStatus = z.infer<typeof proposalStatusSchema>;
 
@@ -634,7 +636,7 @@ export const proposalItemSchema = itemBase.extend({
   /** As proposed; once applied, as the user edited them. */
   items: z.array(setupOperationSchema),
   status: proposalStatusSchema,
-  /** One per item, in order, once applied. */
+  /** One per item, in order, written as each is applied. */
   results: z.array(setupResultSchema).nullable(),
   /**
    * Who runs each create_task, by its ref: the agent `items` names (filled in when the plan
