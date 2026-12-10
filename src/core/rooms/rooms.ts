@@ -1,5 +1,6 @@
 // Rooms, members and messages (docs/ARCHITECTURE.md, section 9).
 
+import type { Limits } from "@shared/config";
 import type {
   NewRoom,
   Room,
@@ -49,6 +50,8 @@ export interface RoomServiceDeps {
   tasks: Pick<TaskService, "wake">;
   sessions: Pick<SessionManager, "isBusy">;
   now?: () => number;
+  /** Section 19: per-project room limits; the defaults when omitted. */
+  limitsFor?: (projectId: string) => Limits;
 }
 
 /** The section-6 interface plus what the routes and the MCP tools need. */
@@ -147,6 +150,7 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
       post(roomId, { sender: "system", text, mentions: [], depth: 0 });
     },
     readChanged: emitRoom,
+    ...(deps.limitsFor ? { limitsFor: deps.limitsFor } : {}),
   });
 
   function create(name: string): Room {

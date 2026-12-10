@@ -13,6 +13,10 @@
  *                        <cwd>/fake.txt) that asks permission, then replies
  *                        "permission: <optionId>" or "permission: cancelled"; the tool call
  *                        ends completed when allowed and failed otherwise
+ *   permission-run: <line>  the same for an execute tool call with input {command: <line>}
+ *                        and no location (permission rules match its command)
+ *   echo-env: <NAME>     replies "env:<NAME>=<value>", or "env:<NAME> unset"
+ *   echo-args            replies with the agent's command-line arguments as JSON
  *   delay: <ms>          waits; a cancel ends the turn here with stop reason "cancelled"
  *   usage: <in> <out>    reports this token usage for the turn
  *   stop: <reason>       ends the turn with this stop reason (max_tokens, refusal, …)
@@ -260,6 +264,21 @@ async function runPrompt(
         await stream("agent_message_chunk", texts.join(" | "));
         continue;
       }
+      if (line === "echo-args") {
+        acted = true;
+        await stream("agent_message_chunk", JSON.stringify(process.argv.slice(2)));
+        continue;
+      }
+      if (line.startsWith("echo-env:")) {
+        acted = true;
+        const key = line.slice("echo-env:".length).trim();
+        const value = process.env[key];
+        await stream(
+          "agent_message_chunk",
+          value === undefined ? `env:${key} unset` : `env:${key}=${value}`,
+        );
+        continue;
+      }
       if (line === "echo-pid") {
         acted = true;
         await stream("agent_message_chunk", String(process.pid));
@@ -311,16 +330,18 @@ async function runPrompt(
         case "notice":
           await update({ sessionUpdate: "notice", severity: "warning", title: arg });
           break;
-        case "permission": {
+        case "permission":
+        case "permission-run": {
           const toolCallId = nextId("tool");
+          const run = name === "permission-run";
           await update({
             sessionUpdate: "tool_call",
             toolCallId,
             title: arg,
-            kind: "edit",
+            kind: run ? "execute" : "edit",
             status: "pending",
-            rawInput: { command: ["edit", arg] },
-            locations: [{ path: join(session.cwd, "fake.txt") }],
+            rawInput: { command: run ? arg : ["edit", arg] },
+            locations: run ? [] : [{ path: join(session.cwd, "fake.txt") }],
           });
           const answer = await client.request("session/request_permission", {
             sessionId,

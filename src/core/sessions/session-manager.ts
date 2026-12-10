@@ -126,6 +126,8 @@ export interface SessionManagerDeps {
   mcpServersFor?: (session: Session) => McpServerSpec[];
   /** Rules consulted before a permission request reaches the user; by default always "ask". */
   permissionPolicy?: PermissionPolicy;
+  /** Section 19: an agent's extra engine arguments and variables, added when its session opens. */
+  launchExtras?: (agentId: string | null) => { args: string[]; env: Record<string, string> };
   idleStopMs?: number;
   cancelGraceMs?: number;
 }
@@ -172,6 +174,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
   const { db, bus } = deps;
   const mcpServersFor = deps.mcpServersFor ?? (() => []);
   const permissionPolicy = deps.permissionPolicy ?? ASK_ALWAYS;
+  const launchExtras = deps.launchExtras ?? (() => ({ args: [], env: {} }));
   const idleStopMs = deps.idleStopMs ?? SESSION_IDLE_STOP_MS;
   const cancelGraceMs = deps.cancelGraceMs ?? CANCEL_GRACE_MS;
   const lives = new Map<string, Live>();
@@ -482,9 +485,14 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const abort = new AbortController();
     live.openAbort = abort;
     let current: AcpSession | null = null;
+    const extras = launchExtras(live.launch.agentId);
     const opened = await AcpSession.open({
       signal: abort.signal,
-      launch: engine.launch,
+      launch: {
+        command: engine.launch.command,
+        args: [...engine.launch.args, ...extras.args],
+        env: { ...engine.launch.env, ...extras.env },
+      },
       cwd: session.cwd,
       mcpServers: mcpServersFor(session),
       resumeId: session.engineSessionId,
@@ -804,6 +812,14 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
           },
         });
       });
+    },
+
+    release(sessionId) {
+      const live = load(sessionId);
+      if (!live.held || live.queue.length === 0) return false;
+      live.held = false;
+      runNext(live);
+      return true;
     },
 
     isBusy(sessionId) {

@@ -42,7 +42,13 @@ function projectFolder(path: string, dataDir: string): string {
   return real;
 }
 
-export function projectRoutes(deps: { db: Db; bus: Bus; dataDir: string }): RouteModule {
+export function projectRoutes(deps: {
+  db: Db;
+  bus: Bus;
+  dataDir: string;
+  /** Section 19: why the setup and check commands cannot be edited here now, or null. */
+  commandsLocked?: (projectId: string) => string | null;
+}): RouteModule {
   const { db, bus, dataDir } = deps;
   const mustProject = (id: string | undefined): Project => {
     const project = id ? getProject(db, id) : null;
@@ -81,6 +87,10 @@ export function projectRoutes(deps: { db: Db; bus: Bus; dataDir: string }): Rout
       handler: async ({ req, params }) => {
         const project = mustProject(params.id);
         const patch = await readBody(req, projectPatchSchema);
+        if (patch.setupCommand !== undefined || patch.checkCommand !== undefined) {
+          const locked = deps.commandsLocked?.(project.id) ?? null;
+          if (locked) throw new HttpError(409, locked);
+        }
         const next: Project = { ...project, ...patch };
         db.query(
           "UPDATE projects SET name = $name, setup_command = $setup_command, check_command = $check_command WHERE id = $id",
