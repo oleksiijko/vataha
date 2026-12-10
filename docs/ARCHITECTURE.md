@@ -1589,7 +1589,14 @@ tests in Chromium, Firefox and WebKit.
   same rule (`exitThenDrain`) ends a command-line engine's turn.
 - `platform/process.ts` stops a process together with its children: the
   process group on macOS and Linux, `taskkill /T /F` on Windows. Nothing else
-  sends signals. A core killed without warning (SIGKILL, a crash of the
+  sends signals. On Windows a tree is stopped by pid, and a pid is provably
+  the child's only while the child runs, so `taskkill` runs only then
+  (`treeStopFor`); a child that already exited is not touched, at Stop or at
+  the core's exit. So on Windows a helper a CLI or command leaves running
+  after its own exit is not stopped by Vataha: Windows has no process groups,
+  and Job Objects would be the proper fix, after v0.1. On macOS and Linux the
+  group is signalled even after the child exited: a process group id is not
+  reused while any member of the group lives. A core killed without warning (SIGKILL, a crash of the
   runtime) leaves a running turn's CLI alive until it ends: reaping recorded
   process groups at the next start could stop an unrelated process that reused
   the id, and Vataha never stops a process it cannot prove it started.

@@ -296,7 +296,7 @@ export class AcpSession implements EngineSession {
     private readonly secrets: string[],
   ) {
     void this.drainStderr();
-    const forget = stopOnCoreExit(proc.pid);
+    const forget = stopOnCoreExit(proc);
     this.exited = proc.exited.then((code) => {
       forget();
       const how = proc.signalCode
