@@ -350,7 +350,12 @@ runs `danger-full-access` with `approval_policy="never"`, since the sandbox
 would block commits. Gemini needs `--skip-trust` (headless Gemini refuses tools
 in an untrusted folder). A prompt passed as an argument is checked against the
 platform limit (Windows: 32,767 characters, 8,191 through a `.cmd` shim; one
-POSIX argument: 128 KiB) and refused with a message, never cut. A model whose
+POSIX argument: 128 KiB) and refused with a message, never cut. An engine
+installed as a Windows `.cmd`/`.bat` script runs through `cmd.exe`, which may
+read line breaks, `% ! ^ & | < >` and brackets in its arguments as its own
+syntax (a `"` in an argument flips its quoting); a turn whose arguments hold any
+of them is refused with the way out (the ACP driver, or the engine's own
+`.exe`). Quotes alone pass: Codex options carry them every turn. A model whose
 minimum CLI version is newer than the installed CLI is refused before the turn
 starts, with the upgrade command (Homebrew, the CLI's own updater, or its
 installer).
@@ -496,6 +501,17 @@ Rules that keep the system predictable:
   cancelled and failed included. The queue is first-in, first-out; wake digests
   for the same room waiting in the queue are merged into one. `stop` holds the
   queue: held prompts are sent first when the next prompt arrives.
+- **Both drivers follow the same session rules.** Stop holds the queue on an
+  exec engine too; a turn the core left running is `interrupted` after a
+  restart and the next prompt continues the CLI's own session; usage lands on
+  the turn. The preamble goes with every prompt until the engine has named a
+  session: an exec CLI that failed before it started one kept nothing.
+- **Failures read as one sentence where the engine's own text cannot be acted
+  on** (`plainFailure` in `engines/engine-session.ts`). Gemini CLI turning an
+  account away (`IneligibleTierError`, "no longer supported for Gemini Code
+  Assist") becomes "Google no longer serves this account type through Gemini
+  CLI, so switch this agent to the Antigravity engine." Any other failure shows
+  the engine's message.
 - **Session manager extras.** `addNotice` adds a notice item outside a turn;
   `pageItems` pages a session's items including the text still streaming (the
   database holds a streaming message's first chunk until it closes).
@@ -1130,15 +1146,22 @@ Vataha runs on macOS, Windows and Linux. The UI runs in current Chrome, Edge,
 Firefox and Safari. CI runs the checks on all three systems and the end-to-end
 tests in Chromium, Firefox and WebKit.
 
-- Paths are built with `node:path` and compared after `path.resolve`.
-  Temporary files go under `os.tmpdir()`. The data directory is `.vataha` in
-  the user's home directory on every system.
+- Paths are built with `node:path`. Two folders are compared only through
+  `platform/paths.ts` (`samePath`, `isInside`, `isSameOrInside`, `pathKey`):
+  it resolves the part of a path that exists with the native resolver (on-disk
+  case where the file system ignores it, Windows short names such as
+  `RUNNER~1` expanded, the form git reports) and lower-cases on Windows.
+  `inside` means below the folder, so `/a/..b` is inside `/a` and `/a-2` is
+  not. Temporary files go under `os.tmpdir()`. The data directory is `.vataha`
+  in the user's home directory on every system.
 - A process is started from an argv array, never through a shell. The
   executable is resolved with `Bun.which`, which finds `.cmd` and `.exe` on
   Windows.
 - The only commands that go through a shell are the ones the user typed (setup
   and check). `platform/shell.ts` runs them with `sh -c` on macOS and Linux
-  and `cmd.exe /d /s /c` on Windows. The result comes from the shell's exit,
+  and `cmd.exe /d /s /c` on Windows, the shell found on the command's own
+  `PATH` (`ComSpec` on Windows); with none, the run fails saying so instead of
+  guessing a path. The result comes from the shell's exit,
   not from its output closing: after the exit the output is read for at most
   one more second, and what is still running in the command's process group
   is then stopped. "Exited 0 with the output still held" is exit 0. A
@@ -1150,7 +1173,9 @@ tests in Chromium, Firefox and WebKit.
   sends signals.
 - File modes mean nothing on Windows. Nothing relies on them for safety there.
 - `.gitattributes` keeps text files at LF. Tests never call POSIX tools; a
-  helper process in a test is `process.execPath` running a script.
+  helper process in a test is `process.execPath` running a script. A test
+  removes its folders after it stopped every engine: Windows refuses to remove
+  a folder a process still runs in.
 - The UI uses no browser feature that one of the four browsers lacks. Anything
   optional, such as notifications, is feature-tested first.
 

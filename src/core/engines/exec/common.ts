@@ -55,11 +55,12 @@ export const WINDOWS_SHIM_COMMAND_LINE_MAX = 8_191;
 const quotedLength = (arg: string) => arg.length + 3 + (arg.match(/["\\]/g)?.length ?? 0);
 
 /**
- * What cmd.exe reads as its own syntax in a `.cmd` shim's arguments, even inside quotes: line
- * breaks end the command, `"` flips quoting, `%` and `!` expand variables, brackets close the
- * shim's `( … %* )` block and the rest chain or redirect commands.
+ * What cmd.exe may read as its own syntax in a `.cmd` shim's arguments: line breaks end the
+ * command, `%` and `!` expand variables even inside quotes, brackets close a `( … %* )` block,
+ * and the rest chain or redirect commands once a `"` in an argument has flipped cmd's quoting.
+ * A `"` alone is harmless with none of these on the line (Codex options carry it every turn).
  */
-const CMD_SYNTAX = /["%!^&|<>()\r\n]/;
+const CMD_SYNTAX = /[%!^&|<>()\r\n]/;
 
 /**
  * Why the command line cannot run, or null when it can. `prompt` is the message when it rides
@@ -76,7 +77,7 @@ export function commandLineProblem(
     const unsafe = shim ? argv.slice(1).find((arg) => CMD_SYNTAX.test(arg)) : undefined;
     if (unsafe !== undefined) {
       const what = unsafe === prompt ? "the message" : "its options";
-      return `This engine is installed as a Windows .cmd script, and cmd.exe would read parts of ${what} as commands (line breaks, quotes, % ! ^ & | < > and brackets). Switch the engine to its ACP driver in Settings → Engines, or install the engine's own .exe.`;
+      return `This engine is installed as a Windows .cmd script, and cmd.exe would read parts of ${what} as commands (line breaks, % ! ^ & | < > and brackets). Switch the engine to its ACP driver in Settings → Engines, or install the engine's own .exe.`;
     }
     const max = shim ? WINDOWS_SHIM_COMMAND_LINE_MAX : WINDOWS_COMMAND_LINE_MAX;
     const length = argv.reduce((sum, arg) => sum + quotedLength(arg), 0);

@@ -403,11 +403,13 @@ describe("commandLineProblem", () => {
     expect(commandLineProblem(["C:\\npm\\cursor-agent.CMD", prompt], prompt, "win32")).toContain(
       "parts of the message",
     );
-    expect(
-      commandLineProblem(["cursor-agent.cmd", "plain words"], "plain words", "win32"),
-    ).toBeNull();
+    const quoted = 'Rename "foo" to "bar" in the README';
+    expect(commandLineProblem(["cursor-agent.cmd", quoted], quoted, "win32")).toBeNull();
+    // Codex options carry quotes every turn; quotes alone are fine.
     const effort = 'model_reasoning_effort="high"';
-    expect(commandLineProblem(["codex.cmd", "exec", "-c", effort, "-"], null, "win32")).toContain(
+    expect(commandLineProblem(["codex.cmd", "exec", "-c", effort, "-"], null, "win32")).toBeNull();
+    const env = 'mcp_servers.x.url="http://h/%USERPROFILE%"';
+    expect(commandLineProblem(["codex.cmd", "exec", "-c", env, "-"], null, "win32")).toContain(
       "parts of its options",
     );
   });
