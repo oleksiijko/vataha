@@ -219,6 +219,33 @@ place of its live line.
   Continue, Approve / Stop, Resume, Open.
 - Empty state: "Nothing needs you."
 
+As built (ui-board), and why it differs:
+
+- No "Ready for review" group: a finished task waits on the Board's Review
+  column, and the Inbox lists only what blocks work. Two groups were added in
+  its place: "Checks failed" (a task in Review whose checks still fail, with
+  Review and Mark done) and "Setup proposals" (the setup chat's open
+  proposals, with Create, Not now and a link to Home).
+- "Waiting for approval" rows offer Open only, not Approve / Stop: approving a
+  gate needs the flow run's id, which the task does not carry; the run view
+  approves.
+- A paused room is one row with Resume and Open room; the tasks it holds fold
+  into it ("2 tasks wait for it"). A task paused by a room that is not paused
+  any more keeps its own row.
+- A question row has its option buttons and a field for an answer in words.
+  Every row also links to its task.
+- The sidebar count is the number of Inbox rows, computed by the same
+  function, so the two never disagree.
+- Enter on an empty answer field shows "Write an answer first" under it.
+- An answer the core refuses with 409 (answered elsewhere while the live socket
+  missed it) reloads that task's items and the state, so the row leaves.
+- When a row leaves while it holds focus, focus moves to the row now in its
+  place, else the one before, else the page heading (`useKeepFocus`). When an
+  answered row stays (the task still waits) and only its buttons go, focus
+  moves to the row itself.
+- The checks line shows the core's backtick spans as inline code
+  (`InlineCode`).
+
 ### Board
 
 - Columns: To do, Working, Needs you, Review, Done. Archived tasks are reached
@@ -248,6 +275,71 @@ place of its live line.
   Create. Nothing is created before Create.
 - The page title is a two-way switch, Board | Floor. The choice is remembered
   per project; Board is the default and is never replaced.
+
+As built (ui-board), and why it differs:
+
+- Filters: search and an agent picker (shown when more than one agent has
+  tasks here). Search matches every word in the title or the prompt.
+- The card menu has Open; Start, Stop, Retry or Continue (whichever moves the
+  task on); Mark done; Archive; Delete. Not built: Add to room, drag and drop,
+  and the archived view in a column menu — the core has no route that lists or
+  restores archived tasks.
+- Unlike "a card carries no buttons", each card has one: a "Task actions" ⋯
+  icon button that opens the same menu, shown on hover and keyboard focus of
+  the card and always on devices without hover. It is not a Tab stop (the
+  cards move with the arrow keys and "." opens the menu); its tooltip names
+  ".". The right-click menu alone was hard to find. An action that cannot run
+  stays in the menu's arrow order, dimmed, with its reason linked by
+  `aria-describedby`.
+- The filter for an agent that no longer has tasks here resets to All agents;
+  the agent picker stays while a filter is set.
+- The hover card shows the branch row only when the task has a branch.
+- While the state loads: five column placeholders, and the project switcher
+  is a placeholder too (never "No project").
+- A card that moves (Mark done) keeps focus; one that leaves hands it to the
+  card now in its place, else the one before, else the page heading. After
+  creating a task, focus goes to its new card when it is on the board.
+- Needs you: the chip says what is needed ("Needs an answer", "Failed",
+  "Waiting for approval"…) rather than "Answer", and a third line gives the
+  core's detail. A card in Review whose checks fail carries a "Checks failed"
+  chip.
+- Keyboard on a card: Enter opens, Shift+F10 or "." opens the menu, Delete or
+  Backspace deletes, arrows move between cards; `aria-keyshortcuts` lists all
+  four.
+- A collapsed rail opens its column on click until the page is left.
+- Delete asks first. When the core refuses because the task's copy holds
+  unmerged commits or uncommitted changes, the dialog lists them and offers
+  "Delete anyway".
+- Empty board: one next action — "Add a project first" (Add project), then
+  "Create an agent first" (Go to Agents), then "No tasks yet" (New task).
+  "Describe it in chat" is left to Home, so each screen keeps one primary
+  action.
+- New task shows every field at once — prompt, project, agent, "Work in a
+  separate copy" with one sentence, and a "Start now" switch — instead of
+  hiding them under Options. No base branch or autonomy fields: the project's
+  current branch is used and autonomy belongs to the agent. Enter creates as
+  the switch says, ⌘Enter creates without starting, Shift+Enter is a new line.
+  With no git repository the copy switch is off and says why. Closing it by
+  any means keeps the draft (prompt, project, agent, switches) until the task
+  is created. A task created for a project other than the board's shows a
+  "Task created" toast with Open.
+- Add project (opened from the project switcher, the palette and the empty
+  states) asks for the folder's path — a browser cannot open a folder picker,
+  so the field says where to copy it from — then an optional name and setup
+  and check commands, each with one line of explanation. The core's refusals
+  appear under the field they concern. A command field never joins what was
+  pasted: a paste or drop with a line break inside it is refused with "Use one
+  line — join the commands with &&" (`CommandField`), where a plain input
+  would join the lines silently. A break only at the start or end (a line
+  copied from a terminal) is accepted and dropped.
+- Failures follow section 7 through one helper (`describeFailure`,
+  `FailureMessage`, `toastFailure`): a 4xx the core explained shows its
+  message; a 5xx, an answer that is not JSON or no answer shows "Vataha hit an
+  error. Try again; if it keeps happening, the terminal running Vataha shows
+  why." with the raw text behind Details. A failed action's toast names the
+  button pressed ("Could not retry the task").
+- At 390 px the shell keeps its 1024 px minimum (section 4), so the page
+  scrolls sideways there; the dialogs fit the window.
 
 ### Task — chat
 

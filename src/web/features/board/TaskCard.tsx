@@ -1,0 +1,293 @@
+import type { Agent, Project, Task } from "@shared/contracts";
+import {
+  Archive,
+  CircleCheck,
+  Ellipsis,
+  ExternalLink,
+  Play,
+  RotateCcw,
+  Square,
+  Trash2,
+} from "lucide-react";
+import type * as React from "react";
+import { memo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { relativeTime, useNow } from "@/lib/time";
+import { cn } from "@/lib/utils";
+import { Badge } from "@/ui/badge";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from "@/ui/context-menu";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
+import { IconButton } from "@/ui/icon-button";
+import { AgentAvatar } from "@/ui/identity";
+import { LiveLine, needsYouEdge, StatusGlyph, statusLabel } from "@/ui/status";
+import { taskActions } from "./board-model";
+import { runTaskCommand } from "./task-actions";
+
+type TaskCardProps = {
+  task: Task;
+  agent: Agent | null;
+  project: Project | null;
+  /** Asks to delete; the board owns the confirmation. */
+  onDelete: (task: Task, card: HTMLElement | null) => void;
+};
+
+/** Keys that open the card's menu from the keyboard (the Menu key opens it natively). */
+const isMenuKey = (event: React.KeyboardEvent) =>
+  (event.key === "F10" && event.shiftKey) || event.key === ".";
+
+/** Items whose action cannot run now stay in the arrow order and say why (aria-describedby). */
+const unavailable = (reason: string | undefined, reasonId: string) =>
+  reason
+    ? {
+        "aria-disabled": true,
+        "aria-describedby": reasonId,
+        className: "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+      }
+    : {};
+
+/**
+ * A task on the board. Click opens it, hovering shows the facts, and the actions are in a
+ * menu: the ⋯ button (shown on hover and card focus, always without hover; not a Tab stop),
+ * a right-click, or Shift+F10 / "." on a focused card.
+ */
+export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete }: TaskCardProps) {
+  const ref = useRef<HTMLAnchorElement>(null);
+  /** What opened the menu, so focus goes back there when it closes. */
+  const opener = useRef<HTMLElement | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const navigate = useNavigate();
+  const actions = taskActions(task);
+  const needsYou = task.status === "needs_you";
+  const runReason = actions.run?.disabledReason;
+  const doneReason = actions.markDone?.disabledReason;
+
+  /** Opens the card's context menu under `from` (the card itself by default). */
+  const openMenu = (from: HTMLElement | null) => {
+    const card = ref.current;
+    if (!card) return;
+    opener.current = from ?? card;
+    const box = (from ?? card).getBoundingClientRect();
+    card.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: from ? box.left : box.left + 12,
+        clientY: from ? box.bottom : box.bottom - 4,
+      }),
+    );
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLAnchorElement>) => {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    if (isMenuKey(event)) {
+      event.preventDefault();
+      openMenu(null);
+    } else if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault();
+      onDelete(task, ref.current);
+    }
+  };
+
+  return (
+    <div className="group/card relative">
+      <ContextMenu
+        onOpenChange={(open) => {
+          setMenuOpen(open);
+          // A right-click opens it without `openMenu`: focus then goes back to the card.
+          if (open) opener.current ??= ref.current;
+        }}
+      >
+        <HoverCard>
+          <ContextMenuTrigger asChild>
+            <HoverCardTrigger asChild>
+              <Link
+                ref={ref}
+                to={`/tasks/${task.id}`}
+                data-task-card={task.id}
+                data-testid="task-card"
+                aria-keyshortcuts="Shift+F10 . Delete Backspace"
+                onKeyDown={onKeyDown}
+                className={cn(
+                  "relative flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 text-left transition-colors hover:bg-accent/60 data-[state=open]:bg-accent/60",
+                  needsYou && needsYouEdge,
+                )}
+              >
+                <span className="flex min-w-0 items-start gap-2 pr-6">
+                  <StatusGlyph status={task.status} attention={task.attention} className="mt-0.5" />
+                  <span className="line-clamp-2 min-w-0 font-medium text-ui break-words">
+                    {task.title}
+                  </span>
+                </span>
+                <CardMeta task={task} agent={agent} />
+                {needsYou && task.attention?.detail && (
+                  <span className="line-clamp-2 text-meta text-muted-foreground break-words">
+                    {task.attention.detail}
+                  </span>
+                )}
+              </Link>
+            </HoverCardTrigger>
+          </ContextMenuTrigger>
+          <TaskHoverCard task={task} project={project} />
+        </HoverCard>
+        <ContextMenuContent
+          className="w-52"
+          onCloseAutoFocus={(event) => {
+            // Back to what opened it, so the keyboard user keeps their place.
+            event.preventDefault();
+            const back = opener.current?.isConnected ? opener.current : ref.current;
+            opener.current = null;
+            back?.focus({ preventScroll: true });
+          }}
+        >
+          <ContextMenuItem onSelect={() => navigate(`/tasks/${task.id}`)}>
+            <ExternalLink />
+            Open
+            <ContextMenuShortcut>↵</ContextMenuShortcut>
+          </ContextMenuItem>
+          {actions.run && (
+            <ContextMenuItem
+              {...unavailable(runReason, `${task.id}-run-reason`)}
+              onSelect={(event) => {
+                if (runReason) event.preventDefault();
+                else if (actions.run)
+                  void runTaskCommand(
+                    task,
+                    actions.run.kind,
+                    `Could not ${actions.run.label.toLowerCase()} the task`,
+                  );
+              }}
+            >
+              {actions.run.kind === "start" ? (
+                <Play />
+              ) : actions.run.kind === "stop" ? (
+                <Square />
+              ) : (
+                <RotateCcw />
+              )}
+              {actions.run.label}
+            </ContextMenuItem>
+          )}
+          {runReason && (
+            <p id={`${task.id}-run-reason`} className="px-2 pb-1 text-meta text-muted-foreground">
+              {runReason}
+            </p>
+          )}
+          {actions.markDone && (
+            <>
+              <ContextMenuItem
+                {...unavailable(doneReason, `${task.id}-done-reason`)}
+                onSelect={(event) => {
+                  if (doneReason) event.preventDefault();
+                  else void runTaskCommand(task, "markDone");
+                }}
+              >
+                <CircleCheck />
+                Mark done
+              </ContextMenuItem>
+              {doneReason && (
+                <p
+                  id={`${task.id}-done-reason`}
+                  className="px-2 pb-1 text-meta text-muted-foreground"
+                >
+                  {doneReason}
+                </p>
+              )}
+            </>
+          )}
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => void runTaskCommand(task, "archive")}>
+            <Archive />
+            Archive
+          </ContextMenuItem>
+          <ContextMenuItem variant="destructive" onSelect={() => onDelete(task, ref.current)}>
+            <Trash2 />
+            Delete
+            <ContextMenuShortcut>Del</ContextMenuShortcut>
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      {/* Not a Tab stop: the cards move with the arrow keys, and "." opens this menu. */}
+      <IconButton
+        label="Task actions"
+        shortcut="."
+        tabIndex={-1}
+        size="icon-sm"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        className={cn(
+          "absolute top-2 right-2 opacity-0 focus-visible:opacity-100 group-focus-within/card:opacity-100 group-hover/card:opacity-100 [@media(hover:none)]:opacity-100",
+          menuOpen && "opacity-100",
+        )}
+        onClick={(event) => openMenu(event.currentTarget)}
+      >
+        <Ellipsis />
+      </IconButton>
+    </div>
+  );
+});
+
+/** Line 2: the live line while working, otherwise who, what is notable, and when. */
+function CardMeta({ task, agent }: { task: Task; agent: Agent | null }) {
+  const now = useNow(30_000);
+  if (task.status === "working") {
+    return <LiveLine text={task.activity} lastEventAt={task.updatedAt} className="block" />;
+  }
+  const chip =
+    task.status === "needs_you" ? (
+      <Badge variant="warning">{statusLabel(task.status, task.attention)}</Badge>
+    ) : task.status === "review" && task.checks?.status === "failed" ? (
+      <Badge variant="danger">Checks failed</Badge>
+    ) : null;
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
+      {agent ? (
+        <>
+          <AgentAvatar name={agent.name} color={agent.color} size="sm" />
+          <span className="min-w-0 truncate">{agent.name}</span>
+        </>
+      ) : (
+        <span className="min-w-0 truncate">No agent</span>
+      )}
+      {chip}
+      <span className="ml-auto shrink-0 tabular-nums">{relativeTime(task.updatedAt, now)}</span>
+    </span>
+  );
+}
+
+const PROMPT_LINES = 4;
+
+function TaskHoverCard({ task, project }: { task: Task; project: Project | null }) {
+  const lines = task.prompt.split("\n").filter((line) => line.trim() !== "");
+  const shown = lines.slice(0, PROMPT_LINES).join("\n");
+  return (
+    <HoverCardContent side="right" align="start" className="grid w-72 gap-2 text-ui">
+      <p className="line-clamp-4 whitespace-pre-line break-words">
+        {shown}
+        {lines.length > PROMPT_LINES && "…"}
+      </p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta">
+        <dt className="text-muted-foreground">Project</dt>
+        <dd className="min-w-0 truncate">{project?.name ?? "—"}</dd>
+        {task.branch && (
+          <>
+            <dt className="text-muted-foreground">Branch</dt>
+            <dd className="min-w-0 truncate font-mono text-mono">{task.branch}</dd>
+          </>
+        )}
+        {task.usage && (
+          <>
+            <dt className="text-muted-foreground">Tokens</dt>
+            <dd className="tabular-nums">{task.usage.totalTokens.toLocaleString()}</dd>
+          </>
+        )}
+      </dl>
+    </HoverCardContent>
+  );
+}

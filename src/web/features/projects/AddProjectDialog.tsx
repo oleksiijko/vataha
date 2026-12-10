@@ -1,8 +1,9 @@
-import type { Project } from "@shared/contracts";
+import { newProjectSchema, type Project } from "@shared/contracts";
+import type * as React from "react";
 import { useState } from "react";
-import { ApiError, api } from "@/lib/api";
+import { api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
-import { sortErrors } from "@/lib/form-errors";
+import { type FieldErrors, fieldErrorsFromApi, fieldErrorsFromIssues } from "@/lib/field-errors";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -12,150 +13,178 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog";
-import { Field, fieldControlProps } from "@/ui/field";
+import { FailureMessage } from "@/ui/failure";
+import { CommandField, Field, fieldControlProps } from "@/ui/field";
 import { Input } from "@/ui/input";
-import { nameError, pathError } from "./project-form";
 
 type AddProjectDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** Called with the new project once the core has it (it is already in the store). */
   onCreated: (project: Project) => void;
 };
 
-type Errors = { path?: string | undefined; name?: string | undefined };
+/** A browser cannot open a folder picker, so the hint says where to copy the path from. */
+function pathHint(): string {
+  const agent = typeof navigator === "undefined" ? "" : navigator.userAgent;
+  if (/Mac/.test(agent)) return "In Finder, select the folder and press ⌥⌘C to copy its path.";
+  if (/Windows/.test(agent))
+    return "In File Explorer, right-click the folder and choose Copy as path.";
+  return "In your file manager, press Ctrl+L in the folder and copy the path it shows.";
+}
 
-/**
- * Adds a project: a folder on this computer where agents work. Shared by every screen with
- * an "Add project" button. The core's refusals (no such folder, a file, already a project,
- * inside Vataha's data folder) are shown under the path.
- */
+/** "Add project": a folder on disk, an optional name, setup and check commands. */
 export function AddProjectDialog({ open, onOpenChange, onCreated }: AddProjectDialogProps) {
-  const [path, setPath] = useState("");
-  const [name, setName] = useState("");
-  const [errors, setErrors] = useState<Errors>({});
-  const [formError, setFormError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const close = (next: boolean) => {
-    if (busy) return;
-    if (!next) {
-      setPath("");
-      setName("");
-      setErrors({});
-      setFormError(null);
-    }
-    onOpenChange(next);
-  };
-
-  const submit = async () => {
-    const found: Errors = {
-      path: pathError(path) ?? undefined,
-      name: nameError(name, false) ?? undefined,
-    };
-    setErrors(found);
-    setFormError(null);
-    if (found.path || found.name) return;
-    setBusy(true);
-    try {
-      const project = await api.projects.create({
-        path: path.trim(),
-        ...(name.trim() ? { name: name.trim() } : {}),
-      });
-      applyLocally({ t: "project.updated", project });
-      setBusy(false);
-      close(false);
-      onCreated(project);
-    } catch (error) {
-      setBusy(false);
-      if (error instanceof ApiError && (error.status === 400 || error.status === 409)) {
-        // Every refusal of this request is about the folder, unless the core names the name.
-        const sorted = sortErrors(error.message, (field) =>
-          field === "path" || field === "name" ? field : null,
-        );
-        setErrors({
-          path: sorted.fields.path ?? sorted.form ?? undefined,
-          name: sorted.fields.name,
-        });
-        return;
-      }
-      setFormError(error instanceof Error ? error.message : String(error));
-    }
-  };
-
   return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-w-lg">
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg" data-testid="add-project-dialog">
         <DialogHeader>
           <DialogTitle>Add project</DialogTitle>
-          <DialogDescription>A folder on this computer where agents can work.</DialogDescription>
+          <DialogDescription>A folder on this computer where agents work.</DialogDescription>
         </DialogHeader>
-        <form
-          noValidate
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-        >
-          <fieldset disabled={busy} className="grid gap-4">
-            <Field
-              id="project-path"
-              label="Folder"
-              hint="The full path, for example ~/code/my-app."
-              error={errors.path}
-            >
-              <Input
-                {...fieldControlProps("project-path", errors.path, true)}
-                value={path}
-                onChange={(event) => {
-                  setPath(event.target.value);
-                  setErrors((current) => ({ ...current, path: undefined }));
-                }}
-                className="font-mono text-mono"
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </Field>
-            <Field
-              id="project-name"
-              label="Name"
-              labelNote="Optional"
-              hint="Leave empty to use the folder's name."
-              error={errors.name}
-            >
-              <Input
-                {...fieldControlProps("project-name", errors.name, true)}
-                value={name}
-                onChange={(event) => {
-                  setName(event.target.value);
-                  setErrors((current) => ({ ...current, name: undefined }));
-                }}
-                autoComplete="off"
-              />
-            </Field>
-          </fieldset>
-          {formError && (
-            <p role="alert" className="text-ui text-danger-foreground">
-              Not added: {formError}
-            </p>
-          )}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="lg"
-              disabled={busy}
-              onClick={() => close(false)}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" size="lg" disabled={busy}>
-              {busy ? "Adding…" : "Add project"}
-            </Button>
-          </DialogFooter>
-        </form>
+        {/* Unmounted on close, so the form starts empty every time. */}
+        {open && <AddProjectForm onCancel={() => onOpenChange(false)} onCreated={onCreated} />}
       </DialogContent>
     </Dialog>
+  );
+}
+
+const FIELDS = ["path", "name", "setupCommand", "checkCommand"] as const;
+type ProjectField = (typeof FIELDS)[number];
+
+const REWRITE: Partial<Record<ProjectField, string>> = {
+  path: "Paste the full path of a folder, starting with / or a drive letter.",
+};
+
+/** The core's plain-sentence refusals about the folder belong under the path. */
+const placeRefusal = (message: string): ProjectField | null =>
+  /folder|path|file|director/i.test(message) ? "path" : null;
+
+const CONTROL_ID: Record<ProjectField, string> = {
+  path: "project-path",
+  name: "project-name",
+  setupCommand: "project-setup",
+  checkCommand: "project-check",
+};
+
+const lastSegment = (path: string) =>
+  path
+    .trim()
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/)
+    .at(-1) ?? "";
+
+function AddProjectForm({
+  onCancel,
+  onCreated,
+}: {
+  onCancel: () => void;
+  onCreated: (project: Project) => void;
+}) {
+  const [values, setValues] = useState<Record<ProjectField, string>>({
+    path: "",
+    name: "",
+    setupCommand: "",
+    checkCommand: "",
+  });
+  const [errors, setErrors] = useState<FieldErrors<ProjectField>>({});
+  const [saving, setSaving] = useState(false);
+
+  const setValue = (field: ProjectField) => (value: string) => {
+    setValues((current) => ({ ...current, [field]: value }));
+    setErrors((current) => ({ ...current, [field]: undefined, form: undefined }));
+  };
+  const change = (field: ProjectField) => (event: React.ChangeEvent<HTMLInputElement>) =>
+    setValue(field)(event.target.value);
+
+  const showErrors = (next: FieldErrors<ProjectField>) => {
+    setErrors(next);
+    const first = FIELDS.find((field) => next[field] !== undefined);
+    if (first) document.getElementById(CONTROL_ID[first])?.focus();
+  };
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (saving) return;
+    const optional = (value: string) => (value.trim() === "" ? undefined : value);
+    const parsed = newProjectSchema.safeParse({
+      path: values.path,
+      name: optional(values.name),
+      setupCommand: optional(values.setupCommand),
+      checkCommand: optional(values.checkCommand),
+    });
+    if (!parsed.success) {
+      showErrors(fieldErrorsFromIssues(parsed.error.issues, FIELDS, REWRITE));
+      return;
+    }
+    setSaving(true);
+    try {
+      const project = await api.projects.create(parsed.data);
+      applyLocally({ t: "project.updated", project });
+      onCreated(project);
+    } catch (error) {
+      showErrors(fieldErrorsFromApi(error, FIELDS, placeRefusal));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const hint = pathHint();
+  return (
+    <form className="grid gap-4" onSubmit={submit} noValidate>
+      <Field id="project-path" label="Folder" hint={hint} error={errors.path}>
+        <Input
+          {...fieldControlProps("project-path", errors.path, hint)}
+          autoFocus
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="/Users/you/code/my-app"
+          className="font-mono text-mono"
+          value={values.path}
+          onChange={change("path")}
+        />
+      </Field>
+      <Field id="project-name" label="Name" labelNote="optional" error={errors.name}>
+        <Input
+          {...fieldControlProps("project-name", errors.name)}
+          autoComplete="off"
+          placeholder={lastSegment(values.path) || "The folder's name"}
+          value={values.name}
+          onChange={change("name")}
+        />
+      </Field>
+      <CommandField
+        id="project-setup"
+        label="Setup command"
+        labelNote="optional"
+        hint="Runs once in each task's new copy before the agent starts."
+        error={errors.setupCommand}
+        placeholder="bun install"
+        value={values.setupCommand}
+        onChange={setValue("setupCommand")}
+      />
+      <CommandField
+        id="project-check"
+        label="Check command"
+        labelNote="optional"
+        hint="Runs when the agent stops; if it fails, the agent gets the output to fix."
+        error={errors.checkCommand}
+        placeholder="bun test"
+        value={values.checkCommand}
+        onChange={setValue("checkCommand")}
+      />
+      {errors.form && (
+        <div role="alert" className="text-ui text-danger-foreground">
+          <FailureMessage failure={{ message: errors.form, details: errors.details ?? null }} />
+        </div>
+      )}
+      <DialogFooter>
+        <Button variant="ghost" size="lg" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="submit" size="lg" disabled={saving}>
+          {saving ? "Adding…" : "Add project"}
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }

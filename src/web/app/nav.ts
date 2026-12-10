@@ -45,6 +45,7 @@ export const SHORTCUTS = {
   palette: `${MOD}K`,
   sidebar: `${MOD}\\`,
   help: "?",
+  newTask: "N",
 } as const;
 
 export const navShortcut = (entry: NavEntry) => `G ${entry.key.toUpperCase()}`;

@@ -1,4 +1,4 @@
-import { Keyboard, Monitor, Moon, Plus, Sun } from "lucide-react";
+import { FolderPlus, Keyboard, Monitor, Moon, Plus, Sun } from "lucide-react";
 import { useNavigate } from "react-router";
 import { useAgents, useFlows, useRooms, useTasks } from "@/lib/data";
 import { THEME_LABELS, type ThemePreference, useTheme } from "@/lib/theme";
@@ -14,6 +14,7 @@ import {
 } from "@/ui/command";
 import { AgentAvatar } from "@/ui/identity";
 import { StatusGlyph } from "@/ui/status";
+import { openAddProject, openNewTask } from "./dialog-store";
 import { ALL_NAV, navShortcut, SHORTCUTS } from "./nav";
 
 const THEME_ICON = { auto: Monitor, dark: Moon, light: Sun } as const;
@@ -25,8 +26,8 @@ type CommandPaletteProps = {
 };
 
 /**
- * ⌘K: go anywhere, switch the theme, find a task, agent, flow or room. Actions such as
- * "New task" join the first group when their screens exist.
+ * ⌘K: create a task or project, go anywhere, switch the theme, find a task, agent, flow or
+ * room.
  */
 export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandPaletteProps) {
   const navigate = useNavigate();
@@ -48,7 +49,16 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
         <CommandInput placeholder="Search or jump to…" />
         <CommandList>
           <CommandEmpty>Nothing matches.</CommandEmpty>
-          <CommandGroup heading="Go to">
+          <CommandGroup heading="Actions">
+            <CommandItem value="New task" onSelect={() => run(() => openNewTask())}>
+              <Plus />
+              New task
+              <CommandShortcut>{SHORTCUTS.newTask}</CommandShortcut>
+            </CommandItem>
+            <CommandItem value="Add project" onSelect={() => run(openAddProject)}>
+              <FolderPlus />
+              Add project
+            </CommandItem>
             <CommandItem value="New room" onSelect={() => go("/rooms?new=1")}>
               <Plus />
               New room
@@ -57,6 +67,8 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
               <Plus />
               New agent
             </CommandItem>
+          </CommandGroup>
+          <CommandGroup heading="Go to">
             {ALL_NAV.map((entry) => (
               <CommandItem
                 key={entry.to}

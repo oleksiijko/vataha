@@ -91,10 +91,6 @@ export const useFlow = (id: string | undefined) =>
   useAppState((s) => s.flows.find((flow) => flow.id === id) ?? null);
 export const useEngines = () => useAppState((s) => s.engines);
 
-/** How many open tasks need the user: the inbox count and the tab-title count. */
-export const useInboxCount = () =>
-  useAppState((s) => s.tasks.filter((task) => isOpen(task) && task.status === "needs_you").length);
-
 /** Connections are not in `/api/state` and have no frame; actions write their answers here. */
 export const CONNECTIONS_KEY = ["connections"] as const;
 /** No live frames carry connections, so the list is read again whenever a screen opens it. */

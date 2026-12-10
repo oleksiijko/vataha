@@ -3,6 +3,8 @@ import { Outlet, useMatches } from "react-router";
 import { InsetPanel } from "@/ui/layout";
 import { useAttentionAlerts, useDocumentTitleCount } from "./attention";
 import { CommandPalette } from "./command-palette";
+import { openNewTask } from "./dialog-store";
+import { AppDialogs } from "./dialogs";
 import { ShortcutsDialog, useGlobalShortcuts } from "./shortcuts";
 import { Sidebar } from "./sidebar";
 
@@ -89,7 +91,12 @@ export function Shell() {
 
   const togglePalette = useCallback(() => setPaletteOpen((open) => !open), []);
   const showShortcuts = useCallback(() => setShortcutsOpen(true), []);
-  useGlobalShortcuts({ togglePalette, toggleSidebar: toggleRail, showShortcuts });
+  useGlobalShortcuts({
+    togglePalette,
+    toggleSidebar: toggleRail,
+    showShortcuts,
+    newTask: openNewTask,
+  });
   useDocumentTitleCount();
   useAttentionAlerts();
 
@@ -107,6 +114,7 @@ export function Shell() {
         onShowShortcuts={showShortcuts}
       />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <AppDialogs />
     </div>
   );
 }

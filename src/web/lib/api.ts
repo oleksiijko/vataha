@@ -38,6 +38,7 @@ import {
   type ProjectPatch,
   type ProposalAnswer,
   projectSchema,
+  proposalOutcomeSchema,
   publicConnectionSchema,
   type QuestionAnswer,
   type RunFlow,
@@ -270,7 +271,9 @@ export const api = {
     answerQuestion: (requestId: string, body: QuestionAnswer) =>
       request("POST", `/api/questions/${id(requestId)}/answer`, okSchema, { body }),
     answerProposal: (proposalId: string, body: ProposalAnswer) =>
-      request("POST", `/api/setup/proposals/${id(proposalId)}/answer`, okSchema, { body }),
+      request("POST", `/api/setup/proposals/${id(proposalId)}/answer`, proposalOutcomeSchema, {
+        body,
+      }),
   },
 
   rooms: {
