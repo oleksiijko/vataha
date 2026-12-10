@@ -1,4 +1,4 @@
-import type { RoomMessage, RoomWithMembers } from "@shared/contracts";
+import type { RoomWithMembers } from "@shared/contracts";
 import { PanelRightClose, PanelRightOpen, Pause, Play, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
@@ -156,12 +156,7 @@ function RoomView({ room }: { room: RoomWithMembers }) {
           }
         />
         {room.paused && (
-          <PauseBanner
-            room={room}
-            messages={feed.messages}
-            resuming={busy}
-            onResume={() => void setPaused(false)}
-          />
+          <PauseBanner room={room} resuming={busy} onResume={() => void setPaused(false)} />
         )}
         {failure && (
           <div
@@ -188,16 +183,14 @@ function RoomView({ room }: { room: RoomWithMembers }) {
  */
 function PauseBanner({
   room,
-  messages,
   resuming,
   onResume,
 }: {
   room: RoomWithMembers;
-  messages: readonly RoomMessage[];
   resuming: boolean;
   onResume: () => void;
 }) {
-  const byItself = pausedItself(room, messages);
+  const byItself = pausedItself(room);
   return (
     <div
       data-testid="pause-banner"

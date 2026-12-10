@@ -76,13 +76,24 @@ export function groupMessages(messages: readonly RoomMessage[], now: number): Me
 }
 
 /**
- * True when the room paused itself (a limit), false when someone paused it. The core posts a
- * system message "Room paused: <reason> …" when, and only when, it pauses the room itself.
+ * The reasons the core pauses a room with when it stops itself at a limit
+ * (src/core/rooms/wake.ts). Anything else was paused by someone.
  */
-export function pausedItself(room: RoomWithMembers, messages: readonly RoomMessage[]): boolean {
-  if (!room.paused || !room.pauseReason) return false;
-  const prefix = `Room paused: ${room.pauseReason}`;
-  return messages.some((m) => m.sender === "system" && m.text.startsWith(prefix));
+const SELF_PAUSE_REASONS = [
+  /^Agents woke each other \d+ times in a row without you\.$/,
+  /^@\S+ was woken \d+ times in the last hour\.$/,
+];
+
+/** True when the room paused itself at a limit, false when someone paused it. */
+export function pausedItself(room: RoomWithMembers): boolean {
+  const reason = room.paused ? room.pauseReason : null;
+  return reason !== null && SELF_PAUSE_REASONS.some((pattern) => pattern.test(reason));
+}
+
+/** The core's "Room paused: <reason> …" line for the room's current pause. */
+export function isPauseNotice(room: RoomWithMembers, message: RoomMessage): boolean {
+  if (!room.paused || !room.pauseReason || message.sender !== "system") return false;
+  return message.text.startsWith(`Room paused: ${room.pauseReason}`);
 }
 
 export type NamedMember = { taskId: string; handle: string; hasRead: boolean };

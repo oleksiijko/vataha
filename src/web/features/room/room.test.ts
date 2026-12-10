@@ -3,7 +3,7 @@ import type { RoomMessage, RoomWithMembers } from "@shared/contracts";
 import { mergeNewestPage, mergeOlderPage, upsertMessages } from "@/lib/room-messages";
 import { buildDirectory, senderName } from "./members";
 import { activeMention, insertMention, matchMentions, mentionSegments } from "./mentions";
-import { GROUP_GAP_MS, groupMessages, namedMembers, pausedItself } from "./messages";
+import { GROUP_GAP_MS, groupMessages, isPauseNotice, namedMembers, pausedItself } from "./messages";
 
 const NOW = new Date(2026, 11, 10, 15, 0).getTime();
 const MINUTE = 60_000;
@@ -223,20 +223,33 @@ describe("groupMessages", () => {
 });
 
 describe("pausedItself", () => {
-  const reason = "Agents woke each other 6 times in a row without you.";
+  test("reads the core's own limit reasons, whatever messages are loaded", () => {
+    // The two reasons src/core/rooms/wake.ts pauses a room with.
+    for (const reason of [
+      "Agents woke each other 6 times in a row without you.",
+      "@Wren-2 was woken 12 times in the last hour.",
+    ]) {
+      expect(pausedItself(room({ paused: true, pauseReason: reason }))).toBe(true);
+    }
+    expect(pausedItself(room({ paused: true, pauseReason: "Paused by the user." }))).toBe(false);
+    expect(pausedItself(room({ paused: true, pauseReason: "Waiting for the release." }))).toBe(
+      false,
+    );
+    expect(pausedItself(room())).toBe(false);
+  });
+});
 
-  test("is true only when the core posted its own pause line for this reason", () => {
+describe("isPauseNotice", () => {
+  test("is the core's pause line for the room's reason", () => {
+    const reason = "Agents woke each other 6 times in a row without you.";
     const paused = room({ paused: true, pauseReason: reason });
     const line = message(9, {
       sender: "system",
       text: `Room paused: ${reason} Resume the room to let the agents continue.`,
     });
-    expect(pausedItself(paused, [message(1), line])).toBe(true);
-    expect(pausedItself(paused, [message(1)])).toBe(false);
-    expect(pausedItself(room({ paused: true, pauseReason: "Paused by the user." }), [line])).toBe(
-      false,
-    );
-    expect(pausedItself(room(), [line])).toBe(false);
+    expect(isPauseNotice(paused, line)).toBe(true);
+    expect(isPauseNotice(paused, message(1))).toBe(false);
+    expect(isPauseNotice(room(), line)).toBe(false);
   });
 });
 

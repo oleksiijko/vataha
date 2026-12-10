@@ -3,7 +3,7 @@ import { PauseIcon } from "lucide-react";
 import { Link } from "react-router";
 import { MemberAvatar } from "@/features/room/avatars";
 import { type Directory, senderName, useDirectory } from "@/features/room/members";
-import { pausedItself } from "@/features/room/messages";
+import { isPauseNotice } from "@/features/room/messages";
 import { useLatestRoomMessage } from "@/lib/room-messages";
 import { relativeTime, useNow } from "@/lib/time";
 import { Badge } from "@/ui/badge";
@@ -39,7 +39,7 @@ function LatestLine({ room, directory }: { room: RoomWithMembers; directory: Dir
   if (latest.isError) return <span>Couldn't load the latest message.</span>;
   const message = latest.message;
   if (!message) return <span>No messages yet</span>;
-  if (room.paused && pausedItself(room, [message])) return null;
+  if (isPauseNotice(room, message)) return null;
   const text = message.text.replace(/\s+/g, " ");
   if (message.sender === "system") return <span>{text}</span>;
   return (
