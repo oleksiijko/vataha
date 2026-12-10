@@ -199,7 +199,9 @@ export class ExecSession implements EngineSession {
         detached: OWN_PROCESS_GROUP,
       });
     } catch (error) {
-      throw new Error(`Could not start ${this.options.launch.command}: ${messageOf(error)}`);
+      // Bun's reason can quote the arguments: never the message or a secret.
+      const reason = messageOf(error).split(prompt).join("<the message>");
+      throw new Error(this.scrub(`Could not start ${this.options.launch.command}: ${reason}`));
     }
     this.proc = proc;
     const forget = stopOnCoreExit(proc.pid);

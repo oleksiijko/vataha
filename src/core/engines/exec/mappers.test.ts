@@ -462,6 +462,18 @@ describe("antigravity", () => {
 });
 
 describe("commandLineProblem", () => {
+  test("refuses a NUL character in plain words, never echoing the message", () => {
+    const prompt = "keep this\0and this";
+    for (const platform of ["linux", "win32"] as const) {
+      expect(commandLineProblem(["agy", "-p", prompt], prompt, platform)).toBe(
+        "The message contains a NUL character, which a command line cannot carry. Remove it and send the message again.",
+      );
+    }
+    expect(commandLineProblem(["codex", "-c", "x=\0", "-"], null, "linux")).toContain(
+      "connections' settings",
+    );
+  });
+
   test("refuses a prompt over the Windows command-line limit, never truncating", () => {
     expect(commandLineProblem(["agy.exe", "-p", "x"], "x", "win32")).toBeNull();
     const long = "x".repeat(33_000);

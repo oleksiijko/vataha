@@ -79,6 +79,12 @@ export function commandLineProblem(
   prompt: string | null,
   platform: NodeJS.Platform = process.platform,
 ): string | null {
+  const nul = argv.find((arg) => arg.includes("\0"));
+  if (nul !== undefined) {
+    return nul === prompt
+      ? "The message contains a NUL character, which a command line cannot carry. Remove it and send the message again."
+      : "This engine's command line would contain a NUL character, which a command line cannot carry. Check the engine's and its connections' settings.";
+  }
   if (platform === "win32") {
     const shim = /\.(cmd|bat)$/i.test(argv[0] ?? "");
     const unsafe = shim ? argv.slice(1).find((arg) => CMD_SYNTAX.test(arg)) : undefined;

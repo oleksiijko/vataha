@@ -497,6 +497,16 @@ describe("command-line engine details", () => {
     );
   });
 
+  test("a NUL character in an argument prompt is refused without echoing the message", async () => {
+    const h = setup("cursor");
+    const session = h.create();
+    const turn = await h.turn(session.id, "keep this private\0and this");
+    expect(turn.status).toBe("failed");
+    const said = notices(h.items(session.id)).join("\n");
+    expect(said).toContain("NUL character");
+    expect(said).not.toContain("keep this private");
+  }, 20_000);
+
   test("a prompt too long for the command line is refused, not cut", async () => {
     const h = setup("cursor");
     const session = h.create();
