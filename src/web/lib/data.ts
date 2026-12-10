@@ -55,6 +55,15 @@ export function connectStore(client: QueryClient = queryClient): () => void {
   };
 }
 
+/**
+ * Folds an action's answer into the cache right away, as the matching live frame would, so
+ * the screen follows the action even while the socket is slow. The frame still arrives
+ * and is a no-op then; an older copy never overwrites a newer one.
+ */
+export function applyLocally(frame: BusEventFrame, client: QueryClient = queryClient): void {
+  client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
+}
+
 function useAppState<T>(select: (state: State) => T) {
   return useQuery({ queryKey: STATE_KEY, queryFn: loadState, select });
 }
@@ -66,6 +75,8 @@ export const useStateQuery = () => useAppState((state) => state);
 
 /** Tasks that are not archived. */
 export const useTasks = () => useAppState((s) => s.tasks.filter(isOpen));
+/** Every task, archived ones included: room members and agents' history can be archived. */
+export const useAllTasks = () => useAppState((s) => s.tasks);
 export const useTask = (id: string | undefined) =>
   useAppState((s) => s.tasks.find((task) => task.id === id) ?? null);
 export const useAgents = () => useAppState((s) => s.agents);
@@ -83,14 +94,6 @@ export const useEngines = () => useAppState((s) => s.engines);
 /** How many open tasks need the user: the inbox count and the tab-title count. */
 export const useInboxCount = () =>
   useAppState((s) => s.tasks.filter((task) => isOpen(task) && task.status === "needs_you").length);
-
-/**
- * Folds an action's answer into the cache right away, as the matching live frame would, so
- * the screen follows the action even while the socket is slow. The frame still arrives too.
- */
-export function applyLocally(frame: BusEventFrame, client: QueryClient = queryClient): void {
-  client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
-}
 
 /** Connections are not in `/api/state` and have no frame; actions write their answers here. */
 export const CONNECTIONS_KEY = ["connections"] as const;

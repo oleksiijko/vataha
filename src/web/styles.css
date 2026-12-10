@@ -48,7 +48,9 @@
   --brand: hsl(16 100% 60%);
   --tint: 10%;
 
-  /* Agent identity hues: the initial's colour; the tile is the same hue at --agent-tint. */
+  /* Agent identity hues: the initial's colour; the tile is the same hue at --agent-tint.
+     The initial reads at 4.5:1 on its tile over any surface, a selected row included
+     (src/web/agent-colors.test.ts). */
   --agent-red: hsl(2 52% 40%);
   --agent-orange: hsl(22 58% 35%);
   --agent-amber: hsl(38 62% 30%);
@@ -57,7 +59,7 @@
   --agent-blue: hsl(214 52% 40%);
   --agent-violet: hsl(262 42% 45%);
   --agent-pink: hsl(326 46% 40%);
-  --agent-tint: 14%;
+  --agent-tint: 12%;
 
   /* Elevation (level 0 is a border only) */
   --elevation-1: 0 4px 16px -4px hsl(0 0% 0% / 0.12);
@@ -102,7 +104,7 @@
   --agent-blue: hsl(214 52% 72%);
   --agent-violet: hsl(262 42% 74%);
   --agent-pink: hsl(326 46% 73%);
-  --agent-tint: 20%;
+  --agent-tint: 14%;
 
   --elevation-1: 0 4px 16px -4px hsl(0 0% 0% / 0.06);
   --elevation-2: 0 16px 48px -12px hsl(0 0% 0% / 0.14);
