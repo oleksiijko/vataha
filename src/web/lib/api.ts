@@ -7,6 +7,7 @@ import {
   type ConnectionPatch,
   type CustomEngineInput,
   changesSchema,
+  type EngineDriverInput,
   engineSchema,
   errorBodySchema,
   type FlowPatch,
@@ -210,6 +211,9 @@ export const api = {
       request("POST", "/api/engines/custom", engineSchema, { body }),
     removeCustom: (engineId: string) =>
       request("DELETE", `/api/engines/custom/${id(engineId)}`, noContentSchema),
+    /** Picks how Vataha runs the engine; only for one of `engine.drivers`. Answers the engine. */
+    setDriver: (engineId: string, body: EngineDriverInput) =>
+      request("PUT", `/api/engines/${id(engineId)}/driver`, engineSchema, { body }),
   },
 
   agents: {

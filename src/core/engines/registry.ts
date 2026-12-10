@@ -5,8 +5,12 @@ import {
   customEngineInputSchema,
   type Engine,
   type EngineDefinition,
+  type EngineDriver,
   type EngineStatus,
+  type ExecAdapterId,
   engineChoiceSchema,
+  engineDriverInputSchema,
+  engineDriverSchema,
   engineIdSchema,
 } from "@shared/contracts";
 import { ENGINE_DETECT_CACHE_MS } from "@shared/limits";
@@ -16,7 +20,15 @@ import { type Db, transaction } from "../db/db";
 import { getSetting } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
 import { resolveExecutable } from "../platform/process";
+import {
+  type CatalogModel,
+  EFFORT_CHOICES,
+  EXEC_CATALOGS,
+  execReadiness,
+  mergeModels,
+} from "./catalog";
 import { detectEngine } from "./detect";
+import { EXEC_ADAPTERS } from "./exec/adapters";
 import type { EngineRegistry } from "./types";
 
 /** A built-in engine plus what detection needs and the definition does not carry. */
@@ -30,9 +42,11 @@ export interface BuiltinEngine {
 
 export const FAKE_ENGINE_ID = "fake";
 export const FAKE_AGENT_PATH = join(import.meta.dir, "fake", "agent.ts");
+export const FAKE_CLI_PATH = join(import.meta.dir, "exec", "fake-cli.ts");
 
 const CUSTOM_KEY = "engines.custom";
 const CHOICES_KEY = "engines.choices";
+const DRIVERS_KEY = "engines.drivers";
 
 /**
  * The executable a package declares in `bin`, resolved from Vataha's own dependencies so
@@ -74,6 +88,8 @@ export function builtinEngines(
           args: [packageBin("@zed-industries/claude-agent-acp")],
           ...(claude ? { env: { CLAUDE_CODE_EXECUTABLE: claude } } : {}),
         },
+        exec: null,
+        drivers: ["acp"],
         requires: "claude",
         installHint: "Install Claude Code and sign in by running `claude` once.",
         builtin: true,
@@ -91,6 +107,8 @@ export function builtinEngines(
           command: packageBin(`@zed-industries/codex-acp-${process.platform}-${process.arch}`),
           args: [],
         },
+        exec: { command: "codex", args: [], adapter: "codex" },
+        drivers: ["exec", "acp"],
         requires: "codex",
         installHint: "Install Codex (npm install -g @openai/codex) and sign in with `codex login`.",
         builtin: true,
@@ -103,6 +121,8 @@ export function builtinEngines(
         id: "gemini",
         label: "Gemini CLI",
         launch: { command: "gemini", args: ["--acp"] },
+        exec: { command: "gemini", args: [], adapter: "gemini" },
+        drivers: ["exec", "acp"],
         requires: "gemini",
         installHint: "Install Gemini CLI (npm install -g @google/gemini-cli) and sign in.",
         builtin: true,
@@ -112,9 +132,27 @@ export function builtinEngines(
     },
     {
       definition: {
+        id: "cursor",
+        label: "Cursor",
+        // No ACP launch line was verified for cursor-agent; the command line is its driver.
+        launch: { command: "cursor-agent", args: [] },
+        exec: { command: "cursor-agent", args: [], adapter: "cursor" },
+        drivers: ["exec"],
+        requires: "cursor-agent",
+        installHint: `Install the Cursor CLI (${EXEC_CATALOGS.cursor.installHint}) and sign in with \`cursor-agent login\`.`,
+        builtin: true,
+      },
+      versionArgs: ["--version"],
+      // Taken from agetor's driver; not run on the build machine (cursor-agent missing there).
+      experimental: true,
+    },
+    {
+      definition: {
         id: "antigravity",
         label: "Antigravity",
         launch: { command: "agy", args: ["acp"] },
+        exec: { command: "agy", args: [], adapter: "antigravity" },
+        drivers: ["acp", "exec"],
         requires: "agy",
         installHint: "Install the Antigravity CLI (agy) and sign in with `agy login`.",
         builtin: true,
@@ -127,6 +165,8 @@ export function builtinEngines(
         id: "grok-build",
         label: "Grok Build",
         launch: { command: "grok", args: ["agent", "stdio"] },
+        exec: null,
+        drivers: ["acp"],
         requires: "grok",
         installHint: "Install Grok Build: curl -fsSL https://x.ai/cli/install.sh | bash",
         builtin: true,
@@ -135,9 +175,13 @@ export function builtinEngines(
       experimental: true,
     },
   ];
-  if (env.VATAHA_FAKE_ENGINE === "1") engines.push(fakeEngine());
+  if (env.VATAHA_FAKE_ENGINE === "1") {
+    engines.push(fakeEngine(), ...EXEC_ADAPTER_IDS.map((adapter) => fakeExecEngine(adapter)));
+  }
   return engines;
 }
+
+const EXEC_ADAPTER_IDS: ExecAdapterId[] = ["codex", "gemini", "cursor", "antigravity"];
 
 /** The ACP agent in `fake/agent.ts`, for tests. */
 export function fakeEngine(): BuiltinEngine {
@@ -146,6 +190,31 @@ export function fakeEngine(): BuiltinEngine {
       id: FAKE_ENGINE_ID,
       label: "Fake engine",
       launch: { command: process.execPath, args: [FAKE_AGENT_PATH] },
+      exec: null,
+      drivers: ["acp"],
+      requires: process.execPath,
+      installHint: "The fake engine runs with the Bun that runs Vataha.",
+      builtin: true,
+    },
+    versionArgs: ["--version"],
+    experimental: false,
+  };
+}
+
+/** A command-line engine replaying `adapter`'s output format from `exec/fake-cli.ts`, for tests. */
+export function fakeExecEngine(adapter: ExecAdapterId): BuiltinEngine {
+  return {
+    definition: {
+      id: `fake-${adapter}`,
+      label: `Fake ${adapter}`,
+      launch: { command: process.execPath, args: [FAKE_CLI_PATH] },
+      exec: {
+        command: process.execPath,
+        args: [FAKE_CLI_PATH],
+        env: { VATAHA_FAKE_CLI: adapter },
+        adapter,
+      },
+      drivers: ["exec"],
       requires: process.execPath,
       installHint: "The fake engine runs with the Bun that runs Vataha.",
       builtin: true,
@@ -182,6 +251,8 @@ function customDefinition(input: CustomEngineInput): EngineDefinition {
     id: input.id,
     label: input.label,
     launch: { command: input.command, args: input.args, env: input.env },
+    exec: null,
+    drivers: ["acp"],
     requires: input.command,
     installHint: `Install "${input.command}" or fix the command in Settings → Engines.`,
     builtin: false,
@@ -189,13 +260,28 @@ function customDefinition(input: CustomEngineInput): EngineDefinition {
 }
 
 const sameStatus = (a: EngineStatus | undefined, b: EngineStatus) =>
-  a?.installed === b.installed && a.version === b.version && a.problem === b.problem;
+  a?.installed === b.installed &&
+  a.version === b.version &&
+  a.problem === b.problem &&
+  a.loggedIn === b.loggedIn &&
+  a.notice === b.notice;
+
+const driversSchema = z.record(z.string(), engineDriverSchema);
+
+/** The definition detection checks: the exec command line when that is the driver in use. */
+function detectedDefinition(definition: EngineDefinition, driver: EngineDriver): EngineDefinition {
+  return driver === "exec" && definition.exec
+    ? { ...definition, launch: definition.exec }
+    : definition;
+}
 
 export interface EngineRegistryDeps {
   db: Db;
   bus: Bus;
   builtins?: BuiltinEngine[];
   detect?: typeof detectEngine;
+  /** Sign-in check and model discovery of command-line engines. */
+  readiness?: typeof execReadiness;
   now?: () => number;
 }
 
@@ -207,11 +293,23 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   const { db, bus } = deps;
   const builtins = deps.builtins ?? builtinEngines();
   const detect = deps.detect ?? detectEngine;
+  const readiness = deps.readiness ?? execReadiness;
   const now = deps.now ?? Date.now;
   const statuses = new Map<string, EngineStatus>();
+  /** Models a command-line engine's account offers, from its last detection. */
+  const discovered = new Map<string, CatalogModel[]>();
   const inFlight = new Map<string, Promise<void>>();
   let customs = readSetting(db, CUSTOM_KEY, z.array(customEngineInputSchema), []);
   let choices: StoredChoices = readSetting(db, CHOICES_KEY, choicesSchema, {});
+  let drivers = readSetting(db, DRIVERS_KEY, driversSchema, {});
+
+  /** The driver in use: the stored choice when the engine has it, else its default. */
+  const driverOf = (definition: EngineDefinition): EngineDriver => {
+    const chosen = drivers[definition.id];
+    return chosen && definition.drivers.includes(chosen)
+      ? chosen
+      : (definition.drivers[0] ?? "acp");
+  };
 
   const entries = (): BuiltinEngine[] => [
     ...builtins,
@@ -225,12 +323,33 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
 
   function toEngine(entry: BuiltinEngine): Engine {
     const id = entry.definition.id;
-    return {
+    const base = {
       ...entry.definition,
       experimental: entry.experimental,
       status: statuses.get(id) ?? null,
+    };
+    const exec = entry.definition.exec;
+    if (driverOf(entry.definition) === "exec" && exec) {
+      const models = mergeModels(EXEC_CATALOGS[exec.adapter].models, discovered.get(id) ?? []);
+      const efforts = new Set(models.flatMap((m) => m.efforts));
+      return {
+        ...base,
+        driver: "exec",
+        models: models.map((m) => ({ id: m.id, name: m.name, description: m.description })),
+        modes: EFFORT_CHOICES.filter((choice) => efforts.has(choice.id)),
+        modeSupport: Object.fromEntries(models.map((m) => [m.id, m.efforts])),
+        asksPermission: false,
+        mcp: EXEC_ADAPTERS[exec.adapter].prepareMcp !== undefined,
+      };
+    }
+    return {
+      ...base,
+      driver: "acp",
       models: choices[id]?.models ?? [],
       modes: choices[id]?.modes ?? [],
+      modeSupport: {},
+      asksPermission: true,
+      mcp: true,
     };
   }
 
@@ -238,10 +357,19 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     const id = entry.definition.id;
     const running = inFlight.get(id);
     if (running) return running;
-    const run = detect(entry.definition, entry.versionArgs, { now })
-      .then((status) => {
-        const changed = !sameStatus(statuses.get(id), status);
+    const driver = driverOf(entry.definition);
+    const run = detect(detectedDefinition(entry.definition, driver), entry.versionArgs, { now })
+      .then((status) =>
+        driver === "exec" ? readiness(entry.definition, status) : { status, discovered: [] },
+      )
+      .then(({ status, discovered: models }) => {
+        // The driver changed while detection ran; the newer run reports.
+        if (driverOf(entry.definition) !== driver) return;
+        const changed =
+          !sameStatus(statuses.get(id), status) ||
+          JSON.stringify(discovered.get(id) ?? []) !== JSON.stringify(models);
         statuses.set(id, status);
+        discovered.set(id, models);
         // A custom engine removed while detection ran must not reappear.
         const current = entryById(id);
         if (changed && current) bus.emit("engine.updated", { engine: toEngine(current) });
@@ -305,6 +433,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         throw new HttpError(404, `No custom engine "${engineId}"`);
       }
       const remaining = customs.filter((c) => c.id !== engineId);
+      discovered.delete(engineId);
       const { [engineId]: _forgotten, ...kept } = choices;
       transaction(db, () => {
         writeSetting(db, CUSTOM_KEY, remaining);
@@ -314,6 +443,26 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
       choices = kept;
       statuses.delete(engineId);
       bus.emit("engine.removed", { engineId });
+    },
+
+    setDriver(engineId, driver) {
+      const entry = entryById(engineId);
+      if (!entry) throw new HttpError(404, `Unknown engine "${engineId}"`);
+      if (!entry.definition.drivers.includes(driver)) {
+        throw new HttpError(400, `${entry.definition.label} has no ${driver} driver`);
+      }
+      if (driverOf(entry.definition) !== driver) {
+        const updated = { ...drivers, [engineId]: driver };
+        writeSetting(db, DRIVERS_KEY, updated);
+        drivers = updated;
+        // Detection checks the launch line of the driver in use.
+        statuses.delete(engineId);
+        discovered.delete(engineId);
+        void detectOne(entry);
+      }
+      const engine = toEngine(entry);
+      bus.emit("engine.updated", { engine });
+      return engine;
     },
 
     rememberChoices(engineId, reported) {
@@ -330,7 +479,10 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
 
 const refreshQuerySchema = z.object({ engineId: engineIdSchema.optional() });
 
-/** `GET /api/engines`, `POST /api/engines/refresh[?engineId=]`, `POST/DELETE /api/engines/custom…`. */
+/**
+ * `GET /api/engines`, `POST /api/engines/refresh[?engineId=]`, `PUT /api/engines/:id/driver`,
+ * `POST/DELETE /api/engines/custom…`.
+ */
 export function engineRoutes(deps: { engines: EngineRegistry }): RouteModule {
   return [
     { method: "GET", path: "/api/engines", handler: () => json(deps.engines.list()) },
@@ -343,6 +495,14 @@ export function engineRoutes(deps: { engines: EngineRegistry }): RouteModule {
         const { engineId } = readQuery(url, refreshQuerySchema);
         await deps.engines.refresh(engineId);
         return json(deps.engines.list());
+      },
+    },
+    {
+      method: "PUT",
+      path: "/api/engines/:id/driver",
+      async handler({ req, params }) {
+        const { driver } = await readBody(req, engineDriverInputSchema);
+        return json(deps.engines.setDriver(params.id ?? "", driver));
       },
     },
     {
