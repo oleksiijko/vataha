@@ -59,6 +59,29 @@ export async function stopProcessTree(proc: ChildProcess, graceMs = 2_000): Prom
   signalGroup(proc.pid, "SIGKILL");
 }
 
+/** Whether a process with this pid is still running (signal 0 sends nothing). */
+export function isProcessRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The signals that ask a process to stop: Ctrl+C everywhere, closing the terminal, and
+ * SIGTERM on macOS and Linux or Ctrl+Break on Windows (which has no SIGTERM).
+ */
+export const STOP_SIGNALS: readonly NodeJS.Signals[] = IS_WINDOWS
+  ? ["SIGINT", "SIGBREAK", "SIGHUP"]
+  : ["SIGINT", "SIGTERM", "SIGHUP"];
+
+/** Calls `handler` when the core is asked to stop by any of STOP_SIGNALS. */
+export function onStopSignal(handler: (signal: NodeJS.Signals) => void): void {
+  for (const signal of STOP_SIGNALS) process.on(signal, () => handler(signal));
+}
+
 // ─── Stopping children when the core exits ───────────────────────────────────────────────
 
 const tracked = new Set<number>();
@@ -82,10 +105,7 @@ export function stopOnCoreExit(pid: number): () => void {
   if (!reaperInstalled) {
     reaperInstalled = true;
     process.on("exit", stopAllNow);
-    const signals: NodeJS.Signals[] = IS_WINDOWS
-      ? ["SIGINT", "SIGBREAK"]
-      : ["SIGINT", "SIGTERM", "SIGHUP"];
-    for (const signal of signals) {
+    for (const signal of STOP_SIGNALS) {
       process.on(signal, () => {
         stopAllNow();
         if (process.listenerCount(signal) === 1)

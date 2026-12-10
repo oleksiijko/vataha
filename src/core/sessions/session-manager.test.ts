@@ -13,6 +13,7 @@ import { createEngineRegistry, FAKE_AGENT_PATH, fakeEngine } from "../engines/re
 import type { EngineRegistry } from "../engines/types";
 import { startServer } from "../http/server";
 import { createWsHub } from "../http/ws";
+import { isProcessRunning } from "../platform/process";
 import { makeTempDir } from "../testing";
 import {
   createSessionManager,
@@ -430,14 +431,7 @@ describe("SessionManager", () => {
     const pid = Number(texts(h.items(session.id)).at(-1));
     const engineSessionId = getSession(h.db, session.id)?.engineSessionId;
     expect(engineSessionId).toStartWith("fake-");
-    await until(() => {
-      try {
-        process.kill(pid, 0);
-        return false;
-      } catch {
-        return true;
-      }
-    });
+    await until(() => !isProcessRunning(pid));
 
     await promptTurn(h, session.id, "echo-pid");
     expect(Number(texts(h.items(session.id)).at(-1))).not.toBe(pid);

@@ -22,6 +22,8 @@ function tempDir(): string {
 }
 
 const mode = (path: string) => statSync(path).mode & 0o777;
+/** Windows has no POSIX modes; the token file is protected by the user's profile there. */
+const POSIX = process.platform !== "win32";
 
 describe("token file", () => {
   test("is created once with mode 600 and reused", () => {
@@ -29,7 +31,7 @@ describe("token file", () => {
     expect(readToken(dir)).toBeNull();
     const token = loadOrCreateToken(dir);
     expect(token).toMatch(/^[0-9a-f]{64}$/);
-    expect(mode(tokenPath(dir))).toBe(0o600);
+    if (POSIX) expect(mode(tokenPath(dir))).toBe(0o600);
     expect(loadOrCreateToken(dir)).toBe(token);
   });
 
@@ -37,8 +39,9 @@ describe("token file", () => {
     const dir = tempDir();
     loadOrCreateToken(dir);
     chmodSync(tokenPath(dir), 0o644);
-    loadOrCreateToken(dir);
-    expect(mode(tokenPath(dir))).toBe(0o600);
+    const token = loadOrCreateToken(dir);
+    expect(readToken(dir)).toBe(token);
+    if (POSIX) expect(mode(tokenPath(dir))).toBe(0o600);
   });
 
   test("a damaged file is reported, not silently replaced", () => {

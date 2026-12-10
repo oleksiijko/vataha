@@ -34,7 +34,8 @@ export async function makeRepo(
     ["user.name", "Vataha Test"],
     ["user.email", "test@example.invalid"],
     ["commit.gpgsign", "false"],
-    ["core.hooksPath", "/dev/null"],
+    // A folder that does not exist: no hooks, on every platform.
+    ["core.hooksPath", join(dir, ".git", "no-hooks")],
   ] as const) {
     await gitOk(dir, ["config", key, value]);
   }

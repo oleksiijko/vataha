@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { makeTempDir } from "../testing";
 import {
   type Db,
@@ -131,8 +131,9 @@ describe("transaction", () => {
 describe("resolveDataDir", () => {
   test("uses VATAHA_DATA_DIR, else the fallback", () => {
     const dir = tempDir();
-    expect(resolveDataDir({ VATAHA_DATA_DIR: dir }, "/fallback")).toBe(dir);
-    expect(resolveDataDir({ VATAHA_DATA_DIR: "  " }, "/fallback")).toBe("/fallback");
+    const fallback = join(dir, "fallback");
+    expect(resolveDataDir({ VATAHA_DATA_DIR: dir }, fallback)).toBe(resolve(dir));
+    expect(resolveDataDir({ VATAHA_DATA_DIR: "  " }, fallback)).toBe(resolve(fallback));
   });
 
   test("creates a missing data folder", () => {

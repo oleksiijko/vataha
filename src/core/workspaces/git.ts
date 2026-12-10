@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync 
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ChangedFile, Changes, CommitSummary, Task } from "@shared/contracts";
+import { OWN_PROCESS_GROUP, stopProcessTree } from "../platform/process";
 
 /** Every branch Vataha creates starts with this; only such branches are ever deleted. */
 export const BRANCH_PREFIX = "vataha/";
@@ -55,13 +56,18 @@ export async function git(
       stderr: "pipe",
       env: gitEnv(env),
       windowsHide: true,
+      detached: OWN_PROCESS_GROUP,
     });
   } catch (error) {
     throw new GitError("Could not run git. Install git and make sure it is on PATH.", {
       cause: error,
     });
   }
-  const timer = setTimeout(() => proc.kill(), GIT_TIMEOUT_MS);
+  const timer = setTimeout(() => {
+    stopProcessTree(proc, 1_000).catch((error: unknown) =>
+      console.error(`[git] could not stop git ${args[0]}:`, error),
+    );
+  }, GIT_TIMEOUT_MS);
   try {
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),

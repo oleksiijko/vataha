@@ -17,6 +17,7 @@ import {
   mcpRoutes,
 } from "./mcp/server";
 import { registerCrewTools } from "./mcp/tools-crew";
+import { onStopSignal } from "./platform/process";
 import { createRoomService, type Rooms } from "./rooms/rooms";
 import { roomRoutes } from "./rooms/routes";
 import {
@@ -201,7 +202,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   }
 }
 
-/** Starts the core and stops it cleanly on SIGINT or SIGTERM. */
+/** Starts the core and stops it cleanly when asked to (Ctrl+C, SIGTERM, Ctrl+Break…). */
 export async function serveUntilSignal(config: CoreConfig): Promise<Core> {
   const core = await startCore(config);
   let stopping = false;
@@ -217,8 +218,7 @@ export async function serveUntilSignal(config: CoreConfig): Promise<Core> {
       },
     );
   };
-  process.on("SIGINT", () => shutdown("SIGINT"));
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  onStopSignal(shutdown);
   return core;
 }
 

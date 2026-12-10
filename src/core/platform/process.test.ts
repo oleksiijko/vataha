@@ -1,15 +1,11 @@
 import { expect, test } from "bun:test";
 import { basename } from "node:path";
-import { OWN_PROCESS_GROUP, resolveExecutable, stopProcessTree } from "./process";
-
-const isRunning = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
+import {
+  isProcessRunning as isRunning,
+  OWN_PROCESS_GROUP,
+  resolveExecutable,
+  stopProcessTree,
+} from "./process";
 
 test("resolveExecutable finds commands the way the OS would", () => {
   expect(resolveExecutable(process.execPath)).toBe(process.execPath);
