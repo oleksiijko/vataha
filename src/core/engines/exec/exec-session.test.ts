@@ -20,7 +20,7 @@ import {
 import type { CreateSessionInput } from "../../sessions/types";
 import { makeTempDir } from "../../testing";
 import { EXEC_CATALOGS } from "../catalog";
-import { createEngineRegistry, FAKE_CLI_PATH, fakeExecEngine } from "../registry";
+import { createEngineRegistry, FAKE_AGENT_PATH, FAKE_CLI_PATH, fakeExecEngine } from "../registry";
 import type { EngineRegistry } from "../types";
 import { ExecSession } from "./exec-session";
 
@@ -65,11 +65,15 @@ interface Harness {
   leaveRunningTurn(sessionId: string): Turn;
 }
 
-function setup(adapter: ExecAdapterId, overrides: Partial<SessionManagerDeps> = {}): Harness {
+function setup(
+  adapter: ExecAdapterId,
+  overrides: Partial<SessionManagerDeps> = {},
+  builtin = fakeExecEngine(adapter),
+): Harness {
   const db = openDatabase(tempDir());
   cleanups.push(() => db.close());
   const bus = createBus();
-  const engines = createEngineRegistry({ db, bus, builtins: [fakeExecEngine(adapter)] });
+  const engines = createEngineRegistry({ db, bus, builtins: [builtin] });
   const make = () => {
     const manager = createSessionManager({ db, bus, engines, ...overrides });
     cleanups.push(() => manager.stopAll());
@@ -210,6 +214,30 @@ test("codex under Ask first says once that a connection's tools are refused", as
     'Under "Ask first", Codex refuses the tools of github when it runs from its command line: the agent must work freely to use them on this engine.',
   ]);
 }, 20_000);
+
+test("a session keeps the driver it was created with; a new one takes the new driver", async () => {
+  const exec = fakeExecEngine("codex");
+  const dual = {
+    ...exec,
+    definition: {
+      ...exec.definition,
+      launch: { command: process.execPath, args: [FAKE_AGENT_PATH] },
+      drivers: ["exec" as const, "acp" as const],
+    },
+  };
+  const h = setup("codex", {}, dual);
+  const before = h.create();
+  expect((await h.turn(before.id, "reply: from exec")).status).toBe("completed");
+  const thread = h.engineSessionId(before.id);
+  h.engines.setDriver("fake-codex", "acp");
+  await h.sessions.stop(before.id);
+  expect((await h.turn(before.id, "echo-argv")).status).toBe("completed");
+  expect(answers(h.items(before.id)).at(-1)).toContain('"resume"');
+  expect(h.engineSessionId(before.id)).toBe(thread);
+  const after = h.create();
+  expect((await h.turn(after.id, "echo-argv")).status).toBe("completed");
+  expect(answers(h.items(after.id)).at(-1)).not.toStartWith("[");
+}, 30_000);
 
 describe("launch-stdio", () => {
   test("gives the server its variables under their real names and drops the hidden ones", async () => {

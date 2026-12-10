@@ -321,15 +321,16 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   ];
   const entryById = (id: string) => entries().find((e) => e.definition.id === id);
 
-  function toEngine(entry: BuiltinEngine): Engine {
+  /** The engine as its `driver` sees it; detection reports only on the driver in use. */
+  function toEngine(entry: BuiltinEngine, driver = driverOf(entry.definition)): Engine {
     const id = entry.definition.id;
     const base = {
       ...entry.definition,
       experimental: entry.experimental,
-      status: statuses.get(id) ?? null,
+      status: driver === driverOf(entry.definition) ? (statuses.get(id) ?? null) : null,
     };
     const exec = entry.definition.exec;
-    if (driverOf(entry.definition) === "exec" && exec) {
+    if (driver === "exec" && exec) {
       const models = mergeModels(EXEC_CATALOGS[exec.adapter].models, discovered.get(id) ?? []);
       const efforts = new Set(models.flatMap((m) => m.efforts));
       return {
@@ -393,21 +394,23 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     list() {
       const list = entries();
       refreshStale(list);
-      return list.map(toEngine);
+      return list.map((entry) => toEngine(entry));
     },
 
-    get(engineId) {
+    get(engineId, driver) {
       const entry = entryById(engineId);
       if (!entry) return null;
       refreshStale([entry]);
-      return toEngine(entry);
+      return driver && entry.definition.drivers.includes(driver)
+        ? toEngine(entry, driver)
+        : toEngine(entry);
     },
 
     async refresh(engineId) {
       const list = entries().filter((e) => !engineId || e.definition.id === engineId);
       if (engineId && list.length === 0) throw new HttpError(404, `Unknown engine "${engineId}"`);
       await Promise.all(list.map((entry) => detectOne(entry)));
-      return list.map(toEngine);
+      return list.map((entry) => toEngine(entry));
     },
 
     addCustom(input) {

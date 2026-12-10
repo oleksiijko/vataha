@@ -1,6 +1,8 @@
 import {
   type Autonomy,
   autonomySchema,
+  type EngineDriver,
+  engineDriverSchema,
   type ITEM_BASE_KEYS,
   type Item,
   type ItemOfKind,
@@ -86,6 +88,8 @@ interface Launch {
   autonomy: Autonomy;
   preamble: string | null;
   agentId: string | null;
+  /** The driver the session opens with; null until a session older than the column opens. */
+  driver: EngineDriver | null;
 }
 
 interface Live {
@@ -137,6 +141,7 @@ const launchRowSchema = z.object({
   autonomy: autonomySchema,
   preamble: z.string().nullable(),
   agent_id: z.string().nullable(),
+  driver: engineDriverSchema.nullable(),
 });
 
 /** The command a tool call runs, when the engine put one in its input. */
@@ -230,7 +235,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const row = launchRowSchema.parse(
       db
         .query(
-          "SELECT model, engine_mode, autonomy, preamble, agent_id FROM sessions WHERE id = ?1",
+          "SELECT model, engine_mode, autonomy, preamble, agent_id, driver FROM sessions WHERE id = ?1",
         )
         .get(sessionId),
     );
@@ -255,6 +260,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         autonomy: row.autonomy,
         preamble: row.preamble,
         agentId: row.agent_id,
+        driver: row.driver,
       },
       engine: null,
       opening: null,
@@ -478,8 +484,13 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   async function openEngine(live: Live): Promise<EngineSession> {
     const { session } = live;
-    const engine = deps.engines.get(session.engineId);
+    // One driver cannot continue the other's engine session: a session keeps its driver.
+    const engine = deps.engines.get(session.engineId, live.launch.driver ?? undefined);
     if (!engine) throw new Error(`The engine "${session.engineId}" no longer exists`);
+    if (live.launch.driver !== engine.driver) {
+      db.query("UPDATE sessions SET driver = ?1 WHERE id = ?2").run(engine.driver, session.id);
+      live.launch = { ...live.launch, driver: engine.driver };
+    }
     if (engine.status && !engine.status.installed) {
       throw new Error(
         `${engine.label} is not available: ${engine.status.problem}. ${engine.installHint}`,
@@ -735,6 +746,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         role: input.role,
         preamble: input.preamble,
         agent_id: input.agentId ?? null,
+        driver: deps.engines.get(input.engineId)?.driver ?? null,
       });
       return session;
     },
