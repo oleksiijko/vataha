@@ -167,6 +167,8 @@ function AgentCard({
       "Engine not set up"
     ) : readiness.kind === "not_installed" ? (
       <>{engineName} not installed</>
+    ) : readiness.kind === "signed_out" ? (
+      <>{engineName} not signed in</>
     ) : readiness.kind === "problem" ? (
       <>{engineName} needs attention</>
     ) : null;

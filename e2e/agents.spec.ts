@@ -146,6 +146,62 @@ test.describe("agents, injected states", () => {
     await expect(card(page, "Chen")).toBeVisible();
   });
 
+  test("the editor says an engine is signed out and offers the efforts each model takes", async ({
+    page,
+  }) => {
+    const state = crewState();
+    const effort = (id: string) => ({
+      id,
+      name: id[0]?.toUpperCase() + id.slice(1),
+      description: null,
+    });
+    state.engines = state.engines.map((engine) =>
+      engine.id !== "codex"
+        ? engine
+        : {
+            ...engine,
+            driver: "exec" as const,
+            drivers: ["exec" as const],
+            followsRules: false,
+            status: {
+              installed: true,
+              version: "0.155.0",
+              problem: null,
+              loggedIn: false,
+              notice: "Not signed in. Run `codex login`.",
+              checkedAt: Date.now(),
+            },
+            models: [
+              { id: "fast", name: "Fast", description: null },
+              { id: "deep", name: "Deep", description: null },
+            ],
+            modes: [effort("low"), effort("high")],
+            modeSupport: { fast: ["low"], deep: ["low", "high"] },
+          },
+    );
+    await openCrew(page, "/agents", { state });
+    await page.getByRole("button", { name: "New agent" }).click();
+    const sheet = editor(page);
+    await sheet.getByLabel("Engine").click();
+    await page.getByRole("option", { name: /Codex/ }).click();
+    await expect(
+      sheet.getByText("Codex isn't signed in, so this agent can't work yet."),
+    ).toBeVisible();
+    await expect(sheet.getByText("codex login")).toBeVisible();
+
+    await sheet.getByLabel("Model").click();
+    await page.getByRole("option", { name: "Fast" }).click();
+    await sheet.getByText("Advanced").click();
+    await sheet.getByLabel("Effort", { exact: true }).click();
+    await expect(page.getByRole("option", { name: "Low" })).toBeVisible();
+    await expect(page.getByRole("option", { name: "High" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await sheet.getByLabel("Model").click();
+    await page.getByRole("option", { name: "Deep" }).click();
+    await sheet.getByLabel("Effort", { exact: true }).click();
+    await expect(page.getByRole("option", { name: "High" })).toBeVisible();
+  });
+
   test("deleting an agent from its card keeps the keyboard's place in the list", async ({
     page,
   }) => {

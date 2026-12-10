@@ -6,12 +6,14 @@ import {
   draftFrom,
   engineReadiness,
   freeColor,
+  modeChoices,
   newDraft,
   rebaseDraft,
   toNewAgent,
   toPatch,
   validateDraft,
   withEngine,
+  withModel,
 } from "./agent-form";
 
 const NOW = 1_800_000_000_000;
@@ -153,6 +155,51 @@ describe("engine choices", () => {
       ),
     ).toEqual({ kind: "problem", message: "Too old" });
     expect(engineReadiness(engine("a"))).toEqual({ kind: "ready" });
+  });
+
+  test("an engine that says it is signed out is not ready, with its fix", () => {
+    const status = {
+      installed: true,
+      version: "1",
+      problem: null,
+      loggedIn: false,
+      notice: "Not signed in. Run `codex login`.",
+      checkedAt: NOW,
+    };
+    expect(engineReadiness(engine("a", { status }))).toEqual({
+      kind: "signed_out",
+      fix: "Not signed in. Run `codex login`.",
+    });
+    expect(engineReadiness(engine("a", { status: { ...status, notice: null } }))).toEqual({
+      kind: "signed_out",
+      fix: "Install a",
+    });
+    expect(newDraft([engine("out", { status }), engine("fake")], []).engineId).toBe("fake");
+  });
+
+  test("a command-line engine's efforts are the ones the chosen model takes", () => {
+    const effort = (id: string) => ({ id, name: id, description: null });
+    const cli = engine("cli", {
+      driver: "exec",
+      models: [
+        { id: "fast", name: "Fast", description: null },
+        { id: "deep", name: "Deep", description: null },
+      ],
+      modes: [effort("low"), effort("medium"), effort("high")],
+      modeSupport: { fast: ["low"], deep: ["low", "medium", "high"] },
+    });
+    expect(modeChoices(cli, "fast").map((m) => m.id)).toEqual(["low"]);
+    expect(modeChoices(cli, "deep").map((m) => m.id)).toEqual(["low", "medium", "high"]);
+    // No model chosen, or one the engine did not list: every effort.
+    expect(modeChoices(cli, null).map((m) => m.id)).toEqual(["low", "medium", "high"]);
+    // Picking a model that does not take the chosen effort drops the effort.
+    const chosen = draft({ engineId: "cli", model: "deep", engineMode: "high" });
+    expect(withModel(chosen, cli, "fast")).toMatchObject({ model: "fast", engineMode: null });
+    expect(withModel(chosen, cli, "deep")).toMatchObject({ model: "deep", engineMode: "high" });
+    expect(withEngine(draft({ model: "fast", engineMode: "high" }), cli)).toMatchObject({
+      model: "fast",
+      engineMode: null,
+    });
   });
 
   test("a new agent starts on the first ready engine, in the least-used colour", () => {

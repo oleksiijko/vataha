@@ -33,12 +33,14 @@ import {
   draftFrom,
   type EngineReadiness,
   engineReadiness,
+  modeChoices,
   newDraft,
   rebaseDraft,
   toNewAgent,
   toPatch,
   validateDraft,
   withEngine,
+  withModel,
 } from "./agent-form";
 
 /** The Select value standing for "no choice: the engine's default". */
@@ -49,6 +51,7 @@ const READINESS_SUFFIX: Record<EngineReadiness["kind"], string> = {
   missing: "",
   unchecked: " — not checked yet",
   not_installed: " — not installed",
+  signed_out: " — not signed in",
   problem: " — needs attention",
 };
 
@@ -321,7 +324,7 @@ function EditorForm({
           />
         </Field>
 
-        {engine && engine.modes.length > 0 && (
+        {engine && modeChoices(engine, draft.model).length > 0 && (
           <details className="group rounded-lg border border-border">
             <summary className="flex h-9 cursor-pointer items-center px-3 font-medium text-ui select-none">
               Advanced
@@ -513,6 +516,10 @@ function EngineNotice({
         {label} isn't installed on this computer, so this agent can't work yet.{" "}
         <InlineCode text={readiness.fix} />
       </>
+    ) : readiness.kind === "signed_out" ? (
+      <>
+        {label} isn't signed in, so this agent can't work yet. <InlineCode text={readiness.fix} />
+      </>
     ) : readiness.kind === "problem" ? (
       <>
         {label} can't run yet: <InlineCode text={readiness.message} />
@@ -576,7 +583,7 @@ function ModelField({
         id={id}
         value={draft.model}
         choices={engine.models}
-        onChange={(model) => onChange({ model })}
+        onChange={(model) => onChange(withModel(draft, engine, model))}
       />
     </Field>
   );
@@ -593,17 +600,23 @@ function ModeField({
   engine: Engine;
   onChange: (patch: Partial<AgentDraft>) => void;
 }) {
-  const chosen = engine.modes.find((mode) => mode.id === draft.engineMode);
+  const choices = modeChoices(engine, draft.model);
+  const chosen = choices.find((mode) => mode.id === draft.engineMode);
+  // On the command line the modes are reasoning efforts, each model taking its own.
+  const effort = engine.driver === "exec";
   return (
-    <Field id={id} label="Mode" error={undefined}>
+    <Field id={id} label={effort ? "Effort" : "Mode"} error={undefined}>
       <ChoiceSelect
         id={id}
         value={draft.engineMode}
-        choices={engine.modes}
+        choices={choices}
         onChange={(engineMode) => onChange({ engineMode })}
       />
       <p className="text-meta text-muted-foreground">
-        {chosen?.description ?? `How ${engine.label} works by default.`}
+        {chosen?.description ??
+          (effort
+            ? `How hard ${engine.label} thinks by default.`
+            : `How ${engine.label} works by default.`)}
       </p>
     </Field>
   );

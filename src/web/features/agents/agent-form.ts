@@ -54,6 +54,7 @@ export type EngineReadiness =
   | { kind: "missing" }
   | { kind: "unchecked" }
   | { kind: "not_installed"; fix: string }
+  | { kind: "signed_out"; fix: string }
   | { kind: "problem"; message: string };
 
 export function engineReadiness(engine: Engine | undefined): EngineReadiness {
@@ -61,6 +62,9 @@ export function engineReadiness(engine: Engine | undefined): EngineReadiness {
   if (!engine.status) return { kind: "unchecked" };
   if (!engine.status.installed) return { kind: "not_installed", fix: engine.installHint };
   if (engine.status.problem) return { kind: "problem", message: engine.status.problem };
+  if (engine.status.loggedIn === false) {
+    return { kind: "signed_out", fix: engine.status.notice ?? engine.installHint };
+  }
   return { kind: "ready" };
 }
 
@@ -103,15 +107,34 @@ export function draftFrom(agent: Agent): AgentDraft {
  * engine's default, so an agent never keeps a choice that belongs to another engine.
  */
 export function withEngine(draft: AgentDraft, engine: Engine | undefined): AgentDraft {
-  const offers = (list: Engine["models"] | undefined, id: string | null) =>
-    id !== null && (list ?? []).some((choice) => choice.id === id);
+  const model = offers(engine?.models, draft.model) ? draft.model : null;
   return {
     ...draft,
     engineId: engine?.id ?? "",
-    model: offers(engine?.models, draft.model) ? draft.model : null,
-    engineMode: offers(engine?.modes, draft.engineMode) ? draft.engineMode : null,
+    model,
+    engineMode:
+      engine && offers(modeChoices(engine, model), draft.engineMode) ? draft.engineMode : null,
   };
 }
+
+/** The model picked, dropping an effort (or mode) that model does not take. */
+export function withModel(draft: AgentDraft, engine: Engine, model: string | null): AgentDraft {
+  const engineMode = offers(modeChoices(engine, model), draft.engineMode) ? draft.engineMode : null;
+  return { ...draft, model, engineMode };
+}
+
+/**
+ * The modes `model` accepts: on a command-line engine these are reasoning efforts, and
+ * `modeSupport` lists the ones each model takes. A model it does not list, or no model,
+ * takes every mode.
+ */
+export function modeChoices(engine: Engine, model: string | null): Engine["modes"] {
+  const supported = model === null ? undefined : engine.modeSupport[model];
+  return supported ? engine.modes.filter((mode) => supported.includes(mode.id)) : engine.modes;
+}
+
+const offers = (list: Engine["models"] | undefined, id: string | null) =>
+  id !== null && (list ?? []).some((choice) => choice.id === id);
 
 /**
  * Field errors, in the user's words. An engine that is not installed is a warning, not an
