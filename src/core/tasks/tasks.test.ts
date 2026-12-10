@@ -558,6 +558,55 @@ describe("status", () => {
 
 // ─── Setup and the check gate ────────────────────────────────────────────────────────────
 
+describe("a session that never got its prompt", () => {
+  test("is discarded when the task's agent or the agent's settings changed", async () => {
+    const h = await harness({ setupCommand: bunLine("Bun.sleepSync(30000)") });
+    h.db.query("UPDATE agents SET autonomy = 'free' WHERE id = ?1").run(h.agent.id);
+    const now = Date.now();
+    const careful: Agent = {
+      ...h.agent,
+      id: newId(),
+      name: "Careful",
+      autonomy: "ask",
+      instructions: "Ask before anything",
+      model: "careful-model",
+      createdAt: now,
+      updatedAt: now,
+    };
+    insertRow(h.db, "agents", agentToRow(careful));
+    const task = await h.create({ agentId: h.agent.id });
+    const begun = h.tasks.begin(task.id);
+    await waitFor(() => h.task(task.id).activity === "Running setup", "setup running");
+    await h.tasks.stop(task.id);
+    await begun.done;
+
+    h.tasks.update(task.id, { agentId: careful.id });
+    h.db.query("UPDATE projects SET setup_command = NULL").run();
+    await h.start(task.id);
+    const used = h.sessions.created.at(-1);
+    expect(h.sessions.created).toHaveLength(2);
+    expect(used).toMatchObject({ autonomy: "ask", model: "careful-model", agentId: careful.id });
+    expect(used?.preamble).toContain("Ask before anything");
+  }, 20_000);
+
+  test("is discarded when its agent was edited since", async () => {
+    const h = await harness({ setupCommand: bunLine("Bun.sleepSync(30000)") });
+    const task = await h.create();
+    const begun = h.tasks.begin(task.id);
+    await waitFor(() => h.task(task.id).activity === "Running setup", "setup running");
+    await h.tasks.stop(task.id);
+    await begun.done;
+
+    h.db
+      .query("UPDATE agents SET autonomy = 'ask', updated_at = ?2 WHERE id = ?1")
+      .run(h.agent.id, Date.now() + 1);
+    h.db.query("UPDATE projects SET setup_command = NULL").run();
+    await h.start(task.id);
+    expect(h.sessions.created).toHaveLength(2);
+    expect(h.sessions.created.at(-1)?.autonomy).toBe("ask");
+  }, 20_000);
+});
+
 describe("setup command", () => {
   test("runs once in a fresh worktree, before the first prompt", async () => {
     const h = await harness({ setupCommand: WRITE_SETUP_MARK });

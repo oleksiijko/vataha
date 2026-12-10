@@ -420,7 +420,16 @@ For a task with `isolation: "worktree"` in a git repository:
 - On first start, `git worktree add -b vataha/<slug>-<short-id> <dataDir>/worktrees/<taskId> <baseSha>`.
 - Reuse the worktree on later turns and never run `git checkout` in it.
 - `remove` deletes the worktree and the branch Vataha created — never the
-  repository's default branch, and never a branch another task holds.
+  repository's default branch, and never a branch another task holds. Without
+  `?force=true`, `DELETE /api/tasks/:id` first checks what that would lose and
+  answers 409 `{ error, unmergedCommits, uncommittedFiles }` instead when the
+  branch (or the worktree's HEAD) has commits no other local branch, remote
+  branch or tag contains, or the worktree has uncommitted files. Nothing is
+  stopped before the check. Archiving never deletes a worktree or a branch.
+- A session that never got its prompt (a start stopped during setup) is reused
+  on the next start only while it was made for the task's current agent and
+  that agent was not edited since; otherwise a new session is made, so the
+  task never runs with another agent's autonomy, model or instructions.
 - Changes: `GET /tasks/:id/changes` returns the file list with added/removed
   counts and a unified diff against `baseSha`, untracked files included.
 

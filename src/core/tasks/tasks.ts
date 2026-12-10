@@ -4,12 +4,14 @@
 import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import type {
+  Agent,
   Attention,
   BlockAccess,
   Changes,
   Item,
   Project,
   Room,
+  Session,
   Task,
   TaskEvent,
   TaskStatus,
@@ -384,6 +386,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   // ─── Starting ──────────────────────────────────────────────────────────────────────────
 
+  /** Whether the session was made for this agent, after the agent's last edit. */
+  function launchedAsAgent(session: Session, agent: Agent): boolean {
+    const row = db
+      .query<{ agent_id: string | null }, [string]>("SELECT agent_id FROM sessions WHERE id = ?1")
+      .get(session.id);
+    return row?.agent_id === agent.id && agent.updatedAt <= session.createdAt;
+  }
+
   /** Workspace, session, setup command, then the task's prompt. */
   async function runFirstPrompt(taskId: string, signal: AbortSignal): Promise<void> {
     const task = mustTask(taskId);
@@ -393,8 +403,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const workspace = await prepareWorkspace(task, project);
       if (signal.aborted) return null;
       let session = getTaskSession(db, taskId);
-      // A session that never got its prompt is reused, unless the agent changed engine since.
-      if (!session || (agent && session.engineId !== agent.engineId)) {
+      // A session that never got its prompt is reused only while it would launch exactly as
+      // the task's agent says now: same agent, not edited since the session was made.
+      if (!session || !agent || !launchedAsAgent(session, agent)) {
         if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
         session = sessions.create({
           kind: "task",
@@ -406,6 +417,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           autonomy: agent.autonomy,
           role: "crew",
           preamble: preambleFor(task, agent.instructions),
+          agentId: agent.id,
         });
         sessionTasks.set(session.id, taskId);
       }

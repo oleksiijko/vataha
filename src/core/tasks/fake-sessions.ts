@@ -109,6 +109,11 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
         createdAt: Date.now(),
       };
       insertRow(db, "sessions", sessionToRow(session, randomHex()));
+      // The real manager stores the agent with the launch settings; the task service reads it.
+      db.query("UPDATE sessions SET agent_id = ?2 WHERE id = ?1").run(
+        session.id,
+        input.agentId ?? null,
+      );
       states.set(session.id, { running: null, queue: [], next: null, seq: 0 });
       fake.created.push(input);
       return session;
