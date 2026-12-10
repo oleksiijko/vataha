@@ -70,9 +70,10 @@ too close to either "working" blue or "needs you" amber.
 
 Agents carry an identity colour chosen from eight fixed muted hues. It appears
 only on the agent's avatar tile (tinted background, coloured initial), never on
-text, borders or buttons. The tile is the hue at 14% (light) or 20% (dark) over
+text, borders or buttons. The tile is the hue at 12% (light) or 14% (dark) over
 the surface; the initial is the hue itself, tuned per hue to reach 4.5:1 on its
-own tile:
+own tile over every surface, a selected row (`accent`) included
+(`src/web/agent-colors.test.ts` checks it):
 
 | Hue    | Light       | Dark        |
 | ------ | ----------- | ----------- |
