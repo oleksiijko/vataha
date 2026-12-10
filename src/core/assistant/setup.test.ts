@@ -92,6 +92,28 @@ async function toolCall(key: string, core: TestCore, name: string, args = {}) {
 // ─── One core with the fake engine and fake flows ───────────────────────────────────────
 
 const flowsMade: { id: string; name: string; graph: FlowGraph }[] = [];
+/** When set, createFlow waits for it: the test acts while a plan is being applied. */
+let flowGate: { reached: () => void; open: Promise<void> } | null = null;
+function holdFlows() {
+  let reached = () => {};
+  let open = () => {};
+  const gate = {
+    reached: new Promise<void>((r) => {
+      reached = r;
+    }),
+    open: new Promise<void>((r) => {
+      open = r;
+    }),
+  };
+  flowGate = { reached, open: gate.open };
+  return {
+    reached: gate.reached,
+    release() {
+      flowGate = null;
+      open();
+    },
+  };
+}
 const fakeFlows: SetupFlows = {
   templates: [
     {
@@ -126,7 +148,12 @@ const fakeFlows: SetupFlows = {
     },
   ],
   validateFlowGraph: (graph) => (graph.blocks.length > 0 ? null : "A flow needs a block."),
-  createFlow(graph, name) {
+  async createFlow(graph, name) {
+    const gate = flowGate;
+    if (gate) {
+      gate.reached();
+      await gate.open;
+    }
     const flow = { id: newId(), name, graph };
     flowsMade.push(flow);
     return { id: flow.id };
@@ -695,6 +722,29 @@ describe("the setup chat", () => {
         flowId: null,
       });
       expect(await agentSaid((t) => t.includes("was archived"))).toContain(source.id);
+    });
+
+    test("a task started while its break down is applied is left as it is", async () => {
+      const source = await todoTask("Started meanwhile.");
+      await withPlan(source, parts(source.id));
+      await call<SetupView>("POST", `/api/tasks/${source.id}/break-down`);
+      const proposal = await pendingProposal();
+      const gate = holdFlows();
+      const applying = answer(proposal, { decision: "apply", runInOrder: true });
+      await gate.reached;
+      // The user starts the original task while the flow is being created.
+      await call("POST", `/api/tasks/${source.id}/start`, undefined, 202);
+      gate.release();
+      const outcome = await applying;
+      expect(outcome.proposal.status).toBe("applied");
+      expect(getTask(core.db, source.id)?.archivedAt).toBeNull();
+      expect(await agentSaid((t) => t.includes("had started"))).toContain(
+        "The original task had started, so it was left as it is.",
+      );
+      // Its own short turn ends, so it holds the project folder no longer.
+      await eventually(() =>
+        getTask(core.db, source.id)?.status === "working" ? undefined : true,
+      );
     });
 
     test("from a task, run in order as one flow", async () => {

@@ -101,8 +101,8 @@ export interface OutcomeInput {
   results: SetupResult[];
   edited: boolean;
   breakDown: BreakDown | null;
-  /** For a break down of a task: whether the task was archived, or why not. */
-  archive: { ok: true } | { ok: false; error: string } | null;
+  /** For a break down of a task: archived, left because it had started, or why it failed. */
+  archive: "archived" | "started" | { error: string } | null;
 }
 
 /** The outcome as the agent gets it: the tool's answer, or a message when the call is gone. */
@@ -124,9 +124,15 @@ export function outcomeText(input: OutcomeInput): string {
     lines.push("The parts were created as one flow that runs them in order.");
   }
   const sourceId = input.breakDown?.taskId;
-  if (sourceId && input.archive?.ok) lines.push(`The original task ${sourceId} was archived.`);
-  if (sourceId && input.archive && !input.archive.ok) {
-    lines.push(`The original task ${sourceId} could not be archived: ${input.archive.error}`);
+  const archive = input.archive;
+  if (sourceId && archive) {
+    lines.push(
+      archive === "archived"
+        ? `The original task ${sourceId} was archived.`
+        : archive === "started"
+          ? "The original task had started, so it was left as it is."
+          : `The original task ${sourceId} could not be archived: ${archive.error}`,
+    );
   }
   lines.push(
     input.status === "applied"

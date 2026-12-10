@@ -296,11 +296,22 @@ export function createSetupService(deps: SetupDeps): SetupService {
 
     let archive: OutcomeInput["archive"] = null;
     if (sourceId && !applied.failed) {
-      try {
-        await deps.tasks.archive(sourceId);
-        archive = { ok: true };
-      } catch (error) {
-        archive = { ok: false, error: failureText(error) };
+      // The user may have started it while the plan was applied: then it stays.
+      const source = getTask(db, sourceId);
+      const running = db
+        .query(
+          "SELECT 1 FROM turns JOIN sessions ON sessions.id = turns.session_id WHERE sessions.task_id = ?1 AND turns.status = 'running'",
+        )
+        .get(sourceId);
+      if (source?.archivedAt !== null || source.status !== "todo" || running) {
+        archive = "started";
+      } else {
+        try {
+          await deps.tasks.archive(sourceId);
+          archive = "archived";
+        } catch (error) {
+          archive = { error: failureText(error) };
+        }
       }
     }
     const status = applied.failed ? "failed" : "applied";
@@ -310,7 +321,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
       JSON.stringify(applied.results),
     );
     const saved = sessions.updateProposal(item.id, { status, results: applied.results });
-    if (archive && !archive.ok && row.session_id) {
+    if (typeof archive === "object" && archive !== null && row.session_id) {
       sessions.addNotice(row.session_id, {
         level: "warning",
         text: `The parts were created, but the original task was not archived: ${archive.error}`,
