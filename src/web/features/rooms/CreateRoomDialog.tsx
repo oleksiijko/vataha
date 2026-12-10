@@ -3,7 +3,7 @@ import { NAME_MAX } from "@shared/limits";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { api } from "@/lib/api";
-import { foldIntoState, useAgents, useProjects, useRooms, useTasks } from "@/lib/data";
+import { applyLocally, useAgents, useProjects, useRooms, useTasks } from "@/lib/data";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
@@ -72,7 +72,7 @@ export function CreateRoomDialog({ open, onOpenChange }: CreateRoomDialogProps) 
     setSaving(true);
     try {
       const room = await api.rooms.create({ name: trimmed, taskIds: [...picked] });
-      foldIntoState({ t: "room.updated", room });
+      applyLocally({ t: "room.updated", room });
       // Cancelled while the request was out: the room exists, but don't move the user.
       if (!stillOpen.current) return;
       onOpenChange(false);

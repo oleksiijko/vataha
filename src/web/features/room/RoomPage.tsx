@@ -6,7 +6,7 @@ import { CreateRoomDialog } from "@/features/rooms/CreateRoomDialog";
 import { useNewRoomFlag } from "@/features/rooms/RoomsPage";
 import { CompactRoomRow, sortRooms } from "@/features/rooms/room-list";
 import { api } from "@/lib/api";
-import { foldIntoState, useRoom, useRooms, useStateQuery } from "@/lib/data";
+import { applyLocally, useRoom, useRooms, useStateQuery } from "@/lib/data";
 import { useRoomMessages } from "@/lib/room-messages";
 import { Button } from "@/ui/button";
 import { IconButton } from "@/ui/icon-button";
@@ -117,7 +117,7 @@ function RoomView({ room }: { room: RoomWithMembers }) {
     setFailure(null);
     try {
       const next = paused ? await api.rooms.pause(room.id) : await api.rooms.resume(room.id);
-      foldIntoState({ t: "room.updated", room: next });
+      applyLocally({ t: "room.updated", room: next });
     } catch (error) {
       setFailure(
         error instanceof Error

@@ -3,7 +3,7 @@ import { UserMinus, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
-import { foldIntoState, useAgents, useRooms, useTasks } from "@/lib/data";
+import { applyLocally, useAgents, useRooms, useTasks } from "@/lib/data";
 import {
   Command,
   CommandEmpty,
@@ -127,7 +127,7 @@ function AddMember({ room }: { room: RoomWithMembers }) {
     setAdding(task.id);
     setFailure(null);
     try {
-      foldIntoState({
+      applyLocally({
         t: "room.updated",
         room: await api.rooms.addMember(room.id, { taskId: task.id }),
       });

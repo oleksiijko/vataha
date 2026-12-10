@@ -56,11 +56,11 @@ export function connectStore(client: QueryClient = queryClient): () => void {
 }
 
 /**
- * Folds an API answer into the state as if its live frame had arrived, so a screen can use
- * what it just created or changed without waiting for the frame. The frame, when it comes,
- * is the same change and folds in to the same state.
+ * Folds an action's answer into the cache right away, as the matching live frame would, so
+ * the screen follows the action even while the socket is slow. The frame still arrives
+ * and is a no-op then; an older copy never overwrites a newer one.
  */
-export function foldIntoState(frame: BusEventFrame, client: QueryClient = queryClient): void {
+export function applyLocally(frame: BusEventFrame, client: QueryClient = queryClient): void {
   client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
 }
 

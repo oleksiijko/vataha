@@ -3,7 +3,7 @@ import { Bot, MoreHorizontal, Pencil, Plus, Trash2, TriangleAlert } from "lucide
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { api } from "@/lib/api";
-import { foldIntoState, useAgents, useAllTasks, useEngines, useStateQuery } from "@/lib/data";
+import { applyLocally, useAgents, useAllTasks, useEngines, useStateQuery } from "@/lib/data";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -258,7 +258,7 @@ function DeleteAgentDialog({
     setFailure(null);
     try {
       await api.agents.remove(shown.id);
-      foldIntoState({ t: "agent.removed", agentId: shown.id });
+      applyLocally({ t: "agent.removed", agentId: shown.id });
       onDeleted();
     } catch (error) {
       setFailure(error instanceof Error ? error.message : "The agent was not deleted.");

@@ -4,7 +4,7 @@ import { TriangleAlert } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ApiError, api } from "@/lib/api";
-import { foldIntoState } from "@/lib/data";
+import { applyLocally } from "@/lib/data";
 import { Button } from "@/ui/button";
 import { Hint } from "@/ui/help";
 import { AgentAvatar, EngineGlyph } from "@/ui/identity";
@@ -121,9 +121,9 @@ function EditorForm({ agent, agents, engines, onClose, onDelete }: Omit<AgentEdi
       if (agent) {
         const patch = toPatch(agent, draft);
         if (patch)
-          foldIntoState({ t: "agent.updated", agent: await api.agents.update(agent.id, patch) });
+          applyLocally({ t: "agent.updated", agent: await api.agents.update(agent.id, patch) });
       } else {
-        foldIntoState({ t: "agent.updated", agent: await api.agents.create(toNewAgent(draft)) });
+        applyLocally({ t: "agent.updated", agent: await api.agents.create(toNewAgent(draft)) });
       }
       onClose();
     } catch (error) {
@@ -438,7 +438,7 @@ function EngineNotice({
     setCheckFailure(null);
     try {
       for (const next of await api.engines.refresh())
-        foldIntoState({ t: "engine.updated", engine: next });
+        applyLocally({ t: "engine.updated", engine: next });
     } catch (error) {
       setCheckFailure(error instanceof Error ? error.message : "The check did not finish.");
     } finally {
