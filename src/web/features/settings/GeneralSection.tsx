@@ -150,7 +150,7 @@ function DefaultAgentRow() {
         label="Default agent"
         description={description}
         below={
-          <p className="text-meta text-danger-foreground">
+          <p role="alert" className="text-meta text-danger-foreground">
             Couldn't load this setting: {(settings.error ?? agents.error)?.message}
           </p>
         }
@@ -174,7 +174,9 @@ function DefaultAgentRow() {
       description={description}
       below={
         save.isError ? (
-          <p className="text-meta text-danger-foreground">Not saved: {save.error.message}</p>
+          <p role="alert" className="text-meta text-danger-foreground">
+            Not saved: {save.error.message}
+          </p>
         ) : saved ? (
           <p role="status" className="text-meta text-muted-foreground">
             Saved.
@@ -239,7 +241,7 @@ function VersionRow() {
       {health.isPending ? (
         <Skeleton className="h-4 w-16" />
       ) : health.isError ? (
-        <span className="flex items-center gap-2 text-ui text-danger-foreground">
+        <span role="alert" className="flex items-center gap-2 text-ui text-danger-foreground">
           Couldn't read
           <Button variant="outline" size="sm" onClick={() => void health.refetch()}>
             Try again

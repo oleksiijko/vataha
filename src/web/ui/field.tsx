@@ -27,7 +27,7 @@ export function Field({ id, label, labelNote, hint, error, children, className }
       </label>
       {children}
       {error ? (
-        <p id={`${id}-error`} className="text-meta text-danger-foreground">
+        <p id={`${id}-error`} role="alert" className="text-meta text-danger-foreground">
           {error}
         </p>
       ) : (

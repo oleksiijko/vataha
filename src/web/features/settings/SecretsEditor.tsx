@@ -129,7 +129,7 @@ export function SecretsEditor({ label, noun, rows, onChange, errors, error }: Se
                   )}
                 </div>
                 {(rowErrors?.name || rowErrors?.value) && (
-                  <p id={errorId} className="text-meta text-danger-foreground">
+                  <p id={errorId} role="alert" className="text-meta text-danger-foreground">
                     {[rowErrors.name, rowErrors.value].filter(Boolean).join(" ")}
                   </p>
                 )}
@@ -138,7 +138,11 @@ export function SecretsEditor({ label, noun, rows, onChange, errors, error }: Se
           })}
         </ul>
       )}
-      {error && <p className="text-meta text-danger-foreground">{error}</p>}
+      {error && (
+        <p role="alert" className="text-meta text-danger-foreground">
+          {error}
+        </p>
+      )}
       <Button
         type="button"
         variant="ghost"

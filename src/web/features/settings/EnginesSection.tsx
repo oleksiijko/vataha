@@ -325,7 +325,9 @@ function DriverChoice({ engine }: { engine: Engine }) {
       </ul>
       <div aria-live="polite" className="text-meta">
         {change.isError ? (
-          <p className="text-danger-foreground">Not changed: {change.error.message}</p>
+          <p role="alert" className="text-danger-foreground">
+            Not changed: {change.error.message}
+          </p>
         ) : changedFrom && changedFrom !== engine.driver ? (
           <p className="text-muted-foreground">
             Saved. Sessions already started keep the {DRIVER_LABEL[changedFrom]} driver; tasks and

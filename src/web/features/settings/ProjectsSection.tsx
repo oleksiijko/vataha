@@ -315,9 +315,13 @@ function ProjectFormView({ project }: { project: Project }) {
       <div className="flex flex-wrap items-center justify-end gap-3">
         <p aria-live="polite" className="mr-auto text-meta">
           {errors.form ? (
-            <span className="text-danger-foreground">Not saved: {errors.form}</span>
+            <span role="alert" className="text-danger-foreground">
+              Not saved: {errors.form}
+            </span>
           ) : save.isError ? (
-            <span className="text-danger-foreground">Not saved. Fix the fields above.</span>
+            <span role="alert" className="text-danger-foreground">
+              Not saved. Fix the fields above.
+            </span>
           ) : saved ? (
             <span className="text-muted-foreground">Saved.</span>
           ) : !patch ? (
@@ -360,7 +364,7 @@ function Isolation({ project }: { project: Project }) {
       {branches.isPending ? (
         <Skeleton className="h-4 w-80" />
       ) : branches.isError ? (
-        <p className="text-ui text-danger-foreground">
+        <p role="alert" className="text-ui text-danger-foreground">
           Couldn't read the folder: {branches.error.message}{" "}
           <Button variant="link" className="h-auto p-0" onClick={() => void branches.refetch()}>
             Try again

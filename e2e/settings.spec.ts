@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { Agent, Engine, Project, PublicConnection, Task } from "@shared/contracts";
-import { sampleEngine } from "../src/web/app/preview/sample-data";
+import { SAMPLE_PROJECT_ID, sampleEngine } from "../src/web/app/preview/sample-data";
 import { openApp, SAMPLE, token } from "./support";
 
 const NO_MCP = "It can't use connections, post in rooms or ask you questions.";
@@ -294,6 +294,46 @@ test.describe("settings, from injected state", () => {
     await expect(linear).toContainText("https://mcp.linear.app");
     await expect(linear).not.toContainText("…");
     await expect(linear.getByRole("switch")).not.toBeChecked();
+  });
+
+  test("an error in any section is announced", async ({ page }) => {
+    const fail = (route: import("@playwright/test").Route) =>
+      route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "The core broke" }),
+      });
+    await page.route("**/api/settings/*", (route) =>
+      route.request().method() === "PUT" ? fail(route) : route.fallback(),
+    );
+    await page.route("**/api/engines/*/driver", fail);
+    await page.route(`**/api/projects/${SAMPLE_PROJECT_ID}`, (route) =>
+      route.request().method() === "PATCH" ? fail(route) : route.fallback(),
+    );
+    await openWithSample(page, "/settings");
+
+    await page.locator("#settings-default-agent").click();
+    await page.getByRole("option").nth(1).click();
+    await expect(page.getByRole("alert")).toContainText("Not saved: The core broke");
+
+    await page.getByRole("link", { name: "Engines", exact: true }).click();
+    await card(page, "Two-driver CLI").getByRole("radio", { name: "Agent protocol" }).click();
+    await expect(card(page, "Two-driver CLI").getByRole("alert")).toContainText(
+      "Not changed: The core broke",
+    );
+
+    await page.getByRole("link", { name: "Connections", exact: true }).click();
+    await page.getByRole("button", { name: "Add connection" }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Add connection" });
+    await dialog.getByRole("button", { name: "Add connection" }).click();
+    await expect(dialog.getByRole("alert").first()).toContainText("Give the connection a name.");
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("link", { name: "Projects", exact: true }).click();
+    await page.getByRole("link", { name: /Acme web/ }).click();
+    await page.getByLabel("Name", { exact: true }).fill("Acme web 2");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("Not saved: The core broke");
   });
 
   test("an unknown section is General and an unknown project says so", async ({ page }) => {
