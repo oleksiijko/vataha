@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import type { Engine, Project, PublicConnection } from "@shared/contracts";
+import type { Agent, Engine, Project, PublicConnection, Task } from "@shared/contracts";
 import { sampleEngine } from "../src/web/app/preview/sample-data";
 import { openApp, SAMPLE, token } from "./support";
 
@@ -614,6 +614,55 @@ test.describe("settings, against the real core", () => {
       await page.request.delete(`/api/projects/${project.id}`, {
         headers: { Authorization: `Bearer ${token()}` },
       });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("removing a project with tasks asks the core and shows its refusal", async ({ page }) => {
+    const folder = mkdtempSync(join(tmpdir(), "vataha-remove-"));
+    const auth = { headers: { Authorization: `Bearer ${token()}` } };
+    try {
+      const project = await coreSend<Project>(page, "POST", "/api/projects", {
+        path: folder,
+        name: "Busy app",
+      });
+      const agent = await coreSend<Agent>(page, "POST", "/api/agents", {
+        name: "Remover",
+        engineId: "fake",
+      });
+      const task = await coreSend<Task>(page, "POST", "/api/tasks", {
+        prompt: "Keep this project busy",
+        projectId: project.id,
+        agentId: agent.id,
+      });
+      await coreSend(page, "POST", `/api/tasks/${task.id}/archive`, {});
+
+      await openApp(page, `/settings?section=projects&project=${project.id}`, { sample: false });
+      await page.getByRole("button", { name: "More for Busy app" }).click();
+      await page.getByRole("menuitem", { name: "Remove project…" }).click();
+      const confirm = page.getByRole("dialog", { name: "Remove Busy app?" });
+      await expect(confirm).toContainText(
+        "A project with tasks, archived ones included, can't be removed.",
+      );
+      const remove = confirm.getByRole("button", { name: "Remove project" });
+      await expect(remove).toBeEnabled();
+      await remove.click();
+      const refusal = confirm.getByRole("alert");
+      await expect(refusal).toHaveText(
+        "Busy app still has 1 task, archived ones included. Delete them first.",
+      );
+      // The sentence sits under the button.
+      const [buttonBox, refusalBox] = await Promise.all([
+        remove.boundingBox(),
+        refusal.boundingBox(),
+      ]);
+      expect(refusalBox?.y ?? 0).toBeGreaterThan(buttonBox?.y ?? 0);
+      await page.keyboard.press("Escape");
+
+      await page.request.delete(`/api/tasks/${task.id}`, auth);
+      await page.request.delete(`/api/agents/${agent.id}`, auth);
+      await page.request.delete(`/api/projects/${project.id}`, auth);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

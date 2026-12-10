@@ -19,7 +19,7 @@ import {
   validateProjectForm,
 } from "@/features/projects/project-form";
 import { api } from "@/lib/api";
-import { applyLocally, useProjects, useStateQuery } from "@/lib/data";
+import { applyLocally, useProjects } from "@/lib/data";
 import { sortErrors } from "@/lib/form-errors";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
@@ -143,7 +143,6 @@ function BackLink() {
 function ProjectDetail({ project }: { project: Project }) {
   const navigate = useNavigate();
   const [removing, setRemoving] = useState(false);
-  const taskCount = useStateQuery().data?.tasks.filter((t) => t.projectId === project.id).length;
 
   return (
     <section aria-labelledby="settings-project" className="grid gap-6">
@@ -182,11 +181,6 @@ function ProjectDetail({ project }: { project: Project }) {
         onOpenChange={setRemoving}
         title={`Remove ${project.name}?`}
         confirmLabel="Remove project"
-        blockedReason={
-          taskCount
-            ? `It still has ${taskCount === 1 ? "a task" : `${taskCount} tasks`}, archived ones included. Delete them first.`
-            : null
-        }
         onConfirm={async () => {
           await api.projects.remove(project.id);
           applyLocally({ t: "project.removed", projectId: project.id });
@@ -197,6 +191,7 @@ function ProjectDetail({ project }: { project: Project }) {
           Vataha stops listing this project. The folder {project.path} and everything in it stay on
           your computer.
         </p>
+        <p>A project with tasks, archived ones included, can't be removed.</p>
       </ConfirmDialog>
     </section>
   );
