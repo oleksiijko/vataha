@@ -74,6 +74,42 @@ describe("matchMentions", () => {
     expect(matchMentions(members, "ad").map((m) => m.handle)).toEqual(["ada", "cada"]);
   });
 
+  test("an exact handle comes first, then prefixes shortest first, then join order", () => {
+    const crew = [
+      { handle: "Adam", name: "Adam" },
+      { handle: "Adalind", name: "Adalind" },
+      { handle: "Ada", name: "Ada" },
+      { handle: "Adar", name: "Adar" },
+    ];
+    expect(matchMentions(crew, "ada").map((m) => m.handle)).toEqual([
+      "Ada",
+      "Adam",
+      "Adar",
+      "Adalind",
+    ]);
+    expect(matchMentions(crew, "Ad").map((m) => m.handle)).toEqual([
+      "Ada",
+      "Adam",
+      "Adar",
+      "Adalind",
+    ]);
+    expect(matchMentions(crew, "").map((m) => m.handle)).toEqual([
+      "Adam",
+      "Adalind",
+      "Ada",
+      "Adar",
+    ]);
+  });
+
+  test("ranks non-Latin handles the same way", () => {
+    const crew = [
+      { handle: "Олександр", name: "Олександр" },
+      { handle: "Олег", name: "Олег" },
+      { handle: "оле", name: "Оле" },
+    ];
+    expect(matchMentions(crew, "ОЛЕ").map((m) => m.handle)).toEqual(["оле", "Олег", "Олександр"]);
+  });
+
   test("matches names too, ignores case, and lists everyone for an empty query", () => {
     expect(matchMentions(members, "LOVE").map((m) => m.handle)).toEqual(["bea"]);
     expect(matchMentions(members, "")).toHaveLength(3);

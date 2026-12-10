@@ -26,8 +26,9 @@ export function activeMention(text: string, caret: number): ActiveMention | null
 export type MentionCandidate = { handle: string; name: string };
 
 /**
- * Members whose handle (or name) fits what was typed: handles starting with it first, then
- * handles or names containing it. An empty query lists everyone.
+ * Members whose handle (or name) fits what was typed: the handle that is exactly the query
+ * first, then handles starting with it, shortest first, then handles or names containing it.
+ * Ties keep join order. An empty query lists everyone in join order.
  */
 export function matchMentions<T extends MentionCandidate>(
   candidates: readonly T[],
@@ -35,16 +36,19 @@ export function matchMentions<T extends MentionCandidate>(
   limit = 8,
 ): T[] {
   const wanted = casefold(query);
-  const starts: T[] = [];
+  const starts: { candidate: T; length: number }[] = [];
   const contains: T[] = [];
   for (const candidate of candidates) {
     const handle = casefold(candidate.handle);
-    if (handle.startsWith(wanted)) starts.push(candidate);
+    if (handle.startsWith(wanted)) starts.push({ candidate, length: handle.length });
     else if (handle.includes(wanted) || casefold(candidate.name).includes(wanted)) {
       contains.push(candidate);
     }
   }
-  return [...starts, ...contains].slice(0, limit);
+  // An exact match is the shortest prefix; the sort is stable, so ties keep join order.
+  // Nothing typed yet ranks nobody: everyone in join order.
+  if (wanted !== "") starts.sort((a, b) => a.length - b.length);
+  return [...starts.map((s) => s.candidate), ...contains].slice(0, limit);
 }
 
 /**
