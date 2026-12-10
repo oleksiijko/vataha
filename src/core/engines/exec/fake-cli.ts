@@ -18,6 +18,7 @@
  *   leave-child: <ms> leaves a helper holding its output for <ms>; replies "left <pid>"
  *   after-done: <text> prints <text> as an answer after its terminal event
  *   refuse: <message> exits 1 before the session starts, the message and a stack on stderr
+ *   lost-session      when resuming, exits 1 saying it has no record of the session
  *   echo-session      replies "session <id> resumed=<true|false>"
  *   echo-prompt       replies with the whole prompt it was given
  *   echo-argv         replies with the arguments as JSON
@@ -262,6 +263,7 @@ const MARKERS = new Set([
   "echo-env",
   "leave-child",
   "after-done",
+  "lost-session",
   "mcp",
 ]);
 
@@ -315,6 +317,11 @@ async function main(): Promise<void> {
     console.error(
       `${refusal}\n    at setupUser (file:///fake/cli.js:10:5)\n    at main (file:///fake/cli.js:20:3)`,
     );
+    process.exit(1);
+  }
+  // A real CLI whose session record is gone refuses every resume.
+  if (resumed && /^lost-session$/m.test(prompt)) {
+    console.error(`Error: thread/resume failed: no rollout found for thread id ${resumeId}`);
     process.exit(1);
   }
   dialect.start(sessionId);

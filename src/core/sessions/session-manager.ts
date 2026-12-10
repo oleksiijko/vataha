@@ -35,6 +35,7 @@ import {
 import type { EngineEvent, PermissionRequest, ToolEvent } from "../engines/acp-session";
 import { messageOf } from "../engines/detect";
 import { type EngineSession, openEngineSession, plainFailure } from "../engines/engine-session";
+import { SessionLostError } from "../engines/turn-failure";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type {
@@ -148,6 +149,9 @@ const launchRowSchema = z.object({
 const commandInputSchema = z.object({ command: z.union([z.string(), z.array(z.string())]) });
 
 const ASK_ALWAYS: PermissionPolicy = { decide: () => "ask" };
+
+const SESSION_LOST_NOTICE =
+  "The engine could not continue its earlier session, so this turn started a new one.";
 
 const STOP_NOTICES: Partial<Record<StopReason, string>> = {
   max_tokens: "The engine stopped because it reached its token limit.",
@@ -482,6 +486,13 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     live.session = { ...live.session, engineSessionId };
   }
 
+  /** The engine lost the session it continued: the next turn starts a new one, preamble first. */
+  function forgetEngineSession(live: Live): void {
+    db.query("UPDATE sessions SET engine_session_id = NULL WHERE id = ?1").run(live.session.id);
+    live.session = { ...live.session, engineSessionId: null };
+    live.sendPreamble = true;
+  }
+
   async function openEngine(live: Live): Promise<EngineSession> {
     const { session } = live;
     // One driver cannot continue the other's engine session: a session keeps its driver.
@@ -589,7 +600,20 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       if (!running.cancelRequested) {
         const preamble = live.sendPreamble ? live.launch.preamble : null;
         try {
-          result = await engine.prompt(preamble ? [preamble, text] : [text]);
+          try {
+            result = await engine.prompt(preamble ? [preamble, text] : [text]);
+          } catch (error) {
+            if (!(error instanceof SessionLostError) || running.cancelRequested) throw error;
+            // Once per turn: the engine already started over, so a second failure is its own.
+            forgetEngineSession(live);
+            addItem(live.session.id, running.turn.id, {
+              kind: "notice",
+              level: "warning",
+              text: SESSION_LOST_NOTICE,
+            });
+            const again = live.launch.preamble;
+            result = await engine.prompt(again ? [again, text] : [text]);
+          }
         } finally {
           // Until the engine names its session (an exec engine does during its first turn)
           // it kept nothing of this turn, so the preamble goes again with the next one.

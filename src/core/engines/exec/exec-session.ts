@@ -22,6 +22,7 @@ import type {
   OpenedEngineSession,
   TurnResult,
 } from "../engine-session";
+import { SessionLostError } from "../turn-failure";
 import { EXEC_ADAPTERS } from "./adapters";
 import { commandLineProblem } from "./common";
 import type { ExecAdapter, ExecEvent, McpForTurn } from "./types";
@@ -170,6 +171,7 @@ export class ExecSession implements EngineSession {
     if (this.closed) throw new Error("The engine session is closed");
     if (this.proc) throw new Error("A turn is already running");
     this.cancelled = false;
+    const resumed = this.resumable;
     const prompt = texts.join("\n\n");
     const turn = this.adapter.buildTurn({
       prompt,
@@ -202,7 +204,7 @@ export class ExecSession implements EngineSession {
     this.proc = proc;
     const forget = stopOnCoreExit(proc.pid);
     try {
-      return await this.runTurn(proc, argv, prompt, turn.stdin);
+      return await this.runTurn(proc, argv, prompt, turn.stdin, resumed);
     } finally {
       forget();
       this.proc = null;
@@ -214,6 +216,7 @@ export class ExecSession implements EngineSession {
     argv: string[],
     prompt: string,
     stdin: string | null,
+    resumed: boolean,
   ): Promise<TurnResult> {
     // How the message went, for the error of a turn that ends without output.
     let delivery =
@@ -352,7 +355,16 @@ export class ExecSession implements EngineSession {
       ];
       const plain = firstLines(plainTail);
       if (plain) facts.push(`Its other output: ${plain}`);
-      throw new Error(this.scrub(facts.join("\n")));
+      const message = this.scrub(facts.join("\n"));
+      if (resumed) {
+        // A CLI that cannot continue its session (its record is gone) fails every resume:
+        // the next turn starts a new one.
+        this.sessionId = this.adapter.issuesSessionId ? randomUUID() : null;
+        this.resumable = false;
+        this.announced = false;
+        throw new SessionLostError(message);
+      }
+      throw new Error(message);
     }
     const detail = lastError ?? lastLines(tail) ?? lastLines(plainTail);
     throw new Error(this.scrub(`${this.options.label} ${how}${detail ? `: ${detail}` : ""}`));

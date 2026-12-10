@@ -345,6 +345,31 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
     await until(() => !isProcessRunning(pid), process.platform === "win32" ? 15_000 : 3_000);
   }, 30_000);
 
+  test("a session the CLI lost starts over once, preamble first, and says so", async () => {
+    const h = setup(adapter);
+    const session = h.create({ preamble: "PREAMBLE" });
+    expect((await h.turn(session.id, "reply: one")).status).toBe("completed");
+    const lost = h.engineSessionId(session.id);
+    expect(lost).not.toBeNull();
+    const turn = await h.turn(session.id, "lost-session\necho-session\necho-prompt");
+    expect(turn.status).toBe("completed");
+    const said = answers(h.items(session.id)).at(-1) ?? "";
+    expect(said).toContain("resumed=false");
+    expect(said).toContain("PREAMBLE");
+    expect(h.engineSessionId(session.id)).not.toBe(lost);
+    expect(notices(h.items(session.id))).toEqual([
+      "The engine could not continue its earlier session, so this turn started a new one.",
+    ]);
+    // The new session goes on.
+    expect((await h.turn(session.id, "echo-session")).status).toBe("completed");
+    expect(answers(h.items(session.id)).at(-1)).toContain("resumed=true");
+    // Once per turn: a fresh session that fails too is reported as usual.
+    expect((await h.turn(session.id, "lost-session\ncrash")).status).toBe("failed");
+    expect(
+      notices(h.items(session.id)).filter((n) => n.startsWith("The engine could not")),
+    ).toHaveLength(2);
+  }, 30_000);
+
   test("stop holds the queue; the held prompt continues the CLI's session after a restart", async () => {
     const h = setup(adapter);
     const session = h.create();
