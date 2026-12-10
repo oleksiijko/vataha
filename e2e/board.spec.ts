@@ -210,6 +210,9 @@ test.describe("board", () => {
     await page.keyboard.press("Tab");
     await expect(button).not.toBeFocused();
     await expect(page.locator(":focus")).toHaveAttribute("data-testid", "task-card");
+    // The tooltip the returned focus opened must be gone first: until it unmounts, Radix
+    // treats the pointer as still travelling to it and ignores the one move hover() makes.
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await button.hover();
     await expect(page.getByRole("tooltip")).toHaveText(/^Task actions\s*\.$/);
 
