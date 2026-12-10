@@ -151,6 +151,22 @@ export function findHiddenChar(text: string, kind: HiddenCharKind): HiddenChar |
   return null;
 }
 
+/**
+ * `text` without the characters `findHiddenChar` would refuse in a field of `kind`, each
+ * judged where it stands: for text shown to an engine that came from elsewhere, so a Persian
+ * half-space or an emoji's joiner stays while a zero-width space or bidi override goes.
+ */
+export function stripHiddenChars(text: string, kind: HiddenCharKind): string {
+  const tags = kind === "command" ? new Set<number>() : flagTags(text);
+  let out = "";
+  let at = 0;
+  for (const ch of text) {
+    if (!refused(ch, text, at, kind, tags)) out += ch;
+    at += ch.length;
+  }
+  return out;
+}
+
 const NAMES = new Map<number, string>([
   [0x09, "tab"],
   [0x0a, "line feed"],

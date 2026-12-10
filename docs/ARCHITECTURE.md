@@ -1257,7 +1257,9 @@ Global frames go to every client. Item frames go only to clients that sent
   `text`, globs `line`, branch templates, rule commands and agent launch
   arguments `command`), imports and the `set_status` tool (`line`, after line
   breaks fold to a space). Text shown to an engine inside a fence is also
-  stripped of format characters (`neutralizeFencedText`); that strips, it does
+  stripped of what a `text` field would refuse (`neutralizeFencedText`, through
+  `stripHiddenChars`, so a Persian half-space or an emoji's joiner stays, and a
+  quoted room name of what a `line` field would refuse); that strips, it does
   not refuse. Besides the default-ignorables, the blank Braille pattern
   (U+2800) is refused: it renders as a space.
 

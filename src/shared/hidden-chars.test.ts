@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "./hidden-chars";
+import {
+  findHiddenChar,
+  type HiddenCharKind,
+  hiddenCharMessage,
+  stripHiddenChars,
+} from "./hidden-chars";
 
 const message = (text: string, kind: HiddenCharKind) => {
   const hit = findHiddenChar(text, kind);
@@ -81,5 +86,17 @@ describe("findHiddenChar", () => {
     );
     expect(message("open \ue000", "command")).toContain("U+E000 (private-use character)");
     expect(message("a\tb", "command")).toContain("U+0009 (tab)");
+  });
+});
+
+describe("stripHiddenChars", () => {
+  test("drops what the kind refuses, where it stands, and keeps what it allows", () => {
+    const text = "می\u200cخواهم 👩\u200d💻 a\u200bb\u202ec\u2060d";
+    expect(stripHiddenChars(text, "text")).toBe("می\u200cخواهم 👩\u200d💻 abcd");
+    for (const kind of ["command", "line", "text"] as const) {
+      expect(findHiddenChar(stripHiddenChars(text, kind), kind)).toBeNull();
+    }
+    // A command keeps no joiner at all.
+    expect(stripHiddenChars("👩\u200d💻", "command")).toBe("👩💻");
   });
 });
