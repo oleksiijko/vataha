@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ChangedFile, Changes, CommitSummary, Task } from "@shared/contracts";
 import { isInside, realPath, samePath } from "../platform/paths";
-import { OWN_PROCESS_GROUP, stopProcessTree } from "../platform/process";
+import { OWN_PROCESS_GROUP, resolveExecutable, stopProcessTree } from "../platform/process";
 
 /** Every branch Vataha creates starts with this; only such branches are ever deleted. */
 export const BRANCH_PREFIX = "vataha/";
@@ -46,14 +46,19 @@ function gitEnv(extra: Record<string, string>): Record<string, string> {
   return { ...withoutRepoVariables(), GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...extra };
 }
 
-/** Runs git in `dir`. Resolves with the exit code; rejects only when git cannot run at all. */
+/**
+ * Runs git in `dir`. Resolves with the exit code; rejects only when git cannot run at all or
+ * `signal` stopped it. An abort stops git and its children and resolves once they are gone.
+ */
 export async function git(
   dir: string,
   args: string[],
   env: Record<string, string> = {},
+  signal?: AbortSignal,
 ): Promise<GitResult> {
-  const binary = Bun.which("git");
+  const binary = resolveExecutable("git");
   if (!binary) throw new GitError("Could not find git. Install git and make sure it is on PATH.");
+  if (signal?.aborted) throw new GitError(`git ${args[0]} was stopped.`);
   let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
   try {
     proc = Bun.spawn([binary, "-C", dir, ...args], {
@@ -69,21 +74,29 @@ export async function git(
       cause: error,
     });
   }
-  const timer = setTimeout(() => {
-    stopProcessTree(proc, 1_000).catch((error: unknown) =>
+  let stopping: Promise<void> | null = null;
+  const stop = (graceMs: number) => {
+    stopping ??= stopProcessTree(proc, graceMs).catch((error: unknown) =>
       console.error(`[git] could not stop git ${args[0]}:`, error),
     );
-  }, GIT_TIMEOUT_MS);
+  };
+  const timer = setTimeout(() => stop(1_000), GIT_TIMEOUT_MS);
+  const onAbort = () => stop(0);
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
+    if (signal?.aborted) throw new GitError(`git ${args[0]} was stopped.`);
     // Plumbing output is LF everywhere, but a Windows build may still end lines with CRLF.
     return { exitCode, stdout: stdout.replace(/\r\n/g, "\n"), stderr };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+    // Children of git (a hook, a pager) go with it before the caller moves on.
+    await stopping;
   }
 }
 
@@ -92,8 +105,9 @@ export async function gitOk(
   dir: string,
   args: string[],
   env: Record<string, string> = {},
+  signal?: AbortSignal,
 ): Promise<string> {
-  const result = await git(dir, args, env);
+  const result = await git(dir, args, env, signal);
   if (result.exitCode !== 0) {
     const reason = result.stderr.trim().split("\n").pop() || `exit code ${result.exitCode}`;
     throw new GitError(`git ${args[0]} failed: ${reason}`);
@@ -361,15 +375,39 @@ export function changedPaths(root: string, baseSha: string): Promise<string[]> {
 }
 
 /**
+ * The same names as `changedPaths`, read without writing anything: tracked changes against
+ * `baseSha` by `git diff --name-only`, untracked files by `git ls-files --others`. No
+ * temporary index, no objects, and no opportunistic index refresh.
+ */
+export async function changedNames(
+  root: string,
+  baseSha: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const env = { GIT_OPTIONAL_LOCKS: "0" };
+  // allSettled: an aborted read returns only once both processes are gone.
+  const outputs = await Promise.allSettled([
+    gitOk(root, ["diff", "--name-only", "--no-renames", "-z", baseSha, "--"], env, signal),
+    gitOk(root, ["ls-files", "--others", "--exclude-standard", "-z"], env, signal),
+  ]);
+  const names = outputs.flatMap((output) => {
+    if (output.status === "rejected") throw output.reason;
+    return output.value.split("\0").filter((name) => name !== "");
+  });
+  return [...new Set(names)].sort();
+}
+
+/**
  * The files a task changed against its base commit (two tasks editing the same files is a
- * conflict in the making). Empty when the task has no worktree to compare.
+ * conflict in the making). Empty when the task has no worktree to compare. Writes nothing.
  */
 export async function taskChangedPaths(
   task: Pick<Task, "isolation" | "baseSha" | "worktreePath">,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   if (task.isolation === "none" || task.baseSha === null || task.worktreePath === null) return [];
   if (!existsSync(task.worktreePath)) return [];
-  return changedPaths(task.worktreePath, task.baseSha);
+  return changedNames(task.worktreePath, task.baseSha, signal);
 }
 
 /** Joins `--name-status -z` and `--numstat -z` output (same diff) into one list. */

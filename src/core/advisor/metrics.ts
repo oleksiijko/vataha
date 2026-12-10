@@ -3,24 +3,12 @@
 // only: nothing here calls a model or changes a row. Durations are medians, never means, and
 // a number nobody reported stays unknown — the callers turn it into null with a reason.
 
-import {
-  type Agent,
-  type Attention,
-  attentionSchema,
-  type Task,
-  usageSchema,
-} from "@shared/contracts";
+import { type Agent, type Attention, attentionSchema, usageSchema } from "@shared/contracts";
 import * as L from "@shared/limits";
 import { z } from "zod";
 import type { Db } from "../db/db";
-import {
-  getProject,
-  type ItemRow,
-  itemFromRow,
-  listAgents,
-  type TaskRow,
-  taskFromRow,
-} from "../db/rows";
+import { getProject, type ItemRow, itemFromRow, listAgents } from "../db/rows";
+import { ignoresCase } from "../platform/paths";
 import { taskChangedPaths } from "../workspaces/git";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -71,7 +59,12 @@ function rows<T>(schema: z.ZodType<T>, values: unknown[], query: string): T[] {
 
 function groupBy<T, K>(list: readonly T[], key: (item: T) => K): Map<K, T[]> {
   const groups = new Map<K, T[]>();
-  for (const item of list) groups.set(key(item), [...(groups.get(key(item)) ?? []), item]);
+  for (const item of list) {
+    const k = key(item);
+    const group = groups.get(k);
+    if (group) group.push(item);
+    else groups.set(k, [item]);
+  }
   return groups;
 }
 
@@ -355,7 +348,7 @@ export function finishedMetric(db: Db, scope: Scope): FinishedMetric {
 // ─── Files changed by more than one active task ──────────────────────────────────────────
 
 export interface OverlapPair {
-  /** The task created first. */
+  /** The task created first. Both are top-level tasks: what the board shows. */
   a: { taskId: string; title: string };
   b: { taskId: string; title: string };
   files: string[];
@@ -369,10 +362,59 @@ export interface OverlapMetric {
   unread: number;
 }
 
+const workspaceRowSchema = z.object({
+  worktreePath: z.string(),
+  baseSha: z.string(),
+  updatedAt: z.number(),
+  topId: z.string(),
+  topTitle: z.string(),
+  topCreatedAt: z.number(),
+});
+
+interface Workspace {
+  path: string;
+  baseSha: string;
+  /** The top-level task the board shows for this worktree. */
+  owner: { taskId: string; title: string; createdAt: number };
+  updatedAt: number;
+}
+
+interface Read {
+  controller: AbortController;
+  done: Promise<string[]>;
+}
+
+/** One read per worktree at a time; a caller that arrives while it runs shares it. */
+const reads = new Map<string, Read>();
+
+function readChanges(workspace: Workspace): Read {
+  const key = `${workspace.path}\0${workspace.baseSha}`;
+  const running = reads.get(key);
+  if (running && !running.controller.signal.aborted) return running;
+  const controller = new AbortController();
+  const done = taskChangedPaths(
+    { isolation: "worktree", worktreePath: workspace.path, baseSha: workspace.baseSha },
+    controller.signal,
+  );
+  const read = { controller, done };
+  reads.set(key, read);
+  const forget = () => {
+    if (reads.get(key) === read) reads.delete(key);
+  };
+  done.then(forget, forget);
+  return read;
+}
+
+const byAge = (x: Workspace["owner"], y: Workspace["owner"]) =>
+  x.createdAt - y.createdAt || x.taskId.localeCompare(y.taskId);
+
 /**
  * Pairs of active tasks (working, needs_you, review) in the project whose worktrees changed
- * the same files, read live through git. At most `maxTasks` workspaces, the most recently
- * updated, within `timeoutMs`; tasks that share a worktree (a flow's blocks) count once.
+ * the same files, read live through git without writing to it. A worktree counts once, under
+ * its top-level task (a flow's card; the oldest when several), and the worktrees of one card
+ * (a race's contenders) count as that card, never as a pair. At most `maxTasks` worktrees, the most recently
+ * active, within `timeoutMs`: at the deadline the reads still running are stopped, git and its
+ * children with them, so nothing of this call outlives it.
  */
 export async function overlapMetric(
   db: Db,
@@ -380,53 +422,79 @@ export async function overlapMetric(
   options: { maxTasks?: number; timeoutMs?: number } = {},
 ): Promise<OverlapMetric> {
   const { maxTasks = L.OVERLAP_MAX_TASKS, timeoutMs = L.OVERLAP_TIMEOUT_MS } = options;
-  const active = db
-    .query<TaskRow, { project: string }>(
-      `SELECT * FROM tasks WHERE project_id = $project AND archived_at IS NULL
-         AND status IN ('working', 'needs_you', 'review') AND isolation = 'worktree'
-         AND worktree_path IS NOT NULL AND base_sha IS NOT NULL
-       ORDER BY parent_task_id IS NOT NULL, updated_at DESC`,
-    )
-    .all({ project: projectId })
-    .map((row) => taskFromRow(row, null));
-  const byWorkspace = new Map<string, Task>();
-  for (const task of active) {
-    if (task.worktreePath !== null && !byWorkspace.has(task.worktreePath)) {
-      byWorkspace.set(task.worktreePath, task);
+  const project = getProject(db, projectId);
+  if (!project) return { pairs: [], compared: 0, unread: 0 };
+  const rowsRead = rows(
+    workspaceRowSchema,
+    db
+      .query(
+        `SELECT t.worktree_path AS worktreePath, t.base_sha AS baseSha, t.updated_at AS updatedAt,
+           top.id AS topId, top.title AS topTitle, top.created_at AS topCreatedAt
+         FROM tasks t JOIN tasks top ON top.id = COALESCE(t.parent_task_id, t.id)
+         WHERE t.project_id = $project AND t.archived_at IS NULL
+           AND t.status IN ('working', 'needs_you', 'review') AND t.isolation = 'worktree'
+           AND t.worktree_path IS NOT NULL AND t.base_sha IS NOT NULL`,
+      )
+      .all({ project: projectId }),
+    "active worktrees",
+  );
+  const byPath = new Map<string, Workspace>();
+  for (const row of rowsRead) {
+    const owner = { taskId: row.topId, title: row.topTitle, createdAt: row.topCreatedAt };
+    const known = byPath.get(row.worktreePath);
+    if (!known) {
+      byPath.set(row.worktreePath, {
+        path: row.worktreePath,
+        baseSha: row.baseSha,
+        owner,
+        updatedAt: row.updatedAt,
+      });
+      continue;
     }
+    if (byAge(owner, known.owner) < 0) known.owner = owner;
+    known.updatedAt = Math.max(known.updatedAt, row.updatedAt);
   }
-  const workspaces = [...byWorkspace.values()];
-  const chosen = workspaces.slice(0, maxTasks);
+  const workspaces = [...byPath.values()].sort((x, y) => y.updatedAt - x.updatedAt);
+  const chosen = workspaces.slice(0, maxTasks).map((w) => ({ workspace: w, read: readChanges(w) }));
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<"timeout">((resolve) => {
-    timer = setTimeout(() => resolve("timeout"), timeoutMs);
-  });
+  const timer = setTimeout(() => {
+    for (const { read } of chosen) read.controller.abort();
+  }, timeoutMs);
   const read = await Promise.all(
-    chosen.map(async (task) => {
+    chosen.map(async ({ workspace, read }) => {
       try {
-        const paths = await Promise.race([taskChangedPaths(task), deadline]);
-        return paths === "timeout" ? null : { task, paths: new Set(paths) };
+        return { workspace, paths: await read.done };
       } catch (error) {
-        console.error(`[advisor] reading the changes of task ${task.id} failed:`, error);
+        if (!read.controller.signal.aborted) {
+          console.error(`[advisor] reading the changes of ${workspace.path} failed:`, error);
+        }
         return null;
       }
     }),
   ).finally(() => clearTimeout(timer));
   const done = read.flatMap((r) => (r ? [r] : []));
 
+  // Names that differ only by case are one file where the repository's volume ignores case.
+  // A card with several worktrees (a race's contenders) is one task with all their files.
+  const fold = ignoresCase(project.path);
+  const owners = new Map<string, { owner: Workspace["owner"]; files: Map<string, string> }>();
+  for (const { workspace, paths } of done) {
+    const entry = owners.get(workspace.owner.taskId) ?? {
+      owner: workspace.owner,
+      files: new Map(),
+    };
+    for (const path of paths) entry.files.set(fold ? path.toLowerCase() : path, path);
+    owners.set(workspace.owner.taskId, entry);
+  }
+  const ordered = [...owners.values()].sort((x, y) => byAge(x.owner, y.owner));
   const pairs: OverlapPair[] = [];
-  for (const [i, first] of done.entries()) {
-    for (const second of done.slice(i + 1)) {
-      const files = [...first.paths].filter((p) => second.paths.has(p)).sort();
+  for (const [i, a] of ordered.entries()) {
+    for (const b of ordered.slice(i + 1)) {
+      const files = [...a.files].flatMap(([key, name]) => (b.files.has(key) ? [name] : [])).sort();
       if (files.length === 0) continue;
-      const [a, b] =
-        first.task.createdAt <= second.task.createdAt
-          ? [first.task, second.task]
-          : [second.task, first.task];
       pairs.push({
-        a: { taskId: a.id, title: a.title },
-        b: { taskId: b.id, title: b.title },
+        a: { taskId: a.owner.taskId, title: a.owner.title },
+        b: { taskId: b.owner.taskId, title: b.owner.title },
         files,
       });
     }

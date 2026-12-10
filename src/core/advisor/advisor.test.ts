@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
+import { join } from "node:path";
 import {
   type Agent,
   advisorViewSchema,
@@ -18,7 +19,8 @@ import { type Db, openDatabase } from "../db/db";
 import { getAgent, getSetting } from "../db/rows";
 import { HttpError } from "../http/server";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
-import { bunLine } from "../workspaces/test-repo";
+import { gitOk } from "../workspaces/git";
+import { bunLine, makeRepo, writeFiles } from "../workspaces/test-repo";
 import { createAdvisor, DISMISSED_SETTING } from "./advisor";
 import { DAY, HOUR, MINUTE, NOW, seeder } from "./test-kit";
 
@@ -283,6 +285,48 @@ describe("the advisor routes", () => {
     );
     expect(after.tips).toEqual([]);
     await request("POST", "/api/advisor/tips/nonsense/dismiss", 400);
+  });
+});
+
+describe("reading overlaps writes nothing into the repository", () => {
+  let core: TestCore;
+  afterAll(async () => {
+    await core?.dispose();
+  });
+
+  test("the loose-object count is the same before and after GET /api/advisor", async () => {
+    core = await startTestCore();
+    const repo = await makeRepo({ "src/a.ts": "a\n" });
+    dirs.push(repo);
+    const sha = (await gitOk(repo, ["rev-parse", "HEAD"])).trim();
+    const now = Date.now();
+    const seed = seeder(core.db);
+    const project = seed.project({ path: repo });
+    const agent = seed.agent();
+    for (const name of ["one", "two"]) {
+      const parent = makeTempDir("vataha-wt-");
+      dirs.push(parent);
+      const path = join(parent, name);
+      await gitOk(repo, ["worktree", "add", "-q", "-b", `vataha/${name}`, path, sha]);
+      // Untracked content git would have to hash to stage it.
+      writeFiles(path, { "src/a.ts": `${name}\n`, [`${name}.bin`]: `${crypto.randomUUID()}\n` });
+      seed.task(project, agent, {
+        isolation: "worktree",
+        worktreePath: path,
+        baseSha: sha,
+        status: "working",
+        createdAt: now - HOUR,
+      });
+    }
+    const objects = async () =>
+      (await gitOk(repo, ["count-objects", "-v"]))
+        .split("\n")
+        .filter((l) => /^(count|size):/.test(l));
+    const before = await objects();
+    const res = await core.api(`/api/advisor?projectId=${project.id}`);
+    const view = advisorViewSchema.parse(await res.json());
+    expect(view.tips.map((t) => t.rule)).toEqual(["file_overlap"]);
+    expect(await objects()).toEqual(before);
   });
 });
 

@@ -46,3 +46,19 @@ export function isInside(child: string, parent: string): boolean {
 export function isSameOrInside(child: string, parent: string): boolean {
   return samePath(child, parent) || isInside(child, parent);
 }
+
+/**
+ * Whether the volume holding `folder` ignores case in names: the folder (or its nearest
+ * existing parent) spelled with every letter's case swapped is the same folder. A path with no
+ * letters to swap falls back to the platform's default (Windows and macOS ignore case).
+ */
+export function ignoresCase(folder: string): boolean {
+  let existing = resolve(folder);
+  while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
+  const real = realPath(existing);
+  const swapped = [...real]
+    .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()))
+    .join("");
+  if (swapped === real) return IS_WINDOWS || process.platform === "darwin";
+  return existsSync(swapped) && realpathSync.native(swapped) === real;
+}

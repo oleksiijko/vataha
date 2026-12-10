@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import type { Project, Task } from "@shared/contracts";
+import { newId } from "@shared/ids";
 import { type Db, openDatabase } from "../db/db";
+import { ignoresCase } from "../platform/paths";
+import { isProcessRunning } from "../platform/process";
 import { makeTempDir } from "../testing";
 import { gitOk } from "../workspaces/git";
 import { makeRepo, writeFiles } from "../workspaces/test-repo";
@@ -330,6 +333,26 @@ describe("agents' records", () => {
     });
   });
 
+  test("grouping stays linear: 40,000 turns of one agent take well under a second", () => {
+    const busy = seed.agent({ name: "Busy" });
+    const task = seed.task(one, busy, { createdAt: NOW - 2 * DAY });
+    const turn = seed.turn(task, { startedAt: NOW - DAY });
+    const insert = db.query(
+      `INSERT INTO turns (id, session_id, origin, status, stop_reason, wake_depth, usage, started_at, ended_at)
+       VALUES (?1, ?2, 'user', 'completed', NULL, 0, NULL, ?3, ?4)`,
+    );
+    db.transaction(() => {
+      for (let i = 0; i < 40_000; i++)
+        insert.run(newId(), turn.sessionId, NOW - DAY + i, NOW - DAY + i + 500);
+    })();
+    const started = performance.now();
+    const busyRecord = agentRecordMetrics(db, periodOf(30, NOW)).find(
+      (r) => r.agent.id === busy.id,
+    );
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(busyRecord?.completedTurns).toBe(40_001);
+  });
+
   test("a shorter period leaves the older work out", () => {
     const zed = agentRecordMetrics(db, periodOf(7, NOW)).find((r) => r.agent.id === z.id);
     expect(zed).toMatchObject({
@@ -430,4 +453,106 @@ describe("files changed by more than one active task", () => {
     expect(metrics?.hasCheckCommand).toBe(true);
     expect(await projectMetrics(db, "nosuchproject", periodOf(7, NOW))).toBeNull();
   });
+  /** A repository of its own with a project on it; worktrees and tasks made in it. */
+  const scene = async () => {
+    const repo = await makeRepo({ "src/a.ts": "a\n" });
+    dirs.push(repo);
+    const sha = (await gitOk(repo, ["rev-parse", "HEAD"])).trim();
+    const scenery = seed.project({ path: repo });
+    return {
+      repo,
+      project: scenery,
+      worktree: async (name: string, files: Record<string, string>) => {
+        const parent = makeTempDir("vataha-wt-");
+        dirs.push(parent);
+        const path = join(parent, name);
+        await gitOk(repo, ["worktree", "add", "-q", "-b", `vataha/${name}`, path, sha]);
+        writeFiles(path, files);
+        return path;
+      },
+      task: (path: string, fields: Partial<Task> = {}) =>
+        seed.task(scenery, agent, {
+          isolation: "worktree",
+          worktreePath: path,
+          baseSha: sha,
+          status: "working",
+          createdAt: NOW - DAY,
+          ...fields,
+        }),
+    };
+  };
+  const pairOf = (a: Task, b: Task, files: string[]) => ({
+    a: { taskId: a.id, title: a.title },
+    b: { taskId: b.id, title: b.title },
+    files,
+  });
+
+  test("a flow's worktree counts under its card, whichever block was active last", async () => {
+    const { project: p, worktree, task } = await scene();
+    const flow = await worktree("flow", { "src/a.ts": "flow\n" });
+    const card = task(flow, { kind: "flow", status: "todo", createdAt: NOW - 2 * DAY });
+    task(flow, { parentTaskId: card.id, updatedAt: NOW - 2 * HOUR });
+    const later = task(flow, { parentTaskId: card.id, updatedAt: NOW - 3 * HOUR });
+    const solo = task(await worktree("solo", { "src/a.ts": "solo\n" }));
+    const expected = [pairOf(card, solo, ["src/a.ts"])];
+    expect((await overlapMetric(db, p.id)).pairs).toEqual(expected);
+    db.query("UPDATE tasks SET updated_at = ?1 WHERE id = ?2").run(NOW - HOUR, later.id);
+    expect((await overlapMetric(db, p.id)).pairs).toEqual(expected);
+  });
+
+  test("a race's contenders are never paired with each other, only shown as their card", async () => {
+    const { project: p, worktree, task } = await scene();
+    const card = task(await worktree("card", {}), { kind: "flow", createdAt: NOW - 2 * DAY });
+    for (const name of ["c1", "c2"]) {
+      task(await worktree(name, { "src/a.ts": `${name}\n` }), { parentTaskId: card.id });
+    }
+    expect(await overlapMetric(db, p.id)).toEqual({ pairs: [], compared: 3, unread: 0 });
+    const solo = task(await worktree("solo", { "src/a.ts": "solo\n" }));
+    expect((await overlapMetric(db, p.id)).pairs).toEqual([pairOf(card, solo, ["src/a.ts"])]);
+  });
+
+  test("names that differ only by case are one file where the volume ignores case", async () => {
+    const { repo, project: p, worktree, task } = await scene();
+    task(await worktree("upper", { "Notes.md": "one\n" }));
+    task(await worktree("lower", { "notes.md": "two\n" }));
+    const metric = await overlapMetric(db, p.id);
+    expect(metric.compared).toBe(2);
+    expect(metric.pairs).toHaveLength(ignoresCase(repo) ? 1 : 0);
+  });
+
+  // The slow git is a shell script; the reads it stands in for run the same on Windows.
+  test.skipIf(process.platform === "win32")(
+    "stops git at the deadline, and calls that overlap share one read per worktree",
+    async () => {
+      const realGit = Bun.which("git");
+      if (!realGit) throw new Error("git is not installed");
+      const bin = makeTempDir("vataha-slowgit-");
+      dirs.push(bin);
+      const log = join(bin, "pids.txt");
+      writeFileSync(log, "");
+      writeFileSync(
+        join(bin, "git"),
+        `#!/bin/sh\necho "$$" >> "${log}"\nsleep 30\nexec "${realGit}" "$@"\n`,
+      );
+      chmodSync(join(bin, "git"), 0o755);
+      const PATH = process.env.PATH;
+      process.env.PATH = `${bin}${delimiter}${PATH ?? ""}`;
+      try {
+        const started = performance.now();
+        const both = await Promise.all([
+          overlapMetric(db, project.id, { timeoutMs: 300 }),
+          overlapMetric(db, project.id, { timeoutMs: 300 }),
+        ]);
+        expect(performance.now() - started).toBeLessThan(5_000);
+        expect(both.map((m) => m.unread)).toEqual([2, 2]);
+        const pids = readFileSync(log, "utf8").trim().split("\n").map(Number);
+        // Two worktrees, two git commands each, shared by both calls.
+        expect(pids).toHaveLength(4);
+        expect(pids.filter(isProcessRunning)).toEqual([]);
+      } finally {
+        process.env.PATH = PATH;
+      }
+    },
+    15_000,
+  );
 });
