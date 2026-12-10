@@ -28,6 +28,9 @@ import {
   type NewRoom,
   type NewTask,
   noContentSchema,
+  type noteInputSchema,
+  type notePatchSchema,
+  noteViewSchema,
   okSchema,
   type PauseRoom,
   type PermissionAnswer,
@@ -187,6 +190,22 @@ export const api = {
       request("DELETE", `/api/projects/${id(projectId)}`, noContentSchema),
     branches: (projectId: string, signal?: AbortSignal) =>
       request("GET", `/api/projects/${id(projectId)}/branches`, branchesSchema, { signal }),
+  },
+
+  notes: {
+    list: (projectId: string, query = "", signal?: AbortSignal) =>
+      request(
+        "GET",
+        `/api/projects/${id(projectId)}/notes${query ? `?query=${encodeURIComponent(query)}` : ""}`,
+        z.array(noteViewSchema),
+        { signal },
+      ),
+    /** 201 for a new note; 200 when it replaced the note with the same title. */
+    create: (projectId: string, body: z.input<typeof noteInputSchema>) =>
+      request("POST", `/api/projects/${id(projectId)}/notes`, noteViewSchema, { body }),
+    update: (noteId: string, body: z.input<typeof notePatchSchema>) =>
+      request("PATCH", `/api/notes/${id(noteId)}`, noteViewSchema, { body }),
+    remove: (noteId: string) => request("DELETE", `/api/notes/${id(noteId)}`, noContentSchema),
   },
 
   engines: {

@@ -19,6 +19,8 @@ import {
   mcpRoutes,
 } from "./mcp/server";
 import { registerCrewTools } from "./mcp/tools-crew";
+import { createNoteService } from "./notes/notes";
+import { noteRoutes, registerNoteTools } from "./notes/routes";
 import { onStopSignal } from "./platform/process";
 import { createRoomService, type Rooms } from "./rooms/rooms";
 import { roomRoutes } from "./rooms/routes";
@@ -130,13 +132,22 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     // Known once the server listens; engines read it when their session opens, never before.
     let coreUrl = "";
     const mcpServersFor = createMcpServersFor({ db, baseUrl: () => coreUrl, connections });
+    const notes = createNoteService({ db, bus });
     let sessions: SessionManager;
     let pageItems: ItemPager;
     if (services.sessions) {
       sessions = services.sessions(ctx);
       pageItems = (sessionId, page) => listItems(db, sessionId, page);
     } else {
-      const manager = createSessionManager({ db, bus, engines, mcpServersFor });
+      const manager = createSessionManager({
+        db,
+        bus,
+        engines,
+        mcpServersFor,
+        // A task session's preamble is followed by the project notes, read when it is sent.
+        preambleContext: async (session, prompt) =>
+          session.taskId === null ? null : notes.promptSection(session.taskId, prompt),
+      });
       sessions = manager;
       pageItems = manager.pageItems;
     }
@@ -146,6 +157,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     rooms = roomService;
     const mcpTools = createMcpToolRegistry();
     registerCrewTools(mcpTools, { db, rooms: roomService, tasks: taskRuntime, sessions });
+    registerNoteTools(mcpTools, { notes });
     const advisorService = createAdvisor({ db, bus });
     advisor = advisorService;
 
@@ -160,6 +172,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
       ...roomRoutes({ rooms: roomService }),
       ...connectionRoutes({ connections }),
+      ...noteRoutes({ db, notes }),
       ...mcpRoutes({ db, registry: mcpTools }),
       ...advisorRoutes({ advisor: advisorService }),
     ];
