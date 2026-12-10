@@ -66,16 +66,14 @@ export type Project = z.infer<typeof projectSchema>;
 export const autonomySchema = z.enum(["ask", "free"]);
 export type Autonomy = z.infer<typeof autonomySchema>;
 
-/** Named colours; the design system maps each name to its tokens. */
+/** The eight identity hues of docs/DESIGN.md; the design system maps each to a token. */
 export const agentColorSchema = z.enum([
-  "gray",
   "red",
   "orange",
   "amber",
   "green",
   "teal",
   "blue",
-  "indigo",
   "violet",
   "pink",
 ]);
