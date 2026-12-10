@@ -1195,12 +1195,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
     },
 
-    dispose() {
+    async dispose() {
       for (const off of unsubscribe) off();
       for (const live of lives.values()) {
         live.run?.abort();
         live.check?.abort();
       }
+      // A killed command still runs in its folder until it exits, and Windows refuses to
+      // remove a folder in use; as in `halt`, a step stuck past the wait does not hold the stop.
+      const work = [...lives.values()].flatMap((live) => [...live.work]);
+      await Promise.race([Promise.all(work), Bun.sleep(haltWaitMs)]);
     },
   };
 }

@@ -1173,9 +1173,10 @@ tests in Chromium, Firefox and WebKit.
   sends signals.
 - File modes mean nothing on Windows. Nothing relies on them for safety there.
 - `.gitattributes` keeps text files at LF. Tests never call POSIX tools; a
-  helper process in a test is `process.execPath` running a script. A test
-  removes its folders after it stopped every engine: Windows refuses to remove
-  a folder a process still runs in.
+  helper process in a test is `process.execPath` running a script. Windows
+  refuses to remove a folder a process still runs in, so stopping the core
+  waits for the setup and check commands it killed (up to the halt wait) and
+  for every engine to exit, and a test removes its folders only after that.
 - The UI uses no browser feature that one of the four browsers lacks. Anything
   optional, such as notifications, is feature-tested first.
 
