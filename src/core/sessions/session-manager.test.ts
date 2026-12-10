@@ -353,7 +353,7 @@ describe("SessionManager", () => {
     ).toBe("cancelled");
   }, 20_000);
 
-  test("round-trips a question and cancels it when the session stops", async () => {
+  test("round-trips a question, keeps it past the engine's patience, and stop withdraws it", async () => {
     const h = setup();
     const session = h.create();
     const answer = h.sessions.askUser(session.id, { text: "Which one?", options: ["a", "b"] });
@@ -371,22 +371,71 @@ describe("SessionManager", () => {
     expect(() => h.sessions.answerQuestion(asked.requestId, "a")).toThrow("already answered");
     expect(() => h.sessions.answerQuestion("unknown00000", "a")).toThrow("Unknown question");
 
-    // Withdrawn when the engine gives up on the call.
+    // The engine gives up on the call: the question stays, its answer becomes a message.
     const giveUp = new AbortController();
     const dropped = h.sessions.askUser(session.id, { text: "Still?", options: [] }, giveUp.signal);
     const droppedItem = await until(() => ofKind(h.items(session.id), "question")[1]);
-    expect(h.sessions.isBusy(session.id)).toBe(true);
+    expect(droppedItem.agentWaiting).toBe(true);
     giveUp.abort();
-    expect(dropped).rejects.toThrow("cancelled");
-    expect(ofKind(h.items(session.id), "question")[1]?.status).toBe("cancelled");
-    expect(() => h.sessions.answerQuestion(droppedItem.requestId, "a")).toThrow();
-    expect(h.sessions.isBusy(session.id)).toBe(false);
+    await expect(dropped).rejects.toThrow("stopped waiting");
+    expect(ofKind(h.items(session.id), "question")[1]).toMatchObject({
+      status: "pending",
+      agentWaiting: false,
+    });
+    expect(h.sessions.isBusy(session.id)).toBe(true);
+    // Answered while a turn runs, the message waits in the queue behind it.
+    const running = await h.sessions.prompt(session.id, {
+      text: "delay: 300\nreply: busy",
+      origin: "user",
+    });
+    if (!("turnId" in running)) throw new Error("expected a turn");
+    h.sessions.answerQuestion(droppedItem.requestId, "a");
+    expect(ofKind(h.items(session.id), "question")[1]).toMatchObject({
+      status: "answered",
+      answer: "a",
+    });
+    expect(ofKind(h.items(session.id), "user_message").at(-1)).toMatchObject({
+      text: 'Answer to your question "Still?": a',
+      queued: true,
+    });
+    await h.ended(running.turnId);
+    const turns = await until(() => {
+      const all = listTurns(h.db, session.id);
+      return all.length === 2 && all[1]?.status === "completed" ? all : null;
+    });
+    expect(turns.map((t) => t.origin)).toEqual(["user", "user"]);
+    expect(texts(h.items(session.id)).slice(-2)).toEqual([
+      'Answer to your question "Still?": a',
+      "ok",
+    ]);
+    expect(() => h.sessions.answerQuestion(droppedItem.requestId, "b")).toThrow("already answered");
 
+    // Answered while nothing runs, it starts a turn. A turn that ends lets go of a question too.
+    await h.sessions.prompt(session.id, { text: "delay: 300\nreply: asked", origin: "user" });
+    const idle = h.sessions.askUser(session.id, { text: "Later?", options: [] });
+    const idleItem = await until(() => ofKind(h.items(session.id), "question")[2]);
+    await expect(idle).rejects.toThrow("stopped waiting");
+    await until(() => listTurns(h.db, session.id)[2]?.status === "completed");
+    expect(ofKind(h.items(session.id), "question")[2]).toMatchObject({
+      status: "pending",
+      agentWaiting: false,
+    });
+    h.sessions.answerQuestion(idleItem.requestId, "now");
+    const answered = await until(() => listTurns(h.db, session.id)[3]);
+    expect((await h.ended(answered.id)).status).toBe("completed");
+
+    // Stop withdraws a question, also one the engine still waits for.
     const second = h.sessions.askUser(session.id, { text: "Again?", options: [] });
-    await until(() => ofKind(h.items(session.id), "question")[2]);
+    await until(() => ofKind(h.items(session.id), "question")[3]);
+    // Bun's `expect(…).rejects` waits for the promise, so the outcome is caught first.
+    const outcome = second.then(
+      () => "answered",
+      (error: unknown) => String(error),
+    );
     await h.sessions.stop(session.id);
-    expect(second).rejects.toThrow("cancelled");
-    expect(ofKind(h.items(session.id), "question")[2]?.status).toBe("cancelled");
+    expect(await outcome).toContain("withdrawn");
+    expect(ofKind(h.items(session.id), "question")[3]?.status).toBe("cancelled");
+    expect(h.sessions.isBusy(session.id)).toBe(false);
     expect(h.sessions.askUser("unknown00000", { text: "x", options: [] })).rejects.toThrow(
       "Unknown session",
     );

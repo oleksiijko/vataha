@@ -471,6 +471,63 @@ describe("the integrated core", () => {
       expect(await agentText(task.id)).toMatch(/mcp:ask_user -> .*blue/);
     });
 
+    /** Starts a task whose engine gives up on ask_user after a second, and waits for its turn to end. */
+    const questionLeftBehind = async () => {
+      const task = await newTask(
+        await newProject(),
+        await newAgent("free"),
+        `mcp-timeout: 1000\nmcp:ask_user ${JSON.stringify({ question: "Which colour?" })}`,
+      );
+      await run(task, "needs_you");
+      const question = await eventually(async () => {
+        const found = (await items(task.id)).find((i) => i.kind === "question");
+        const ended = turnsOf(task.id)[0]?.status === "completed";
+        return found?.kind === "question" && !found.agentWaiting && ended ? found : undefined;
+      });
+      return { task, question };
+    };
+
+    test("(f) a question outlives the engine's patience, and its answer comes as a message", async () => {
+      const { task, question } = await questionLeftBehind();
+      expect(question.status).toBe("pending");
+      expect(await agentText(task.id)).toContain("mcp:ask_user error ->");
+      const waiting = watcher.frames
+        .flatMap((f) => (f.t === "task.updated" && f.task.id === task.id ? [f.task] : []))
+        .at(-1);
+      expect(waiting?.status).toBe("needs_you");
+      expect(waiting?.attention).toEqual({ kind: "question", detail: "Which colour?" });
+
+      const mark = watcher.mark();
+      await api.post(`/api/questions/${question.requestId}/answer`, { answer: "blue" });
+      await watcher.status(task.id, "review", mark);
+      const after = await items(task.id);
+      expect(after.find((i) => i.kind === "question")).toMatchObject({
+        status: "answered",
+        answer: "blue",
+      });
+      const messages = after.flatMap((i) => (i.kind === "user_message" ? [i.text] : []));
+      expect(messages.at(-1)).toBe('Answer to your question "Which colour?": blue');
+      expect(turnsOf(task.id).map((t) => [t.origin, t.status])).toEqual([
+        ["user", "completed"],
+        ["user", "completed"],
+      ]);
+      expectOneEventPerStatusChange(task.id);
+    });
+
+    test("(f) Stop withdraws a question the engine stopped waiting for", async () => {
+      const { task, question } = await questionLeftBehind();
+      const mark = watcher.mark();
+      await api.post(`/api/tasks/${task.id}/stop`);
+      await watcher.status(task.id, "review", mark);
+      expect((await items(task.id)).find((i) => i.kind === "question")).toMatchObject({
+        status: "cancelled",
+        answer: null,
+      });
+      await api.post(`/api/questions/${question.requestId}/answer`, { answer: "blue" }, 409);
+      expect(turnsOf(task.id)).toHaveLength(1);
+      expectOneEventPerStatusChange(task.id);
+    });
+
     test("(f) another task's key reaches only its own room", async () => {
       const outsider = await newTask(
         await newProject(),

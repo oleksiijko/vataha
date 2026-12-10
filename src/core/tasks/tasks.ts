@@ -686,11 +686,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (live.endedTurnId === turn.id) return;
     live.endedTurnId = turn.id;
     live.turnId = null;
-    live.pending.clear();
+    // A question outlives its turn: its answer goes to the agent as a message.
+    for (const [requestId, attention] of live.pending) {
+      if (attention.kind !== "question") live.pending.delete(requestId);
+    }
     live.toolTitles.clear();
     // Forced writes: the turn's usage changed the task payload even when its status did not.
     if (sessions.isBusy(turn.sessionId)) {
-      write(taskId, { status: "working", attention: null, activity: null }, { force: true });
+      const waiting = firstPending(live);
+      write(
+        taskId,
+        waiting
+          ? { status: "needs_you", attention: waiting, activity: null }
+          : { status: "working", attention: null, activity: null },
+        { force: true },
+      );
       return;
     }
     switch (turn.status) {
@@ -775,6 +785,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const next = firstPending(live);
     if (next) write(taskId, { status: "needs_you", attention: next });
     else if (sessions.isBusy(item.sessionId)) write(taskId, { status: "working", attention: null });
+    // Nothing runs: Stop withdrew a question the agent had stopped waiting for.
+    else if (item.status === "cancelled") finalize(taskId);
   }
 
   function onRoom(room: Room & { members: { taskId: string }[] }) {

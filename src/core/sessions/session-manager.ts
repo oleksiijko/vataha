@@ -115,8 +115,15 @@ interface PendingRequest {
   sessionId: string;
   /** The engine's options, for permissions. */
   options: PermissionRequest["options"];
+  /** Whether the engine still waits for the answer; false for a question it gave up on. */
+  waiting: boolean;
   /** Answers the request (the value may be null for a permission rejected without a reject option) or cancels it. */
   settle(value: string | null, status: "answered" | "cancelled"): void;
+  /**
+   * The engine no longer waits (its call or its turn ended): a permission is cancelled, a
+   * question stays for the user and its answer goes to the session as a message.
+   */
+  release(): void;
 }
 
 export interface SessionManagerDeps {
@@ -158,6 +165,10 @@ const STOP_NOTICES: Partial<Record<StopReason, string>> = {
   max_turn_requests: "The engine stopped because it reached its limit of requests for one turn.",
   refusal: "The engine refused to continue.",
 };
+
+/** The message that brings the agent the answer to a question it stopped waiting for. */
+const answerMessage = (question: string, answer: string) =>
+  `Answer to your question "${question}": ${answer}`;
 
 /**
  * Marks turns left `running` by an earlier core run as `interrupted` and announces each with
@@ -426,7 +437,9 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         kind: "permission",
         sessionId: live.session.id,
         options: request.options,
+        waiting: true,
         settle,
+        release: onAbort,
       });
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort, { once: true });
@@ -452,10 +465,16 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     throw new HttpError(404, `Unknown ${kind} ${requestId}`);
   }
 
-  /** Answers every pending permission of the session "cancelled" and cancels its questions. */
-  function cancelPending(sessionId: string): void {
+  /**
+   * Ends the session's pending requests. "release" when the engine stops waiting (a turn
+   * ends): permissions are cancelled and questions stay for the user. "withdraw" for Stop,
+   * delete and archive: questions are cancelled too.
+   */
+  function cancelPending(sessionId: string, how: "release" | "withdraw"): void {
     for (const request of [...pending.values()]) {
-      if (request.sessionId === sessionId) request.settle(null, "cancelled");
+      if (request.sessionId !== sessionId) continue;
+      if (how === "release") request.release();
+      else request.settle(null, "cancelled");
     }
   }
 
@@ -465,7 +484,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     if (live.idleTimer) clearTimeout(live.idleTimer);
     live.idleTimer = setTimeout(() => {
       live.idleTimer = null;
-      const waiting = [...pending.values()].some((r) => r.sessionId === live.session.id);
+      // A question the engine stopped waiting for does not keep it running: its answer
+      // starts the engine again.
+      const waiting = [...pending.values()].some(
+        (r) => r.sessionId === live.session.id && r.waiting,
+      );
       if (live.turn || live.opening || waiting) return;
       const engine = live.engine;
       live.engine = null;
@@ -657,7 +680,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         text: stopNotice,
       });
     }
-    cancelPending(live.session.id);
+    cancelPending(live.session.id, "release");
     const turn: Turn = {
       ...running.turn,
       status,
@@ -708,6 +731,23 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest: null, item });
   }
 
+  /** Starts a turn with `input`, or queues it while one runs. */
+  function submit(live: Live, input: PromptInput): { turnId: string } | { queued: true } {
+    live.held = false;
+    if (live.turn || live.queue.length > 0) {
+      enqueue(live, input);
+      runNext(live);
+      return { queued: true };
+    }
+    const entry = {
+      text: input.text,
+      origin: input.origin,
+      wakeDepth: input.wakeDepth ?? 0,
+      digest: input.digest ?? null,
+    };
+    return { turnId: startTurn(live, entry, null).id };
+  }
+
   async function cancelTurn(live: Live, running: RunningTurn): Promise<void> {
     running.cancelRequested = true;
     live.openAbort?.abort();
@@ -719,7 +759,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         console.error(`[sessions] sending cancel to ${live.session.id} failed:`, error);
       }
     }
-    cancelPending(live.session.id);
+    cancelPending(live.session.id, "release");
     // An engine that ignores the cancel is stopped; the turn then ends cancelled.
     const timer = setTimeout(() => {
       if (live.turn !== running || live.engine !== engine) return;
@@ -741,7 +781,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     if (live.queue.length > 0) live.held = true;
     const running = live.turn;
     if (running) running.cancelRequested = true;
-    cancelPending(sessionId);
+    cancelPending(sessionId, "withdraw");
     const engine = live.engine;
     live.engine = null;
     await engine?.close();
@@ -776,20 +816,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     },
 
     async prompt(sessionId, input) {
-      const live = load(sessionId);
-      live.held = false;
-      if (live.turn || live.queue.length > 0) {
-        enqueue(live, input);
-        runNext(live);
-        return { queued: true };
-      }
-      const entry = {
-        text: input.text,
-        origin: input.origin,
-        wakeDepth: input.wakeDepth ?? 0,
-        digest: input.digest ?? null,
-      };
-      return { turnId: startTurn(live, entry, null).id };
+      return submit(load(sessionId), input);
     },
 
     async cancel(sessionId) {
@@ -818,7 +845,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     },
 
     async askUser(sessionId, input, signal) {
-      if (signal?.aborted) throw new Error("The question was cancelled");
+      if (signal?.aborted) throw new Error("you stopped waiting before the question was asked");
       const live = load(sessionId);
       closeText(live);
       const requestId = newId();
@@ -829,23 +856,40 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         options: input.options,
         status: "pending",
         answer: null,
+        agentWaiting: true,
       });
       return new Promise((resolve, reject) => {
-        const withdraw = () => pending.get(requestId)?.settle(null, "cancelled");
-        signal?.addEventListener("abort", withdraw, { once: true });
-        pending.set(requestId, {
+        const request: PendingRequest = {
           kind: "question",
           sessionId,
           options: [],
+          waiting: true,
           settle(answer, status) {
-            if (!pending.delete(requestId)) return;
-            signal?.removeEventListener("abort", withdraw);
+            if (!pending.has(requestId)) return;
+            if (status === "answered" && answer !== null && !request.waiting) {
+              // Throws for a session that no longer exists; the question then stays pending.
+              submit(load(sessionId), { text: answerMessage(input.text, answer), origin: "user" });
+            }
+            pending.delete(requestId);
+            signal?.removeEventListener("abort", release);
             item = saveItem({ ...item, status, answer });
-            if (status === "cancelled" || answer === null)
-              reject(new Error("The question was cancelled"));
-            else resolve(answer);
+            if (status === "cancelled" || answer === null) {
+              reject(new Error("the question was withdrawn"));
+            } else resolve(answer);
           },
-        });
+          release() {
+            if (!pending.has(requestId) || !request.waiting) return;
+            request.waiting = false;
+            signal?.removeEventListener("abort", release);
+            item = saveItem({ ...item, agentWaiting: false });
+            reject(
+              new Error("you stopped waiting, so the user's answer will reach you as a message"),
+            );
+          },
+        };
+        const release = () => request.release();
+        signal?.addEventListener("abort", release, { once: true });
+        pending.set(requestId, request);
       });
     },
 

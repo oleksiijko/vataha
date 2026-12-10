@@ -325,7 +325,7 @@ describe("ask_user and set_status", () => {
     while (sessions.questions.length === 0) await Bun.sleep(5);
     sessions.questions[0]?.cancel("the turn was stopped");
     expect(await pending).toEqual({
-      text: "The question was withdrawn before the user answered: the turn was stopped",
+      text: "The user did not answer during this call: the turn was stopped",
       isError: true,
     });
     const tooMany = await call(client, "ask_user", {
