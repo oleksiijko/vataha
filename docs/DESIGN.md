@@ -446,25 +446,40 @@ Where the screen differs from the above, and why:
   yet; they join the section list (`SETTINGS_SECTIONS`) when they are.
 - General shows a **default agent**, not a default engine: the core keeps only
   `defaultAgentId`, and a new task takes the agent of the last task first.
-  The data folder row reads "Not reported" with a `?`, because the core does
-  not say which folder it uses.
+  The data folder row shows the folder the core reports in `GET /api/state`.
 - Notifications are off until turned on, and kept per browser like the theme,
   since the browser's permission is per browser too. A blocked or missing
   permission disables the switch and says how to fix it.
 - Engines are cards, not 56 px rows: one engine has several facts (status,
-  version, sign-in, models, notices, driver) and a row cannot hold them. The
-  driver choice shows one sentence per driver, built from the engine's flags;
-  for a driver not in use only what holds for every engine on it is said, so
-  connections are not claimed until the core reports them. Claude Code also
-  shows how it is billed, with any notice right under that line. A custom
-  engine takes a name, command and arguments; environment variables are not
-  offered because the engine list returns them in the clear.
-- Connections reach every agent: the core has no per-agent list, so the
-  dialog says "All agents" with a `?`. Engines whose agents don't all get
-  connections are named above the list.
+  version, sign-in, models, notices, driver) and a row cannot hold them. A card
+  follows the engine's live updates; the answers of a driver change or an added
+  engine are not stored, since they can be older than the live check. The
+  driver choice shows one sentence per driver, built from the engine's flags,
+  and under the control that a change applies to sessions started after it;
+  it is locked while a change saves. Only a command line that refuses
+  connections under "Ask first" (Codex today) is said to; nothing is claimed
+  for a driver not in use. Every engine's `notice` is on its card; for Claude
+  Code a notice replaces the plan-usage line. An installed engine shows no
+  install step. A custom engine takes any name (its id is made from the Latin
+  letters and digits, or generated), a command and arguments; when it is
+  missing or doesn't answer, the card shows its command to check.
+  Environment variables are not offered because the engine list returns them
+  in the clear.
+- Connections reach every agent whose engine can use them: the core has no
+  per-agent list. The engines whose agents don't all get connections are
+  named above the list, and the rows and the dialog say the same. The list is
+  read again whenever the section opens (no live frame carries connections).
 - A project's isolation is shown, not set: the core decides it from whether
-  the folder is a git repository. Remove is in the row menu as specified;
-  while the project still has tasks the dialog says so and the button is off.
+  the folder is a git repository; a repository with no commits is told to
+  commit once first. Saving sends only the fields changed here, diffed against
+  what the form was filled from; a change from another window is followed
+  when nothing was edited, and named with a Reload offer when something was.
+  Remove is in the row menu as specified; the core decides whether the project
+  can go, and its refusal shows under the button.
+- Core messages (hints, notices, problems) are rendered through `CommandText`,
+  which shows each `` `command` `` as code with a copy button.
+- The off track of a switch has its own token, `--control-off`, at 3:1
+  against every surface; `--border` was too faint for a control.
 - At 390 px the shell's 1024 px minimum width applies, so the page scrolls
   sideways; the dialogs fit.
 

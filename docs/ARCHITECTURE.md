@@ -265,7 +265,9 @@ The engine as the UI sees it adds `driver` (the one in use), `asksPermission`
 (false for `exec`), `mcp` (whether Vataha's MCP server reaches it) and
 `modeSupport` (model id → mode ids it takes). Its status adds `loggedIn` and a
 `notice` (signed out, or the CLI is older than the default model needs, with the
-command that fixes it). Where an engine has both drivers the choice is a
+command that fixes it). A command inside a core message (a hint, notice,
+problem or refusal) is written between backticks, and every screen renders it
+as code. Where an engine has both drivers the choice is a
 setting, `engines.drivers` (`PUT /api/engines/:id/driver {driver}`).
 
 | Engine      | Drivers (default first) | `mcp` on exec | Notes                                                     |
@@ -971,7 +973,7 @@ core on a free port with a fresh data folder and only the fake engine;
 
 | Area        | Routes                                                                                                                                                                                               |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Meta        | `GET /api/health` (no auth), `GET /api/state` (projects, agents, tasks, rooms, flows, engines in one call)                                                                                           |
+| Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, rooms, flows, engines in one call)                                                                              |
 | Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                         |
 | Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                                  |
 | Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                               |
