@@ -31,6 +31,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { statusLabel } from "@/ui/status";
 import { errorText, useTaskActions } from "./actions";
+import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Conversation, type ConversationHandle } from "./Conversation";
 import { Inspector, type InspectorTab, useMediaQuery } from "./Inspector";
@@ -334,6 +335,9 @@ function TaskView({ task }: { task: Task }) {
             <StartFailed task={task} engine={engine} />
           ) : items.length === 0 && task.status === "todo" ? (
             <FirstPrompt task={task} agentName={agent?.name ?? null} />
+          ) : task.status === "working" &&
+            !items.some((item) => item.turnId !== null || item.kind === "user_message") ? (
+            <WaitingPrompt text={task.prompt} />
           ) : null
         }
       />

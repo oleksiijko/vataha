@@ -118,14 +118,30 @@ export const ReadOnlyChat = createContext(false);
 /** What the task offers now, for the next step under an error notice. */
 export const ChatOffers = createContext<NoticeOffers>({ continue: false, send: false });
 
+function Bubble({ text }: { text: string }) {
+  return (
+    <div className="max-w-full rounded-xl rounded-br-sm bg-surface-2 px-3.5 py-2 text-body whitespace-pre-wrap break-words">
+      <span className="sr-only">You said: </span>
+      {text}
+    </div>
+  );
+}
+
+/** The task's prompt while the task starts, before the core writes it as the first message. */
+export function WaitingPrompt({ text }: { text: string }) {
+  return (
+    <div className="flex flex-col items-end gap-1 pl-10" data-item-kind="user_message">
+      <Bubble text={text} />
+      <Badge variant="outline">Waiting for the task to start</Badge>
+    </div>
+  );
+}
+
 function UserBubble({ item, queue }: { item: ItemOfKind<"user_message">; queue: QueueState }) {
   const readOnly = use(ReadOnlyChat);
   return (
     <div className="flex flex-col items-end gap-1 pl-10" data-item-kind="user_message">
-      <div className="max-w-full rounded-xl rounded-br-sm bg-surface-2 px-3.5 py-2 text-body whitespace-pre-wrap break-words">
-        <span className="sr-only">You said: </span>
-        {item.text}
-      </div>
+      <Bubble text={item.text} />
       {queue && readOnly && <Badge variant="outline">Not sent</Badge>}
       {queue === "queued" && !readOnly && (
         <Tooltip>

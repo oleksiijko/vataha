@@ -288,6 +288,21 @@ test("a task whose agent was deleted chooses another one", async ({ page, reques
   await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
 });
 
+test("the first prompt shows at once while the task starts", async ({ page, request }) => {
+  const task = await newTask(request, slow, "reply: Started.", "Prompt while starting");
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await header(page).getByRole("button", { name: "Start", exact: true }).click();
+  const prompt = userBubble(page, "reply: Started.");
+  const waiting = chat(page).getByText("Waiting for the task to start");
+  // Setup takes 2 s: the prompt shows, marked, before the turn begins.
+  await expect(prompt.filter({ hasText: "Waiting for the task to start" })).toBeVisible({
+    timeout: 1_500,
+  });
+  await expect(agentText(page, "Started.")).toBeVisible({ timeout: 20_000 });
+  await expect(waiting).toHaveCount(0);
+  await expect(prompt).toHaveCount(1);
+});
+
 test("Stop holds the queue; the next message sends it first", async ({ page, request }) => {
   const task = await newTask(request, plain, "delay: 30000\nreply: never", "Stop and go on");
   await openApp(page, `/tasks/${task.id}`, { sample: false });
