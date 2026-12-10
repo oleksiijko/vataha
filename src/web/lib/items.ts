@@ -18,7 +18,8 @@ export function upsertItems(items: Item[], incoming: Item[]): Item[] {
 
 /**
  * Folds one live frame into the view. `item.delta` appends text to an agent message or
- * thought; a delta for an item not loaded yet is dropped (its upsert always comes first).
+ * thought and stamps it as just active; a delta for an item not loaded yet is dropped (its
+ * upsert always comes first).
  */
 export function foldItemFrame(view: ItemsView, frame: BusEventFrame): ItemsView {
   if (frame.t === "item.upsert") return { ...view, items: upsertItems(view.items, [frame.item]) };
@@ -27,7 +28,8 @@ export function foldItemFrame(view: ItemsView, frame: BusEventFrame): ItemsView 
   const target = view.items[index];
   if (!target || (target.kind !== "agent_message" && target.kind !== "agent_thought")) return view;
   const items = view.items.slice();
-  items[index] = { ...target, text: target.text + frame.delta };
+  // The delta carries no time; it arrived now, so the item was active now.
+  items[index] = { ...target, text: target.text + frame.delta, updatedAt: Date.now() };
   return { ...view, items };
 }
 
