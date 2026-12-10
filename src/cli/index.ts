@@ -3,7 +3,7 @@ import { healthSchema } from "@shared/contracts";
 import pkg from "../../package.json" with { type: "json" };
 import { readToken } from "../core/http/auth";
 import { type CoreConfig, configFromEnv, serveUntilSignal } from "../core/main";
-import { runMcpShim } from "../core/mcp/shim";
+import { headersFromEnv, runMcpShim } from "../core/mcp/shim";
 
 const HELP = `Vataha ${pkg.version} — run a crew of coding agents.
 
@@ -138,11 +138,15 @@ async function main(args: string[]): Promise<number> {
       return 0;
     case "mcp-shim":
       // Stdout belongs to the MCP client: only JSON-RPC lines go there.
-      await runMcpShim(command.url, {
-        input: process.stdin,
-        write: (text) => process.stdout.write(text),
-        log: (text) => process.stderr.write(`${text}\n`),
-      });
+      await runMcpShim(
+        command.url,
+        {
+          input: process.stdin,
+          write: (text) => process.stdout.write(text),
+          log: (text) => process.stderr.write(`${text}\n`),
+        },
+        { headers: headersFromEnv(process.env.VATAHA_MCP_HEADERS) },
+      );
       return 0;
   }
 }
