@@ -20,16 +20,36 @@ export const engineIdSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "Use lowercase letters, digits and dashes");
 
-const nameInput = z.string().trim().min(1, "Required").max(L.NAME_MAX);
+/**
+ * Format and private-use characters (bidi overrides, zero-width marks and the like) make text
+ * read differently from what it is: a command that shows one thing and runs another. The one
+ * check for names, prompts and commands everywhere.
+ */
+export const hasHiddenCharacters = (text: string): boolean => /[\p{Cf}\p{Co}]/u.test(text);
+const VISIBLE_ONLY = "Remove invisible or direction-changing characters";
+const visible = (text: string) => !hasHiddenCharacters(text);
+
+const nameInput = z
+  .string()
+  .trim()
+  .min(1, "Required")
+  .max(L.NAME_MAX)
+  .refine(visible, VISIBLE_ONLY);
 const titleInput = z.string().trim().min(1, "Required").max(L.TITLE_MAX);
-const promptInput = z.string().trim().min(1, "Required").max(L.PROMPT_MAX);
+const promptInput = z
+  .string()
+  .trim()
+  .min(1, "Required")
+  .max(L.PROMPT_MAX)
+  .refine(visible, VISIBLE_ONLY);
 /** One line on every platform: `cmd /c` runs only the first line of a longer one. */
 const commandInput = z
   .string()
   .trim()
   .min(1)
   .max(L.COMMAND_MAX)
-  .refine((c) => !/[\r\n\u0085\u2028\u2029]/.test(c), "Use one line");
+  .refine((c) => !/[\r\n\u0085\u2028\u2029]/.test(c), "Use one line")
+  .refine(visible, VISIBLE_ONLY);
 /**
  * Absolute on macOS, Linux or Windows ("/…", "C:\…", "\\server\…"), or under the home folder
  * ("~/…"). The projects service expands "~" and then applies `path.isAbsolute` of the

