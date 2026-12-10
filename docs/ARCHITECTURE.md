@@ -455,7 +455,10 @@ For a task with `isolation: "worktree"` in a git repository:
   at most 8 KB) is sent back to the agent as a `check` turn asking it to fix the
   failure — at most `CHECK_MAX_ROUNDS` (2) times. If it still fails, the task
   moves to `review` with `checks: { status: "failed", summary }` and the user
-  decides. No `check_command` means `checks` stays null and nothing runs. The
+  decides. A command that could not start (its folder is gone, the shell could
+  not be spawned) is not a failed check: the task becomes `needs_you` with
+  "Checks could not run: <reason>", no round is spent and nothing is sent to
+  the agent. No `check_command` means `checks` stays null and nothing runs. The
   command has a 10-minute limit and is stopped when the user stops the task.
   Stop, archive and delete wait at most 10 seconds (`HALT_WAIT_MS`) for the
   start steps and the check to wind down, then go on.

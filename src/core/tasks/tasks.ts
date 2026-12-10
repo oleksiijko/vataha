@@ -564,9 +564,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     );
 
     const started = Date.now();
-    let outcome: Omit<ShellResult, "aborted">;
+    let outcome: ShellResult;
     try {
       const cwd = await taskCwd(task, project);
+      if (!existsSync(cwd)) throw new Error(`the folder ${cwd} no longer exists.`);
       if (controller.signal.aborted) return;
       outcome = await runShellCommand(command, {
         cwd,
@@ -575,7 +576,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         signal: controller.signal,
       });
     } catch (error) {
-      outcome = { exitCode: null, outputTail: messageOf(error), timedOut: false };
+      // The command never started (missing folder, spawn error): not a failed check, so no
+      // fix round is spent and nothing goes to the agent.
+      if (controller.signal.aborted) return;
+      const reason = messageOf(error);
+      notice(sessionId, "error", `The check command could not run: ${reason}`);
+      write(taskId, {
+        status: "needs_you",
+        attention: {
+          kind: "failed",
+          detail: oneLine(`Checks could not run: ${reason}`, DETAIL_MAX) ?? "Checks could not run.",
+        },
+        activity: null,
+      });
+      return;
     } finally {
       if (live.check === controller) live.check = null;
     }

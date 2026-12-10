@@ -789,6 +789,21 @@ describe("check gate", () => {
 
 // ─── Workspaces ──────────────────────────────────────────────────────────────────────────
 
+describe("a check that could not run", () => {
+  test("needs the user, spends no fix round and sends nothing to the agent", async () => {
+    const h = await harness({ checkCommand: bunLine("process.exit(0)") });
+    const task = await h.create();
+    await h.start(task.id);
+    rmSync(h.task(task.id).worktreePath ?? "", { recursive: true, force: true });
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await waitFor(() => h.task(task.id).status !== "working", "check settled");
+    expect(h.sessions.prompts.filter((p) => p.input.origin === "check")).toEqual([]);
+    expect(h.task(task.id)).toMatchObject({ status: "needs_you", attention: { kind: "failed" } });
+    expect(h.task(task.id).attention?.detail).toStartWith("Checks could not run:");
+    expect(h.task(task.id).checks).toBeNull();
+  });
+});
+
 describe("one writer per workspace", () => {
   test("two writers cannot share a project folder without isolation", async () => {
     const h = await harness({ git: false });
