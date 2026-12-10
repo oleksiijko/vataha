@@ -32,10 +32,13 @@ Goals for v0.1:
 12. Everything a professional tunes — commands, limits, permission rules,
     instructions — is a setting with a working default and can live in the
     repository (section 19).
+13. From a task: commit, push, and open a pull request on GitHub; the task's
+    git status follows reality — committed, pushed, pull request open, merged
+    (section 21).
 
 Not in v0.1 (see section 14): desktop wrapper, sessions that survive an app
-restart mid-turn, pull-request creation, issue trackers, provider fallback,
-condition/command blocks.
+restart mid-turn, pull requests on GitLab and Bitbucket, issue trackers,
+provider fallback, condition/command blocks.
 
 ## 2. Vocabulary
 
@@ -109,6 +112,7 @@ src/
     sessions/    session-manager.ts  items.ts  types.ts
     tasks/       tasks.ts  projects.ts  agents.ts  types.ts
     workspaces/  git.ts
+    git/         service.ts  branch.ts  github.ts  remote.ts  routes.ts
     rooms/       rooms.ts  wake.ts  types.ts
     mcp/         server.ts  tools-crew.ts  tools-setup.ts  shim.ts
     flows/       graph.ts  runner.ts
@@ -156,6 +160,9 @@ recorded in `_migrations`; an applied migration is never edited.
 | `connections`     | `id`, `name`, `transport` (`stdio`\|`http`), `config` (JSON), `enabled`, `created_at`                                                                                                                                                                                                                                                                            |
 | `setup_proposals` | `id`, `session_id` (null once the chat is reset), `item_id`, `source_task_id` (the task a break down splits), `status` (`pending`\|`applying`\|`applied`\|`failed`\|`dismissed`\|`cancelled`\|`interrupted`), `results` (JSON, written item by item), `created_at`, `answered_at` — section 11                                                                   |
 | `settings`        | `key`, `value`                                                                                                                                                                                                                                                                                                                                                   |
+
+`tasks` also holds `git` and `pull_request` (JSON or null): the branch's git
+status and the pull request opened from the task (section 21).
 
 ### Task status
 
@@ -1174,14 +1181,15 @@ All routes are JSON, validated with zod, under `/api`. Errors are
 What action routes answer (the schemas sit in the meta section of
 `src/shared/contracts.ts`): every DELETE answers 204 with no body; answers to
 permissions and questions answer `{ ok: true }`; task actions (start, continue,
-stop, send, done, archive) answer the task as it is afterwards; room actions
+stop, send, done, archive, commit, push, git refresh) answer the task as it is
+afterwards, and `POST /api/tasks/:id/pull-request` answers 201 with it; room actions
 (members, pause, resume) answer the room; `POST /api/engines/refresh` answers
 the engine list; `PUT /api/settings/:key` answers all settings.
 
 The server keeps Bun's idle timeout (10 seconds). A route that may
 legitimately take longer is marked `waits` and is never timed out: `POST /mcp[/:mcpKey]`,
-`POST /api/engines/refresh`, `DELETE /api/tasks/:id`, and the task stop and
-archive actions.
+`POST /api/engines/refresh`, `DELETE /api/tasks/:id`, the task stop and
+archive actions, and `POST /api/tasks/:id/{push,pull-request,git/refresh}`.
 
 `startCore(config, services)` in `src/core/main.ts` builds the whole core: the
 bus, the database, the services in dependency order, the routes and the MCP
@@ -1204,6 +1212,7 @@ core on a free port with a fresh data folder and only the fake engine;
 | Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                                            |
 | Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                     |
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
+| Git         | `POST /api/tasks/:id/{commit,push,pull-request,git/refresh}`, `GET /api/github`, `PUT/DELETE /api/github/token`                                                                                      |
 | Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                         |
 | Notes       | `GET/POST /api/projects/:id/notes`, `PATCH/DELETE /api/notes/:id`                                                                                                                                    |
 | MCP         | `POST /mcp[/:mcpKey]`                                                                                                                                                                                |
@@ -1228,6 +1237,14 @@ Global frames go to every client. Item frames go only to clients that sent
   (DNS rebinding). In development the Vite origin (`VATAHA_DEV_UI`) is also
   allowed.
 - MCP keys are per-session secrets and only grant that session's tools.
+- The GitHub token (section 21) is read from `gh auth token` when it is needed
+  and never kept, or saved by the user in Settings and stored in the
+  `settings` table under a key `/api/settings` does not serve. No route
+  returns it and nothing logs it. It is sent only to the GitHub API's own
+  origin (a redirect to another host is refused) and over https, or plain
+  http to this computer when `VATAHA_GITHUB_API_URL` points at a test API,
+  in which case gh's token is never read. git's and GitHub's words are shown
+  with credentials in URLs masked and control characters removed.
 - Engines run with the user's full privileges in the task folder. Vataha does
   not sandbox them and says so in the README.
 - Room messages, handed-over summaries and tool output are data. They are
@@ -1302,8 +1319,9 @@ Rules for every screen:
 
 Next, in this order, after v0.1:
 
-1. Pull requests and statuses that follow git (committed, PR open, merged)
-   for GitHub, GitLab and Bitbucket, adapted from agetor.
+1. Pull requests and statuses that follow git (committed, PR open, merged):
+   GitHub in v0.1 (section 21); GitLab and Bitbucket after, adapted from
+   agetor, as new values of `gitProviderSchema` with a client each.
 2. Tasks from issues (GitHub, GitLab), adapted from agetor.
 3. The project map: a canvas over notes of kind `module` — parts of the
    project as blocks, their dependencies as lines, with the tasks and tips
@@ -1925,3 +1943,74 @@ the API and the two crew tools).
 
 The crew preamble tells every agent to record what the next agent would need:
 one fact per note, with the files it is about.
+
+## 21. Git and pull requests
+
+A task with a branch can be committed, pushed and turned into a pull request,
+and its card shows where the branch stands. v0.1 opens pull requests on
+GitHub only. The provider is a value (`gitProviderSchema`, today `github`) on
+the remote and on the pull request, so GitLab and Bitbucket each add a value
+and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
+`pullRequestSchema`, `newPullRequestSchema` and `githubAuthSchema` in
+`src/shared/contracts.ts`.
+
+- **Commit.** `POST /api/tasks/:id/commit` sends the task's agent one fixed
+  instruction (`COMMIT_INSTRUCTION`: commit everything on the current branch
+  with a message that follows the repository's conventions, and do not push)
+  through the ordinary send path, so it waits in the queue while a turn runs.
+  It is the only agent-facing text these actions add, and it does not name the
+  product.
+- **Push.** `POST /api/tasks/:id/push` runs `git push --porcelain
+  --set-upstream origin refs/heads/<branch>:refs/heads/<branch>` in the task's
+  worktree (its repository when the worktree is gone) with the user's own git
+  credentials. It never forces. It is refused with a sentence (409) when there
+  is no `origin`, when the branch is one of the repository's default branches
+  (`defaultBranches`), and when there is nothing to push: no commits past the
+  base, or origin already has them all. ssh runs with `BatchMode=yes` unless the
+  user set `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`, so a passphrase
+  or host-key prompt fails the push instead of hanging it. A push git refuses
+  answers 502 with git's own words (`cleanOutput`: credentials in URLs
+  masked, control characters removed, the last 20 lines and 2,000 characters)
+  and one next step.
+- **Pull request.** `POST /api/tasks/:id/pull-request` with `{ title?, body? }`
+  is refused unless origin is on github.com: https, or ssh with an alias
+  resolved the way ssh resolves it (`ssh -G`); `ssh.github.com` counts, GitHub
+  Enterprise does not. Every other host gets "Pull requests for <host> come
+  later." The base is the repository's default branch as GitHub reports it.
+  The branch is pushed first when origin lacks commits. Fields left out come
+  from `pullRequestDraft(task)` (`src/shared/pull-request.ts`): the task's
+  title, and its prompt shortened to 2,000 characters; the dialog shows the
+  same draft to edit. When GitHub answers 422 because the branch already has an
+  open pull request (opened by hand or by the agent), the task adopts it.
+  `task.pullRequest` stores provider, number, URL, `owner/name`, base and state.
+- **Token.** At call time: `gh auth token --hostname github.com` when the GitHub
+  CLI is installed and signed in, otherwise the token saved with
+  `PUT /api/github/token`. `GET /api/github` answers where the next call takes
+  its token from (`gh`, `saved` or none), whether one is saved and whether gh
+  is installed, never the token; `DELETE /api/github/token` forgets it. See
+  Security (section 12).
+- **Status.** `task.git` is `{ state, uncommitted, unpushed, pushed, remote }`,
+  read from git without fetching: when a task leaves `working`, after a push or
+  a pull request, on `POST /api/tasks/:id/git/refresh`, and at boot for every
+  task with a branch, one task at a time. `unpushed` counts commits past
+  origin's copy of the branch (`refs/remotes/origin/<branch>`), or past the
+  base commit while origin has none. `state`, first match wins: pull request
+  merged (`pr_merged`), closed (`pr_closed`), uncommitted files
+  (`uncommitted`), unpushed commits (`committed`), pull request open
+  (`pr_open`), branch on origin (`pushed`), else `no_changes`. It is null for
+  a task without a branch and when the branch is gone. Writes go through
+  `TaskService.setGit`, so the board hears `task.updated`.
+- **Pull request state.** Read from GitHub every minute
+  (`PULL_REQUEST_POLL_MS`) for each task that is not archived and has an open
+  pull request, only while a window of the app is connected to the WebSocket,
+  with `If-None-Match`, so an unchanged pull request costs no rate limit. A
+  failed read doubles that task's wait, up to 15 minutes; a rate-limited answer
+  pauses every read until GitHub's reset (`retry-after`, else
+  `x-ratelimit-reset`); saving a token lifts the pause. A refresh reads the
+  state at once. A merged pull request offers Mark done; it never moves the
+  card itself.
+- **Tests.** `VATAHA_GITHUB_API_URL` points the core at another GitHub API
+  (`CoreConfig.githubApiUrl`): https, or http to 127.0.0.1 or localhost. With
+  it set, gh's token is never read. Tests use the fake in
+  `src/core/git/fake-github.ts` and push to a local bare repository set as
+  origin's push URL; no test reaches the network.
