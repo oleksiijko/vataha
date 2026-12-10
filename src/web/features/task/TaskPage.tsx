@@ -28,14 +28,14 @@ import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
 import { PageHeader } from "@/ui/layout";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
-import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { statusLabel } from "@/ui/status";
 import { errorText, useTaskActions } from "./actions";
 import { Composer, type ComposerHandle } from "./Composer";
-import { Conversation, type ConversationHandle, ConversationSkeleton } from "./Conversation";
+import { Conversation, type ConversationHandle } from "./Conversation";
 import { Inspector, type InspectorTab, useMediaQuery } from "./Inspector";
 import { CodeSpans } from "./Markdown";
+import { ConversationSkeleton, TaskSkeleton } from "./skeletons";
 import { INSPECTOR_SHORTCUT, STOP_SHORTCUT, TaskHeader } from "./TaskHeader";
 import {
   buildBlocks,
@@ -89,22 +89,6 @@ export function TaskPage() {
   }
   // A new task is a new page: drafts, scroll and requests never carry over.
   return <TaskView key={task.id} task={task} />;
-}
-
-function TaskSkeleton() {
-  return (
-    <div role="status" aria-label="Loading the task" className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-16 items-center gap-3 border-b border-border px-4">
-        <Skeleton className="size-8" />
-        <div className="flex flex-1 flex-col gap-1.5">
-          <Skeleton className="h-4 w-1/3" />
-          <Skeleton className="h-3 w-1/5" />
-        </div>
-        <Skeleton className="h-8 w-24" />
-      </div>
-      <ConversationSkeleton />
-    </div>
-  );
 }
 
 function TaskView({ task }: { task: Task }) {

@@ -11,7 +11,6 @@ import {
   useRef,
 } from "react";
 import { Button } from "@/ui/button";
-import { Skeleton } from "@/ui/skeleton";
 import { LiveLine } from "@/ui/status";
 import { errorText } from "./actions";
 import { BlockView, ReadOnlyChat } from "./blocks";
@@ -250,24 +249,3 @@ function signature(block: Block): string {
 }
 
 /** The first-load placeholder: a few message shapes. */
-export function ConversationSkeleton() {
-  return (
-    <div
-      role="status"
-      aria-label="Loading the conversation"
-      className="mx-auto flex w-full max-w-[720px] flex-col gap-6 px-6 py-6"
-    >
-      <Skeleton className="ml-auto h-10 w-2/5 rounded-xl" />
-      <div className="flex flex-col gap-2">
-        <Skeleton className="h-3 w-4/5" />
-        <Skeleton className="h-3 w-3/5" />
-        <Skeleton className="h-3 w-2/3" />
-      </div>
-      <Skeleton className="h-6 w-1/3" />
-      <div className="flex flex-col gap-2">
-        <Skeleton className="h-3 w-3/4" />
-        <Skeleton className="h-3 w-1/2" />
-      </div>
-    </div>
-  );
-}

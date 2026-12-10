@@ -528,3 +528,24 @@ test.describe("task page: long words", () => {
     });
   }
 });
+
+test("the task page's code loads when a task opens, with the app around it shown first", async ({
+  page,
+}) => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chunks: string[] = [];
+  await page.route(/\/assets\/TaskPage-[^/]+\.js$/, async (route) => {
+    chunks.push(route.request().url());
+    await held;
+    await route.continue();
+  });
+  const opened = openTask(page, { items: sampleTranscript(Date.now()) });
+  await expect.poll(() => chunks.length).toBe(1);
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
+  release();
+  await opened;
+  await expect(chat(page)).toBeVisible();
+});
