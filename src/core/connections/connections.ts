@@ -25,19 +25,28 @@ export interface Connections {
   enabled(): Connection[];
 }
 
-/** A URL without its user info or query values, which can carry credentials. */
+/**
+ * Only the origin of a URL: user info, path, query and fragment can all carry a secret
+ * (hosted MCP servers often put it in the path). The stored URL is write-only.
+ */
 function redactUrl(raw: string): string {
-  if (!URL.canParse(raw)) return raw;
+  if (!URL.canParse(raw)) return "(invalid URL)";
   const url = new URL(raw);
-  if (url.username !== "") url.username = "***";
-  if (url.password !== "") url.password = "***";
-  if (url.search !== "") {
-    url.search = new URLSearchParams(
-      [...url.searchParams.keys()].map((k) => [k, "***"]),
-    ).toString();
+  const bare = url.pathname === "/" && url.search === "" && url.hash === "";
+  return `${url.origin}/${bare ? "" : "…"}`;
+}
+
+/** Applies a map patch: a string sets a key, null removes it, omitted keys are kept. */
+function mergeSecrets(
+  stored: Record<string, string>,
+  patch: Record<string, string | null> | undefined,
+): Record<string, string> {
+  const merged = { ...stored };
+  for (const [key, value] of Object.entries(patch ?? {})) {
+    if (value === null) delete merged[key];
+    else merged[key] = value;
   }
-  if (url.hash !== "") url.hash = "***";
-  return url.toString();
+  return merged;
 }
 
 export function toPublicConnection(c: Connection): PublicConnection {
@@ -92,30 +101,40 @@ export function createConnections(db: Db): Connections {
     update(id, patch) {
       const current = find(id);
       if (patch.name !== undefined) assertNameFree(patch.name, id);
-      let next: Connection = {
-        ...current,
-        name: patch.name ?? current.name,
-        enabled: patch.enabled ?? current.enabled,
-      };
-      if (patch.config !== undefined) {
-        const config = patch.config;
-        if ("command" in config) {
-          if (next.transport !== "stdio") {
-            throw new HttpError(
-              400,
-              "This connection uses a URL; send a config with url and headers.",
-            );
-          }
-          next = { ...next, config };
-        } else {
-          if (next.transport !== "http") {
-            throw new HttpError(
-              400,
-              "This connection runs a command; send a config with command, args and env.",
-            );
-          }
-          next = { ...next, config };
+      const name = patch.name ?? current.name;
+      const enabled = patch.enabled ?? current.enabled;
+      const change = patch.config ?? {};
+      let next: Connection;
+      if (current.transport === "stdio") {
+        if (change.url !== undefined || change.headers !== undefined) {
+          throw new HttpError(
+            400,
+            "This connection runs a command; change its command, args or env.",
+          );
         }
+        next = {
+          ...current,
+          name,
+          enabled,
+          config: {
+            command: change.command ?? current.config.command,
+            args: change.args ?? current.config.args,
+            env: mergeSecrets(current.config.env, change.env),
+          },
+        };
+      } else {
+        if (change.command !== undefined || change.args !== undefined || change.env !== undefined) {
+          throw new HttpError(400, "This connection uses a URL; change its url or headers.");
+        }
+        next = {
+          ...current,
+          name,
+          enabled,
+          config: {
+            url: change.url ?? current.config.url,
+            headers: mergeSecrets(current.config.headers, change.headers),
+          },
+        };
       }
       save(next);
       return toPublicConnection(next);

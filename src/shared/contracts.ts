@@ -1112,12 +1112,30 @@ export const newConnectionSchema = z.discriminatedUnion("transport", [
 ]);
 export type NewConnection = z.infer<typeof newConnectionSchema>;
 
-/** A config replaces the stored one whole and must match the connection's transport. */
+/** In a patch: a key with a string sets it, a key with null removes it, others are kept. */
+const secretMapPatch = z.record(
+  z.string().min(1).max(200),
+  z.string().max(L.COMMAND_MAX).nullable(),
+);
+
+/**
+ * A config patch is merged into the stored config: omitted fields are kept. Its fields must
+ * belong to the connection's transport (command, args, env or url, headers).
+ */
 export const connectionPatchSchema = z
   .object({
     name: nameInput.optional(),
     enabled: z.boolean().optional(),
-    config: z.union([stdioConfigInput, httpConfigInput]).optional(),
+    config: z
+      .object({
+        command: commandInput.optional(),
+        args: z.array(z.string().max(L.COMMAND_MAX)).max(50).optional(),
+        env: secretMapPatch.optional(),
+        url: z.url({ protocol: /^https?$/ }).optional(),
+        headers: secretMapPatch.optional(),
+      })
+      .strict()
+      .optional(),
   })
   .refine(hasAnyField, NOTHING_TO_UPDATE);
 export type ConnectionPatch = z.infer<typeof connectionPatchSchema>;

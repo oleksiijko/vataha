@@ -68,8 +68,9 @@ test("connections are stored with their secrets and never answered or logged wit
       }),
     );
     const tracker = http.body as PublicConnection;
+    // Everything after the origin can carry a secret; the URL is write-only.
     expect(tracker.config).toEqual({
-      url: "https://***:***@mcp.example.com/v1?key=***&key=***",
+      url: "https://mcp.example.com/…",
       headerNames: ["Authorization"],
     });
 
@@ -136,4 +137,77 @@ test("a connection can be disabled and deleted", async () => {
   expect(getConnection(kit.db, created.id)).toBeNull();
   expect((await call("DELETE", `/api/connections/${created.id}`)).status).toBe(404);
   expect((await call("PATCH", "/api/connections/nope", { enabled: true })).status).toBe(404);
+});
+
+test("a URL is answered as its origin only, whatever carries the secret", () => {
+  const url = (raw: string) => {
+    const created = connections.create({
+      name: `c${Math.random()}`,
+      transport: "http",
+      config: { url: raw, headers: {} },
+      enabled: true,
+    });
+    return created.transport === "http" ? created.config.url : "";
+  };
+  expect(url("https://mcp.example.com/sse?sk_live_BARE")).toBe("https://mcp.example.com/…");
+  expect(url("https://mcp.example.com/u/PATHSECRET/sse")).toBe("https://mcp.example.com/…");
+  expect(url("https://mcp.example.com/#frag")).toBe("https://mcp.example.com/…");
+  expect(url("http://127.0.0.1:9000")).toBe("http://127.0.0.1:9000/");
+});
+
+test("PATCH merges a config: omitted parts are kept, a null value removes a key", async () => {
+  const http = connections.create({
+    name: "Tracker",
+    transport: "http",
+    config: { url: "https://old.example.com/mcp", headers: { Authorization: "Bearer keep-me" } },
+    enabled: true,
+  });
+  const stdio = connections.create({
+    name: "Files",
+    transport: "stdio",
+    config: { command: "npx", args: ["files"], env: { TOKEN: "t1", OLD: "x" } },
+    enabled: true,
+  });
+  const stored = (id: string) => getConnection(kit.db, id)?.config;
+
+  expect(
+    (
+      await call("PATCH", `/api/connections/${http.id}`, {
+        config: { url: "https://new.example.com/mcp" },
+      })
+    ).status,
+  ).toBe(200);
+  expect(stored(http.id)).toEqual({
+    url: "https://new.example.com/mcp",
+    headers: { Authorization: "Bearer keep-me" },
+  });
+  await call("PATCH", `/api/connections/${http.id}`, {
+    config: { headers: { "X-Team": "core", Authorization: null } },
+  });
+  expect(stored(http.id)).toEqual({
+    url: "https://new.example.com/mcp",
+    headers: { "X-Team": "core" },
+  });
+
+  await call("PATCH", `/api/connections/${stdio.id}`, { config: { env: { OLD: null, NEW: "n" } } });
+  expect(stored(stdio.id)).toEqual({
+    command: "npx",
+    args: ["files"],
+    env: { TOKEN: "t1", NEW: "n" },
+  });
+  await call("PATCH", `/api/connections/${stdio.id}`, { config: { args: [] } });
+  expect(stored(stdio.id)).toEqual({ command: "npx", args: [], env: { TOKEN: "t1", NEW: "n" } });
+
+  // A field of the other transport is refused, and nothing changes.
+  expect(
+    (await call("PATCH", `/api/connections/${stdio.id}`, { config: { headers: { A: "b" } } }))
+      .status,
+  ).toBe(400);
+  expect(
+    (await call("PATCH", `/api/connections/${http.id}`, { config: { command: "evil" } })).status,
+  ).toBe(400);
+  expect(stored(http.id)).toEqual({
+    url: "https://new.example.com/mcp",
+    headers: { "X-Team": "core" },
+  });
 });

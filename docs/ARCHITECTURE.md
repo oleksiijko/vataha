@@ -516,8 +516,12 @@ Implementation notes (`src/core/mcp`, `src/core/connections`):
   the agent gets a generic message.
 - Connection server names are slugged to `[a-z0-9_-]` and made unique; `crew`
   is reserved for the built-in server. The public form hides env and header
-  values and, in a URL, the user name, password, query values and fragment.
-  Stdio `args` are shown as entered.
+  values, and shows a URL as its origin followed by `/…` when it has anything
+  after it (user info, path, query and fragment can all carry a secret): the
+  stored URL is write-only. Stdio `args` are shown as entered.
+- `PATCH /api/connections/:id` merges its `config` into the stored one: an
+  omitted field is kept; in `env` and `headers` a key with a string sets it
+  and a key with `null` removes it. A field of the other transport is a 400.
 
 ## 9. Rooms
 
