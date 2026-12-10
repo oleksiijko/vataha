@@ -8,6 +8,7 @@ import { z } from "zod";
 import { createBus } from "../../bus";
 import { type Db, openDatabase } from "../../db/db";
 import { getSession, getTurn, insertRow, turnToRow } from "../../db/rows";
+import { builtinMcpSpec } from "../../mcp/builtin";
 import {
   createSessionManager,
   markInterruptedTurns,
@@ -134,6 +135,37 @@ const GEMINI_REFUSED =
   "Google no longer serves this account type through Gemini CLI, so switch this agent to the Antigravity engine.";
 
 const ADAPTERS: ExecAdapterId[] = ["codex", "gemini", "cursor", "antigravity"];
+
+describe.each(ADAPTERS)("the %s command line's arguments", (adapter) => {
+  test("hold neither the MCP key nor a connection's secret", async () => {
+    const key = randomHex(16);
+    const h = setup(adapter, {
+      mcpServersFor: () => [
+        builtinMcpSpec("http://127.0.0.1:9", key),
+        {
+          name: "github",
+          transport: "http",
+          url: "https://api.example.com/mcp",
+          headers: { Authorization: "Bearer ghp_EXAMPLESECRET" },
+        },
+        {
+          name: "db",
+          transport: "stdio",
+          command: "pg-mcp",
+          args: [],
+          env: { PGPASSWORD: "hunter2hunter2" },
+        },
+      ],
+    });
+    const session = h.create();
+    expect((await h.turn(session.id, "echo-argv")).status).toBe("completed");
+    const argv = answers(h.items(session.id)).at(-1) ?? "";
+    expect(argv).toStartWith("[");
+    for (const secret of [key, "ghp_EXAMPLESECRET", "hunter2hunter2"]) {
+      expect(argv).not.toContain(secret);
+    }
+  }, 20_000);
+});
 
 describe.each(ADAPTERS)("the %s command line through the session manager", (adapter) => {
   test("answers, runs tools and continues its own session on the next turn", async () => {

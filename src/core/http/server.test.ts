@@ -58,7 +58,7 @@ describe("core API", () => {
     const key = "k".repeat(32);
     for (const [method, path] of [
       ["GET", "/api/nope"],
-      ["GET", "/mcp"],
+      ["GET", `/mcp/${key}/extra`],
       ["PUT", `/mcp/${key}`],
     ] as const) {
       const res = await core.api(path, { method });

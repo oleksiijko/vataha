@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { builtinMcpSpec } from "../mcp/builtin";
 import { acpMcpServers, engineEvents } from "./acp-session";
 
 describe("acpMcpServers", () => {
@@ -35,6 +36,17 @@ describe("acpMcpServers", () => {
     expect(shim && "args" in shim ? shim.args[0] : "").toEndWith(join("src", "cli", "index.ts"));
     expect(shim && "env" in shim ? shim.env : []).toEqual([
       { name: "VATAHA_MCP_HEADERS", value: '{"A":"b"}' },
+    ]);
+  });
+
+  test("the shim gets the built-in server's key in a header, not in its arguments", () => {
+    const [shim] = acpMcpServers([builtinMcpSpec("http://127.0.0.1:1", "s3cr3tkey")], false);
+    expect(shim && "args" in shim ? shim.args.slice(1) : []).toEqual([
+      "mcp-shim",
+      "http://127.0.0.1:1/mcp",
+    ]);
+    expect(shim && "env" in shim ? shim.env : []).toEqual([
+      { name: "VATAHA_MCP_HEADERS", value: '{"Authorization":"Bearer s3cr3tkey"}' },
     ]);
   });
 });

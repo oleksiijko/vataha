@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Autonomy, ExecAdapterId, Usage } from "@shared/contracts";
+import { keyInHeader } from "../../mcp/builtin";
 import {
   OWN_PROCESS_GROUP,
   resolveExecutable,
@@ -114,10 +115,12 @@ export class ExecSession implements EngineSession {
 
     let mcp: McpForTurn = { args: [], env: {}, files: [] };
     let mcpDir: string | null = null;
-    if (options.mcpServers.length > 0) {
+    // A CLI's arguments are visible to every user (`ps`): the key goes in a header.
+    const specs = options.mcpServers.map(keyInHeader);
+    if (specs.length > 0) {
       if (adapter.prepareMcp) {
         mcpDir = mkdtempSync(join(tmpdir(), "vataha-exec-"));
-        mcp = adapter.prepareMcp(options.mcpServers, mcpDir);
+        mcp = adapter.prepareMcp(specs, mcpDir);
         if (mcp.problem) notices.push(mcp.problem);
       } else {
         notices.push(
@@ -130,7 +133,7 @@ export class ExecSession implements EngineSession {
       ? (options.resumeId ?? randomUUID())
       : options.resumeId;
     const secrets = [
-      ...options.mcpServers.flatMap((spec) =>
+      ...[...options.mcpServers, ...specs].flatMap((spec) =>
         spec.transport === "http"
           ? [spec.url, ...Object.values(spec.headers ?? {})]
           : Object.values(spec.env ?? {}),
