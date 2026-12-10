@@ -367,14 +367,14 @@ function inOrder(needle: readonly string[], haystack: readonly string[]): boolea
   return needle.length === 0;
 }
 
-/** Loose: the rule's words appear in order in the command or in the request's title. */
+/** Loose: the rule's words appear in order in the command or in the tool's name. */
 export function commandMatchesLoosely(
   ruleArgv: readonly string[],
   command: string | readonly string[] | null,
-  title: string,
+  name: string,
 ): boolean {
   const needle = looseWords(ruleArgv.join(" "));
   if (needle.length === 0) return false;
   const text = command === null ? "" : typeof command === "string" ? command : command.join(" ");
-  return inOrder(needle, looseWords(text)) || inOrder(needle, looseWords(title));
+  return inOrder(needle, looseWords(text)) || inOrder(needle, looseWords(name));
 }

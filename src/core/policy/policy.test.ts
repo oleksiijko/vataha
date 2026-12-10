@@ -23,9 +23,9 @@ const deny = (...command: string[]): PermissionRule => ({
   match: { command },
   decision: "deny",
 });
-const run = (command: string | string[] | null, title = "Run a command"): PolicyRequest => ({
+const run = (command: string | string[] | null, name = "Run a command"): PolicyRequest => ({
   kind: "execute",
-  title,
+  name,
   command,
   locations: [],
 });
@@ -197,7 +197,7 @@ describe("decide: a deny rule matches loosely", () => {
       expect(decide(run(command), rules, null, "linux")).toBe("ask");
     });
   }
-  test("without a command, the title is matched", () => {
+  test("without a command, the tool's name is matched (an engine without names: its title)", () => {
     expect(decide(run(null, "git push origin"), rules, null, "linux")).toBe("deny");
   });
   test("the first matching rule wins", () => {
@@ -235,7 +235,7 @@ describe("decide: path rules", () => {
     inside.map((i) => ({ path: `/p/${i}`, real: i === null ? null : `/p/${i}`, inside: i }));
   const edit = (locations: ResolvedLocation[]): PolicyRequest => ({
     kind: "edit",
-    title: "Edit",
+    name: "Edit",
     command: null,
     locations,
   });
@@ -479,7 +479,7 @@ describe("decide: a read without a location (review item 5)", () => {
   const reads: PermissionRule = { scope: {}, match: { kind: "read" }, decision: "allow" };
   const search = (inside: (string | null)[]): PolicyRequest => ({
     kind: "search",
-    title: "grep BEGIN",
+    name: "grep BEGIN",
     command: null,
     locations: inside.map((i) => ({ path: String(i), real: i, inside: i })),
   });
@@ -509,7 +509,7 @@ describe("resolveLocations: inside as the engine resolves it (review item 1)", (
     decide(
       {
         kind: "edit",
-        title: `Write ${path}`,
+        name: `Write ${path}`,
         command: null,
         locations: resolveLocations(root, [path]),
       },

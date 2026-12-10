@@ -27,6 +27,7 @@ import {
   type RoomWithMembers,
   roomWithMembersSchema,
   type ServerFrame,
+  type SetupView,
   serverFrameSchema,
   type Task,
   type TaskStatus,
@@ -837,6 +838,56 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
       await api.get<ItemsPage>(`/api/tasks/${task.id}/items?limit=200`)
     ).items.flatMap((i) => (i.kind === "notice" ? [i.text] : []));
     expect(notices).toContain("Refused by rule: rm -rf build");
+  });
+
+  test("project rules match a tool by its real name, never its display title", async () => {
+    const project = await newProject(folder({ "README.md": "hello\n" }));
+    await put(`/api/projects/${project.id}/rules`, {
+      rules: [
+        { scope: {}, match: { command: ["mcp__github__create_issue"] }, decision: "deny" },
+        // Written against Claude Code's display title "files: read_file": never matched.
+        { scope: {}, match: { command: ["files", "read_file"] }, decision: "deny" },
+      ],
+    });
+    // As claude-agent-acp 0.117.0 asks: titled "<server>: <tool>", the name in _meta.
+    const task = await newTask(
+      project,
+      await newAgent("free"),
+      "mcp-permission: github create_issue\nmcp-permission: files read_file",
+    );
+    await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+    await settled(task.id, "review");
+    const text = await agentText(task.id);
+    expect(text.split("\n").filter((l) => l.startsWith("permission:"))).toEqual([
+      "permission: reject",
+      "permission: allow-once",
+    ]);
+  });
+
+  test("the setup chat goes through its own policy and gets no project instructions or notes", async () => {
+    const project = await newProject(folder({ "README.md": "hello\n" }));
+    await put(`/api/projects/${project.id}/config`, { instructions: "Answer in French." });
+    await put(`/api/projects/${project.id}/rules`, {
+      rules: [{ scope: {}, match: { kind: "other" }, decision: "deny" }],
+    });
+    await api.post("/api/setup/reset");
+    const view = await api.post<SetupView>("/api/setup/send", {
+      text: "echo-prompt\nmcp-permission: crew list_projects",
+    });
+    expect(view.session?.engineId).toBe("fake");
+    const texts = await eventually(async () => {
+      const found = (await api.get<SetupView>("/api/setup")).items.flatMap((i) =>
+        i.kind === "agent_message" ? [i.text] : [],
+      );
+      return found.some((t) => t.startsWith("permission:")) ? found : undefined;
+    });
+    const echo =
+      texts.find((t) => t.endsWith(" | echo-prompt\nmcp-permission: crew list_projects")) ?? "";
+    expect(echo).not.toBe("");
+    expect(echo).not.toContain("Instructions for this project");
+    expect(echo).not.toContain("project notes");
+    // The setup policy allows its own tool by name; a project's deny rule never reaches it.
+    expect(texts).toContain("permission: allow-once");
   });
 
   test("a flow run takes at most the project's flowMaxSteps, and each retry that many more", async () => {

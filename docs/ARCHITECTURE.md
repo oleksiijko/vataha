@@ -1070,7 +1070,7 @@ Implementation notes (`src/core/assistant`):
   directory is a fresh folder `vataha-setup-*` under the OS temp folder (mode 700,
   outside the data folder), removed by a reset; a session whose folder is gone
   gets a new one. Its autonomy is `ask`, and its permission policy
-  (`setupPermissionPolicy`) allows only calls titled exactly
+  (`setupPermissionPolicy`) allows only calls named exactly
   `mcp__crew__<setup tool>` that run no command and touch no file; everything
   else is denied, never asked. Task sessions go to the next policy.
 - The setup session gets only the built-in MCP server; the user's connections
@@ -1698,8 +1698,11 @@ type PermissionRule = {
   runs too"); `*` after options that precede a script ("… can be allowed only
   word for word: remove "*"").
 - A `deny` rule is best-effort: it catches the plain spellings of a command —
-  the rule's words appear in order in the command or the title, case and
-  quotes ignored — and nothing that builds its words at run time, goes through
+  the rule's words appear in order in the command or the tool's name (the
+  engine's own, Claude Code's `mcp__github__create_issue`; the title only for
+  an engine that gives no name, never a display title like "github:
+  create_issue"), case and quotes ignored — and nothing that builds its words
+  at run time, goes through
   another program or uses another name for the same thing. Refusing what
   matters is the job of the absence of an allow rule, not of a deny list.
 - A location is inside the project only when both its text, resolved against

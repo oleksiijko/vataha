@@ -33,7 +33,11 @@ export interface ResolvedLocation {
 
 export interface PolicyRequest {
   kind: ToolKind;
-  title: string;
+  /**
+   * The tool's real name (Claude Code's `mcp__github__create_issue`), else the title. Rules
+   * read this, never the display title, which an engine words as it likes.
+   */
+  name: string;
   /** Text or argv, as the engine gave it; null when it gave none. */
   command: string | readonly string[] | null;
   locations: readonly ResolvedLocation[];
@@ -108,7 +112,7 @@ function looseMatches(match: PermissionRule["match"], request: PolicyRequest): b
   }
   if (
     match.command !== undefined &&
-    !commandMatchesLoosely(match.command, request.command, request.title)
+    !commandMatchesLoosely(match.command, request.command, request.name)
   ) {
     return false;
   }
