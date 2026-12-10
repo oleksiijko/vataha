@@ -872,6 +872,24 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       return addItem(sessionId, null, { kind: "notice", level: input.level, text: input.text });
     },
 
+    queuedTexts(sessionId) {
+      return load(sessionId).queue.map((queued) => queued.text);
+    },
+
+    takeQueued(sessionId) {
+      const live = load(sessionId);
+      const taken = live.queue.splice(0);
+      live.held = false;
+      for (const { item } of taken) {
+        saveItem({
+          ...item,
+          seq: nextSeq(sessionId),
+          ...(item.kind === "user_message" ? { queued: false } : {}),
+        });
+      }
+      return taken.map((queued) => queued.text);
+    },
+
     pageItems(sessionId, page): ItemsPage {
       const result = listItems(db, sessionId, page);
       const open = lives.get(sessionId)?.stream.open?.item;

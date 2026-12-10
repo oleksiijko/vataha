@@ -147,7 +147,10 @@ export const CONTINUE_PROMPT =
 export const HANDOVER_LINE =
   "Another agent worked on this task before you; its changes are in the workspace.";
 
-/** The first prompt of a session taking over a task: the task, the handover, the message. */
-export function handoverPrompt(taskPrompt: string, message: string | null): string {
-  return [taskPrompt, HANDOVER_LINE, ...(message === null ? [] : [message])].join("\n\n");
+/**
+ * The first prompt of a session taking over a task: the task, the handover, then the
+ * user's messages (the new one, then those the old session still held).
+ */
+export function handoverPrompt(taskPrompt: string, messages: string[]): string {
+  return [taskPrompt, HANDOVER_LINE, ...messages].join("\n\n");
 }

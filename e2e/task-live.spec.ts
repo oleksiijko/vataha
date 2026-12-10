@@ -341,6 +341,52 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
   await expect(userBubble(page, "Another agent worked")).toHaveCount(1);
 });
 
+test("messages held by the old agent go to the new one with the next message", async ({
+  page,
+  request,
+}) => {
+  const ivy = await api<Agent>(request, "POST", "/api/agents", {
+    name: "Ivy",
+    engineId: "fake",
+    autonomy: "ask",
+    model: "fake-small",
+    engineMode: "default",
+  });
+  const task = await api<Task>(request, "POST", "/api/tasks", {
+    projectId: plain.id,
+    agentId: ivy.id,
+    prompt: "delay: 4000",
+    title: "Held across agents",
+  });
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await header(page).getByRole("button", { name: "Start", exact: true }).click();
+  await expect(userBubble(page, "delay: 4000")).toBeVisible();
+  const queued = page.getByPlaceholder("Queue a message for when this turn ends");
+  await queued.fill("reply: Held one.");
+  await queued.press("Enter");
+  await expect(chat(page).getByText("Queued", { exact: true })).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+Period");
+  await expect(chat(page).getByText("Held", { exact: true })).toBeVisible({ timeout: 20_000 });
+  await waitForStatus(request, task.id, "review");
+
+  await api(request, "DELETE", `/api/agents/${ivy.id}`);
+  await page.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: "Faye" }).click();
+  await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
+  const box = page.getByPlaceholder("Message the agent");
+  await box.fill("reply: Fresh one.");
+  await box.press("Enter");
+
+  // One first prompt carries the new message, then the held one.
+  const handover = userBubble(page, "Another agent worked on this task before you");
+  await expect(handover).toContainText(/reply: Fresh one\.\s+reply: Held one\./);
+  await expect(agentText(page, "Held one.")).toBeVisible({ timeout: 20_000 });
+  const replies = await chat(page).locator("[data-item-kind=agent_message]").allInnerTexts();
+  expect(replies.map((text) => text.trim())).toEqual(["Fresh one.", "Held one."]);
+  await expect(chat(page).getByText("Held", { exact: true })).toHaveCount(0);
+  await expect(chat(page).getByText("Queued", { exact: true })).toHaveCount(0);
+});
+
 test("the first prompt shows at once while the task starts", async ({ page, request }) => {
   const task = await newTask(request, slow, "reply: Started.", "Prompt while starting");
   await openApp(page, `/tasks/${task.id}`, { sample: false });

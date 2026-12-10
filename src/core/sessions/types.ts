@@ -125,6 +125,13 @@ export interface SessionManager {
   stop(sessionId: string): Promise<void>;
   /** Stops every child; called once when the core shuts down. */
   stopAll(): Promise<void>;
+  /** The texts of the prompts the session still holds or queues, oldest first. */
+  queuedTexts(sessionId: string): string[];
+  /**
+   * Takes the prompts the session still holds or queues, oldest first, once another session
+   * has sent them: their items read as sent and move to the end of the chat.
+   */
+  takeQueued(sessionId: string): string[];
   /** Appends a `notice` item outside any turn (setup-command output, check results). Throws for an unknown session. */
   addNotice(sessionId: string, input: { level: "info" | "warning" | "error"; text: string }): Item;
 }

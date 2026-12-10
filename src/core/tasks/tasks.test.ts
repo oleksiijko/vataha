@@ -702,6 +702,29 @@ describe("a task whose agent was deleted", () => {
     });
   });
 
+  test("messages the old session still held go out in the new session's first prompt", async () => {
+    const { h, task, first, other } = await replaced();
+    await h.tasks.send(task.id, "also update the docs");
+    await h.tasks.send(task.id, "and the changelog");
+    await h.tasks.stop(task.id);
+    expect(h.task(task.id).status).toBe("review");
+
+    h.tasks.update(task.id, { agentId: other.id });
+    await h.tasks.send(task.id, "now go on");
+
+    const second = h.sessionOf(task.id);
+    expect(second).not.toBe(first);
+    expect(h.sessions.prompts.at(-1)).toMatchObject({
+      sessionId: second,
+      input: {
+        text: `Fix the login bug\n\n${HANDOVER_LINE}\n\nnow go on\n\nalso update the docs\n\nand the changelog`,
+      },
+    });
+    // Nothing stays held or queued in the old session.
+    expect(h.sessions.takeQueued(first)).toEqual([]);
+    expect(h.sessions.running(first)).toBeNull();
+  });
+
   test("Continue after a failure opens the fresh session with the task's prompt", async () => {
     const { h, task, first, other } = await replaced();
     h.sessions.finish(first, "failed");

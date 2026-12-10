@@ -311,8 +311,9 @@ December 2026):
   check runs). That closes the old agent's session; the next turn opens a fresh
   one for the new agent, whose first prompt is the task's prompt, then
   "Another agent worked on this task before you; its changes are in the
-  workspace.", then the message. The chat shows every session of the task in
-  order.
+  workspace.", then the message, then any messages the old session still held
+  or queued, in order (their bubbles then read as sent). The chat shows every
+  session of the task in order.
 - **A queued message cannot be removed.** The core has no route for it. A
   queued message says "Queued"; after a Stop it says "Held" and the composer
   says it goes out first with the next message.

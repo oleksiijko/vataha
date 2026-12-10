@@ -452,9 +452,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   /**
    * Where the next turn goes when the task's agent changed after another agent's session ran:
    * a fresh session for the new agent, in the same workspace (or the one made earlier whose
-   * first prompt did not get through). Null when the current session stays.
+   * first prompt did not get through), and the session that ran before. Null when the
+   * current session stays.
    */
-  function takeoverSession(task: Task): Session | null {
+  function takeoverSession(task: Task): { session: Session; previous: string } | null {
     const session = getTaskSession(db, task.id);
     const agent = task.agentId ? getAgent(db, task.agentId) : null;
     if (!session || !agent) return null;
@@ -462,14 +463,36 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (prompted(session.id)) {
       return owner === null || owner === agent.id
         ? null
-        : createTaskSession(task, agent, session.cwd);
+        : { session: createTaskSession(task, agent, session.cwd), previous: session.id };
     }
-    const ranBefore = db
-      .query<{ one: number }, [string, string]>(
-        "SELECT 1 AS one FROM turns t JOIN sessions s ON s.id = t.session_id WHERE s.task_id = ?1 AND s.id != ?2 LIMIT 1",
+    const previous = db
+      .query<{ id: string }, [string, string]>(
+        `SELECT s.id FROM sessions s WHERE s.task_id = ?1 AND s.id != ?2
+           AND EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id)
+         ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1`,
       )
       .get(task.id, session.id);
-    return owner === agent.id && ranBefore ? session : null;
+    return owner === agent.id && previous ? { session, previous: previous.id } : null;
+  }
+
+  /**
+   * The takeover's first prompt: the task's prompt, the handover line, the user's message if
+   * there is one, then the messages the previous session still held, which then read as sent.
+   */
+  async function promptTakeover(
+    task: Task,
+    takeover: { session: Session; previous: string },
+    input: PromptInput | null,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const held = sessions.queuedTexts(takeover.previous);
+    const messages = input ? [input.text, ...held] : held;
+    await sessions.prompt(takeover.session.id, {
+      ...(input ?? { origin: "user" }),
+      text: handoverPrompt(task.prompt, messages),
+    });
+    sessions.takeQueued(takeover.previous);
+    if (signal?.aborted) await sessions.cancel(takeover.session.id);
   }
 
   /** Workspace, session, setup command, then the task's prompt. */
@@ -501,12 +524,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (signal.aborted) await sessions.cancel(sessionId);
   }
 
-  async function continueSession(
-    sessionId: string,
-    signal: AbortSignal,
-    text = CONTINUE_PROMPT,
-  ): Promise<void> {
-    await sessions.prompt(sessionId, { text, origin: "user" });
+  async function continueSession(sessionId: string, signal: AbortSignal): Promise<void> {
+    await sessions.prompt(sessionId, { text: CONTINUE_PROMPT, origin: "user" });
     if (signal.aborted) await sessions.cancel(sessionId);
   }
 
@@ -543,7 +562,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       activity: reached ? null : "Preparing workspace",
     });
     const work = takeover
-      ? continueSession(takeover.id, controller.signal, handoverPrompt(task.prompt, null))
+      ? promptTakeover(task, takeover, null, controller.signal)
       : session !== null && reached
         ? continueSession(session.id, controller.signal)
         : runFirstPrompt(taskId, controller.signal);
@@ -930,10 +949,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const takeover = takeoverSession(task);
     try {
       if (takeover) {
-        await sessions.prompt(takeover.id, {
-          ...input,
-          text: handoverPrompt(task.prompt, input.text),
-        });
+        await promptTakeover(task, takeover, input);
       } else {
         await sessions.prompt(session.id, input);
       }
