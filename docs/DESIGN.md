@@ -1,0 +1,336 @@
+# Vataha — design
+
+The visual system and the specification of every screen. It turns the research
+in `docs/research/` into decisions: `ui-patterns.md` (patterns from shipping
+products, with sources), `user-pain-points.md` and `top-company-practices.md`
+(what people need), plus an audit of an existing orchestrator's interface whose
+lessons are written here as rules. When this file and the research disagree,
+this file wins.
+
+## 1. Principles
+
+1. **Show what is needed to act, nothing else.** Every screen answers one
+   question. Facts that do not change the next action (ids, paths, branch
+   names, timestamps, token counts) live on hover or in the inspector.
+2. **One primary action per screen, and it follows the state.** Start becomes
+   Stop; when an agent is waiting, the composer's button becomes the answer.
+3. **Explanations are opt-in.** No helper paragraphs. A `?` sits next to a
+   section heading or a non-obvious setting; unfamiliar terms get a dotted
+   underline with a tooltip; every icon-only control has a tooltip.
+4. **Agent work reads as one line.** A burst of tool calls collapses to
+   "Read 6 files · edited 2 · ran 3 commands"; thinking to "Thought for 12s".
+   Details open on click.
+5. **Colour is status.** Neutral surfaces, ink for emphasis, four status
+   colours. The brand colour appears only in the logo and to mark the user.
+6. **Honest state.** A status is shown only when the core reported it. A quiet
+   agent says how long it has been quiet rather than looking alive.
+7. **Review is a destination.** When an agent stops, its changes are the first
+   thing on screen.
+8. **Two ways in.** Every empty screen offers doing it by hand and describing
+   it in words.
+9. **Keyboard first.** `⌘K` reaches everything; focus is always visible.
+10. **Calm.** Borders instead of shadows, 120–200 ms motion, no bounce, nothing
+    moves unless something happened.
+
+## 2. Tokens
+
+All colours are HSL CSS variables defined for `:root` (light) and `.dark`.
+Components use the semantic names only — never a raw colour or a palette class.
+
+| Token                | Light        | Dark        | Use                                              |
+| -------------------- | ------------ | ----------- | ------------------------------------------------ |
+| `background`         | 240 5% 96%   | 240 6% 6%   | window and sidebar                               |
+| `surface`            | 0 0% 100%    | 240 5% 9%   | the inset content panel                          |
+| `surface-2`          | 240 5% 97.5% | 240 5% 12%  | hover, user bubble, code                         |
+| `raised`             | 0 0% 100%    | 240 5% 14%  | popovers, cards on the canvas                    |
+| `border`             | 240 6% 90%   | 240 4% 17%  | every 1px line                                   |
+| `foreground`         | 240 10% 10%  | 0 0% 95%    | text                                             |
+| `muted-foreground`   | 240 4% 46%   | 240 5% 62%  | secondary text, icons                            |
+| `primary`            | 240 10% 10%  | 0 0% 95%    | primary button fill, selection, unread dot (ink) |
+| `primary-foreground` | 0 0% 100%    | 240 6% 6%   | text on `primary`                                |
+| `ring`               | 211 90% 52%  | 211 90% 64% | focus ring only                                  |
+| `success`            | 152 60% 38%  | 152 55% 50% | done, checks passed                              |
+| `warning`            | 36 92% 48%   | 38 92% 58%  | needs you                                        |
+| `info`               | 211 90% 52%  | 211 90% 64% | working                                          |
+| `danger`             | 0 72% 52%    | 0 75% 63%   | failed, destructive                              |
+| `brand`              | 16 100% 60%  | 16 100% 60% | logo, the user's own marker                      |
+
+Each status colour has a `-foreground` pair and is used as a tint for banners
+and log rows: the hue at 10% (light) or 15% (dark) over the surface, text in
+the status colour. The accent is ink on purpose: a coloured accent would sit
+too close to either "working" blue or "needs you" amber.
+
+Agents carry an identity colour chosen from eight fixed muted hues. It appears
+only on the agent's avatar tile (tinted background, coloured initial), never on
+text, borders or buttons.
+
+**Type.** Geist Sans; Geist Mono for paths, branches, code and logs. Weights
+400, 500, 600.
+
+| Token      | Size / line                 | Weight  | Use                                   |
+| ---------- | --------------------------- | ------- | ------------------------------------- |
+| `label`    | 11 / 16, +0.02em, uppercase | 500     | sidebar group labels, block type line |
+| `meta`     | 12 / 16                     | 400     | card meta, timestamps                 |
+| `ui`       | 13 / 20                     | 400–500 | default UI, card titles, rows         |
+| `body`     | 14 / 22                     | 400     | chat prose, room messages             |
+| `title-sm` | 16 / 24                     | 600     | panel titles                          |
+| `title`    | 20 / 28                     | 600     | page titles                           |
+| `display`  | 24 / 32                     | 600     | empty-state headline                  |
+| `mono`     | 12 / 18                     | 400     | paths, logs, diff                     |
+
+**Spacing.** 4 px base: 2, 4, 6, 8, 12, 16, 20, 24, 32, 48, 64. Card padding 12;
+inspector padding 16; settings padding 20; column gap 12; section gap 24.
+
+**Radii.** 4 (kbd, tiny chips) · 6 (buttons, inputs, menu items) · 8 (cards,
+blocks) · 12 (inset panel, popovers, composer, dialogs, palette) · full
+(avatars, status dots, send button).
+
+**Elevation.** Level 0 is flat with a 1 px border (cards, blocks, the inset
+panel). Level 1 (popover, menu, hover card): `0 4px 16px -4px hsl(0 0% 0% / .12)`
+plus a border. Level 2 (dialog, palette): `0 16px 48px -12px hsl(0 0% 0% / .28)`
+over a backdrop. In dark mode elevation is a lighter surface step plus a
+border, shadows at half opacity.
+
+**Density.** Sidebar and list rows 32 px; menu items 28; buttons and inputs 32
+(28 small, 36 in dialogs); board card min-height 64; inspector rows 32;
+settings rows 56 with a one-line description.
+
+**Icons.** lucide, stroke 1.5; 16 px in buttons and navigation, 14 px in meta
+rows and chips. Muted by default, coloured only for status. An engine is a
+monochrome glyph on a neutral tile.
+
+**Motion.** Hover and press 120 ms ease-out; panels slide 180 ms
+`cubic-bezier(0.2, 0, 0, 1)`; dialogs and the palette fade and scale from 0.98
+in 200 ms. Working: a 1.6 s opacity pulse on the status dot only. Needs you: a
+2 s opacity pulse on the 2 px border. Everything is instant under
+`prefers-reduced-motion`.
+
+**Themes.** Auto (default), Dark, Light. The theme class is set by an inline
+script before first paint so there is no flash.
+
+## 3. Status language
+
+One table, used by the board, the sidebar, the inbox, rooms and flows.
+
+| Task status | Glyph                         | Colour     | Label     | Primary action                                             |
+| ----------- | ----------------------------- | ---------- | --------- | ---------------------------------------------------------- |
+| `todo`      | hollow circle                 | muted      | To do     | Start                                                      |
+| `working`   | pulsing dot                   | info       | Working   | Stop                                                       |
+| `needs_you` | filled dot + 2 px left border | warning    | Needs you | the answer (Approve, Send answer, Retry, Continue, Resume) |
+| `review`    | half-filled circle            | foreground | Review    | Mark done                                                  |
+| `done`      | check                         | success    | Done      | —                                                          |
+
+`needs_you` is never shown as a bare word. Its label says what is needed:
+"Needs an answer" (permission or question), "Waiting for approval" (gate),
+"Failed", "Interrupted", "Room paused". A status colour is shown only for a
+state the core reported; something disabled or unavailable is muted, never
+green.
+
+A failed check gate shows a small danger chip "Checks failed" on a Review card;
+a passed one shows nothing on the card and a success row in the inspector. A
+working task with no event for 60 s shows "quiet for 1m" (then 2m, 5m…) in
+place of its live line.
+
+## 4. Shell
+
+- **Layout.** The window background holds a sidebar (240 px, collapsible to a
+  56 px icon rail, automatic below 1200 px) and one rounded inset content
+  panel (`surface`, radius 12, 8 px from the window edges).
+- **Sidebar, top to bottom.** Project switcher (name, chevron; menu lists
+  projects and "Add project"). Navigation: Home, Inbox (count badge, shown
+  only when above zero, in warning), Board, Rooms, Flows. Then "Active": tasks
+  grouped under Needs you / Working / Review, each a 32 px row with status
+  glyph and title; groups with no tasks are not rendered. Bottom: Agents,
+  Settings, and a connection dot that appears only when the core is
+  unreachable.
+- **Top of the content panel.** Page title on the left; the page's one primary
+  action on the right; nothing else.
+- **Command palette (`⌘K`).** Actions (New task, New agent, New flow, Go to…,
+  Switch theme) and search over tasks, agents, flows and rooms. `?` opens the
+  shortcut list.
+- **Minimum window** 1024 × 700. Below 1280 px the inspector overlays the chat
+  instead of sitting beside it.
+- **Nothing is permanently open** except the sidebar. Forms, pickers and
+  editors appear when asked for and leave when done.
+- **Switching never blanks the screen.** Moving between tasks, rooms or flows
+  keeps the previous content until the new content is ready; a skeleton is
+  shown only on a first load.
+- **Attention reaches the user.** When something starts needing the user and
+  the window is not focused, a system notification is shown (permission is
+  requested the first time it would be useful) and the tab title carries the
+  count. Inside the app a toast appears only if the user is on another screen;
+  clicking it lands on the exact request.
+
+## 5. Screens
+
+### Home — setup chat
+
+- A single 720 px column, centred. Empty state: the mark, the headline "What
+  should the crew do?", three suggestion chips, the composer.
+- The assistant's proposals render as a **plan card**: one row per item with a
+  checkbox and a type glyph, a "Create N items" primary button and a "Not now"
+  link. After confirmation each row becomes its result with an Open link.
+- Until all three are done, a dismissable "Get started · 1 of 3" card sits
+  above the composer: Install an engine, Add a project, Create a task.
+- With no engine installed the composer is disabled and its place shows one
+  action: "Set up an engine".
+
+### Inbox
+
+- A list grouped by what is needed: Questions and permissions, Failed or
+  interrupted, Waiting for approval, Paused rooms, Ready for review.
+- Row: status glyph, task title, one line saying what is needed, and the
+  answer inline — option buttons for a permission or question, Retry /
+  Continue, Approve / Stop, Resume, Open.
+- Empty state: "Nothing needs you."
+
+### Board
+
+- Columns: To do, Working, Needs you, Review, Done. Archived tasks are reached
+  from the column menu, not shown.
+- The board never scrolls sideways. Columns share the available width; below
+  1280 px Done collapses to a 48 px rail with a count, and an empty To do does
+  the same. Needs you and Review are always fully visible.
+- A card carries no buttons. Its actions are the click (open), the hover card
+  and the right-click menu. The only filter is search.
+- **Card** (radius 8, padding 12): line 1 — status glyph and title, at most
+  two lines. Line 2 — agent avatar and name · one context chip · relative
+  time. While working, line 2 is the live line instead. Needs you: a 2 px
+  warning border on the left and an "Answer" chip.
+- Hover card after 400 ms: the prompt's first lines, project, branch, usage.
+  Right-click menu: Open, Start or Stop, Mark done, Add to room, Archive,
+  Delete.
+- Drag moves a card between To do and Done only by intent the core accepts
+  (Start by dropping on Working, Mark done by dropping on Done); other drops
+  snap back.
+- **New task** (primary action, also `N`): a small dialog with the prompt and
+  the project. "Options" expands agent, branch to start from, isolation and
+  autonomy. Enter creates and starts; `⌘Enter` creates without starting.
+- Empty state: "No tasks yet" with "New task" and "Describe it in chat".
+
+### Task — chat
+
+- **Header.** Back, title (click to rename), status glyph and label, the
+  primary action from the status table, and a `⋯` menu (Add to room, Archive,
+  Delete, Copy branch name). An inspector toggle sits at the far right.
+- The header always carries the action that moves the task forward — Start on
+  a task that has not run, Stop while it works, Mark done in Review — so the
+  user never has to go back to the board to act.
+- **Conversation.** One 720 px column. The user's messages are right-aligned
+  bubbles on `surface-2`; the agent's prose has no bubble. Streaming text shows
+  a caret. The view sticks to the bottom unless the user scrolled up, then a
+  "Jump to latest" pill appears.
+- **Collapsed work.** Consecutive tool calls fold into one line ("Read 6
+  files · edited 2 · ran 3 commands ›") that opens to a list of tool rows;
+  each row opens to its input and output. Thoughts fold to "Thought for 12s ›".
+  A room digest is one chip ("3 new room messages ›"). Notices are centred
+  muted lines.
+- **No protocol text.** The conversation never shows raw JSON, tool ids,
+  internal markers or session ids. A tool row has a human title ("Edited
+  src/api.ts", "Ran bun test"); raw input and output are one click away.
+- **Plan.** When the agent publishes a plan, a compact checklist is pinned
+  above the composer ("3 of 7 done ›"), collapsed by default.
+- **Requests.** A permission request or a question is a card docked above the
+  composer: what is asked, the options as buttons, and for questions a text
+  field. The composer's primary button becomes the answer while it is open.
+- **Composer.** Auto-growing textarea (1–8 lines), a plain-text agent · model
+  picker next to send (editable before the first run, read-only after), a
+  round send button. Enter sends, Shift+Enter makes a new line. While the
+  agent works, sending queues the message and the queued message shows a
+  "queued" tag. The composer can always be typed in, whatever the state; the
+  placeholder says what sending will do now ("Message the agent", "Queue a
+  message", "Answer the question above"). An unsent draft is kept per task.
+- **Inspector** (400 px, closed while working, opens on Changes when the task
+  reaches Review). Tabs: **Changes** — file list with added/removed counts and
+  the diff; selecting lines opens a comment field; "Send N comments" returns
+  them to the agent as one message. **Details** — 32 px property rows:
+  project, branch (copy), folder (open), agent, engine, autonomy, started
+  from, checks, usage.
+- Empty state before the first run: the prompt, and Start.
+
+### Rooms
+
+- A room list (240 px) inside the page and the channel beside it.
+- **Channel.** Left-aligned rows: avatar tile, name, an "AI" badge for agents,
+  time on hover, text. System events are centred muted lines. The user's rows
+  carry the brand marker.
+- **Composer** with `@` completion of members; naming an agent wakes it, and
+  the `?` next to the composer says so.
+- **Members panel** (right, 280 px, toggle): each member with status glyph and
+  live line; clicking opens the task.
+- **Header.** Room name; a pause toggle as an icon button with a tooltip.
+  A paused room shows a banner with the reason and a "Resume" primary button.
+- Empty state: "No rooms yet" with "New room" and a one-line `?` on what rooms
+  are for.
+
+### Flows
+
+- **List.** Flow cards (name, block count, last run state) and "New flow".
+  Empty state offers "Add first block" and "Describe it".
+- On the editor and the run view the app sidebar collapses to its icon rail so
+  the canvas gets the width. Leaving with unsaved changes asks first.
+- **Editor.** Canvas in the centre. One right panel (320 px) shows the block
+  palette when nothing is selected and the selected block's settings
+  otherwise. Top: the flow name (inline rename) and Edit | Runs tabs. Bottom
+  centre: **Run**, the primary action; when the flow cannot run, the button is
+  disabled and names what is missing.
+- **Blocks** are 240 × 56: a type glyph tile, the name, one summary line (the
+  agent's name, "3 agents", "Approval"). Edge labels appear on hover or
+  selection. Selection is a 2 px ink outline.
+- **Run dialog.** The goal and the project; Run.
+- A run that has not started shows one button: Start.
+- **Run view.** The same canvas, read-only, with block states (pending muted,
+  active pulsing info, done success check, blocked warning, failed danger).
+  The right panel has Timeline and Room tabs. Clicking a block opens that
+  task's chat in a side sheet.
+
+### Agents
+
+- A grid of agent cards: avatar tile, name, engine glyph and model on the
+  second line. "New agent" is the primary action.
+- The editor opens as a right sheet: name, colour, engine, model, autonomy
+  ("Ask first" / "Work freely", with a `?`), instructions. Engine-specific
+  modes sit under "Advanced".
+
+### Settings
+
+- A section list on the left: General (theme), Engines (installed, version,
+  how to install, custom engines), Projects (path, setup command, check
+  command — each with a `?`), Connections (external MCP servers), About.
+- Rows are 56 px with a one-line description; destructive actions are in a
+  row menu and ask for confirmation.
+- Settings is a page, not a dialog. One concern per section; preferences and
+  maintenance tools are never mixed. Each kind of thing (agents, flows,
+  projects) has exactly one list in the app.
+
+## 6. Help system
+
+- `Hint`: a 14 px `?` button that opens a popover with at most three short
+  sentences and an optional "Learn more" link. Used next to section headings
+  and non-obvious settings, never next to every field.
+- `Term`: a dotted-underline word with a tooltip, for vocabulary (engine,
+  autonomy, room, block, check gate).
+- Tooltips on every icon-only control, with the shortcut when there is one.
+- A disabled control says why in its tooltip.
+- Copy: sentence case, verbs on buttons, no exclamation marks, no product
+  jargon on the main surfaces. "Engine" appears only in Agents and Settings.
+
+## 7. States every view must have
+
+Loading (a skeleton of the real layout, not a spinner in the middle), empty
+(a headline, at most one sentence, two ways in), error (what happened and one
+action that helps), and long content (titles truncate with a tooltip, lists
+virtualise or page). Errors from the core are shown in the user's terms, with
+the raw message available under "Details".
+
+## 8. Checklist for a UI change
+
+- Uses tokens and the primitives in `src/web/ui`; no raw colours, no one-off
+  spacing.
+- One primary action; everything else in a menu.
+- No paragraph of help text on screen.
+- Dark and light both checked at 1440 × 900 and 1024 × 700.
+- Reachable and operable from the keyboard; visible focus; `Escape` closes the
+  topmost layer and returns focus.
+- Reduced motion respected.
+- Empty, loading and error states present.

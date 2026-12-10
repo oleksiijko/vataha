@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 248 64" role="img" aria-labelledby="t">
+  <title id="t">Vataha</title>
+  <g fill="currentColor">
+    <circle cx="10" cy="13" r="3" opacity="0.45"/>
+    <circle cx="54" cy="13" r="3" opacity="0.45"/>
+    <circle cx="17.33" cy="25.33" r="3.8" opacity="0.65"/>
+    <circle cx="46.67" cy="25.33" r="3.8" opacity="0.65"/>
+    <circle cx="24.67" cy="37.67" r="4.6" opacity="0.9"/>
+    <circle cx="39.33" cy="37.67" r="4.6" opacity="0.9"/>
+  </g>
+  <circle cx="32" cy="50" r="5.5" fill="#FF6B35"/>
+  <text x="78" y="44" fill="currentColor" font-family="Geist, Inter, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="36" font-weight="600" letter-spacing="-1">vataha</text>
+</svg>
