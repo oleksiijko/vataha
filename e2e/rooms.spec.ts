@@ -1,0 +1,410 @@
+import { expect, type Page, test } from "@playwright/test";
+import type { RoomWithMembers } from "../src/shared/contracts";
+import {
+  core,
+  crewMessages,
+  crewState,
+  NOW,
+  openCrew,
+  openWithDialog,
+  room,
+  SELF_PAUSE_REASON,
+  serveMessages,
+  shoot,
+} from "./crew";
+import { openApp } from "./support";
+
+const messagesRegion = (page: Page) => page.getByRole("region", { name: /^Messages in / });
+const composer = (page: Page) => page.getByRole("combobox", { name: /^Message / });
+
+test.describe("rooms, injected states", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("the list shows members, the latest line, and why a room is paused", async ({ page }) => {
+    const state = crewState();
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms", { state });
+
+    const list = page.getByRole("list", { name: "Rooms" });
+    const live = list.getByRole("link", { name: /API change/ });
+    await expect(live).toContainText("Live · 1 working");
+    await expect(live).toContainText("@Chen is done and was not woken.");
+    await expect(live).toContainText("Members: Ada, Bohdan, Chen");
+    const paused = list.getByRole("link", { name: /Release prep/ });
+    await expect(paused).toContainText("Paused");
+    await expect(paused).toContainText(SELF_PAUSE_REASON);
+    await expect(paused).not.toContainText("Resume the room to let the agents continue.");
+    await shoot(page, "rooms-list");
+
+    await live.click();
+    await expect(page).toHaveURL(/\/rooms\/rom000000001$/);
+    await expect(page.getByRole("heading", { level: 1, name: "API change" })).toBeVisible();
+  });
+
+  test("with no rooms the page says what a room is for and leads to New room", async ({ page }) => {
+    const state = { ...crewState(), rooms: [] };
+    for (const task of state.tasks) task.roomId = null;
+    await openCrew(page, "/rooms", { state });
+    await expect(page.getByRole("heading", { name: "No rooms yet" })).toBeVisible();
+    await expect(
+      page.getByText("agents working on separate tasks talk to each other"),
+    ).toBeVisible();
+    await shoot(page, "rooms-empty");
+
+    await page.getByRole("button", { name: "New room" }).click();
+    await expect(page.getByRole("dialog", { name: "New room" })).toBeVisible();
+    await expect(page).toHaveURL(/\/rooms\?new=1$/);
+  });
+
+  test("New room checks the name, keeps a task to one room, and opens the room", async ({
+    page,
+  }) => {
+    const state = crewState();
+    await serveMessages(page, crewMessages(state));
+    await openWithDialog(page, "/rooms?new=1", { state });
+    const dialog = page.getByRole("dialog", { name: "New room" });
+    await expect(dialog).toBeVisible();
+
+    const taken = dialog.getByRole("checkbox", { name: /Upgrade the test runner/ });
+    await expect(taken).toBeDisabled();
+    await expect(dialog.getByText("In Release prep").first()).toBeVisible();
+    await dialog.getByRole("checkbox", { name: /Draft the Q3 roadmap/ }).check();
+    await shoot(page, "new-room-dialog");
+
+    await dialog.getByRole("button", { name: "Create room" }).click();
+    await expect(dialog.getByText("Name the room.")).toBeVisible();
+
+    const made: RoomWithMembers = {
+      id: "rom000000009",
+      name: "Roadmap",
+      paused: false,
+      pauseReason: null,
+      createdAt: NOW,
+      members: [],
+    };
+    let sent: unknown = null;
+    await page.route("**/api/rooms", (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      sent = route.request().postDataJSON();
+      return route.fulfill({ status: 201, json: made });
+    });
+    await dialog.getByLabel("Name", { exact: true }).fill("Roadmap");
+    await dialog.getByRole("button", { name: "Create room" }).click();
+    await expect(page).toHaveURL(/\/rooms\/rom000000009$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Roadmap" })).toBeVisible();
+    expect(sent).toEqual({ name: "Roadmap", taskIds: ["tsk000000010"] });
+  });
+
+  test("a room shows who said what, mentions, quiet system lines and who read it", async ({
+    page,
+  }) => {
+    const state = crewState();
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms/rom000000001", { state });
+    const messages = messagesRegion(page);
+
+    const ada = messages.locator('[data-message-id="202"]');
+    await expect(messages.getByText("Ada", { exact: true }).first()).toBeVisible();
+    await expect(messages.getByText("AI", { exact: true }).first()).toBeVisible();
+    await expect(
+      messages
+        .getByRole("link", { name: "Coordinate the API change with the mobile team" })
+        .first(),
+    ).toBeVisible();
+    await expect(ada.locator(".bg-accent", { hasText: "@Bohdan" })).toBeVisible();
+
+    const system = messages.locator('[data-sender="system"]').last();
+    await expect(system).toHaveText(/@Chen is done and was not woken\./);
+    const systemColor = await system.locator("p").evaluate((el) => getComputedStyle(el).color);
+    const bodyColor = await ada
+      .locator("p")
+      .first()
+      .evaluate((el) => getComputedStyle(el).color);
+    expect(systemColor).not.toBe(bodyColor);
+
+    await expect(messages.locator('[data-message-id="201"]')).toContainText("@Ada has read it");
+    await expect(messages.locator('[data-message-id="205"]')).toContainText(
+      "@Chen hasn't read it yet",
+    );
+
+    const members = page.getByRole("complementary", { name: "Members" });
+    await expect(members.locator('[data-member="Bohdan"]')).toContainText("Working");
+    await expect(members.locator('[data-member="Bohdan"]')).toContainText("Editing audit.ts");
+    await expect(members.locator('[data-member="Chen"]')).toContainText("Review");
+    await expect(members.locator('[data-member="Ada"]')).toContainText("Needs an answer");
+    const remove = members.getByRole("button", { name: "Take @Ada out of the room" });
+    await expect(remove).toHaveAttribute("aria-disabled", "true");
+    await remove.hover();
+    await expect(page.getByRole("tooltip")).toContainText("isn't available yet");
+    await page.mouse.move(0, 0);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toBeHidden();
+    await shoot(page, "room");
+
+    await members.getByRole("link", { name: /Ada/ }).click();
+    await expect(page).toHaveURL(/\/tasks\//);
+  });
+
+  test("@ completes a member from the keyboard and Escape closes the list", async ({ page }) => {
+    const state = crewState();
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms/rom000000001", { state });
+    const field = composer(page);
+    await field.click();
+    await field.pressSequentially("Hey @b");
+    const list = page.getByRole("listbox", { name: "Members to name" });
+    await expect(list.getByRole("option")).toHaveCount(1);
+    await expect(field).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Enter");
+    await expect(field).toHaveValue("Hey @Bohdan ");
+    await expect(list).toBeHidden();
+
+    await field.pressSequentially("and @");
+    await expect(list.getByRole("option")).toHaveCount(3);
+    await page.keyboard.press("ArrowDown");
+    await expect(list.getByRole("option").nth(1)).toHaveAttribute("aria-selected", "true");
+    await shoot(page, "room-mention");
+    await page.keyboard.press("Escape");
+    await expect(list).toBeHidden();
+    await expect(field).toHaveValue("Hey @Bohdan and @");
+    await expect(page).toHaveURL(/\/rooms\/rom000000001$/);
+
+    // The injected room does not exist in the real core: the post fails and the text stays.
+    await field.pressSequentially("Chen");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("alert")).toContainText("Not sent:");
+    await expect(field).toHaveValue("Hey @Bohdan and @Chen");
+  });
+
+  test("older messages load as the user scrolls up", async ({ page }) => {
+    const state = crewState();
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms/rom000000001", { state });
+    const messages = messagesRegion(page);
+    await expect(messages.getByRole("button", { name: "Load earlier messages" })).toBeAttached();
+    await expect(messages.getByText("Checked part 1 of", { exact: false })).toHaveCount(0);
+    await messages.evaluate((el) => el.scrollTo({ top: 0 }));
+    await expect(messages.getByText("This is the start of API change.")).toBeVisible();
+    await expect(messages.getByText("Checked part 1 of the endpoint list")).toBeAttached();
+    await expect(page.getByRole("button", { name: /Jump to latest/ })).toBeVisible();
+    await page.getByRole("button", { name: /Jump to latest/ }).click();
+    await expect(page.getByRole("button", { name: /Jump to latest/ })).toBeHidden();
+  });
+
+  test("a room that paused itself says what happened and what resuming does", async ({ page }) => {
+    const state = crewState();
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms/rom000000002", { state });
+    const banner = page.getByTestId("pause-banner");
+    await expect(banner).toContainText("The room paused itself");
+    await expect(banner).toContainText(SELF_PAUSE_REASON);
+    await expect(banner).toContainText("Resuming lets the agents wake each other again");
+    await expect(banner.getByRole("button", { name: "Resume" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Resume the room" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(composer(page)).toHaveAttribute("placeholder", /nobody is woken/);
+    await shoot(page, "room-paused");
+  });
+
+  test("a room someone paused says that naming wakes nobody", async ({ page }) => {
+    const state = crewState();
+    const live = room(state, "API change");
+    live.paused = true;
+    live.pauseReason = "Paused by the user.";
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms/rom000000001", { state });
+    const banner = page.getByTestId("pause-banner");
+    await expect(banner).toContainText("The room is paused");
+    await expect(banner).toContainText("Paused by the user.");
+    await expect(banner).toContainText("naming a member wakes nobody until you resume");
+  });
+
+  test("Add a task lists open tasks and keeps tasks in other rooms out", async ({ page }) => {
+    const state = crewState();
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, "/rooms/rom000000001", { state });
+    await page.getByRole("button", { name: "Add a task to the room" }).click();
+    const option = page.getByRole("option", { name: /Upgrade the test runner/ });
+    await expect(option).toHaveAttribute("aria-disabled", "true");
+    await expect(option).toContainText("In Release prep");
+    await expect(page.getByRole("option", { name: /Draft the Q3 roadmap/ })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await shoot(page, "room-add-member");
+    await page.keyboard.press("Escape");
+    await expect(option).toBeHidden();
+  });
+
+  test("loading, failed and missing rooms each say so", async ({ page }) => {
+    const state = crewState();
+    await serveMessages(page, crewMessages(state), { delayMs: 2_500 });
+    await openCrew(page, "/rooms/rom000000001", { state });
+    await expect(page.getByRole("status", { name: "Loading messages" })).toBeVisible();
+    await shoot(page, "room-loading");
+
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await serveMessages(page, crewMessages(state), { status: 500 });
+    await openCrew(page, "/rooms/rom000000001", { state });
+    await expect(
+      page.getByRole("heading", { name: "Couldn't load the conversation" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    await shoot(page, "room-error");
+
+    await page.goto("/rooms/rom999999999");
+    await expect(page.getByRole("heading", { name: "Room not found" })).toBeVisible();
+    await shoot(page, "room-not-found");
+  });
+
+  test("a failed state load offers to try again", async ({ page }) => {
+    await page.route("**/api/state", (route) =>
+      route.fulfill({ status: 500, json: { error: "The database is locked." } }),
+    );
+    await openApp(page, "/rooms", { sample: false });
+    await expect(page.getByRole("heading", { name: "Couldn't load rooms" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    await shoot(page, "rooms-error");
+  });
+
+  test("the palette opens New room", async ({ page }) => {
+    await openCrew(page, "/board", { state: crewState() });
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await page.keyboard.press("ControlOrMeta+k");
+    await expect(palette).toBeVisible();
+    await page.keyboard.type("new room");
+    await palette.getByRole("option", { name: "New room" }).click();
+    await expect(page.getByRole("dialog", { name: "New room" })).toBeVisible();
+  });
+});
+
+test.describe("rooms, the real core with the fake engine", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  test.setTimeout(90_000);
+
+  test("a room made from two tasks: a mention wakes a member, who answers", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const tag = api.unique();
+    const alpha = await api.agent(`Alpha${tag}`);
+    const beta = await api.agent(`Beta${tag}`);
+    const first = await api.task(alpha, `Plan the change ${tag}`, "reply: planning");
+    const second = await api.task(beta, `Build the change ${tag}`, "reply: ready");
+    await api.start(second);
+
+    await openWithDialog(page, "/rooms?new=1", { sample: false });
+    const dialog = page.getByRole("dialog", { name: "New room" });
+    await dialog.getByLabel("Name", { exact: true }).fill(`Pair ${tag}`);
+    await dialog.getByRole("checkbox", { name: new RegExp(`Plan the change ${tag}`) }).check();
+    await dialog.getByRole("checkbox", { name: new RegExp(`Build the change ${tag}`) }).check();
+    await dialog.getByRole("button", { name: "Create room" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: `Pair ${tag}` })).toBeVisible();
+    const members = page.getByRole("complementary", { name: "Members" });
+    await expect(members.getByText(`@Alpha${tag}`)).toBeVisible();
+    await expect(members.getByText(`@Beta${tag}`)).toBeVisible();
+
+    const field = composer(page);
+    await field.click();
+    await field.pressSequentially(`@Beta${tag.slice(0, 2)}`);
+    await page.keyboard.press("Enter");
+    await field.pressSequentially("please confirm the plan");
+    await page.keyboard.press("Shift+Enter");
+    await field.pressSequentially(
+      'mcp:room_post {"text":"Confirmed, the plan works for the build."}',
+    );
+    await page.keyboard.press("Enter");
+    await expect(field).toHaveValue("");
+
+    const messages = messagesRegion(page);
+    const reply = messages.locator('[data-sender="agent"]').last();
+    await expect(reply.getByText("Confirmed, the plan works for the build.")).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(reply).toContainText(`Beta${tag}`);
+    await expect(messages.locator('[data-sender="user"]').last()).toContainText(
+      `@Beta${tag} has read it`,
+    );
+    await expect(page.getByTestId("room-announcer")).toContainText(
+      `Beta${tag}: Confirmed, the plan works`,
+    );
+    expect((await api.getTask(first.id)).status).toBe("todo");
+  });
+
+  test("a member whose task is done is not woken, and the room says so", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const tag = api.unique();
+    const done = await api.task(await api.agent(`Dana${tag}`), `Finish docs ${tag}`, "reply: done");
+    const other = await api.task(await api.agent(`Omar${tag}`), `Other work ${tag}`, "reply: ok");
+    await api.start(done);
+    await api.call("POST", `/api/tasks/${done.id}/done`);
+    const made = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+      name: `Docs ${tag}`,
+      taskIds: [done.id, other.id],
+    });
+
+    await openApp(page, `/rooms/${made.id}`, { sample: false });
+    const field = composer(page);
+    await field.click();
+    await field.pressSequentially(`@Dana${tag} one more thing`);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Enter");
+    const line = messagesRegion(page).locator('[data-sender="system"]');
+    await expect(line).toContainText(`@Dana${tag} is done and was not woken.`);
+    expect((await api.getTask(done.id)).status).toBe("done");
+  });
+
+  test("the room pauses itself at its wake limit, and Resume lets it go on", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const tag = api.unique();
+    const worker = await api.task(await api.agent(`Wren${tag}`), `Busy work ${tag}`, "reply: ok");
+    const quiet = await api.task(await api.agent(`Quin${tag}`), `Quiet work ${tag}`, "reply: ok");
+    await api.start(worker);
+    const made = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+      name: `Limits ${tag}`,
+      taskIds: [worker.id, quiet.id],
+    });
+    // Twelve wakes in an hour is the limit; each waits until the member is back in review.
+    for (let wake = 1; wake <= 12; wake++) {
+      const since = Date.now();
+      await api.call("POST", `/api/rooms/${made.id}/messages`, { text: `@Wren${tag} again` });
+      await api.status(worker.id, "review", since);
+    }
+
+    await openApp(page, `/rooms/${made.id}`, { sample: false });
+    const field = composer(page);
+    await field.click();
+    await field.pressSequentially(`@Wren${tag} once more`);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Enter");
+
+    const banner = page.getByTestId("pause-banner");
+    await expect(banner).toContainText("The room paused itself", { timeout: 15_000 });
+    await expect(banner).toContainText(`@Wren${tag} was woken 12 times in the last hour.`);
+    await expect(messagesRegion(page).locator('[data-sender="system"]').last()).toContainText(
+      "Room paused:",
+    );
+    await expect(
+      page.getByRole("complementary", { name: "Members" }).getByText("Room paused").first(),
+    ).toBeVisible();
+    await shoot(page, "room-paused-real");
+
+    await banner.getByRole("button", { name: "Resume" }).click();
+    await expect(banner).toBeHidden();
+    await expect(page.getByRole("button", { name: "Pause the room" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await expect(composer(page)).toHaveAttribute("placeholder", /Type @ to name a member/);
+  });
+});
