@@ -182,7 +182,11 @@ export function builtinEngines(
     },
   ];
   if (env.VATAHA_FAKE_ENGINE === "1") {
-    engines.push(fakeEngine(), ...EXEC_ADAPTER_IDS.map((adapter) => fakeExecEngine(adapter)));
+    engines.push(
+      fakeEngine(),
+      ...EXEC_ADAPTER_IDS.map((adapter) => fakeExecEngine(adapter)),
+      fakeTwoDriverEngine(),
+    );
   }
   return engines;
 }
@@ -227,6 +231,21 @@ export function fakeExecEngine(adapter: ExecAdapterId): BuiltinEngine {
     },
     versionArgs: ["--version"],
     experimental: false,
+  };
+}
+
+/** Both drivers, the command line first: lets specs switch a driver without a real engine. */
+export function fakeTwoDriverEngine(): BuiltinEngine {
+  const exec = fakeExecEngine("codex");
+  return {
+    ...exec,
+    definition: {
+      ...exec.definition,
+      id: "fake-two-drivers",
+      label: "Fake two drivers",
+      launch: { command: process.execPath, args: [FAKE_AGENT_PATH] },
+      drivers: ["exec", "acp"],
+    },
   };
 }
 

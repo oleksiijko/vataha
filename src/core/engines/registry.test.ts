@@ -179,6 +179,12 @@ describe("engine registry", () => {
     ]);
     const ids = builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).map((e) => e.definition.id);
     expect(ids).toContain("fake");
+    // The fake engine with both drivers, so specs never switch a real engine's driver.
+    const two = builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).find(
+      (e) => e.definition.id === "fake-two-drivers",
+    );
+    expect(two?.definition.drivers).toEqual(["exec", "acp"]);
+    expect(builtinEngines({}).some((e) => e.definition.id === "fake-two-drivers")).toBe(false);
     expect(builtinEngines({}).find((e) => e.definition.id === "grok-build")?.experimental).toBe(
       true,
     );
