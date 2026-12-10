@@ -19,6 +19,17 @@ const chat = (page: Page) => page.getByRole("region", { name: "Conversation" });
 const header = (page: Page) => page.locator("header").first();
 const userBubble = (page: Page, text: string) =>
   chat(page).locator("[data-item-kind=user_message]").filter({ hasText: text });
+/** Every user bubble's text, in order, without the screen-reader prefix. */
+const bubbleTexts = (page: Page) =>
+  chat(page)
+    .locator("[data-item-kind=user_message]")
+    .evaluateAll((els) =>
+      els.map((el) => (el.textContent ?? "").replace(/^You said: /, "").trim()),
+    );
+const blockKinds = (page: Page) =>
+  chat(page)
+    .locator("[data-block]")
+    .evaluateAll((els) => els.map((el) => el.getAttribute("data-block")));
 const agentText = (page: Page, text: string) =>
   chat(page).locator("[data-item-kind=agent_message]").filter({ hasText: text });
 
@@ -317,28 +328,18 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
   await box.fill("echo-session");
   await box.press("Enter");
 
-  // The new session runs Faye's model and got the task, the handover line and the message.
+  // The new session runs Faye's model.
   await expect(agentText(page, '"fake-large"')).toBeVisible({ timeout: 20_000 });
-  const handover = userBubble(
-    page,
-    "Another agent worked on this task before you; its changes are in the workspace.",
-  );
-  await expect(handover).toContainText("reply: Old agent answer.");
-  await expect(handover).toContainText("echo-session");
-  // The whole history stays, in order: the old agent's turn first.
-  const kinds = await chat(page)
-    .locator("[data-item-kind=user_message], [data-item-kind=agent_message]")
-    .evaluateAll((els) =>
-      els.map(
-        (el) => `${el.getAttribute("data-item-kind")}:${(el.textContent ?? "").slice(0, 30)}`,
-      ),
-    );
-  expect(kinds.slice(0, 3)).toEqual([
-    "user_message:You said: reply: Old agent ans",
-    "agent_message:Old agent answer.",
-    "user_message:You said: reply: Old agent ans",
-  ]);
-  await expect(userBubble(page, "Another agent worked")).toHaveCount(1);
+  // Each message the user wrote shows once; one line says what else went to Faye.
+  expect(await bubbleTexts(page)).toEqual(["reply: Old agent answer.", "echo-session"]);
+  await expect(
+    chat(page).getByText(
+      "Sent to Faye with the task's prompt; Faye was told another agent worked here before.",
+      { exact: true },
+    ),
+  ).toHaveCount(1);
+  // The whole history stays, in order: the old agent's turn, the line, the new message.
+  expect((await blockKinds(page)).slice(0, 4)).toEqual(["user", "text", "notice", "user"]);
 });
 
 test("messages held by the old agent go to the new one with the next message", async ({
@@ -377,10 +378,16 @@ test("messages held by the old agent go to the new one with the next message", a
   await box.fill("reply: Fresh one.");
   await box.press("Enter");
 
-  // One first prompt carries the new message, then the held one.
-  const handover = userBubble(page, "Another agent worked on this task before you");
-  await expect(handover).toContainText(/reply: Fresh one\.\s+reply: Held one\./);
+  // The first prompt carried the new message, then the held one: the replies say so.
   await expect(agentText(page, "Held one.")).toBeVisible({ timeout: 20_000 });
+  // Each message shows once: the held one where it was written, now unmarked.
+  expect(await bubbleTexts(page)).toEqual(["delay: 4000", "reply: Held one.", "reply: Fresh one."]);
+  await expect(
+    chat(page).getByText(
+      "Sent to Faye with the task's prompt and 1 earlier message; Faye was told another agent worked here before.",
+      { exact: true },
+    ),
+  ).toHaveCount(1);
   const replies = await chat(page).locator("[data-item-kind=agent_message]").allInnerTexts();
   expect(replies.map((text) => text.trim())).toEqual(["Fresh one.", "Held one."]);
   await expect(chat(page).getByText("Held", { exact: true })).toHaveCount(0);

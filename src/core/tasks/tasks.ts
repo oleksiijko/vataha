@@ -62,6 +62,7 @@ import {
   commandNotice,
   crewPreamble,
   deriveTitle,
+  handoverNotice,
   handoverPrompt,
   oneLine,
 } from "./text";
@@ -449,13 +450,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     return session;
   }
 
+  /** A fresh session for the task's new agent, and the session that ran before it. */
+  type Takeover = { session: Session; previous: string; agent: Agent };
+
   /**
    * Where the next turn goes when the task's agent changed after another agent's session ran:
    * a fresh session for the new agent, in the same workspace (or the one made earlier whose
    * first prompt did not get through), and the session that ran before. Null when the
    * current session stays.
    */
-  function takeoverSession(task: Task): { session: Session; previous: string } | null {
+  function takeoverSession(task: Task): Takeover | null {
     const session = getTaskSession(db, task.id);
     const agent = task.agentId ? getAgent(db, task.agentId) : null;
     if (!session || !agent) return null;
@@ -463,7 +467,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (prompted(session.id)) {
       return owner === null || owner === agent.id
         ? null
-        : { session: createTaskSession(task, agent, session.cwd), previous: session.id };
+        : { session: createTaskSession(task, agent, session.cwd), previous: session.id, agent };
     }
     const previous = db
       .query<{ id: string }, [string, string]>(
@@ -472,24 +476,30 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
          ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1`,
       )
       .get(task.id, session.id);
-    return owner === agent.id && previous ? { session, previous: previous.id } : null;
+    return owner === agent.id && previous ? { session, previous: previous.id, agent } : null;
   }
 
   /**
    * The takeover's first prompt: the task's prompt, the handover line, the user's message if
    * there is one, then the messages the previous session still held, which then read as sent.
+   * The chat shows the new message alone, after one line saying what else went with it.
    */
   async function promptTakeover(
     task: Task,
-    takeover: { session: Session; previous: string },
+    takeover: Takeover,
     input: PromptInput | null,
     signal?: AbortSignal,
   ): Promise<void> {
     const held = sessions.queuedTexts(takeover.previous);
     const messages = input ? [input.text, ...held] : held;
+    sessions.addNotice(takeover.session.id, {
+      level: "info",
+      text: handoverNotice(takeover.agent.name, held.length),
+    });
     await sessions.prompt(takeover.session.id, {
       ...(input ?? { origin: "user" }),
       text: handoverPrompt(task.prompt, messages),
+      shown: input ? input.text : null,
     });
     sessions.takeQueued(takeover.previous);
     if (signal?.aborted) await sessions.cancel(takeover.session.id);

@@ -75,6 +75,8 @@ interface Queued {
   digest: { roomId: string; messageIds: number[] } | null;
   /** The user_message or room_digest item shown while queued. */
   item: Item;
+  /** See `PromptInput.shown`. */
+  shown?: string | null;
 }
 
 interface RunningTurn {
@@ -587,8 +589,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       });
     } else if (entry.digest) {
       addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
-    } else {
-      addItem(live.session.id, turn.id, { kind: "user_message", text: entry.text, queued: false });
+    } else if (entry.shown !== null) {
+      addItem(live.session.id, turn.id, {
+        kind: "user_message",
+        text: entry.shown ?? entry.text,
+        queued: false,
+      });
     }
     const running: RunningTurn = { turn, cancelRequested: false, done: Promise.resolve() };
     live.turn = running;
@@ -792,6 +798,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         origin: input.origin,
         wakeDepth: input.wakeDepth ?? 0,
         digest: input.digest ?? null,
+        shown: input.shown,
       };
       return { turnId: startTurn(live, entry, null).id };
     },
@@ -881,11 +888,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const taken = live.queue.splice(0);
       live.held = false;
       for (const { item } of taken) {
-        saveItem({
-          ...item,
-          seq: nextSeq(sessionId),
-          ...(item.kind === "user_message" ? { queued: false } : {}),
-        });
+        if (item.kind === "user_message") saveItem({ ...item, queued: false });
       }
       return taken.map((queued) => queued.text);
     },

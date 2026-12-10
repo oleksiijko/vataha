@@ -154,3 +154,10 @@ export const HANDOVER_LINE =
 export function handoverPrompt(taskPrompt: string, messages: string[]): string {
   return [taskPrompt, HANDOVER_LINE, ...messages].join("\n\n");
 }
+
+/** The chat's one line for what a takeover's first prompt carried besides the new message. */
+export function handoverNotice(agentName: string, earlier: number): string {
+  const messages =
+    earlier === 0 ? "" : ` and ${earlier} earlier ${earlier === 1 ? "message" : "messages"}`;
+  return `Sent to ${agentName} with the task's prompt${messages}; ${agentName} was told another agent worked here before.`;
+}

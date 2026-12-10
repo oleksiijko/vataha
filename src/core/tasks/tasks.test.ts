@@ -690,7 +690,14 @@ describe("a task whose agent was deleted", () => {
       input: {
         origin: "user",
         text: `Fix the login bug\n\n${HANDOVER_LINE}\n\nAdd the missing test.`,
+        // The chat shows the user's message once; one line says what else was sent.
+        shown: "Add the missing test.",
       },
+    });
+    expect(h.sessions.notices.at(-1)).toEqual({
+      sessionId: second,
+      level: "info",
+      text: "Sent to Other with the task's prompt; Other was told another agent worked here before.",
     });
     // Later messages go to the new session as usual.
     h.sessions.finish(second, "completed");
@@ -718,8 +725,12 @@ describe("a task whose agent was deleted", () => {
       sessionId: second,
       input: {
         text: `Fix the login bug\n\n${HANDOVER_LINE}\n\nnow go on\n\nalso update the docs\n\nand the changelog`,
+        shown: "now go on",
       },
     });
+    expect(h.sessions.notices.at(-1)?.text).toBe(
+      "Sent to Other with the task's prompt and 2 earlier messages; Other was told another agent worked here before.",
+    );
     // Nothing stays held or queued in the old session.
     expect(h.sessions.takeQueued(first)).toEqual([]);
     expect(h.sessions.running(first)).toBeNull();
@@ -737,8 +748,11 @@ describe("a task whose agent was deleted", () => {
     expect(second).not.toBe(first);
     expect(h.sessions.prompts.at(-1)).toMatchObject({
       sessionId: second,
-      input: { text: `Fix the login bug\n\n${HANDOVER_LINE}` },
+      input: { text: `Fix the login bug\n\n${HANDOVER_LINE}`, shown: null },
     });
+    expect(h.sessions.notices.at(-1)?.text).toBe(
+      "Sent to Other with the task's prompt; Other was told another agent worked here before.",
+    );
   });
 });
 

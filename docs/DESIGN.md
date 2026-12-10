@@ -312,8 +312,13 @@ December 2026):
   one for the new agent, whose first prompt is the task's prompt, then
   "Another agent worked on this task before you; its changes are in the
   workspace.", then the message, then any messages the old session still held
-  or queued, in order (their bubbles then read as sent). The chat shows every
-  session of the task in order.
+  or queued, in order. The chat shows each message once: the new turn's bubble
+  holds only the new message (none after Continue), held messages keep their
+  bubbles where they were written, now unmarked, and one line before the turn
+  says "Sent to <agent> with the task's prompt and N earlier messages; <agent>
+  was told another agent worked here before." The page has no place for raw
+  agent input, so the full text is not shown. The chat shows every session of
+  the task in order.
 - **A queued message cannot be removed.** The core has no route for it. A
   queued message says "Queued"; after a Stop it says "Held" and the composer
   says it goes out first with the next message.
