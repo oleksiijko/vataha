@@ -91,7 +91,7 @@ const GENERAL: readonly [string, string][] = [
 /** On a focused board card. */
 const BOARD: readonly [string, string][] = [
   ["Open the task", "Enter"],
-  ["Card actions", "Shift F10"],
+  ["Card actions", "Shift F10 or ."],
   ["Move between cards", "Arrows"],
   ["Delete the task", "Del"],
 ];

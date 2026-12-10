@@ -14,13 +14,28 @@ export default defineConfig({
   reporter: process.env.CI ? "github" : "list",
   globalTeardown: "./e2e/teardown.ts",
   use: { baseURL: `http://127.0.0.1:${port}`, trace: "retain-on-failure" },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", testIgnore: /\.core\.spec\.ts$/, use: { ...devices["Desktop Chrome"] } },
+    // Specs that change the core's data run last: their live frames would otherwise reach
+    // pages that show injected state.
+    {
+      name: "core",
+      testMatch: /\.core\.spec\.ts$/,
+      dependencies: ["chromium"],
+      use: { ...devices["Desktop Chrome"] },
+    },
+  ],
   webServer: {
     // Serves the built UI; `bun run e2e` builds it first.
     command: "bun src/cli/index.ts --no-open",
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
-    env: { VATAHA_PORT: String(port), VATAHA_DATA_DIR: process.env.VATAHA_E2E_DATA_DIR },
+    env: {
+      VATAHA_PORT: String(port),
+      VATAHA_DATA_DIR: process.env.VATAHA_E2E_DATA_DIR,
+      // The scripted engine for `*.core.spec.ts`.
+      VATAHA_FAKE_ENGINE: "1",
+    },
     gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
     stdout: "pipe",
   },
