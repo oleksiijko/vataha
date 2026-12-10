@@ -47,3 +47,39 @@ export const SUMMARY_MAX = 8_000;
 // Paging
 export const PAGE_DEFAULT = 100;
 export const PAGE_MAX = 500;
+
+// Per-project limits (section 19). The defaults reproduce the constants above, so a project
+// that sets nothing behaves exactly as before; `flowMaxSteps` only caps a flow's own maxSteps.
+export const DEFAULT_LIMITS = {
+  maxWorkingTasks: 4,
+  /** Tokens per task; null is off. */
+  taskTokenBudget: null as number | null,
+  checkRounds: CHECK_MAX_ROUNDS,
+  checkTimeoutMs: CHECK_COMMAND_TIMEOUT_MS,
+  roomMaxDepth: ROOM_MAX_DEPTH,
+  roomWakesPerHour: ROOM_MAX_WAKES_PER_HOUR,
+  flowMaxSteps: FLOW_MAX_STEPS_LIMIT,
+};
+/** The values each limit accepts, inclusive. */
+export const LIMIT_RANGES = {
+  maxWorkingTasks: [1, 50],
+  taskTokenBudget: [1_000, 1_000_000_000],
+  checkRounds: [0, 10],
+  checkTimeoutMs: [10_000, 120 * MINUTE],
+  roomMaxDepth: [1, 50],
+  roomWakesPerHour: [1, 500],
+  flowMaxSteps: [1, FLOW_MAX_STEPS_LIMIT],
+} as const satisfies Record<keyof typeof DEFAULT_LIMITS, readonly [number, number]>;
+
+// Project configuration (section 19)
+export const PROJECT_FILE_MAX_BYTES = 256 * 1024;
+export const RULES_MAX = 100;
+export const RULE_ARGV_MAX = 20;
+export const COPY_FILES_PATTERNS_MAX = 50;
+export const COPY_FILES_MAX_FILES = 1_000;
+export const COPY_FILES_MAX_BYTES = 100 * 1024 * 1024;
+export const BRANCH_TEMPLATE_MAX = 100;
+export const AGENT_ENV_MAX = 50;
+export const AGENT_ARGS_MAX = 50;
+export const IMPORT_AGENTS_MAX = 500;
+export const IMPORT_FLOWS_MAX = 200;
