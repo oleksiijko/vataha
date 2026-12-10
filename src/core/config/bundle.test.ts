@@ -286,7 +286,7 @@ describe("the import preview (review items 6 and 11)", () => {
     ]);
     expect(Object.hasOwn(result.agentIds, "__proto__")).toBe(true);
     const proto = (await api.get<Agent[]>("/api/agents")).find((a) => a.name === "Proto");
-    expect(result.agentIds.__proto__).toBe(proto?.id);
+    expect(Object.getOwnPropertyDescriptor(result.agentIds, "__proto__")?.value).toBe(proto?.id);
     const flow = listFlows(core.db).find((f) => f.name === "Proto flow");
     expect(flow?.graph.blocks[0]).toMatchObject({ agentId: proto?.id });
   });

@@ -1225,12 +1225,20 @@ As built (`core/config/`, migration 060):
 - While the file is the source, Settings edits are refused (409) when the disk
   holds a version the user has not approved, and the project row's setup and
   check commands cannot be changed through `PATCH /api/projects/:id` (409).
-  When the file is deleted, the database row is the source again.
+- A deleted approved file is a change like any other: its approved version
+  stays in force (file state `deleted`) and a review card (`deleted: true`,
+  the hash `DELETED_FILE_HASH`) lists what the database configuration would
+  change. Approving the deletion makes the database row the source; dismissing
+  it keeps the approved version, and Settings edits are refused (409) until one
+  of the two or "Save to repository".
 - `copyFiles` runs once per worktree, before its setup command: matches are
   copied only from inside the project (a link is followed only to a file
   inside it), never over an existing file and never through a link in the
-  worktree; at most 1,000 files and 100 MB, otherwise nothing is copied. A
-  notice in the task lists what was copied and what was left out.
+  worktree; at most 1,000 files and 100 MB, otherwise nothing is copied. Each
+  file is opened without following a link and must still be the file found
+  when planning (device and inode); the 100 MB cap also holds for the bytes
+  actually read. A notice in the task lists what was copied and what was left
+  out.
 - `branchTemplate` must contain `{id}` and no other placeholder than `{slug}`;
   the rendered name must be a safe git ref. A branch outside `vataha/` is not
   deleted with its task.
@@ -1270,36 +1278,68 @@ type PermissionRule = {
   scope: { agent?: string }; // absent: every agent in the project
   match: {
     kind?: "read" | "edit" | "execute" | "fetch" | "other";
-    command?: string[]; // argv prefix, e.g. ["bun", "test"]
+    command?: string[]; // the whole argv, e.g. ["bun", "test"]; a last "*" allows any arguments after it
     path?: string; // glob inside the project
   };
   decision: "allow" | "deny" | "ask";
 };
 ```
 
-- An `allow` rule with `command` matches only one plain command whose argv
-  starts with the rule's argv. A command line with `;`, `&&`, `||`, `|`, `&`,
+- An `allow` rule with `command` matches one plain command whose argv is
+  exactly the rule's argv: `["bun", "test"]` allows `bun test` and nothing
+  more. A last word `*` allows any arguments after the rule's words:
+  `["bun", "test", "*"]` allows `bun test --watch` (the editor says "allows
+  any arguments after `bun test`"). There is no list of dangerous options; a
+  `*` rule allows every option the program has. A command line with `;`, `&&`, `||`, `|`, `&`,
   backticks, `$`, a redirect, a line break, a leading variable assignment or a
   word a shell would expand (`~`, `*`, `?`, `[`, `{`, `#`, `!`, `%`, `^`, `@`,
   `,`) never matches, and neither does one whose program is a shell, an
   interpreter, a launcher or a package runner (`sh`, `bash`, `cmd`,
   `powershell`, `env`, `xargs`, `sudo`, `nohup`, `time`, `python`, `node`,
   `npx`, `bun x`, …) unless the rule names it together with what it runs
-  (`["npx", "tsc"]`). Quotes must wrap a whole word; on Windows single quotes
-  are not quotes. Whatever the tokenizer cannot read is asked as usual.
+  (`["npx", "tsc"]`). Options before what a runner or interpreter runs do not
+  hide it (`npm --yes exec cowsay` is asked about under `["npm", "--yes",
+  "*"]`), and such a command is allowed only word for word. An interpreter's
+  code option (`-c`, `-e`, `--eval`, `-p`, `-r`, `eval`) or a git option that
+  redirects git (`-c`, `-C`, `--git-dir`, `--exec-path`, `--config-env`)
+  anywhere in the command means it is asked about. Quotes must wrap a whole
+  word; on Windows single quotes are not quotes. Whatever the tokenizer cannot
+  read is asked as usual.
+- One shell wrapper is read through: `sh`, `bash`, `zsh`, `dash` or `ksh`,
+  then `-c` or `-lc`, then one string, as Codex sends commands (`/bin/zsh -lc
+  'git status'`). The string goes through the same tokenizer; anything else
+  (other flags, a second wrapper, chaining inside) is asked about.
 - `ruleProblem` refuses, when rules are saved or a file is reviewed, an allow
-  rule that could never match as written or would allow anything: no kind,
-  command or path; `execute` without a command; a launcher or runner without
-  what it runs.
-- A `deny` rule matches loosely — the rule's words appear in order in the
-  command or the title, case and quotes ignored — because refusing too much is
-  safe. It can still be evaded by a command that builds its words at run time.
-- A `path` allow rule matches only when every location in the request resolves
-  inside the project (symlinks and `..` followed) and matches the glob, case
-  kept. A deny path glob matches any location, ignoring case.
+  rule that could never match as written or would allow anything, with one
+  sentence the Rules screen shows: no kind, command or path; `execute` without
+  a command; `*` anywhere but last or with no command before it; a launcher,
+  shell or code option ("… runs any command it is given, so a rule cannot
+  allow it."); a single word for a program with subcommands such as git, npm,
+  cargo or docker ("Name the subcommand, for example "git status"."); a runner
+  or interpreter without what it runs ("… runs code it is handed; name what it
+  runs too"); `*` after options that precede a script ("… can be allowed only
+  word for word: remove "*"").
+- A `deny` rule is best-effort: it catches the plain spellings of a command —
+  the rule's words appear in order in the command or the title, case and
+  quotes ignored — and nothing that builds its words at run time, goes through
+  another program or uses another name for the same thing. Refusing what
+  matters is the job of the absence of an allow rule, not of a deny list.
+- A location is inside the project only when both its text, resolved against
+  the project (`..` kept as written), and its real path (links followed) are
+  inside. A path with leading or trailing spaces, starting with `~`, or one
+  Windows reads specially (drive-relative `C:x`, UNC and device paths,
+  alternate data streams, reserved names such as `NUL` or `COM1`) is never
+  inside. A `path` allow rule matches only when every location is inside and
+  matches the glob, case kept. A deny path glob matches any location, ignoring
+  case. A path or directory in the tool's input counts as a location; a read or
+  search with no location is never allowed by a rule.
 - Tool kinds map to rule kinds: read and search → `read`; edit, delete and
   move → `edit`; execute, fetch; anything else → `other`.
-- A task with read access gets a built-in first rule that refuses `edit`.
+- A task with read access gets built-in first rules that project rules and
+  autonomy cannot override: `edit` is refused, `execute` and anything not
+  plainly read-only (notebook edits, MCP tools) are asked, so the user decides
+  each command. Its session runs with autonomy "ask", so an engine that would
+  skip its own prompts when working freely asks too.
 - Rules act on the requests an engine sends. An engine set to work freely may
   not ask at all, and the rule editor says so beside "Work freely".
 - Every automatic answer is written into the session as an item ("Allowed by
@@ -1324,8 +1364,11 @@ until the user turns it on (`notifications` in `/api/settings`).
 (create, rename on a name clash, skip for an identical item, problems) and
 writes nothing; without it the plan is made again and applied in one
 transaction. An item with a problem (invalid, hidden characters, a flow using
-an agent that is not imported) is left out and named. Agent arguments travel,
-variables never do. Flows are read and written through an injected
+an agent that is not imported) is left out and named. Each agent row shows its
+autonomy, engine mode, model, extra arguments and the first lines of its
+instructions; an agent that works freely, or whose mode or arguments look like
+they skip the engine's own prompts, adds a sentence to `plan.warnings`. Agent
+arguments travel, variables never do, so the plan has no variable names. Flows are read and written through an injected
 `FlowBundleStore` (`CoreServices.flowBundleStore`).
 
 Routes: `GET/PUT /api/projects/:id/config`, `POST
