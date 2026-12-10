@@ -9,7 +9,7 @@ import { createSetupService } from "./assistant/setup";
 import { registerSetupTools, setupPermissionPolicy } from "./assistant/tools";
 import { type Bus, createBus } from "./bus";
 import { agentLaunchRoutes, createAgentLaunch } from "./config/agent-launch";
-import { bundleRoutes, databaseFlowBundleStore, type FlowBundleStore } from "./config/bundle";
+import { bundleRoutes, type FlowBundleStore } from "./config/bundle";
 import { createProjectConfig } from "./config/config";
 import { connectionAccessRoutes, createConnectionAccess } from "./config/connection-access";
 import { configRoutes } from "./config/routes";
@@ -289,7 +289,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...bundleRoutes({
         db,
         bus,
-        flows: services.flowBundleStore?.(ctx) ?? databaseFlowBundleStore(db),
+        flows: services.flowBundleStore?.(ctx) ?? flows,
         launch,
       }),
     ];

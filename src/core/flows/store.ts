@@ -16,6 +16,11 @@ export interface FlowStore {
   get(flowId: string): Flow;
   /** Checks the graph's structure (400 with every problem) and the name (409 when taken). */
   createFlow(graph: FlowGraph, name: string): Flow;
+  /**
+   * `createFlow` without the event: an import calls it inside its transaction and announces
+   * the flows after the commit (config's `FlowBundleStore`).
+   */
+  insert(input: { name: string; graph: FlowGraph }): Flow;
   update(flowId: string, patch: { name?: string; graph?: FlowGraph }): Flow;
   remove(flowId: string): void;
 }
@@ -46,7 +51,7 @@ export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
     return flow;
   };
 
-  function save(flow: Flow, insert: boolean): Flow {
+  function save(flow: Flow, insert: boolean, announce = true): Flow {
     const row = flowToRow(flow);
     try {
       if (insert) insertRow(db, "flows", row);
@@ -64,26 +69,30 @@ export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
       throw error;
     }
     const saved = get(flow.id);
-    bus.emit("flow.updated", { flow: saved });
+    if (announce) bus.emit("flow.updated", { flow: saved });
     return saved;
+  }
+
+  function create(graph: FlowGraph, name: string, announce: boolean): Flow {
+    const now = Date.now();
+    return save(
+      {
+        id: newId(),
+        name: checkName(name),
+        graph: checkGraph(graph),
+        createdAt: now,
+        updatedAt: now,
+      },
+      true,
+      announce,
+    );
   }
 
   return {
     list: () => listFlows(db),
     get,
-    createFlow(graph, name) {
-      const now = Date.now();
-      return save(
-        {
-          id: newId(),
-          name: checkName(name),
-          graph: checkGraph(graph),
-          createdAt: now,
-          updatedAt: now,
-        },
-        true,
-      );
-    },
+    createFlow: (graph, name) => create(graph, name, true),
+    insert: ({ name, graph }) => create(graph, name, false),
     update(flowId, patch) {
       const flow = get(flowId);
       return save(

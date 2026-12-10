@@ -30,7 +30,7 @@ import * as L from "@shared/limits";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
-import { agentToRow, flowToRow, insertRow, listAgents, listFlows } from "../db/rows";
+import { agentToRow, insertRow, listAgents } from "../db/rows";
 import { blockAgentIds, graphProblems, mapAgentIds } from "../flows/graph";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type { AgentLaunchStore } from "./agent-launch";
@@ -369,14 +369,3 @@ export function bundleRoutes(deps: {
 }
 
 /** Flows read and written straight from the `flows` table, until the flows service offers a store. */
-export function databaseFlowBundleStore(db: Db): FlowBundleStore {
-  return {
-    list: () => listFlows(db),
-    insert({ name, graph }) {
-      const now = Date.now();
-      const flow: Flow = { id: newId(), name, graph, createdAt: now, updatedAt: now };
-      insertRow(db, "flows", flowToRow(flow));
-      return flow;
-    },
-  };
-}

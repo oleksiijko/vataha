@@ -1761,8 +1761,10 @@ not imported) is left out and named. Each agent row shows its
 autonomy, engine mode, model, extra arguments and the first lines of its
 instructions; an agent that works freely, or whose mode or arguments look like
 they skip the engine's own prompts, adds a sentence to `plan.warnings`. Agent
-arguments travel, variables never do, so the plan has no variable names. Flows are read and written through an injected
-`FlowBundleStore` (`CoreServices.flowBundleStore`).
+arguments travel, variables never do, so the plan has no variable names. Flows are read and written through a
+`FlowBundleStore` (`CoreServices.flowBundleStore`), by default the flow store
+itself: its `insert` runs `createFlow`'s checks without the event, inside the
+import's transaction, and the import announces the flows after the commit.
 
 Routes: `GET/PUT /api/projects/:id/config`, `POST
 /api/projects/:id/config/approve`, `POST /api/projects/:id/config/save`,
