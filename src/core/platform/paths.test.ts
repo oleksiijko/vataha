@@ -24,6 +24,24 @@ test("ignoresCase asks the volume holding the folder", () => {
   expect(ignoresCase(join(work, "App", "not-yet"))).toBe(diskIgnoresCase);
 });
 
+test("ignoresCase answers for a path that is gone, never throws", () => {
+  const gone = join(work, "deleted-later");
+  mkdirSync(join(gone, "deep"), { recursive: true });
+  rmSync(gone, { recursive: true, force: true });
+  // The nearest folder that still exists answers for the missing parts.
+  expect(ignoresCase(join(gone, "deep", "file.ts"))).toBe(diskIgnoresCase);
+  expect(() => ignoresCase("relative/path")).toThrow("Expected an absolute path");
+});
+
+test.if(process.platform === "win32")(
+  "ignoresCase uses the platform's default when nothing of the path exists",
+  () => {
+    const letter = [..."ZYXWVUTSRQPONMLKJIHGFE"].find((l) => !existsSync(`${l}:\\`));
+    if (!letter) throw new Error("Every drive letter is in use");
+    expect(ignoresCase(`${letter}:\\no\\such\\folder`)).toBe(true);
+  },
+);
+
 test("inside means below the folder, not beside it with the same prefix", () => {
   expect(isInside(join(work, "App"), work)).toBe(true);
   expect(isInside(work, work)).toBe(false);

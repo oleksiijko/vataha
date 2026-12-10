@@ -401,6 +401,30 @@ describe("the note service", () => {
     expect(await titles({ paths: ["./src/core", "README.md"] })).toEqual(["Core rule", "Readme"]);
     expect(await titles({ paths: ["src/co"] })).toEqual([]);
   });
+
+  test("filtering by paths works when the files, or the whole project folder, are gone", async () => {
+    const dir = temp();
+    writeFiles(dir, { "src/core/a.ts": "a\n", "README.md": "r\n" });
+    const { add, notes, project } = setup(dir);
+    await add({ title: "Core rule", refs: [{ path: "src/core/a.ts" }] });
+    await add({ title: "Readme", refs: [{ path: "README.md" }] });
+    const listed = async (paths: string[]) =>
+      (await notes.list(project.id, { paths })).map((n) => [n.title, n.freshness]);
+    rmSync(join(dir, "src"), { recursive: true, force: true });
+    expect(await listed(["src/core/a.ts"])).toEqual([["Core rule", "stale"]]);
+    // Case folding is asked of the nearest folder that still exists, so this cannot throw;
+    // with no folder to read, freshness is unchecked.
+    rmSync(dir, { recursive: true, force: true });
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await listed(["README.md", "src/"])).toEqual([
+        ["Readme", "unchecked"],
+        ["Core rule", "unchecked"],
+      ]);
+    } finally {
+      error.mockRestore();
+    }
+  });
 });
 
 describe("freshness", () => {
