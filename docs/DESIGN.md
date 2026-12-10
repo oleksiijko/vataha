@@ -306,13 +306,20 @@ December 2026):
   has no per-task model, mode or effort: they belong to the agent. The chips
   show the agent's values in the engine's own words, only when the engine
   reports models and modes. Before the first run the agent itself can be
-  chosen.
+  chosen, and so can a new one for a task whose agent was deleted, whenever no
+  turn runs (`PATCH /api/tasks/:id` with `agentId`; 409 while a turn runs). A
+  task that had already run keeps its session, with the launch settings it
+  started with.
 - **A queued message cannot be removed.** The core has no route for it. A
   queued message says "Queued"; after a Stop it says "Held" and the composer
   says it goes out first with the next message.
-- **Messages wait as drafts while the agent starts.** The core refuses a
-  message until the first prompt has reached the agent, so the composer keeps
-  the text and says why until the first turn begins.
+- **A message sent while the agent starts goes out when the first turn
+  begins.** The core refuses a message until the first prompt has reached the
+  agent, so Enter arms it instead: the composer says "Sends when the task
+  starts" with a Cancel, the text stays editable, and it is sent as it is then.
+  A failed send puts it back with the reason; a start that ends without a turn
+  leaves it unsent in the box. Meanwhile the task's prompt shows as the first
+  message, marked "Waiting for the task to start".
 - **Below 1280 px the inspector is a sheet**, not an overlay on the chat: the
   shared sheet already handles focus, Escape and narrow screens.
 - **The inspector shortcut is D**, not I: G then I already opens the Inbox.
@@ -321,14 +328,23 @@ December 2026):
 - **Check rounds come from the loaded chat.** The core keeps no check history
   outside the conversation, so on a long chat the Checks tab lists only the
   rounds whose messages are loaded and says so.
-- **A signed-out engine is shown from the engine's reported problem.** The
-  engine status has no signed-in field, so the page shows the engine's own
-  problem text and install hint whenever it reports one.
+- **A signed-out engine is shown from the engine's own notice.** The banner
+  shows the engine's problem with its install hint, or, for an installed engine
+  that needs attention (signed out, too old for a model), its notice with the
+  fix it names.
 - **Back goes to the previous page when there is one**, otherwise to the
   board.
 - **An archived chat has one notice**, where the composer would be. Nothing in
   its history can be acted on: proposals read "Not answered", unsent messages
   "Not sent", and errors drop their next-step advice.
+- **Next steps under a notice name only what the task offers.** Warnings
+  suggest nothing. Errors suggest Continue only while the task offers it, and
+  sending a message only while it takes messages.
+- **Drafts are per tab.** Each tab keeps its own draft per task across a reload
+  (sessionStorage); the latest draft from any tab fills only a tab that opens
+  with none of its own (localStorage).
+- **The page's code loads on first visit.** It carries the Markdown renderer;
+  the app shows the task skeleton while it loads.
 
 ### Rooms
 
