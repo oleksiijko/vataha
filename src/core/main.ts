@@ -21,6 +21,8 @@ import { graphProblems } from "./flows/graph";
 import { flowRoutes, registerFlowTools } from "./flows/routes";
 import { createFlowRunner, type FlowRunner } from "./flows/runner";
 import { createFlowStore, type FlowStore } from "./flows/store";
+import { gitRoutes } from "./git/routes";
+import { createGitService, type GitService } from "./git/service";
 import { loadOrCreateToken } from "./http/auth";
 import { metaRoutes } from "./http/meta";
 import { startServer } from "./http/server";
@@ -63,6 +65,11 @@ export interface CoreConfig {
   uiDir: string | null;
   /** The Vite dev server's origin (VATAHA_DEV_UI); allowed to call the core in development. */
   devUiOrigin: string | null;
+  /**
+   * VATAHA_GITHUB_API_URL: where GitHub's REST API is called instead of api.github.com
+   * (tests point it at a fake). With it set, the GitHub CLI's token is never read.
+   */
+  githubApiUrl?: string | null;
 }
 
 export interface Core {
@@ -91,6 +98,8 @@ export interface CoreRuntime {
   flows: FlowStore;
   /** Running flows (section 10). */
   flowRuns: FlowRunner;
+  /** Commit, push, pull requests and git status (section 21). */
+  git: GitService;
 }
 
 export interface ServiceContext {
@@ -127,13 +136,31 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
       `VATAHA_DEV_UI must be an origin like http://127.0.0.1:5174, got "${devUiOrigin}"`,
     );
   }
+  const githubApiUrl = env.VATAHA_GITHUB_API_URL?.trim() || null;
+  if (githubApiUrl !== null && !isGithubApiUrl(githubApiUrl)) {
+    throw new Error(
+      `VATAHA_GITHUB_API_URL must be an https URL, or http on 127.0.0.1 or localhost, got "${githubApiUrl}"`,
+    );
+  }
   return {
     // Development keeps its own data so an unfinished migration never touches ~/.vataha.
     dataDir: resolveDataDir(env, join(homedir(), devUiOrigin ? ".vataha-dev" : ".vataha")),
     port,
     uiDir: devUiOrigin ? null : BUILT_UI_DIR,
     devUiOrigin: devUiOrigin ? new URL(devUiOrigin).origin : null,
+    githubApiUrl,
   };
+}
+
+/** A token travels to this URL: https, or plain http only to this computer. */
+function isGithubApiUrl(raw: string): boolean {
+  if (!URL.canParse(raw)) return false;
+  const url = new URL(raw);
+  if (url.username || url.password) return false;
+  return (
+    url.protocol === "https:" ||
+    (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
+  );
 }
 
 /** Opens the database, applies migrations, starts every service and serves HTTP and the WebSocket. */
@@ -144,6 +171,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let rooms: Rooms | null = null;
   let advisor: Advisor | null = null;
   let flowRuns: FlowRunner | null = null;
+  let gitService: GitService | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
     const bus = createBus();
@@ -208,6 +236,14 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       engines,
     });
     tasks = taskRuntime;
+    const git = createGitService({
+      db,
+      bus,
+      tasks: taskRuntime,
+      githubApiUrl: config.githubApiUrl ?? null,
+      appOpen: () => hub.clients() > 0,
+    });
+    gitService = git;
     // A raised limit of working tasks starts waiting tasks at once.
     projectConfig.onChange((projectId) => taskRuntime.releaseSlots(projectId));
     const roomService = createRoomService({
@@ -276,6 +312,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...agentRoutes({ db, bus }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
+      ...gitRoutes({ git }),
       ...roomRoutes({ rooms: roomService }),
       ...flowRoutes({ store: flows, runner: flowRunner }),
       ...connectionRoutes({ connections }),
@@ -325,10 +362,12 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         mcpTools,
         flows,
         flowRuns: flowRunner,
+        git,
       },
       async stop() {
         try {
           setup.dispose();
+          git.dispose();
           flowRunner.dispose();
           advisorService.dispose();
           roomService.dispose();
@@ -342,6 +381,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       },
     };
   } catch (error) {
+    gitService?.dispose();
     flowRuns?.dispose();
     advisor?.dispose();
     rooms?.dispose();

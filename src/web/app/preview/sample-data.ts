@@ -103,6 +103,8 @@ function task(seed: TaskSeed, n: number, now: number): Task {
     worktreePath: null,
     roomId: null,
     flowBlockId: null,
+    git: null,
+    pullRequest: null,
     usage: null,
     createdAt: at - 3_600_000,
     updatedAt: at,

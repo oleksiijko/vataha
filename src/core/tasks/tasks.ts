@@ -1355,6 +1355,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         worktreePath: null,
         roomId: input.roomId ?? null,
         flowBlockId: input.flowBlockId ?? null,
+        git: null,
+        pullRequest: null,
         usage: null,
         createdAt: now,
         updatedAt: now,
@@ -1607,6 +1609,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (task.kind !== "flow") throw badRequest("Only a flow card's status is set by its flow.");
       return write(taskId, change);
     },
+
+    setGit: (taskId, change) => write(taskId, change),
 
     async releaseWorkspace(taskId) {
       const task = mustTask(taskId);

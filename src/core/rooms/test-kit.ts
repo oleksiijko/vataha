@@ -182,6 +182,8 @@ export function openKit(): Kit {
         worktreePath: null,
         roomId: null,
         flowBlockId: null,
+        git: null,
+        pullRequest: null,
         usage: null,
         createdAt: now,
         updatedAt: now,

@@ -271,6 +271,8 @@ export interface TaskRow {
   worktree_path: string | null;
   room_id: string | null;
   flow_block_id: string | null;
+  git: string | null;
+  pull_request: string | null;
   created_at: number;
   updated_at: number;
   archived_at: number | null;
@@ -300,6 +302,8 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
       worktreePath: row.worktree_path,
       roomId: row.room_id,
       flowBlockId: row.flow_block_id,
+      git: json(row.git, "tasks", row.id),
+      pullRequest: json(row.pull_request, "tasks", row.id),
       usage,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -331,6 +335,8 @@ export function taskToRow(t: Task): TaskRow {
     worktree_path: t.worktreePath,
     room_id: t.roomId,
     flow_block_id: t.flowBlockId,
+    git: toJson(t.git),
+    pull_request: toJson(t.pullRequest),
     created_at: t.createdAt,
     updated_at: t.updatedAt,
     archived_at: t.archivedAt,
