@@ -165,6 +165,9 @@ test.describe("board", () => {
     await expect(item).toBeVisible();
     await expect(item).toHaveAttribute("aria-disabled", "true");
     await expect(item).toHaveAccessibleDescription("Stop the task before marking it done");
+    // Arrow keys go to the menu only once it holds focus.
+    const inMenu = () => page.evaluate(() => !!document.activeElement?.closest("[role=menu]"));
+    await expect.poll(inMenu).toBe(true);
     const focused = async () => item.evaluate((el) => el === document.activeElement);
     for (let i = 0; i < 6 && !(await focused()); i++) await page.keyboard.press("ArrowDown");
     expect(await focused()).toBe(true);
