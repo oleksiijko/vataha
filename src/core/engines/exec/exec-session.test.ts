@@ -177,6 +177,10 @@ describe.each(ADAPTERS)("the %s command line's arguments", (adapter) => {
 
 describe.each(["codex", "gemini"] as const)("%s: a connection's variables", (adapter) => {
   test("never reach the CLI under their real names; Codex keeps the hidden ones from commands", async () => {
+    // Names and values no machine has (CI runners set PGPASSWORD, for one).
+    const name = `CONN_${randomHex(6).toUpperCase()}`;
+    const secret = `value-${randomHex(16)}`;
+    const path = `/opt/${randomHex(6)}/bin`;
     const h = setup(adapter, {
       mcpServersFor: () => [
         {
@@ -184,17 +188,22 @@ describe.each(["codex", "gemini"] as const)("%s: a connection's variables", (ada
           transport: "stdio",
           command: "pg-mcp",
           args: [],
-          env: { PGPASSWORD: "hunter2hunter2", PATH: "/opt/pg-mcp/bin" },
+          env: { [name]: secret, PATH: path },
         },
       ],
     });
     const session = h.create();
     expect((await h.turn(session.id, "echo-env")).status).toBe("completed");
     const seen = JSON.parse(answers(h.items(session.id)).at(-1) ?? "{}") as Record<string, string>;
-    expect(seen.PGPASSWORD).toBeUndefined();
-    expect(seen.PATH ?? seen.Path).not.toBe("/opt/pg-mcp/bin");
+    expect(seen[name]).toBeUndefined();
+    // Only a hidden name may carry a connection's value, and Codex keeps even those out.
+    const leaked = Object.entries(seen).filter(
+      ([key, value]) =>
+        (value.includes(secret) || value.includes(path)) && !key.startsWith("VATAHA_MCP_TOKEN_"),
+    );
+    expect(leaked).toEqual([]);
     if (adapter === "codex") {
-      expect(Object.keys(seen).filter((name) => name.startsWith("VATAHA_MCP"))).toEqual([]);
+      expect(Object.keys(seen).filter((key) => key.startsWith("VATAHA_MCP"))).toEqual([]);
     }
     expect(seen.PATH ?? seen.Path).toBeDefined();
   }, 20_000);

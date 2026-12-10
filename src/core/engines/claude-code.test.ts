@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { EngineStatus } from "@shared/contracts";
 import pkg from "../../../package.json" with { type: "json" };
 import { claudeCodeLaunch, claudeCodeStatus } from "./claude-code";
@@ -31,7 +33,9 @@ const withOwnClaude = () => {
 describe("Claude Code", () => {
   test("runs the renamed adapter and names Vataha to Anthropic, never as the entrypoint", () => {
     const { launch } = claude();
-    expect(launch.args[0]).toContain("@agentclientprotocol/claude-agent-acp");
+    const entry = launch.args[0] ?? "";
+    expect(entry).toEndWith(join("@agentclientprotocol", "claude-agent-acp", "dist", "index.js"));
+    expect(existsSync(entry)).toBe(true);
     expect(launch.env?.CLAUDE_AGENT_SDK_CLIENT_APP).toBe(`vataha/${pkg.version}`);
     expect(launch.env).not.toHaveProperty("CLAUDE_CODE_ENTRYPOINT");
   });
