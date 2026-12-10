@@ -1,5 +1,47 @@
-import { errorBodySchema } from "@shared/contracts";
-import type { z } from "zod";
+import {
+  type AddRoomMember,
+  type AgentPatch,
+  type ApproveGate,
+  agentSchema,
+  branchesSchema,
+  type ConnectionPatch,
+  type CustomEngineInput,
+  changesSchema,
+  engineSchema,
+  errorBodySchema,
+  type FlowPatch,
+  flowRunSchema,
+  flowRunViewSchema,
+  flowSchema,
+  healthSchema,
+  itemsPageSchema,
+  type NewAgent,
+  type NewConnection,
+  type NewFlow,
+  type NewProject,
+  type NewRoom,
+  type NewTask,
+  type PauseRoom,
+  type PermissionAnswer,
+  type PostRoomMessage,
+  type ProjectPatch,
+  type ProposalAnswer,
+  projectSchema,
+  publicConnectionSchema,
+  type QuestionAnswer,
+  type RunFlow,
+  roomMessageSchema,
+  roomMessagesPageSchema,
+  roomWithMembersSchema,
+  type SendMessage,
+  type SettingValue,
+  settingsSchema,
+  setupViewSchema,
+  stateSchema,
+  type TaskPatch,
+  taskSchema,
+} from "@shared/contracts";
+import { z } from "zod";
 
 const TOKEN_KEY = "vataha.token";
 const TOKEN_IN_HASH = /(?:^#|&)token=([0-9a-f]{64})(?:&|$)/;
@@ -85,3 +127,154 @@ export async function request<S extends z.ZodType>(
   }
   return parsed.data;
 }
+
+// ─── Routes (docs/ARCHITECTURE.md, section 12) ───────────────────────────────────────────
+//
+// Reads and creates answer with the shared schemas. Action routes (start, stop, answer,
+// pause…) resolve to nothing: the change arrives as a live frame, which is what the store
+// shows. Every function takes an optional AbortSignal last.
+
+const done = z.unknown();
+const id = (value: string) => encodeURIComponent(value);
+const pageQuery = (page: { before?: number; limit?: number }) => {
+  const params = new URLSearchParams();
+  if (page.before !== undefined) params.set("before", String(page.before));
+  if (page.limit !== undefined) params.set("limit", String(page.limit));
+  const query = params.toString();
+  return query ? `?${query}` : "";
+};
+const ignore = async (promise: Promise<unknown>): Promise<void> => {
+  await promise;
+};
+
+export const api = {
+  health: (signal?: AbortSignal) => request("GET", "/api/health", healthSchema, { signal }),
+  state: (signal?: AbortSignal) => request("GET", "/api/state", stateSchema, { signal }),
+
+  projects: {
+    list: (signal?: AbortSignal) =>
+      request("GET", "/api/projects", z.array(projectSchema), { signal }),
+    create: (body: NewProject) => request("POST", "/api/projects", projectSchema, { body }),
+    update: (projectId: string, body: ProjectPatch) =>
+      request("PATCH", `/api/projects/${id(projectId)}`, projectSchema, { body }),
+    remove: (projectId: string) =>
+      ignore(request("DELETE", `/api/projects/${id(projectId)}`, done)),
+    branches: (projectId: string, signal?: AbortSignal) =>
+      request("GET", `/api/projects/${id(projectId)}/branches`, branchesSchema, { signal }),
+  },
+
+  engines: {
+    list: (signal?: AbortSignal) =>
+      request("GET", "/api/engines", z.array(engineSchema), { signal }),
+    refresh: () => ignore(request("POST", "/api/engines/refresh", done)),
+    addCustom: (body: CustomEngineInput) =>
+      request("POST", "/api/engines/custom", engineSchema, { body }),
+    removeCustom: (engineId: string) =>
+      ignore(request("DELETE", `/api/engines/custom/${id(engineId)}`, done)),
+  },
+
+  agents: {
+    list: (signal?: AbortSignal) => request("GET", "/api/agents", z.array(agentSchema), { signal }),
+    create: (body: NewAgent) => request("POST", "/api/agents", agentSchema, { body }),
+    update: (agentId: string, body: AgentPatch) =>
+      request("PATCH", `/api/agents/${id(agentId)}`, agentSchema, { body }),
+    remove: (agentId: string) => ignore(request("DELETE", `/api/agents/${id(agentId)}`, done)),
+  },
+
+  tasks: {
+    list: (signal?: AbortSignal) => request("GET", "/api/tasks", z.array(taskSchema), { signal }),
+    create: (body: NewTask) => request("POST", "/api/tasks", taskSchema, { body }),
+    update: (taskId: string, body: TaskPatch) =>
+      request("PATCH", `/api/tasks/${id(taskId)}`, taskSchema, { body }),
+    remove: (taskId: string) => ignore(request("DELETE", `/api/tasks/${id(taskId)}`, done)),
+    start: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/start`, done)),
+    stop: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/stop`, done)),
+    send: (taskId: string, body: SendMessage) =>
+      ignore(request("POST", `/api/tasks/${id(taskId)}/send`, done, { body })),
+    markDone: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/done`, done)),
+    archive: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/archive`, done)),
+    resume: (taskId: string) => ignore(request("POST", `/api/tasks/${id(taskId)}/continue`, done)),
+    items: (taskId: string, page: { before?: number; limit?: number } = {}, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/items${pageQuery(page)}`, itemsPageSchema, {
+        signal,
+      }),
+    changes: (taskId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/changes`, changesSchema, { signal }),
+  },
+
+  requests: {
+    answerPermission: (requestId: string, body: PermissionAnswer) =>
+      ignore(request("POST", `/api/permissions/${id(requestId)}/answer`, done, { body })),
+    answerQuestion: (requestId: string, body: QuestionAnswer) =>
+      ignore(request("POST", `/api/questions/${id(requestId)}/answer`, done, { body })),
+    answerProposal: (proposalId: string, body: ProposalAnswer) =>
+      ignore(request("POST", `/api/setup/proposals/${id(proposalId)}/answer`, done, { body })),
+  },
+
+  rooms: {
+    list: (signal?: AbortSignal) =>
+      request("GET", "/api/rooms", z.array(roomWithMembersSchema), { signal }),
+    create: (body: NewRoom) => request("POST", "/api/rooms", roomWithMembersSchema, { body }),
+    messages: (
+      roomId: string,
+      page: { before?: number; limit?: number } = {},
+      signal?: AbortSignal,
+    ) =>
+      request(
+        "GET",
+        `/api/rooms/${id(roomId)}/messages${pageQuery(page)}`,
+        roomMessagesPageSchema,
+        { signal },
+      ),
+    post: (roomId: string, body: PostRoomMessage) =>
+      request("POST", `/api/rooms/${id(roomId)}/messages`, roomMessageSchema, { body }),
+    addMember: (roomId: string, body: AddRoomMember) =>
+      ignore(request("POST", `/api/rooms/${id(roomId)}/members`, done, { body })),
+    pause: (roomId: string, body: PauseRoom = {}) =>
+      ignore(request("POST", `/api/rooms/${id(roomId)}/pause`, done, { body })),
+    resume: (roomId: string) => ignore(request("POST", `/api/rooms/${id(roomId)}/resume`, done)),
+  },
+
+  flows: {
+    list: (signal?: AbortSignal) => request("GET", "/api/flows", z.array(flowSchema), { signal }),
+    create: (body: NewFlow) => request("POST", "/api/flows", flowSchema, { body }),
+    update: (flowId: string, body: FlowPatch) =>
+      request("PATCH", `/api/flows/${id(flowId)}`, flowSchema, { body }),
+    remove: (flowId: string) => ignore(request("DELETE", `/api/flows/${id(flowId)}`, done)),
+    run: (flowId: string, body: RunFlow) =>
+      request("POST", `/api/flows/${id(flowId)}/run`, flowRunSchema, { body }),
+  },
+
+  flowRuns: {
+    get: (runId: string, signal?: AbortSignal) =>
+      request("GET", `/api/flow-runs/${id(runId)}`, flowRunViewSchema, { signal }),
+    approve: (runId: string, body: ApproveGate = {}) =>
+      ignore(request("POST", `/api/flow-runs/${id(runId)}/approve`, done, { body })),
+    retry: (runId: string) => ignore(request("POST", `/api/flow-runs/${id(runId)}/retry`, done)),
+    skip: (runId: string) => ignore(request("POST", `/api/flow-runs/${id(runId)}/skip`, done)),
+    stop: (runId: string) => ignore(request("POST", `/api/flow-runs/${id(runId)}/stop`, done)),
+  },
+
+  setup: {
+    get: (signal?: AbortSignal) => request("GET", "/api/setup", setupViewSchema, { signal }),
+    send: (body: SendMessage) => ignore(request("POST", "/api/setup/send", done, { body })),
+    reset: () => ignore(request("POST", "/api/setup/reset", done)),
+  },
+
+  connections: {
+    list: (signal?: AbortSignal) =>
+      request("GET", "/api/connections", z.array(publicConnectionSchema), { signal }),
+    create: (body: NewConnection) =>
+      request("POST", "/api/connections", publicConnectionSchema, { body }),
+    update: (connectionId: string, body: ConnectionPatch) =>
+      request("PATCH", `/api/connections/${id(connectionId)}`, publicConnectionSchema, { body }),
+    remove: (connectionId: string) =>
+      ignore(request("DELETE", `/api/connections/${id(connectionId)}`, done)),
+  },
+
+  settings: {
+    get: (signal?: AbortSignal) => request("GET", "/api/settings", settingsSchema, { signal }),
+    set: (key: string, body: SettingValue) =>
+      ignore(request("PUT", `/api/settings/${id(key)}`, done, { body })),
+  },
+};

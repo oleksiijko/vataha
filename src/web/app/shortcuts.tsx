@@ -1,0 +1,139 @@
+import { useEffect, useRef } from "react";
+import { useNavigate } from "react-router";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/ui/dialog";
+import { Hint } from "@/ui/help";
+import { Kbd } from "@/ui/kbd";
+import { ALL_NAV, navShortcut, SHORTCUTS } from "./nav";
+
+/** True while the user is typing, so single-key shortcuts stay out of the way. */
+function isTyping(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
+}
+
+/** The key was pressed inside a dialog, menu or popover: that layer owns the keyboard. */
+const insideLayer = (target: EventTarget | null) =>
+  target instanceof Element &&
+  target.closest(
+    '[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]',
+  ) !== null;
+
+type GlobalShortcutHandlers = {
+  togglePalette: () => void;
+  toggleSidebar: () => void;
+  showShortcuts: () => void;
+};
+
+/**
+ * ⌘K palette, ⌘\ sidebar, ? shortcut list, and "G then a letter" to go to a screen.
+ * Escape is left to the layers themselves (Radix closes the topmost and returns focus).
+ */
+export function useGlobalShortcuts({
+  togglePalette,
+  toggleSidebar,
+  showShortcuts,
+}: GlobalShortcutHandlers): void {
+  const navigate = useNavigate();
+  const pendingG = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey;
+      if (mod && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        togglePalette();
+        return;
+      }
+      if (mod && event.key === "\\") {
+        event.preventDefault();
+        toggleSidebar();
+        return;
+      }
+      if (mod || event.altKey || isTyping(event.target) || insideLayer(event.target)) return;
+
+      if (pendingG.current !== null) {
+        window.clearTimeout(pendingG.current);
+        pendingG.current = null;
+        const entry = ALL_NAV.find((nav) => nav.key === event.key.toLowerCase());
+        if (entry) {
+          event.preventDefault();
+          navigate(entry.to);
+        }
+        return;
+      }
+      if (event.key === "?") {
+        event.preventDefault();
+        showShortcuts();
+      } else if (event.key.toLowerCase() === "g") {
+        pendingG.current = window.setTimeout(() => {
+          pendingG.current = null;
+        }, 1000);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [navigate, togglePalette, toggleSidebar, showShortcuts]);
+}
+
+const GENERAL: readonly [string, string][] = [
+  ["Command palette", SHORTCUTS.palette],
+  ["Collapse or expand the sidebar", SHORTCUTS.sidebar],
+  ["Keyboard shortcuts", SHORTCUTS.help],
+  ["Close the topmost layer", "Esc"],
+];
+
+/** The list `?` opens. */
+export function ShortcutsDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="max-w-sm"
+        // Nothing here to act on first: focus the dialog itself, not the Hint button.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            Keyboard shortcuts
+            <Hint label="About shortcuts">
+              Shortcuts work anywhere except while you type in a field. Press Esc first to leave the
+              field.
+            </Hint>
+          </DialogTitle>
+          <DialogDescription className="sr-only">Every shortcut in Vataha.</DialogDescription>
+        </DialogHeader>
+        <ShortcutList title="General" rows={GENERAL} />
+        <ShortcutList
+          title="Go to"
+          rows={ALL_NAV.map((entry) => [entry.label, navShortcut(entry)] as [string, string])}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ShortcutList({ title, rows }: { title: string; rows: readonly [string, string][] }) {
+  return (
+    <section className="flex flex-col">
+      <h3 className="pb-1 text-label text-muted-foreground">{title}</h3>
+      <dl>
+        {rows.map(([label, keys]) => (
+          <div key={label} className="flex h-8 items-center justify-between gap-4 text-ui">
+            <dt>{label}</dt>
+            <dd>
+              <Kbd>{keys}</Kbd>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}

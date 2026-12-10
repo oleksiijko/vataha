@@ -1,0 +1,88 @@
+import type { BusEventFrame, State } from "@shared/contracts";
+
+/**
+ * Applies one live frame to the app state. Pure, so it is unit-tested and also used to
+ * replay frames that arrived while `GET /api/state` was in flight. Item and turn frames
+ * belong to sessions and are handled by `useSessionItems`, not here.
+ */
+export function applyFrame(state: State, frame: BusEventFrame): State {
+  switch (frame.t) {
+    case "task.updated":
+      return withList(state, "tasks", upsertNewer(state.tasks, frame.task));
+    case "task.removed":
+      return withList(state, "tasks", remove(state.tasks, frame.taskId));
+    case "agent.updated":
+      return withList(state, "agents", upsertNewer(state.agents, frame.agent));
+    case "agent.removed":
+      return withList(state, "agents", remove(state.agents, frame.agentId));
+    case "flow.updated":
+      return withList(state, "flows", upsertNewer(state.flows, frame.flow));
+    case "flow.removed":
+      return withList(state, "flows", remove(state.flows, frame.flowId));
+    case "project.updated":
+      return withList(state, "projects", upsert(state.projects, frame.project));
+    case "project.removed":
+      return withList(state, "projects", remove(state.projects, frame.projectId));
+    case "room.updated":
+      return withList(state, "rooms", upsert(state.rooms, frame.room));
+    case "engine.updated":
+      return withList(state, "engines", upsert(state.engines, frame.engine));
+    case "engine.removed":
+      return withList(state, "engines", remove(state.engines, frame.engineId));
+    case "room.message":
+    case "flow_run.updated":
+    case "item.upsert":
+    case "item.delta":
+    case "turn.updated":
+      return state;
+  }
+}
+
+/** The state with one list replaced; the same object when the list did not change. */
+function withList<K extends keyof State>(state: State, key: K, list: State[K]): State {
+  return list === state[key] ? state : { ...state, [key]: list };
+}
+
+/** Replaces by id or appends. */
+function upsert<T extends { id: string }>(list: T[], next: T): T[] {
+  const index = list.findIndex((entry) => entry.id === next.id);
+  if (index === -1) return [...list, next];
+  const copy = list.slice();
+  copy[index] = next;
+  return copy;
+}
+
+/** Like `upsert`, but an older copy (a replayed frame) never overwrites a newer one. */
+function upsertNewer<T extends { id: string; updatedAt: number }>(list: T[], next: T): T[] {
+  const current = list.find((entry) => entry.id === next.id);
+  if (current && current.updatedAt > next.updatedAt) return list;
+  return upsert(list, next);
+}
+
+function remove<T extends { id: string }>(list: T[], id: string): T[] {
+  return list.some((entry) => entry.id === id) ? list.filter((entry) => entry.id !== id) : list;
+}
+
+/**
+ * Loads the state while recording the frames that arrive meanwhile, then replays them on
+ * top: a frame sent after the core built its answer would otherwise be lost.
+ */
+export class StateLoader {
+  private readonly pending = new Set<BusEventFrame[]>();
+
+  async load(fetchState: () => Promise<State>): Promise<State> {
+    const buffer: BusEventFrame[] = [];
+    this.pending.add(buffer);
+    try {
+      const state = await fetchState();
+      return buffer.reduce(applyFrame, state);
+    } finally {
+      this.pending.delete(buffer);
+    }
+  }
+
+  /** Call for every live frame. */
+  record(frame: BusEventFrame): void {
+    for (const buffer of this.pending) buffer.push(frame);
+  }
+}

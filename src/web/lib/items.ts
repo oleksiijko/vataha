@@ -1,0 +1,167 @@
+import type { BusEventFrame, Item, ItemsPage } from "@shared/contracts";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { subscribe, watch } from "./live";
+
+/** A session's items as loaded so far: ascending by seq; `hasMore` means older pages exist. */
+export type ItemsView = { items: Item[]; hasMore: boolean };
+
+const bySeq = (a: Item, b: Item) => a.seq - b.seq || a.createdAt - b.createdAt;
+
+/** Upserts items by id, keeping seq order. */
+export function upsertItems(items: Item[], incoming: Item[]): Item[] {
+  if (incoming.length === 0) return items;
+  const byId = new Map(items.map((item) => [item.id, item]));
+  for (const item of incoming) byId.set(item.id, item);
+  return [...byId.values()].sort(bySeq);
+}
+
+/**
+ * Folds one live frame into the view. `item.delta` appends text to an agent message or
+ * thought; a delta for an item not loaded yet is dropped (its upsert always comes first).
+ */
+export function foldItemFrame(view: ItemsView, frame: BusEventFrame): ItemsView {
+  if (frame.t === "item.upsert") return { ...view, items: upsertItems(view.items, [frame.item]) };
+  if (frame.t !== "item.delta") return view;
+  const index = view.items.findIndex((item) => item.id === frame.itemId);
+  const target = view.items[index];
+  if (!target || (target.kind !== "agent_message" && target.kind !== "agent_thought")) return view;
+  const items = view.items.slice();
+  items[index] = { ...target, text: target.text + frame.delta };
+  return { ...view, items };
+}
+
+/**
+ * Merges a freshly fetched newest page into what is loaded (after a reconnect). When the
+ * page does not reach back to what is loaded, there may be a gap, so the page replaces it.
+ */
+export function mergeNewestPage(current: ItemsView | undefined, page: ItemsPage): ItemsView {
+  if (!current || current.items.length === 0) return page;
+  const newestLoaded = current.items.at(-1)?.seq ?? -1;
+  const oldestFetched = page.items[0]?.seq ?? Number.POSITIVE_INFINITY;
+  if (page.hasMore && oldestFetched > newestLoaded + 1) return page;
+  return { items: upsertItems(current.items, page.items), hasMore: current.hasMore };
+}
+
+/** Prepends an older page. */
+export function mergeOlderPage(current: ItemsView, page: ItemsPage): ItemsView {
+  return { items: upsertItems(current.items, page.items), hasMore: page.hasMore };
+}
+
+type SessionItemsOptions = {
+  /** Cache key, e.g. `["items", "task", taskId]`. */
+  queryKey: QueryKey;
+  /** Loads the page before `before` (a seq), or the newest page. */
+  fetchPage: (before: number | undefined, signal: AbortSignal) => Promise<ItemsPage>;
+  /** Sessions known up front (the setup chat). Sessions seen in loaded items are added. */
+  sessionIds?: readonly string[];
+  /**
+   * While no session is known yet (a task that has not started), a change of this value
+   * fetches the newest page again, e.g. the task's status.
+   */
+  refetchWhileNoSession?: unknown;
+  enabled?: boolean;
+};
+
+/**
+ * Pages a session's items and keeps them current: watches each session over the live
+ * socket and folds `item.upsert` / `item.delta` frames in. Switching to another key keeps
+ * showing the previous items until the new ones arrive, so the screen never blanks.
+ */
+export function useSessionItems({
+  queryKey,
+  fetchPage,
+  sessionIds = [],
+  refetchWhileNoSession,
+  enabled = true,
+}: SessionItemsOptions) {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey,
+    enabled,
+    queryFn: async ({ signal }) =>
+      mergeNewestPage(
+        queryClient.getQueryData<ItemsView>(queryKey),
+        await fetchPage(undefined, signal),
+      ),
+    placeholderData: (previous) => previous,
+  });
+
+  const view = query.isPlaceholderData ? undefined : query.data;
+  const watchedKey = useMemo(() => {
+    const ids = new Set(sessionIds);
+    for (const item of view?.items ?? []) ids.add(item.sessionId);
+    return [...ids].sort().join(",");
+  }, [sessionIds, view]);
+
+  // Watch every known session; fold its frames into this cache entry.
+  const keyRef = useRef(queryKey);
+  keyRef.current = queryKey;
+  useEffect(() => {
+    if (!enabled || watchedKey === "") return;
+    const ids = new Set(watchedKey.split(","));
+    const unwatch = [...ids].map((sessionId) => watch(sessionId));
+    const unsubscribe = subscribe((frame) => {
+      const sessionId =
+        frame.t === "item.upsert"
+          ? frame.item.sessionId
+          : frame.t === "item.delta"
+            ? frame.sessionId
+            : null;
+      if (!sessionId || !ids.has(sessionId)) return;
+      queryClient.setQueryData<ItemsView>(keyRef.current, (current) =>
+        current ? foldItemFrame(current, frame) : current,
+      );
+    });
+    return () => {
+      unsubscribe();
+      for (const stop of unwatch) stop();
+    };
+  }, [enabled, watchedKey, queryClient]);
+
+  // Before the first session exists there is nothing to watch; fetch again on change.
+  const noSession = watchedKey === "";
+  const firstRun = useRef(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refetchWhileNoSession is the trigger, read by no line inside
+  useEffect(() => {
+    if (firstRun.current) {
+      firstRun.current = false;
+      return;
+    }
+    if (noSession && enabled) void queryClient.invalidateQueries({ queryKey: keyRef.current });
+  }, [refetchWhileNoSession, noSession, enabled, queryClient]);
+
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState<unknown>(null);
+  /** Loads the page before the oldest loaded item; a failure lands in `olderError`. */
+  const loadOlder = useCallback(async () => {
+    const current = queryClient.getQueryData<ItemsView>(keyRef.current);
+    const oldest = current?.items[0];
+    if (!current?.hasMore || !oldest || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const page = await fetchPage(oldest.seq, new AbortController().signal);
+      queryClient.setQueryData<ItemsView>(keyRef.current, (latest) =>
+        latest ? mergeOlderPage(latest, page) : latest,
+      );
+      setOlderError(null);
+    } catch (error) {
+      setOlderError(error);
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [fetchPage, loadingOlder, queryClient]);
+
+  return {
+    /** Shown items; the previous key's while the new ones load. */
+    items: query.data?.items ?? [],
+    hasMore: query.data?.hasMore ?? false,
+    /** True only on a first load with nothing to show. */
+    isLoading: query.isLoading,
+    error: query.error,
+    loadOlder,
+    loadingOlder,
+    olderError,
+    refetch: query.refetch,
+  };
+}

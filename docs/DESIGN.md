@@ -45,7 +45,8 @@ Components use the semantic names only — never a raw colour or a palette class
 | `raised`             | 0 0% 100%    | 240 5% 14%  | popovers, cards on the canvas                    |
 | `border`             | 240 6% 90%   | 240 4% 17%  | every 1px line                                   |
 | `foreground`         | 240 10% 10%  | 0 0% 95%    | text                                             |
-| `muted-foreground`   | 240 4% 46%   | 240 5% 62%  | secondary text, icons                            |
+| `accent`             | 240 5% 93%   | 240 5% 18%  | row hover and selected row, skeletons            |
+| `muted-foreground`   | 240 4% 43%   | 240 5% 62%  | secondary text, icons                            |
 | `primary`            | 240 10% 10%  | 0 0% 95%    | primary button fill, selection, unread dot (ink) |
 | `primary-foreground` | 0 0% 100%    | 240 6% 6%   | text on `primary`                                |
 | `ring`               | 211 90% 52%  | 211 90% 64% | focus ring only                                  |
@@ -57,12 +58,32 @@ Components use the semantic names only — never a raw colour or a palette class
 
 Each status colour has a `-foreground` pair and is used as a tint for banners
 and log rows: the hue at 10% (light) or 15% (dark) over the surface, text in
-the status colour. The accent is ink on purpose: a coloured accent would sit
+the `-foreground` pair. The base hue is for glyphs, dots and borders; status
+_text_ always uses the pair, because the base hues miss WCAG AA as text on a
+light surface or tint (warning on white is 2.5:1). Light pairs: success 152 65%
+26%, warning 32 90% 30%, info 211 85% 38%, danger 0 70% 42%. Dark pairs equal
+the base hue except danger, 0 85% 72%. `muted-foreground` is 43% rather than
+46% so it holds 4.5:1 on the `accent` hover row too. `accent` is a neutral
+step, not a colour: the name follows shadcn, where "accent" is the hover fill.
+The highlight colour (`primary`) is ink on purpose: a coloured one would sit
 too close to either "working" blue or "needs you" amber.
 
 Agents carry an identity colour chosen from eight fixed muted hues. It appears
 only on the agent's avatar tile (tinted background, coloured initial), never on
-text, borders or buttons.
+text, borders or buttons. The tile is the hue at 14% (light) or 20% (dark) over
+the surface; the initial is the hue itself, tuned per hue to reach 4.5:1 on its
+own tile:
+
+| Hue    | Light       | Dark        |
+| ------ | ----------- | ----------- |
+| red    | 2 52% 40%   | 2 52% 72%   |
+| orange | 22 58% 35%  | 22 58% 70%  |
+| amber  | 38 62% 30%  | 38 62% 68%  |
+| green  | 145 38% 30% | 145 38% 68% |
+| teal   | 178 42% 28% | 178 42% 66% |
+| blue   | 214 52% 40% | 214 52% 72% |
+| violet | 262 42% 45% | 262 42% 74% |
+| pink   | 326 46% 40% | 326 46% 73% |
 
 **Type.** Geist Sans; Geist Mono for paths, branches, code and logs. Weights
 400, 500, 600.
@@ -81,9 +102,10 @@ text, borders or buttons.
 **Spacing.** 4 px base: 2, 4, 6, 8, 12, 16, 20, 24, 32, 48, 64. Card padding 12;
 inspector padding 16; settings padding 20; column gap 12; section gap 24.
 
-**Radii.** 4 (kbd, tiny chips) · 6 (buttons, inputs, menu items) · 8 (cards,
-blocks) · 12 (inset panel, popovers, composer, dialogs, palette) · full
-(avatars, status dots, send button).
+**Radii.** 4 (kbd, tiny chips) · 6 (buttons, inputs, menu items, agent avatar
+tiles and engine tiles) · 8 (cards, blocks) · 12 (inset panel, popovers,
+composer, dialogs, palette) · full (status dots, send button). Avatars are
+tiles, not circles, so they read as the same family as engine tiles.
 
 **Elevation.** Level 0 is flat with a 1 px border (cards, blocks, the inset
 panel). Level 1 (popover, menu, hover card): `0 4px 16px -4px hsl(0 0% 0% / .12)`
@@ -105,8 +127,12 @@ in 200 ms. Working: a 1.6 s opacity pulse on the status dot only. Needs you: a
 2 s opacity pulse on the 2 px border. Everything is instant under
 `prefers-reduced-motion`.
 
-**Themes.** Auto (default), Dark, Light. The theme class is set by an inline
-script before first paint so there is no flash.
+**Themes.** Auto (default), Dark, Light, switched from the palette and
+remembered per browser. The theme class is set before first paint by a small
+blocking script in `<head>` (`assets/theme.js`, served as `/theme.js`), so
+there is no flash. It is a file rather than an inline script because the
+core's Content-Security-Policy allows no inline scripts. Auto follows a system
+change while the app is open.
 
 ## 3. Status language
 
@@ -141,14 +167,21 @@ place of its live line.
   only when above zero, in warning), Board, Rooms, Flows. Then "Active": tasks
   grouped under Needs you / Working / Review, each a 32 px row with status
   glyph and title; groups with no tasks are not rendered. Bottom: Agents,
-  Advisor (a muted count of open tips, never in warning — tips are not
-  urgent, the Inbox is), Settings, and a connection dot that appears only when the core is
-  unreachable.
+  Advisor (open tip count, muted — never warning — and nothing at zero),
+  Settings, and a connection dot that appears only when the core is
+  unreachable. Inside the rail every row keeps its name as a tooltip with its
+  shortcut; the Inbox count becomes a warning dot.
 - **Top of the content panel.** Page title on the left; the page's one primary
-  action on the right; nothing else.
+  action on the right; nothing else. A page with two or three views may use a
+  segmented switch as its title ("Board | Floor", "7 days | 30 days"): ink
+  selection on a raised segment, arrow keys move between options.
 - **Command palette (`⌘K`).** Actions (New task, New agent, New flow, Go to…,
   Switch theme) and search over tasks, agents, flows and rooms. `?` opens the
-  shortcut list.
+  shortcut list. "G then a letter" goes to a screen (G H Home, G I Inbox,
+  G B Board, G R Rooms, G F Flows, G A Agents, G V Advisor, G S Settings);
+  `⌘\` collapses the sidebar. Single-key shortcuts never fire while typing or
+  inside an open dialog, menu or popover. The flow editor and run view show
+  the rail even on a wide window.
 - **Minimum window** 1024 × 700. Below 1280 px the inspector overlays the chat
   instead of sitting beside it.
 - **Nothing is permanently open** except the sidebar. Forms, pickers and

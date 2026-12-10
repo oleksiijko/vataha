@@ -1,46 +1,41 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { createBrowserRouter, Navigate } from "react-router";
+import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
-import { ApiError } from "@/lib/api";
-import { getLiveStatus, startLive, subscribeLiveStatus } from "@/lib/live";
-import { StatusPage } from "./status-page";
+import { connectStore, queryClient } from "@/lib/data";
+import { startLive, useLiveStatus } from "@/lib/live";
+import { VatahaMark } from "@/ui/identity";
+import { Toaster } from "@/ui/sonner";
+import { TooltipProvider } from "@/ui/tooltip";
+import { routes } from "./routes";
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      // Live frames keep data fresh; a failed request is retried only when the core was unreachable.
-      staleTime: Number.POSITIVE_INFINITY,
-      retry: (failures, error) => error instanceof ApiError && error.status === 0 && failures < 3,
-    },
-  },
-});
-
-const router = createBrowserRouter([
-  { path: "/", element: <StatusPage /> },
-  { path: "*", element: <Navigate to="/" replace /> },
-]);
-
-/** Frames are not replayed, so after a reconnect everything is fetched again. */
-function useRefetchOnReconnect() {
-  useEffect(() => {
-    let wasConnected = getLiveStatus() === "connected";
-    let connectedBefore = wasConnected;
-    return subscribeLiveStatus(() => {
-      const connected = getLiveStatus() === "connected";
-      if (connected && !wasConnected && connectedBefore) void queryClient.invalidateQueries();
-      if (connected) connectedBefore = true;
-      wasConnected = connected;
-    });
-  }, []);
-}
+const router = createBrowserRouter(routes);
 
 export function App() {
   useEffect(startLive, []);
-  useRefetchOnReconnect();
+  useEffect(() => connectStore(), []);
+  const live = useLiveStatus();
   return (
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <TooltipProvider>
+        {live === "unauthorized" ? <SignedOut /> : <RouterProvider router={router} />}
+        <Toaster />
+      </TooltipProvider>
     </QueryClientProvider>
+  );
+}
+
+/** The token is missing or wrong; only the link the CLI printed can fix that. */
+function SignedOut() {
+  return (
+    <main className="flex min-h-svh flex-col items-center justify-center gap-4 bg-background p-6 text-center">
+      <VatahaMark className="size-12 text-foreground" />
+      <h1 role="status" className="text-display">
+        Not signed in
+      </h1>
+      <p className="max-w-sm text-body text-muted-foreground">
+        Open Vataha from the link it printed in your terminal.
+      </p>
+    </main>
   );
 }

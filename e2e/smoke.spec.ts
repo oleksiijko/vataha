@@ -1,22 +1,16 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { token } from "./support";
 
-function token(): string {
-  const dir = process.env.VATAHA_E2E_DATA_DIR;
-  if (!dir) throw new Error("VATAHA_E2E_DATA_DIR is not set; run through playwright.config.ts");
-  return readFileSync(join(dir, "token"), "utf8").trim();
-}
-
-test("opens with the token, connects and shows the empty state", async ({ page }) => {
+test("opens with the token against the real core and stays signed in", async ({ page }) => {
   await page.goto(`/#token=${token()}`);
-  await expect(page.getByRole("status")).toHaveText("Connected");
-  await expect(page.getByText("projects", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
+  await expect(page.getByText("What should the crew do?")).toBeVisible();
   expect(page.url()).not.toContain("token");
 
   // The token now lives in session storage, so a reload stays signed in.
   await page.reload();
-  await expect(page.getByRole("status")).toHaveText("Connected");
+  await expect(page.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
+  await expect(page.getByText("Not signed in")).toHaveCount(0);
 });
 
 test("without a token the page says how to get in", async ({ page }) => {

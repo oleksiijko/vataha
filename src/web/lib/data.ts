@@ -1,0 +1,94 @@
+import type { FlowRunView, State, Task } from "@shared/contracts";
+import { QueryClient, useQuery } from "@tanstack/react-query";
+import { ApiError, api } from "./api";
+import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
+import { applyFrame, StateLoader } from "./store";
+
+/**
+ * The client store: one TanStack Query cache. `["state"]` holds `GET /api/state` and live
+ * frames are folded into it; `["flow-run", id]` holds run views; `useSessionItems` keeps
+ * items under its own keys. Hooks below read slices with `select`, so a component only
+ * re-renders when its slice changes.
+ */
+export const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      // Live frames keep data fresh; a failed request is retried only when the core was unreachable.
+      staleTime: Number.POSITIVE_INFINITY,
+      retry: (failures, error) => error instanceof ApiError && error.status === 0 && failures < 3,
+    },
+  },
+});
+
+export const STATE_KEY = ["state"] as const;
+const loader = new StateLoader();
+const loadState = ({ signal }: { signal: AbortSignal }) => loader.load(() => api.state(signal));
+
+/**
+ * Subscribes the cache to live frames and refetches everything after a reconnect (frames
+ * are not replayed). Call once at startup; returns a function that undoes it.
+ */
+export function connectStore(client: QueryClient = queryClient): () => void {
+  const unsubscribe = subscribe((frame) => {
+    loader.record(frame);
+    client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
+    if (frame.t === "flow_run.updated") {
+      const key = ["flow-run", frame.run.id];
+      client.setQueryData<FlowRunView>(key, (view) => (view ? { ...view, run: frame.run } : view));
+      // The run's event list is not in the frame; fetch it in the background.
+      void client.invalidateQueries({ queryKey: key });
+    }
+  });
+
+  let wasConnected = getLiveStatus() === "connected";
+  let everConnected = wasConnected;
+  const unsubscribeStatus = subscribeLiveStatus(() => {
+    const connected = getLiveStatus() === "connected";
+    if (connected && !wasConnected && everConnected) void client.invalidateQueries();
+    if (connected) everConnected = true;
+    wasConnected = connected;
+  });
+
+  return () => {
+    unsubscribe();
+    unsubscribeStatus();
+  };
+}
+
+function useAppState<T>(select: (state: State) => T) {
+  return useQuery({ queryKey: STATE_KEY, queryFn: loadState, select });
+}
+
+const isOpen = (task: Task) => task.archivedAt === null;
+
+/** The whole state query, for loading and error handling at the top of the app. */
+export const useStateQuery = () => useAppState((state) => state);
+
+/** Tasks that are not archived. */
+export const useTasks = () => useAppState((s) => s.tasks.filter(isOpen));
+export const useTask = (id: string | undefined) =>
+  useAppState((s) => s.tasks.find((task) => task.id === id) ?? null);
+export const useAgents = () => useAppState((s) => s.agents);
+export const useAgent = (id: string | null | undefined) =>
+  useAppState((s) => s.agents.find((agent) => agent.id === id) ?? null);
+export const useProjects = () => useAppState((s) => s.projects);
+export const useRooms = () => useAppState((s) => s.rooms);
+export const useRoom = (id: string | undefined) =>
+  useAppState((s) => s.rooms.find((room) => room.id === id) ?? null);
+export const useFlows = () => useAppState((s) => s.flows);
+export const useFlow = (id: string | undefined) =>
+  useAppState((s) => s.flows.find((flow) => flow.id === id) ?? null);
+export const useEngines = () => useAppState((s) => s.engines);
+
+/** How many open tasks need the user: the inbox count and the tab-title count. */
+export const useInboxCount = () =>
+  useAppState((s) => s.tasks.filter((task) => isOpen(task) && task.status === "needs_you").length);
+
+/** A flow run with its events; kept current by `flow_run.updated` frames. */
+export const useFlowRun = (id: string | undefined) =>
+  useQuery({
+    queryKey: ["flow-run", id],
+    queryFn: ({ signal }) => api.flowRuns.get(id ?? "", signal),
+    enabled: id !== undefined,
+    placeholderData: (previous) => previous,
+  });

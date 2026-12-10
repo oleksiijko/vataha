@@ -1,130 +1,276 @@
+/* Vataha design tokens — docs/DESIGN.md section 2. Components use the semantic names
+   below (bg-surface, text-muted-foreground, text-warning-foreground, …), never a raw colour
+   or a palette class. This file is the only place colours are written down. */
+
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:is(.dark *));
 
-@theme inline {
-  --font-heading: var(--font-sans);
-  --font-sans: "Geist Variable", sans-serif;
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
-  --color-foreground: var(--foreground);
-  --color-background: var(--background);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
-}
+/* ── Values ─────────────────────────────────────────────────────────────────────────── */
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  color-scheme: light;
+
+  /* Surfaces */
+  --background: hsl(240 5% 96%);
+  --surface: hsl(0 0% 100%);
+  --surface-2: hsl(240 5% 97.5%);
+  --raised: hsl(0 0% 100%);
+  /* Row hover and the selected row in the sidebar, menus and lists. */
+  --accent: hsl(240 5% 93%);
+  --border: hsl(240 6% 90%);
+
+  /* Ink */
+  --foreground: hsl(240 10% 10%);
+  /* DESIGN.md says 46% (4.4:1 on the window background); 43% keeps it above 4.5:1
+     there and on a hovered row. */
+  --muted-foreground: hsl(240 4% 43%);
+  --primary: hsl(240 10% 10%);
+  --primary-foreground: hsl(0 0% 100%);
+  --ring: hsl(211 90% 52%);
+
+  /* Status: the base colour is for glyphs, borders and tints; -foreground is the text
+     shade, readable (WCAG AA) on every surface and on the status tint. */
+  --success: hsl(152 60% 38%);
+  --success-foreground: hsl(152 65% 26%);
+  --warning: hsl(36 92% 48%);
+  --warning-foreground: hsl(32 90% 30%);
+  --info: hsl(211 90% 52%);
+  --info-foreground: hsl(211 85% 38%);
+  --danger: hsl(0 72% 52%);
+  --danger-foreground: hsl(0 70% 42%);
+  --brand: hsl(16 100% 60%);
+  --tint: 10%;
+
+  /* Agent identity hues: the initial's colour; the tile is the same hue at --agent-tint. */
+  --agent-red: hsl(2 52% 40%);
+  --agent-orange: hsl(22 58% 35%);
+  --agent-amber: hsl(38 62% 30%);
+  --agent-green: hsl(145 38% 30%);
+  --agent-teal: hsl(178 42% 28%);
+  --agent-blue: hsl(214 52% 40%);
+  --agent-violet: hsl(262 42% 45%);
+  --agent-pink: hsl(326 46% 40%);
+  --agent-tint: 14%;
+
+  /* Elevation (level 0 is a border only) */
+  --elevation-1: 0 4px 16px -4px hsl(0 0% 0% / 0.12);
+  --elevation-2: 0 16px 48px -12px hsl(0 0% 0% / 0.28);
+  --backdrop: hsl(0 0% 0% / 0.4);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  color-scheme: dark;
+
+  --background: hsl(240 6% 6%);
+  --surface: hsl(240 5% 9%);
+  --surface-2: hsl(240 5% 12%);
+  --raised: hsl(240 5% 14%);
+  --accent: hsl(240 5% 18%);
+  --border: hsl(240 4% 17%);
+
+  --foreground: hsl(0 0% 95%);
+  --muted-foreground: hsl(240 5% 62%);
+  --primary: hsl(0 0% 95%);
+  --primary-foreground: hsl(240 6% 6%);
+  --ring: hsl(211 90% 64%);
+
+  --success: hsl(152 55% 50%);
+  --success-foreground: hsl(152 55% 50%);
+  --warning: hsl(38 92% 58%);
+  --warning-foreground: hsl(38 92% 58%);
+  --info: hsl(211 90% 64%);
+  --info-foreground: hsl(211 90% 64%);
+  --danger: hsl(0 75% 63%);
+  /* Lighter than the glyph colour so text stays above 4.5:1 on the danger tint. */
+  --danger-foreground: hsl(0 85% 72%);
+  --brand: hsl(16 100% 60%);
+  --tint: 15%;
+
+  --agent-red: hsl(2 52% 72%);
+  --agent-orange: hsl(22 58% 70%);
+  --agent-amber: hsl(38 62% 68%);
+  --agent-green: hsl(145 38% 68%);
+  --agent-teal: hsl(178 42% 66%);
+  --agent-blue: hsl(214 52% 72%);
+  --agent-violet: hsl(262 42% 74%);
+  --agent-pink: hsl(326 46% 73%);
+  --agent-tint: 20%;
+
+  --elevation-1: 0 4px 16px -4px hsl(0 0% 0% / 0.06);
+  --elevation-2: 0 16px 48px -12px hsl(0 0% 0% / 0.14);
+  --backdrop: hsl(0 0% 0% / 0.6);
 }
+
+/* ── Tailwind theme ─────────────────────────────────────────────────────────────────── */
+
+@theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", monospace;
+  --font-heading: var(--font-sans);
+
+  /* Vataha's own colour roles */
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-raised: var(--raised);
+  --color-border: var(--border);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  --color-brand-tint: color-mix(in srgb, var(--brand) var(--tint), transparent);
+  --color-backdrop: var(--backdrop);
+
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-success-tint: color-mix(in srgb, var(--success) var(--tint), transparent);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-tint: color-mix(in srgb, var(--warning) var(--tint), transparent);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-info-tint: color-mix(in srgb, var(--info) var(--tint), transparent);
+  --color-danger: var(--danger);
+  --color-danger-foreground: var(--danger-foreground);
+  --color-danger-tint: color-mix(in srgb, var(--danger) var(--tint), transparent);
+
+  --color-agent-red: var(--agent-red);
+  --color-agent-red-tint: color-mix(in srgb, var(--agent-red) var(--agent-tint), transparent);
+  --color-agent-orange: var(--agent-orange);
+  --color-agent-orange-tint: color-mix(in srgb, var(--agent-orange) var(--agent-tint), transparent);
+  --color-agent-amber: var(--agent-amber);
+  --color-agent-amber-tint: color-mix(in srgb, var(--agent-amber) var(--agent-tint), transparent);
+  --color-agent-green: var(--agent-green);
+  --color-agent-green-tint: color-mix(in srgb, var(--agent-green) var(--agent-tint), transparent);
+  --color-agent-teal: var(--agent-teal);
+  --color-agent-teal-tint: color-mix(in srgb, var(--agent-teal) var(--agent-tint), transparent);
+  --color-agent-blue: var(--agent-blue);
+  --color-agent-blue-tint: color-mix(in srgb, var(--agent-blue) var(--agent-tint), transparent);
+  --color-agent-violet: var(--agent-violet);
+  --color-agent-violet-tint: color-mix(in srgb, var(--agent-violet) var(--agent-tint), transparent);
+  --color-agent-pink: var(--agent-pink);
+  --color-agent-pink-tint: color-mix(in srgb, var(--agent-pink) var(--agent-tint), transparent);
+
+  /* The names shadcn components read, mapped onto the roles above */
+  --color-card: var(--surface);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--raised);
+  --color-popover-foreground: var(--foreground);
+  --color-accent: var(--accent);
+  --color-muted: var(--surface-2);
+  --color-accent-foreground: var(--foreground);
+  --color-secondary: var(--surface-2);
+  --color-secondary-foreground: var(--foreground);
+  --color-destructive: var(--danger);
+  --color-input: var(--border);
+  --color-sidebar: var(--background);
+  --color-sidebar-foreground: var(--foreground);
+  --color-sidebar-accent: var(--accent);
+  --color-sidebar-accent-foreground: var(--foreground);
+  --color-sidebar-border: var(--border);
+  --color-sidebar-ring: var(--ring);
+
+  /* Type scale: text-label, text-meta, text-ui, text-body, text-title-sm, text-title,
+     text-display, text-mono (pair with font-mono). Label is also uppercase; see below. */
+  --text-label: 11px;
+  --text-label--line-height: 16px;
+  --text-label--letter-spacing: 0.02em;
+  --text-label--font-weight: 500;
+  --text-meta: 12px;
+  --text-meta--line-height: 16px;
+  --text-ui: 13px;
+  --text-ui--line-height: 20px;
+  --text-body: 14px;
+  --text-body--line-height: 22px;
+  --text-title-sm: 16px;
+  --text-title-sm--line-height: 24px;
+  --text-title-sm--font-weight: 600;
+  --text-title: 20px;
+  --text-title--line-height: 28px;
+  --text-title--font-weight: 600;
+  --text-display: 24px;
+  --text-display--line-height: 32px;
+  --text-display--font-weight: 600;
+  --text-mono: 12px;
+  --text-mono--line-height: 18px;
+
+  /* Radii: rounded-sm 4 (kbd, chips) · md 6 (buttons, inputs, menu items) · lg 8 (cards,
+     blocks) · xl 12 (inset panel, popovers, dialogs, palette) · full */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  /* Elevation: shadow-popover (level 1), shadow-dialog (level 2) */
+  --shadow-popover: var(--elevation-1);
+  --shadow-dialog: var(--elevation-2);
+
+  /* Motion: hover/press use the default transition (120 ms ease-out); panels slide with
+     ease-panel over 180 ms; dialogs and the palette fade and scale in 200 ms. */
+  --default-transition-duration: 120ms;
+  --default-transition-timing-function: cubic-bezier(0, 0, 0.2, 1);
+  --ease-panel: cubic-bezier(0.2, 0, 0, 1);
+  --animate-status-pulse: status-pulse 1.6s ease-in-out infinite;
+  --animate-attention-pulse: status-pulse 2s ease-in-out infinite;
+
+  @keyframes status-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
+  }
+}
+
+/* The label scale is always uppercase (sidebar group labels, block type lines). */
+@utility text-label {
+  text-transform: uppercase;
+}
+
+/* ── Base ───────────────────────────────────────────────────────────────────────────── */
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
-  }
-  body {
-    @apply bg-background text-foreground;
+    @apply border-border;
   }
   html {
-    @apply font-sans;
+    @apply bg-background font-sans text-ui text-foreground antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply min-h-svh bg-background;
+  }
+  /* One visible focus style for everything that can be focused from the keyboard. Inputs
+     and menu items replace it with their own (border ring, highlighted row). */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--ring) 25%, transparent);
   }
 }
+
+/* Everything is instant when the system asks for less motion (DESIGN.md, Motion). It must
+   beat every component's own duration, hence !important. */
+/* biome-ignore-start lint/complexity/noImportantStyles: see above */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+/* biome-ignore-end lint/complexity/noImportantStyles: see above */
