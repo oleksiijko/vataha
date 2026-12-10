@@ -34,6 +34,9 @@ export const NOW = 1_800_000_000_000;
 export function seeder(db: Db) {
   const sessions = new Map<string, Session>();
   let seq = 0;
+  /** The task service bumps `updated_at` with every write; history seeded later does too. */
+  const touch = (task: Task, at: number) =>
+    db.query("UPDATE tasks SET updated_at = MAX(updated_at, ?1) WHERE id = ?2").run(at, task.id);
 
   const sessionOf = (task: Task): Session => {
     const known = sessions.get(task.id);
@@ -168,6 +171,7 @@ export function seeder(db: Db) {
     },
 
     check(task: Task, at: number, passed: boolean, round = 0): void {
+      touch(task, at);
       insertRow(
         db,
         "task_events",
@@ -182,6 +186,7 @@ export function seeder(db: Db) {
 
     archive(task: Task, at: number): void {
       db.query("UPDATE tasks SET archived_at = ?1 WHERE id = ?2").run(at, task.id);
+      touch(task, at);
     },
 
     turn(
@@ -206,6 +211,7 @@ export function seeder(db: Db) {
         endedAt: fields.endedAt === undefined ? fields.startedAt + MINUTE : fields.endedAt,
       };
       insertRow(db, "turns", turnToRow(turn));
+      touch(task, turn.endedAt ?? turn.startedAt);
       return turn;
     },
 
@@ -234,6 +240,7 @@ export function seeder(db: Db) {
         updatedAt: at,
       };
       insertRow(db, "items", itemToRow(item));
+      touch(task, at);
     },
   };
 }

@@ -69,6 +69,15 @@ function groupBy<T, K>(list: readonly T[], key: (item: T) => K): Map<K, T[]> {
 }
 
 const agentIdSchema = z.string().nullable();
+
+/**
+ * The scope's tasks that can have history in the period. Every status, check, turn and
+ * permission write bumps a task's `updated_at`, so older tasks are left out before any of
+ * their events, turns or items is read.
+ */
+// CROSS JOIN below keeps that order: SQLite never moves a CROSS JOIN's right table outward.
+const tasksIn = (scope: Scope) =>
+  `${scope.project === null ? "" : "t.project_id = $project AND "}t.updated_at >= $since`;
 const statusTo = (status: string) =>
   `(SELECT MAX(e.created_at) FROM task_events e WHERE e.task_id = t.id AND e.kind = 'status' AND json_extract(e.data, '$.to') = '${status}')`;
 
@@ -78,15 +87,20 @@ const statusTo = (status: string) =>
  * Every working or needs_you stretch that overlaps the period, clipped to it. A stretch ends
  * at the task's next status change, at its archiving, or — still going — now.
  */
-const SPANS_SQL = `
-WITH spans AS (
+/** Spans of tasks touched in the period, or waiting or working since before it. */
+const spansSql = (scope: Scope) => `
+WITH scoped AS (
+  SELECT id, agent_id, archived_at FROM tasks t
+  WHERE ${scope.project === null ? "" : "t.project_id = $project AND "}(t.updated_at >= $since
+    OR (t.status IN ('working', 'needs_you') AND t.archived_at IS NULL))
+), spans AS (
   SELECT e.task_id AS taskId, t.agent_id AS agentId,
     json_extract(e.data, '$.to') AS status,
     json_extract(e.data, '$.attention') AS attention,
     e.created_at AS startAt,
     COALESCE(LEAD(e.created_at) OVER (PARTITION BY e.task_id ORDER BY e.id), t.archived_at, $now) AS endAt
-  FROM task_events e JOIN tasks t ON t.id = e.task_id
-  WHERE e.kind = 'status' AND ($project IS NULL OR t.project_id = $project)
+  FROM scoped t JOIN task_events e ON e.task_id = t.id
+  WHERE e.kind = 'status'
 )
 SELECT taskId, agentId, status, attention,
   MAX(startAt, $since) AS startAt, MIN(endAt, $now) AS endAt
@@ -117,7 +131,7 @@ export interface WaitingMetric {
 }
 
 export function waitingMetric(db: Db, scope: Scope): WaitingMetric {
-  const spans = rows(spanSchema, db.query(SPANS_SQL).all(scope), "status spans");
+  const spans = rows(spanSchema, db.query(spansSql(scope)).all(scope), "status spans");
   const waits = spans.filter((s) => s.status === "needs_you");
   const sum = <K>(key: (s: (typeof waits)[number]) => K) =>
     [...groupBy(waits, key)]
@@ -213,11 +227,10 @@ export function checksMetric(db: Db, scope: Scope): ChecksMetric {
     firstCheckSchema,
     db
       .query(
-        `SELECT c.task_id AS taskId, t.agent_id AS agentId, json_extract(c.data, '$.passed') AS passed
-         FROM task_events c JOIN tasks t ON t.id = c.task_id
-         WHERE c.kind = 'check' AND ($project IS NULL OR t.project_id = $project)
-           AND c.id = (SELECT MIN(f.id) FROM task_events f WHERE f.task_id = c.task_id AND f.kind = 'check')
-           AND c.created_at BETWEEN $since AND $now`,
+        `SELECT t.id AS taskId, t.agent_id AS agentId, json_extract(c.data, '$.passed') AS passed
+         FROM tasks t JOIN task_events c
+           ON c.id = (SELECT MIN(f.id) FROM task_events f WHERE f.task_id = t.id AND f.kind = 'check')
+         WHERE ${tasksIn(scope)} AND c.created_at BETWEEN $since AND $now`,
       )
       .all(scope),
     "first checks",
@@ -238,14 +251,14 @@ export function checksMetric(db: Db, scope: Scope): ChecksMetric {
 // ─── Finished tasks: tokens and rework ───────────────────────────────────────────────────
 
 /** Tasks marked done in the period, with what happened after they first reached Review. */
-const FINISHED_SQL = `
+const finishedSql = (scope: Scope) => `
 WITH finished AS (
   SELECT t.id AS taskId, t.agent_id AS agentId,
     ${statusTo("done")} AS doneAt,
     (SELECT MIN(e.created_at) FROM task_events e WHERE e.task_id = t.id AND e.kind = 'status'
       AND json_extract(e.data, '$.to') = 'review') AS firstReviewAt
   FROM tasks t
-  WHERE t.status = 'done' AND ($project IS NULL OR t.project_id = $project)
+  WHERE t.status = 'done' AND ${tasksIn(scope)}
 )
 SELECT f.taskId, f.agentId, f.firstReviewAt,
   (SELECT COUNT(*) FROM turns tu JOIN sessions s ON s.id = tu.session_id
@@ -261,10 +274,10 @@ const finishedSchema = z.object({
 });
 
 /** Every ended turn of those tasks, with the usage its engine reported (or null). */
-const FINISHED_TURNS_SQL = `
+const finishedTurnsSql = (scope: Scope) => `
 SELECT s.task_id AS taskId, tu.id AS turnId, tu.usage AS usage
-FROM turns tu JOIN sessions s ON s.id = tu.session_id JOIN tasks t ON t.id = s.task_id
-WHERE t.status = 'done' AND ($project IS NULL OR t.project_id = $project)
+FROM tasks t CROSS JOIN sessions s ON s.task_id = t.id CROSS JOIN turns tu ON tu.session_id = s.id
+WHERE t.status = 'done' AND ${tasksIn(scope)}
   AND tu.status != 'running'
   AND ${statusTo("done")} BETWEEN $since AND $now`;
 
@@ -302,8 +315,12 @@ export interface FinishedMetric extends FinishedSummary {
 }
 
 export function finishedTasks(db: Db, scope: Scope): FinishedTask[] {
-  const tasks = rows(finishedSchema, db.query(FINISHED_SQL).all(scope), "finished tasks");
-  const turns = rows(finishedTurnSchema, db.query(FINISHED_TURNS_SQL).all(scope), "finished turns");
+  const tasks = rows(finishedSchema, db.query(finishedSql(scope)).all(scope), "finished tasks");
+  const turns = rows(
+    finishedTurnSchema,
+    db.query(finishedTurnsSql(scope)).all(scope),
+    "finished turns",
+  );
   const byTask = groupBy(turns, (t) => t.taskId);
   return tasks.map((task) => {
     const reported = (byTask.get(task.taskId) ?? []).flatMap((turn) => {
@@ -536,9 +553,10 @@ export async function projectMetrics(
     z.object({ agentId: z.string() }),
     db
       .query(
-        `SELECT DISTINCT t.agent_id AS agentId FROM task_events e JOIN tasks t ON t.id = e.task_id
-         WHERE t.project_id = $project AND t.agent_id IS NOT NULL
-           AND e.created_at BETWEEN $since AND $now`,
+        `SELECT DISTINCT t.agent_id AS agentId FROM tasks t
+         WHERE ${tasksIn(scope)} AND t.agent_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = t.id
+             AND e.created_at BETWEEN $since AND $now)`,
       )
       .all(scope),
     "active agents",
@@ -588,10 +606,9 @@ function permissionCounts(db: Db, scope: Scope): Map<string, PermissionCounts> {
     .query<ItemRow & { agentId: string }, Scope>(
       `SELECT t.agent_id AS agentId, i.id, i.session_id, i.turn_id, i.seq, i.kind, i.data,
          i.created_at, i.updated_at
-       FROM items i JOIN sessions s ON s.id = i.session_id JOIN tasks t ON t.id = s.task_id
-       WHERE i.kind = 'permission' AND t.agent_id IS NOT NULL
-         AND ($project IS NULL OR t.project_id = $project)
-         AND i.created_at BETWEEN $since AND $now`,
+       FROM tasks t CROSS JOIN sessions s ON s.task_id = t.id CROSS JOIN items i ON i.session_id = s.id
+       WHERE ${tasksIn(scope)} AND t.agent_id IS NOT NULL
+         AND i.kind = 'permission' AND i.created_at BETWEEN $since AND $now`,
     )
     .all(scope);
   const counts = new Map<string, PermissionCounts>();
@@ -623,11 +640,12 @@ export function agentRecordMetrics(db: Db, period: Period): AgentRecordMetric[] 
       db
         .query(
           `SELECT t.agent_id AS agentId, tu.ended_at - tu.started_at AS ms
-           FROM turns tu JOIN sessions s ON s.id = tu.session_id JOIN tasks t ON t.id = s.task_id
-           WHERE tu.status = 'completed' AND t.agent_id IS NOT NULL
-             AND tu.ended_at BETWEEN $since AND $now`,
+           FROM tasks t CROSS JOIN sessions s ON s.task_id = t.id
+             CROSS JOIN turns tu ON tu.session_id = s.id
+           WHERE ${tasksIn(scope)} AND t.agent_id IS NOT NULL
+             AND tu.status = 'completed' AND tu.ended_at BETWEEN $since AND $now`,
         )
-        .all({ since: scope.since, now: scope.now }),
+        .all(scope),
       "turn times",
     ),
     (t) => t.agentId,

@@ -1,3 +1,4 @@
+import type { SQLQueryBindings } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -583,4 +584,56 @@ describe("files changed by more than one active task", () => {
     },
     15_000,
   );
+});
+
+describe("query plans", () => {
+  test("no query reads all of items, turns or task_events", async () => {
+    const db = freshDb();
+    const seed = seeder(db);
+    const project = seed.project();
+    const agent = seed.agent();
+    const task = seed.path(seed.task(project, agent, { createdAt: NOW - DAY }), [
+      ["working", NOW - DAY],
+      ["review", NOW - HOUR],
+    ]);
+    seed.turn(task, { startedAt: NOW - DAY });
+    seed.check(task, NOW - HOUR, true);
+    seed.permission(task, NOW - DAY, "allow");
+
+    // Every query the metrics run, with the values they ran with.
+    const ran = new Map<string, unknown>();
+    const query = db.query.bind(db);
+    const spy = (sql: string) => {
+      const statement = query(sql);
+      const all = statement.all.bind(statement);
+      return Object.assign(statement, {
+        all: (...values: Parameters<typeof all>) => {
+          ran.set(sql, values[0]);
+          return all(...values);
+        },
+      });
+    };
+    db.query = spy as typeof db.query;
+    try {
+      await projectMetrics(db, project.id, periodOf(7, NOW));
+      agentRecordMetrics(db, periodOf(30, NOW));
+    } finally {
+      db.query = query;
+    }
+
+    expect(ran.size).toBeGreaterThan(8);
+    for (const [sql, values] of ran) {
+      // The names these tables go by in this query.
+      const large = new Set(["items", "turns", "task_events"]);
+      for (const m of sql.matchAll(/\b(items|turns|task_events)\s+(?:AS\s+)?(\w+)/gi)) {
+        if (m[2] && !/^(ON|WHERE|JOIN|CROSS)$/i.test(m[2])) large.add(m[2]);
+      }
+      const plan = db
+        .query<{ detail: string }, SQLQueryBindings[]>(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...(values === undefined ? [] : [values as SQLQueryBindings]))
+        .map((row) => row.detail);
+      const scans = plan.filter((d) => large.has(/^SCAN (\w+)/.exec(d)?.[1] ?? ""));
+      expect({ sql, scans }).toEqual({ sql, scans: [] });
+    }
+  });
 });
