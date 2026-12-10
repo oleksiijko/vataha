@@ -54,8 +54,8 @@ const unavailable = (reason: string | undefined, reasonId: string) =>
 
 /**
  * A task on the board. Click opens it, hovering shows the facts, and the actions are in a
- * menu: the ⋯ button (shown on hover and focus, always without hover), a right-click, or
- * Shift+F10 / "." on a focused card.
+ * menu: the ⋯ button (shown on hover and card focus, always without hover; not a Tab stop),
+ * a right-click, or Shift+F10 / "." on a focused card.
  */
 export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete }: TaskCardProps) {
   const ref = useRef<HTMLAnchorElement>(null);
@@ -213,8 +213,11 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
+      {/* Not a Tab stop: the cards move with the arrow keys, and "." opens this menu. */}
       <IconButton
         label="Task actions"
+        shortcut="."
+        tabIndex={-1}
         size="icon-sm"
         aria-haspopup="menu"
         aria-expanded={menuOpen}

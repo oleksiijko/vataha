@@ -179,6 +179,43 @@ test.describe("inbox", () => {
       .toEqual([{ answer: "ISO, but show local time" }, { answer: "Locale" }]);
   });
 
+  test("an answered row that stays takes the focus its buttons had", async ({ page }) => {
+    const state = fresh();
+    const task = taskWith(state, "question");
+    const question: ItemOfKind<"question"> = {
+      ...base("ses000000002", 1),
+      kind: "question",
+      requestId: "req-2",
+      text: "Ship it on Friday?",
+      options: ["Yes", "No"],
+      status: "pending",
+      answer: null,
+    };
+    await serveItems(page, task, [question]);
+    await page.route("**/api/questions/req-2/answer", (route) =>
+      route.fulfill({ json: { ok: true } }),
+    );
+    // The answer arrives as the live frame the core would send; the task still waits.
+    const toPage: { send?: (frame: unknown) => void } = {};
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      server.onMessage((message) => ws.send(message));
+      ws.onMessage((message) => server.send(message));
+      toPage.send = (frame) => ws.send(JSON.stringify(frame));
+    });
+    await openApp(page, "/inbox", { state });
+    const row = page.locator("[data-focus-row]").filter({ hasText: task.title });
+    await row.getByRole("button", { name: "Yes" }).focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => toPage.send !== undefined).toBe(true);
+    toPage.send?.({
+      t: "item.upsert",
+      item: { ...question, status: "answered", answer: "Yes", updatedAt: Date.now() },
+    });
+    await expect(row.getByRole("button", { name: "Yes" })).toHaveCount(0);
+    await expect(row).toBeFocused();
+  });
+
   test("an answer refused as already given reloads the row, which leaves", async ({ page }) => {
     const state = fresh();
     const task = taskWith(state, "question");

@@ -168,9 +168,15 @@ test.describe("board", () => {
     // Arrow keys go to the menu only once it holds focus.
     const inMenu = () => page.evaluate(() => !!document.activeElement?.closest("[role=menu]"));
     await expect.poll(inMenu).toBe(true);
-    const focused = async () => item.evaluate((el) => el === document.activeElement);
-    for (let i = 0; i < 6 && !(await focused()); i++) await page.keyboard.press("ArrowDown");
-    expect(await focused()).toBe(true);
+    // One step at a time: wait for each ArrowDown to land before the next.
+    const focusedText = () => page.evaluate(() => document.activeElement?.textContent ?? "");
+    let seen = await focusedText();
+    for (let i = 0; i < 6 && seen !== "Mark done"; i++) {
+      await page.keyboard.press("ArrowDown");
+      await expect.poll(focusedText).not.toBe(seen);
+      seen = await focusedText();
+    }
+    await expect(item).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(item).toBeVisible();
     expect(done).toEqual([]);
@@ -196,14 +202,16 @@ test.describe("board", () => {
     await page.keyboard.press("Escape");
     await expect(button).toBeFocused();
 
+    // Not a Tab stop: the cards move with the arrow keys and "." opens the same menu.
     await page.mouse.move(0, 0);
     await card.focus();
     await expect(button).toHaveCSS("opacity", "1");
+    await expect(button).toHaveAttribute("tabindex", "-1");
     await page.keyboard.press("Tab");
-    await expect(button).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(menu.getByRole("menuitem", { name: "Archive" })).toBeVisible();
-    await page.keyboard.press("Escape");
+    await expect(button).not.toBeFocused();
+    await expect(page.locator(":focus")).toHaveAttribute("data-testid", "task-card");
+    await button.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(/^Task actions\s*\.$/);
 
     // The card itself still opens the task.
     await card.click({ position: { x: 24, y: 24 } });
@@ -705,6 +713,28 @@ test.describe("add project dialog", () => {
 
     await dialog.getByRole("button", { name: "Add project" }).click();
     await expect(dialog.getByText('This folder is already the project "Acme web".')).toBeVisible();
+  });
+
+  test("a command copied with a trailing line break pastes as its one line", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openApp(page, "/board", { state: fresh() });
+    await page.getByRole("button", { name: /^Project:/ }).click();
+    await page.getByRole("menuitem", { name: "Add project" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add project" });
+    for (const [label, copied, kept] of [
+      ["Setup command", "bun install && cp ../.env .\n", "bun install && cp ../.env ."],
+      ["Check command", "bun test\r\n\r\n", "bun test"],
+    ] as const) {
+      const field = dialog.getByLabel(label);
+      await page.evaluate((text) => navigator.clipboard.writeText(text), copied);
+      await field.focus();
+      await page.keyboard.press("ControlOrMeta+v");
+      await expect(field).toHaveValue(kept);
+      await expect(field).not.toHaveAttribute("aria-invalid", "true");
+    }
   });
 
   test("a pasted command with a line break is refused, never joined", async ({ page, context }) => {

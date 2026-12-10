@@ -239,7 +239,9 @@ As built (ui-board), and why it differs:
 - An answer the core refuses with 409 (answered elsewhere while the live socket
   missed it) reloads that task's items and the state, so the row leaves.
 - When a row leaves while it holds focus, focus moves to the row now in its
-  place, else the one before, else the page heading (`useKeepFocus`).
+  place, else the one before, else the page heading (`useKeepFocus`). When an
+  answered row stays (the task still waits) and only its buttons go, focus
+  moves to the row itself.
 - The checks line shows the core's backtick spans as inline code
   (`InlineCode`).
 
@@ -283,9 +285,11 @@ As built (ui-board), and why it differs:
   restores archived tasks.
 - Unlike "a card carries no buttons", each card has one: a "Task actions" ⋯
   icon button that opens the same menu, shown on hover and keyboard focus of
-  the card and always on devices without hover. The right-click menu alone was
-  hard to find. An action that cannot run stays in the menu's arrow order,
-  dimmed, with its reason linked by `aria-describedby`.
+  the card and always on devices without hover. It is not a Tab stop (the
+  cards move with the arrow keys and "." opens the menu); its tooltip names
+  ".". The right-click menu alone was hard to find. An action that cannot run
+  stays in the menu's arrow order, dimmed, with its reason linked by
+  `aria-describedby`.
 - The filter for an agent that no longer has tasks here resets to All agents;
   the agent picker stays while a filter is set.
 - The hover card shows the branch row only when the task has a branch.
@@ -322,10 +326,11 @@ As built (ui-board), and why it differs:
   states) asks for the folder's path — a browser cannot open a folder picker,
   so the field says where to copy it from — then an optional name and setup
   and check commands, each with one line of explanation. The core's refusals
-  appear under the field they concern. A command field never changes what was
-  pasted: a paste or drop holding a line break is refused with "Use one line —
-  join the commands with &&" (`CommandField`), where a plain input would join
-  the lines silently.
+  appear under the field they concern. A command field never joins what was
+  pasted: a paste or drop with a line break inside it is refused with "Use one
+  line — join the commands with &&" (`CommandField`), where a plain input
+  would join the lines silently. A break only at the start or end (a line
+  copied from a terminal) is accepted and dropped.
 - Failures follow section 7 through one helper (`describeFailure`,
   `FailureMessage`, `toastFailure`): a 4xx the core explained shows its
   message; a 5xx, an answer that is not JSON or no answer shows "Vataha hit an

@@ -51,7 +51,11 @@ export function fieldControlProps(id: string, error?: string, hint?: React.React
 
 export const ONE_LINE_COMMAND = "Use one line — join the commands with &&";
 
-const hasLineBreak = (text: string) => /[\r\n]/.test(text);
+/**
+ * A line break inside the text: one at either end (a line copied from a terminal) is
+ * harmless, and the input drops it as it pastes.
+ */
+const hasInnerLineBreak = (text: string) => /[\r\n]/.test(text.replace(/^[\r\n]+|[\r\n]+$/g, ""));
 
 type CommandFieldProps = Omit<FieldProps, "children"> & {
   value: string;
@@ -60,15 +64,15 @@ type CommandFieldProps = Omit<FieldProps, "children"> & {
 };
 
 /**
- * A shell command the core runs (setup, check). It never changes what the user put in: a
- * browser input would silently join pasted lines into one, so a paste or drop holding a line
- * break is refused instead, and the field says how to write it on one line.
+ * A shell command the core runs (setup, check). It never joins what the user put in: a
+ * browser input would silently join pasted lines into one, so a paste or drop with a line
+ * break inside it is refused instead, and the field says how to write it on one line.
  */
 export function CommandField({ value, onChange, placeholder, error, ...field }: CommandFieldProps) {
   const [refused, setRefused] = useState(false);
   const shown = refused ? ONE_LINE_COMMAND : error;
   const refuse = (event: React.SyntheticEvent, text: string) => {
-    if (!hasLineBreak(text)) return;
+    if (!hasInnerLineBreak(text)) return;
     event.preventDefault();
     setRefused(true);
   };
