@@ -1,5 +1,14 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeTempDir } from "../testing";
 import {
@@ -82,6 +91,22 @@ describe("worktrees", () => {
     expect(await ensureWorktree(dir, path, "vataha/a-111111", base)).toBe(false);
     expect(await head(path)).toBe("agent-made");
     expect(existsSync(join(path, "dirty.txt"))).toBe(true);
+  });
+
+  test("knows its worktree under a path git spells another way", async () => {
+    const dir = await repo();
+    const base = (await gitOk(dir, ["rev-parse", "HEAD"])).trim();
+    // The temp folder as the system names it: /var/… on macOS (git says /private/var/…),
+    // C:\Users\RUNNER~1\… on the Windows runners (git says C:\Users\runneradmin\…).
+    const raw = mkdtempSync(join(tmpdir(), "vataha-raw-"));
+    cleanup.push(raw);
+    const path = join(raw, "t1");
+    expect(await ensureWorktree(dir, path, "vataha/a-333333", base)).toBe(true);
+    expect(await ensureWorktree(dir, path, "vataha/a-333333", base)).toBe(false);
+    rmSync(path, { recursive: true, force: true });
+    expect(await ensureWorktree(dir, path, "vataha/a-333333", base)).toBe(true);
+    await removeWorktree(dir, path, raw);
+    expect(existsSync(path)).toBe(false);
   });
 
   test("recreates a worktree deleted by hand on its existing branch", async () => {

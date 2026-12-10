@@ -7,6 +7,16 @@ const expectRail = (page: Page, rail: boolean) =>
     ? expect(nav(page)).toHaveAttribute("data-rail", "")
     : expect(nav(page)).not.toHaveAttribute("data-rail");
 
+/**
+ * Resizes the open page and waits for its next frame. Chromium reports a new size to the page
+ * (resize and media query change events) only when it renders; two resizes between two frames
+ * reach the page as one, and the size in between never happened as far as the page knows.
+ */
+async function resize(page: Page, width: number, height: number): Promise<void> {
+  await page.setViewportSize({ width, height });
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+}
+
 test.describe("sidebar", () => {
   test("wide windows remember the manual collapse", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -38,9 +48,9 @@ test.describe("sidebar", () => {
     await expectRail(page, false);
 
     // Widening drops the temporary override and the remembered choice (full) applies.
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await resize(page, 1440, 900);
     await expectRail(page, false);
-    await page.setViewportSize({ width: 1024, height: 700 });
+    await resize(page, 1024, 700);
     await expectRail(page, true);
   });
 

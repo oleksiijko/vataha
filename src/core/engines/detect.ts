@@ -18,6 +18,8 @@ export async function detectEngine(
     installed,
     version,
     problem,
+    loggedIn: null,
+    notice: null,
     checkedAt: now(),
   });
 

@@ -19,6 +19,7 @@ import {
 } from "../platform/process";
 import type { McpServerSpec } from "../sessions/types";
 import { messageOf } from "./detect";
+import type { EngineSession } from "./engine-session";
 
 /** Handshake requests (initialize, session/new, …) that take longer than this fail the turn. */
 export const HANDSHAKE_TIMEOUT_MS = 90_000;
@@ -261,7 +262,7 @@ export function acpMcpServers(specs: McpServerSpec[], http: boolean): acp.McpSer
 // ─── Session ─────────────────────────────────────────────────────────────────────────────
 
 /** One engine child speaking ACP over stdio, holding one engine session. */
-export class AcpSession {
+export class AcpSession implements EngineSession {
   private closing = false;
   private stopping: Promise<void> = Promise.resolve();
   private replaying = false;
