@@ -114,9 +114,11 @@ export const ruleDecisionSchema = z.enum(["allow", "deny", "ask"]);
 export type RuleDecision = z.infer<typeof ruleDecisionSchema>;
 
 /**
- * Section 19. The first matching rule wins. `command` is an argv prefix compared word for
- * word; `path` is a glob inside the project. The core refuses rules that could never match
- * as written (see `ruleProblem` in core/policy).
+ * Section 19. The first matching rule wins. `command` is compared word for word with the
+ * whole command; a last word `*` allows any arguments after the words before it (an allow
+ * rule `["bun", "test", "*"]` reads "allows any arguments after `bun test`"). `path` is a
+ * glob inside the project. The core refuses rules that could never match as written or would
+ * allow more than they say (see `ruleProblem` in core/policy).
  */
 export const permissionRuleSchema = z
   .object({

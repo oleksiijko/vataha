@@ -11,6 +11,7 @@ import type { PermissionRule, RuleDecision, RuleKind } from "@shared/config";
 import type { ItemOfKind } from "@shared/contracts";
 import type { Db } from "../db/db";
 import { getAgent } from "../db/rows";
+import { isSameOrInside } from "../platform/paths";
 import type { PermissionPolicy } from "../sessions/types";
 import {
   allowCommandProblem,
@@ -70,6 +71,8 @@ function allowMatches(
 ): boolean {
   // An allowed request never touches anything outside the project.
   if (request.locations.some((l) => l.inside === null)) return false;
+  // A read or search without a location may cover the whole disk (Grep sends none).
+  if (ruleKindOf(request.kind) === "read" && request.locations.length === 0) return false;
   if (match.path !== undefined) {
     const glob = new Bun.Glob(match.path);
     if (request.locations.length === 0) return false;
@@ -195,7 +198,32 @@ function resolveReal(path: string, platform: Platform): string | null {
   return current;
 }
 
-/** Each location of a request, resolved against the project folder `root`. */
+/** Windows names that are devices in every folder: `NUL`, `COM1.txt`, … */
+const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i;
+
+/**
+ * Whether an engine or the platform may read `path` otherwise than `path.resolve` does:
+ * surrounding whitespace (engines trim it), a leading `~` (a home folder), and on Windows a
+ * UNC or device path, a drive-relative path (`C:file`), a stream (`file:name`) or a device
+ * name. Such a path is never inside the project.
+ */
+export function readsSpecially(path: string, platform: Platform): boolean {
+  if (path !== path.trim() || path.startsWith("~")) return true;
+  if (platform !== "win32") return false;
+  return (
+    /^[\\/]{2}/.test(path) ||
+    /^[a-z]:(?![\\/])/i.test(path) ||
+    path.replace(/^[a-z]:/i, "").includes(":") ||
+    path.split(/[\\/]/).some((part) => WINDOWS_DEVICE.test(part.trimEnd()))
+  );
+}
+
+/**
+ * Each location of a request, resolved against the project folder `root`. A location is
+ * inside only when both readings put it there: as text (`path.resolve`, the way engines
+ * resolve a path, ".." folded first) and through its symlinks (".." after a link goes up
+ * from where the link points).
+ */
 export function resolveLocations(
   root: string,
   paths: readonly string[],
@@ -208,24 +236,36 @@ export function resolveLocations(
     realRoot = null;
   }
   return paths.map((path) => {
+    if (realRoot === null || readsSpecially(path, platform)) {
+      return { path, real: null, inside: null };
+    }
     // Joined as text: path.join would fold ".." before the symlink in front of it is seen.
-    const absolute = isAbsolute(path) ? path : `${realRoot ?? resolve(root)}${sep}${path}`;
+    const absolute = isAbsolute(path) ? path : `${realRoot}${sep}${path}`;
     const resolved = resolveReal(absolute, platform);
-    if (resolved === null || realRoot === null) return { path, real: resolved, inside: null };
+    if (
+      resolved === null ||
+      !isSameOrInside(resolve(root, path), root) ||
+      !isSameOrInside(resolved, root)
+    ) {
+      return { path, real: resolved, inside: null };
+    }
     const rel = relative(realRoot, resolved);
-    const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-    return { path, real: resolved, inside: outside ? null : rel.split(sep).join("/") };
+    return { path, real: resolved, inside: rel.split(sep).join("/") };
   });
 }
 
 // ─── The policy the session manager consults ─────────────────────────────────────────────
 
-/** Built in: a task with read access never edits, whatever the project's rules say. */
-export const READ_ONLY_RULE: PermissionRule = {
-  scope: {},
-  match: { kind: "edit" },
-  decision: "deny",
-};
+/**
+ * Built in, ahead of the project's rules, for a task with read access: it never edits, and
+ * the user decides each command and anything else that is not plainly reading. The task's
+ * session runs with autonomy "ask" (task service), so "ask" reaches the user.
+ */
+export const READ_ONLY_RULES: readonly PermissionRule[] = [
+  { scope: {}, match: { kind: "edit" }, decision: "deny" },
+  { scope: {}, match: { kind: "execute" }, decision: "ask" },
+  { scope: {}, match: { kind: "other" }, decision: "ask" },
+];
 
 export function createPermissionPolicy(deps: {
   db: Db;
@@ -244,7 +284,7 @@ export function createPermissionPolicy(deps: {
         .get(taskId);
       if (!task) return "ask";
       const rules = [
-        ...(task.access === "read" ? [READ_ONLY_RULE] : []),
+        ...(task.access === "read" ? READ_ONLY_RULES : []),
         ...deps.rulesFor(task.project_id),
       ];
       if (rules.length === 0) return "ask";

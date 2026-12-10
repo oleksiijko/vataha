@@ -353,6 +353,15 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   // ─── Permissions and questions ─────────────────────────────────────────────────────────
 
+  /** The folder or file a tool's input names (Grep and Glob send it there, not as a location). */
+  const inputPaths = (input: unknown): string[] => {
+    if (typeof input !== "object" || input === null) return [];
+    return ["path", "file_path", "directory"].flatMap((key) => {
+      const value = (input as Record<string, unknown>)[key];
+      return typeof value === "string" && value !== "" ? [value] : [];
+    });
+  };
+
   function policyDecision(live: Live, tool: ToolItem | undefined): "allow" | "deny" | "ask" {
     try {
       return permissionPolicy.decide({
@@ -363,7 +372,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
           kind: tool?.toolKind ?? "other",
           title: tool?.title ?? "Tool call",
           command: commandInputSchema.safeParse(tool?.input).data?.command ?? null,
-          paths: tool?.locations.map((l) => l.path) ?? [],
+          paths: [...(tool?.locations.map((l) => l.path) ?? []), ...inputPaths(tool?.input)],
         },
       });
     } catch (error) {

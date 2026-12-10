@@ -198,7 +198,9 @@ export function describeRule(rule: PermissionRule): string {
   const verb = { allow: "Allow", deny: "Refuse", ask: "Ask about" }[rule.decision];
   const { kind, command, path } = rule.match;
   const what: string[] = [];
-  if (command) what.push(`the command \`${command.join(" ")}\``);
+  if (command?.at(-1) === "*") {
+    what.push(`the command \`${command.slice(0, -1).join(" ")}\` with any arguments after it`);
+  } else if (command) what.push(`the command \`${command.join(" ")}\``);
   else if (kind) what.push(`${kind} requests`);
   else what.push("every request");
   if (command && kind) what.push(`(${kind})`);

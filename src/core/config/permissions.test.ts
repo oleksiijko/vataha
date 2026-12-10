@@ -37,10 +37,10 @@ describe("permission rules and agent settings over HTTP", () => {
 
   const setRules = (rules: PermissionRule[]) =>
     api.put<RulesView>(`/api/projects/${project.id}/rules`, { rules });
-  const runTask = async (prompt: string) => {
+  const runTask = async (prompt: string, agentId = agent.id) => {
     const task = await api.post<Task>(
       "/api/tasks",
-      { prompt, projectId: project.id, agentId: agent.id, isolation: "none" },
+      { prompt, projectId: project.id, agentId, isolation: "none" },
       201,
     );
     await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
@@ -50,7 +50,7 @@ describe("permission rules and agent settings over HTTP", () => {
     (await api.items(taskId)).flatMap((i) => (i.kind === "notice" ? [i.text] : []));
 
   test("an allow rule answers for the user and says so in the chat", async () => {
-    await setRules([{ scope: {}, match: { command: ["bun", "test"] }, decision: "allow" }]);
+    await setRules([{ scope: {}, match: { command: ["bun", "test", "*"] }, decision: "allow" }]);
     const task = await runTask("permission-run: bun test --bail");
     await settled(api, task.id, "review");
     expect(await agentText(api, task.id)).toContain("permission: allow-once");
@@ -94,7 +94,61 @@ describe("permission rules and agent settings over HTTP", () => {
     expect(await notices(task.id)).toContain("Refused by rule: change a file");
   });
 
+  test("read access: the user decides each command, whatever rules and autonomy say", async () => {
+    const free = await api.post<Agent>(
+      "/api/agents",
+      { name: "Free reader", engineId: "fake", autonomy: "free" },
+      201,
+    );
+    const readTask = async (prompt: string) => {
+      const task = await core.services.tasks.create({
+        prompt,
+        projectId: project.id,
+        agentId: free.id,
+        isolation: "none",
+        access: "read",
+      });
+      await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+      return task;
+    };
+    for (const [rules, line] of [
+      [
+        [{ scope: {}, match: { command: ["bun", "test", "*"] }, decision: "allow" }],
+        "bun test --update-snapshots",
+      ],
+      [
+        [{ scope: {}, match: { command: ["git", "checkout", "*"] }, decision: "allow" }],
+        "git checkout -- .",
+      ],
+      [[], "sed -i.bak s/a/b/ src/index.ts"],
+    ] as [PermissionRule[], string][]) {
+      await setRules(rules);
+      const task = await readTask(`permission-run: ${line}`);
+      await settled(api, task.id, "needs_you", "permission");
+      await api.post(`/api/tasks/${task.id}/stop`);
+    }
+    // An edit is refused outright, also for an agent that works freely.
+    await setRules([{ scope: {}, match: { kind: "edit" }, decision: "allow" }]);
+    const edit = await readTask("permission: change a file");
+    await settled(api, edit.id, "review");
+    expect(await agentText(api, edit.id)).toContain("permission: reject");
+  });
+
+  test("a search is allowed by a read rule only inside the project", async () => {
+    await setRules([{ scope: {}, match: { kind: "read" }, decision: "allow" }]);
+    const inside = await runTask("permission-search: src");
+    await settled(api, inside.id, "review");
+    expect(await agentText(api, inside.id)).toContain("permission: allow-once");
+    for (const line of ["permission-search: /etc", "permission-search:"]) {
+      const task = await runTask(line);
+      await settled(api, task.id, "needs_you", "permission");
+      await api.post(`/api/tasks/${task.id}/stop`);
+    }
+    await setRules([]);
+  });
+
   test("an edit inside the project is allowed by an edit rule", async () => {
+    await setRules([{ scope: {}, match: { kind: "edit" }, decision: "allow" }]);
     const task = await runTask("permission: write fake.txt");
     await settled(api, task.id, "review");
     expect(await agentText(api, task.id)).toContain("permission: allow-once");

@@ -15,6 +15,8 @@
  *                        ends completed when allowed and failed otherwise
  *   permission-run: <line>  the same for an execute tool call with input {command: <line>}
  *                        and no location (permission rules match its command)
+ *   permission-search: <path>  the same for a search tool call with input {pattern, path}
+ *                        and no location, as Grep arrives ("" leaves the path out)
  *   echo-env: <NAME>     replies "env:<NAME>=<value>", or "env:<NAME> unset"
  *   echo-args            replies with the agent's command-line arguments as JSON
  *   delay: <ms>          waits; a cancel ends the turn here with stop reason "cancelled"
@@ -331,17 +333,21 @@ async function runPrompt(
           await update({ sessionUpdate: "notice", severity: "warning", title: arg });
           break;
         case "permission":
-        case "permission-run": {
+        case "permission-run":
+        case "permission-search": {
           const toolCallId = nextId("tool");
           const run = name === "permission-run";
+          const search = name === "permission-search";
           await update({
             sessionUpdate: "tool_call",
             toolCallId,
-            title: arg,
-            kind: run ? "execute" : "edit",
+            title: search ? `grep TODO ${arg}` : arg,
+            kind: run ? "execute" : search ? "search" : "edit",
             status: "pending",
-            rawInput: { command: run ? arg : ["edit", arg] },
-            locations: run ? [] : [{ path: join(session.cwd, "fake.txt") }],
+            rawInput: search
+              ? { pattern: "TODO", ...(arg ? { path: arg } : {}) }
+              : { command: run ? arg : ["edit", arg] },
+            locations: run || search ? [] : [{ path: join(session.cwd, "fake.txt") }],
           });
           const answer = await client.request("session/request_permission", {
             sessionId,

@@ -574,7 +574,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           cwd: workspace.cwd,
           model: agent.model,
           engineMode: agent.engineMode,
-          autonomy: agent.autonomy,
+          // Section 19: a task with read access never runs freely; the user decides each
+          // command (the built-in read-only rules answer "ask").
+          autonomy: accessOf(taskId) === "read" ? "ask" : agent.autonomy,
           role: "crew",
           preamble: preambleFor(task, agent.instructions),
           agentId: agent.id,

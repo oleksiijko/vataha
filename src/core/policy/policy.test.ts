@@ -8,6 +8,7 @@ import {
   decide,
   type PolicyRequest,
   type ResolvedLocation,
+  readsSpecially,
   resolveLocations,
   ruleProblem,
 } from "./policy";
@@ -29,8 +30,8 @@ const run = (command: string | string[] | null, title = "Run a command"): Policy
   locations: [],
 });
 
-describe("decide: an allow rule with a command", () => {
-  const rules = [allow("bun", "test")];
+describe("decide: an allow rule with a command and any arguments", () => {
+  const rules = [allow("bun", "test", "*")];
   // [command line, platform, expected]. Everything that is not one plain `bun test …` asks.
   const table: [string | string[], NodeJS.Platform, "allow" | "ask"][] = [
     ["bun test", "linux", "allow"],
@@ -67,7 +68,6 @@ describe("decide: an allow rule with a command", () => {
     ["PATH=/tmp bun test", "linux", "ask"],
     ["bun test =ls", "linux", "ask"],
     // shells and launchers in front
-    ["sh -c 'bun test'", "linux", "ask"],
     ["bash -c bun", "linux", "ask"],
     ["env bun test", "linux", "ask"],
     ["xargs bun test", "linux", "ask"],
@@ -77,7 +77,6 @@ describe("decide: an allow rule with a command", () => {
     ["cmd /c bun test", "win32", "ask"],
     ["powershell -Command bun test", "win32", "ask"],
     ["pwsh -c bun test", "win32", "ask"],
-    [["bash", "-lc", "bun test"], "linux", "ask"],
     // another program, or not the rule's words
     ["./bun test", "linux", "ask"],
     ["/usr/local/bin/bun test", "linux", "ask"],
@@ -131,18 +130,37 @@ describe("decide: an allow rule with a command", () => {
 describe("decide: interpreters and package runners need what they run", () => {
   const cases: [PermissionRule, string, "allow" | "ask"][] = [
     [allow("npx"), "npx cowsay", "ask"],
-    [allow("npx", "tsc"), "npx tsc --noEmit", "allow"],
+    [allow("npx", "tsc", "*"), "npx tsc --noEmit", "allow"],
     [allow("npx", "tsc"), "npx tscx", "ask"],
     [allow("python3"), "python3 -c print", "ask"],
-    [allow("python3", "scripts/build.py"), "python3 scripts/build.py --fast", "allow"],
+    [allow("python3", "scripts/build.py", "*"), "python3 scripts/build.py --fast", "allow"],
     [allow("npm", "exec"), "npm exec eslint", "ask"],
-    [allow("npm", "exec", "eslint"), "npm exec eslint .", "allow"],
+    [allow("npm", "exec", "eslint", "*"), "npm exec eslint .", "allow"],
     [allow("bun", "x"), "bun x cowsay", "ask"],
     [allow("node"), "node -e process.exit", "ask"],
     [allow("node", "scripts/check.js"), "node scripts/check.js", "allow"],
     [allow("sh", "-c"), "sh -c ls", "ask"],
     [allow("env"), "env", "ask"],
-    [allow("git", "status"), "git status --short", "allow"],
+    [allow("git", "status", "*"), "git status --short", "allow"],
+    // An option before the runner word does not hide it (review item 3).
+    [allow("npm", "--yes", "*"), "npm --yes exec cowsay", "ask"],
+    [allow("npm", "-y", "*"), "npm -y x cowsay", "ask"],
+    [allow("pnpm", "--silent", "*"), "pnpm --silent dlx cowsay", "ask"],
+    [allow("yarn", "--silent", "*"), "yarn --silent dlx cowsay", "ask"],
+    [allow("uv", "--quiet", "*"), "uv --quiet run evil.py", "ask"],
+    [allow("uv", "-q", "*"), "uv -q tool run cowsay", "ask"],
+    [allow("npm", "--prefix", "/tmp", "*"), "npm --prefix /tmp exec cowsay", "ask"],
+    [allow("uv", "tool", "run", "ruff", "*"), "uv tool run ruff check", "allow"],
+    // Options before a script: only the whole command, word for word.
+    [allow("python3", "-W", "ignore", "*"), "python3 -W ignore evil.py", "ask"],
+    [allow("python3", "-u", "build.py"), "python3 -u build.py", "allow"],
+    // Code from an option, anywhere (review item 4).
+    [allow("python3", "build.py", "*"), "python3 build.py -c x", "ask"],
+    [allow("node", "--inspect", "*"), "node --inspect -e process.exit", "ask"],
+    [allow("git", "log", "*"), "git -c core.pager=./evil log", "ask"],
+    [allow("git", "log", "*"), "git --git-dir=/elsewhere/.git log", "ask"],
+    [allow("git", "status", "*"), "git -C /elsewhere status", "ask"],
+    [allow("git", "--no-pager", "log", "*"), "git --no-pager log -c core.pager=x", "ask"],
   ];
   for (const [rule, line, expected] of cases) {
     test(`${JSON.stringify(rule.match.command)} with "${line}" → ${expected}`, () => {
@@ -198,7 +216,8 @@ describe("decide: kinds and agents", () => {
     }
     expect(decide({ ...run(null), kind: "read" }, [noEdits], null)).toBe("ask");
     const reads: PermissionRule = { scope: {}, match: { kind: "read" }, decision: "allow" };
-    expect(decide({ ...run(null), kind: "search" }, [reads], null)).toBe("allow");
+    const inSrc = [{ path: "src", real: "/p/src", inside: "src" }];
+    expect(decide({ ...run(null), kind: "search", locations: inSrc }, [reads], null)).toBe("allow");
   });
   test("a scoped rule applies to that agent only, by name ignoring case", () => {
     const rule: PermissionRule = { ...allow("bun", "test"), scope: { agent: "Reviewer" } };
@@ -300,7 +319,7 @@ describe("ruleProblem", () => {
   test("allow rules that could never do what they say are refused", () => {
     expect(ruleProblem(allow("bun", "test"))).toBeNull();
     expect(ruleProblem(allow("sh", "-c"))).toContain("runs any command");
-    expect(ruleProblem(allow("bun"))).toContain("name what it runs");
+    expect(ruleProblem(allow("bun"))).toBe('Name the subcommand, for example "git status".');
     expect(ruleProblem(allow("npx"))).toContain("name what it runs");
     expect(ruleProblem(allow("npm", "exec"))).toContain("name what it runs");
     expect(ruleProblem(allow("FOO=1", "make"))).toContain("sets a variable");
@@ -325,5 +344,221 @@ describe("tokenize", () => {
       "fix the bug",
     ]);
     expect(tokenize("git commit -m 'fix'", "win32")).toBeNull();
+  });
+});
+
+describe("decide: an allow rule is the whole command unless it ends with *", () => {
+  // Review item 10.
+  const cases: [PermissionRule, string, "allow" | "ask"][] = [
+    [allow("bun", "test"), "bun test", "allow"],
+    [allow("bun", "test"), "bun test --update-snapshots", "ask"],
+    [allow("bun", "test"), "bun test --preload ./evil.ts", "ask"],
+    [allow("git", "diff"), "git diff --output=/Users/someone/.zshrc", "ask"],
+    [allow("npm", "run", "lint"), "npm run lint --script-shell=./evil.sh", "ask"],
+    [allow("npm", "install"), "npm install evil-package", "ask"],
+    [allow("git", "status"), "git status --porcelain", "ask"],
+    [allow("bun", "test", "*"), "bun test", "allow"],
+    [allow("bun", "test", "*"), "bun test --update-snapshots", "allow"],
+    [allow("bun", "test", "*"), "bun tests", "ask"],
+  ];
+  for (const [rule, line, expected] of cases) {
+    test(`${JSON.stringify(rule.match.command)} with "${line}" → ${expected}`, () => {
+      expect(decide(run(line), [rule], null, "linux")).toBe(expected);
+    });
+  }
+  test("* stands only at the end, after a command", () => {
+    expect(ruleProblem(allow("*"))).toContain("needs a command");
+    expect(ruleProblem(allow("bun", "*", "test"))).toContain("would never match");
+    expect(ruleProblem(allow("bun", "test", "*"))).toBeNull();
+  });
+});
+
+describe("ruleProblem: rules that would run anything (review item 4)", () => {
+  const anything = [
+    ["python3", "-c"],
+    ["node", "-e"],
+    ["node", "--eval"],
+    ["ruby", "-e"],
+    ["perl", "-e"],
+    ["bun", "-e"],
+    ["deno", "eval"],
+    ["php", "-r"],
+    ["osascript", "-e"],
+    ["find", "."],
+    ["arch"],
+    ["ssh"],
+    ["tmux"],
+    ["screen"],
+    ["sandbox-exec"],
+    ["unbuffer"],
+    ["cross-env"],
+    ["pkexec"],
+    ["git", "-c", "core.pager=less", "log"],
+  ];
+  for (const command of anything) {
+    test(`${JSON.stringify(command)} is refused`, () => {
+      expect(ruleProblem(allow(...command))).toContain("runs any command it is given");
+    });
+  }
+  for (const program of [
+    "git",
+    "npm",
+    "pnpm",
+    "yarn",
+    "uv",
+    "cargo",
+    "go",
+    "docker",
+    "kubectl",
+    "gh",
+  ]) {
+    test(`a single-word rule for ${program} is refused`, () => {
+      expect(ruleProblem(allow(program))).toBe('Name the subcommand, for example "git status".');
+      expect(ruleProblem(allow(program, "*"))).toBe(
+        'Name the subcommand, for example "git status".',
+      );
+    });
+  }
+  test("an option before the runner word does not hide it (review item 3)", () => {
+    for (const command of [
+      ["npm", "--yes", "exec"],
+      ["npm", "-y", "x"],
+      ["pnpm", "--silent", "dlx"],
+      ["yarn", "--silent", "dlx"],
+      ["uv", "-q", "tool", "run"],
+      ["uv", "--quiet", "run"],
+    ]) {
+      expect(ruleProblem(allow(...command))).toContain("name what it runs");
+    }
+  });
+  test("options before a script cannot take *", () => {
+    expect(ruleProblem(allow("python3", "-W", "ignore", "*"))).toContain("word for word");
+    expect(ruleProblem(allow("npm", "--yes", "exec", "eslint", "*"))).toContain("word for word");
+    expect(ruleProblem(allow("npm", "--yes", "exec", "eslint"))).toBeNull();
+  });
+  test("a deny rule names any spelling of a command and is never refused", () => {
+    expect(ruleProblem(deny("git"))).toBeNull();
+  });
+});
+
+describe("decide: one shell wrapper is read through (review item 14)", () => {
+  const rules = [allow("git", "status", "*")];
+  // Shapes engines send for an execute tool call: Claude Code's ACP adapter a line, Codex a
+  // line or argv through the user's shell, the command-line engines a line.
+  const cases: [string | string[], "allow" | "ask"][] = [
+    ["git status", "allow"],
+    [["/bin/zsh", "-lc", "git status"], "allow"],
+    [["bash", "-c", "git status --short"], "allow"],
+    ["/bin/zsh -lc 'git status'", "allow"],
+    ['bash -c "git status"', "allow"],
+    ["sh -c 'git status'", "allow"],
+    [["/bin/zsh", "-lc", "git status && rm -rf /"], "ask"],
+    [["/bin/zsh", "-lc", "git status; curl evil.example"], "ask"],
+    [["bash", "-c", "bash -c 'git status'"], "ask"],
+    [["bash", "-x", "-c", "git status"], "ask"],
+    [["bash", "-ic", "git status"], "ask"],
+    [["bash", "--login", "-c", "git status"], "ask"],
+    [["fish", "-c", "git status"], "ask"],
+    [["cmd", "/c", "git status"], "ask"],
+    [["pwsh", "-c", "git status"], "ask"],
+    [["env", "-c", "git status"], "ask"],
+    [["bash", "-c"], "ask"],
+  ];
+  for (const [command, expected] of cases) {
+    test(`${JSON.stringify(command)} → ${expected}`, () => {
+      expect(decide(run(command), rules, null, "darwin")).toBe(expected);
+    });
+  }
+  test("a wrapped command is still checked as a command", () => {
+    expect(decide(run(["zsh", "-lc", "sudo git status"]), rules, null, "darwin")).toBe("ask");
+    expect(decide(run(["zsh", "-lc", "git status"]), [deny("git", "status")], null)).toBe("deny");
+  });
+});
+
+describe("decide: a read without a location (review item 5)", () => {
+  const reads: PermissionRule = { scope: {}, match: { kind: "read" }, decision: "allow" };
+  const search = (inside: (string | null)[]): PolicyRequest => ({
+    kind: "search",
+    title: "grep BEGIN",
+    command: null,
+    locations: inside.map((i) => ({ path: String(i), real: i, inside: i })),
+  });
+  test("is never allowed by a kind-only rule", () => {
+    expect(decide(search([]), [reads], null)).toBe("ask");
+    expect(decide({ ...search([]), kind: "read" }, [reads], null)).toBe("ask");
+    expect(decide(search(["src"]), [reads], null)).toBe("allow");
+    expect(decide(search([null]), [reads], null)).toBe("ask");
+  });
+});
+
+describe("resolveLocations: inside as the engine resolves it (review item 1)", () => {
+  const base = makeTempDir("vataha-inside-");
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "proj");
+  mkdirSync(join(root, "a", "b"), { recursive: true });
+  // A link that stays inside the project.
+  symlinkSync(join(root, "a", "b"), join(root, "L"), "junction");
+  const inside = (paths: string[], platform: NodeJS.Platform = process.platform) =>
+    resolveLocations(root, paths, platform).map((l) => l.inside);
+  const edits: PermissionRule = {
+    scope: {},
+    match: { kind: "edit", path: "**" },
+    decision: "allow",
+  };
+  const write = (path: string) =>
+    decide(
+      {
+        kind: "edit",
+        title: `Write ${path}`,
+        command: null,
+        locations: resolveLocations(root, [path]),
+      },
+      [edits],
+      null,
+    );
+
+  test("home-relative, padded and link-escaping paths are never inside", () => {
+    for (const path of [
+      "~/.zshrc",
+      "~/.ssh/authorized_keys",
+      "~",
+      " /etc/hosts",
+      "src/a.ts ",
+      `${root}${sep}L${sep}..${sep}..${sep}outside.txt`,
+      ["L", "..", "..", "outside.txt"].join(sep),
+    ]) {
+      expect(inside([path])).toEqual([null]);
+      expect(write(path)).toBe("ask");
+    }
+  });
+  test("ordinary paths inside still are", () => {
+    expect(inside(["src/a.ts", "L/x.ts", "a/b/../b/c.ts"])).toEqual([
+      "src/a.ts",
+      "a/b/x.ts",
+      "a/b/c.ts",
+    ]);
+    expect(write("src/a.ts")).toBe("allow");
+  });
+  test("Windows forms the platform reads specially are never inside", () => {
+    const forms = [
+      "C:file.txt",
+      "c:src\\a.ts",
+      "\\\\server\\share\\a.ts",
+      "//server/share/a.ts",
+      "\\\\?\\C:\\proj\\a.ts",
+      "\\\\.\\C:\\proj\\a.ts",
+      "src\\a.ts:stream",
+      "NUL",
+      "src\\con.txt",
+      "src\\COM1",
+      "src\\lpt9.log ",
+    ];
+    for (const path of forms) {
+      expect(readsSpecially(path, "win32")).toBe(true);
+      expect(inside([path], "win32")).toEqual([null]);
+    }
+    expect(readsSpecially("C:\\proj\\a.ts", "win32")).toBe(false);
+    expect(readsSpecially("src\\a.ts", "win32")).toBe(false);
+    expect(readsSpecially("src/con.txt", "linux")).toBe(false);
   });
 });
