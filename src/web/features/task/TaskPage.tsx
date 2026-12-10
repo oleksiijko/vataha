@@ -504,22 +504,26 @@ function engineProblem(engine: Engine | null): string | null {
   const status = engine?.status;
   if (!status) return null;
   if (!status.installed) return status.problem ?? "It is not installed.";
-  return status.problem;
+  return status.problem ?? status.notice;
 }
 
 function EngineProblem({ engine }: { engine: Engine }) {
+  const notice = engine.status?.installed === true && !engine.status.problem;
   return (
     <div className="mx-auto w-full max-w-[720px] px-4 md:px-6" data-testid="engine-problem">
       <div
         role="alert"
         className="flex flex-col gap-1 rounded-lg bg-warning-tint px-3 py-2 text-ui"
       >
-        <p className="font-medium text-warning-foreground">{engine.label} cannot run right now</p>
+        <p className="font-medium text-warning-foreground">
+          {notice ? `${engine.label} needs attention` : `${engine.label} cannot run right now`}
+        </p>
         <p>
           <CodeSpans text={engineProblem(engine) ?? ""} />
         </p>
         <p className="text-meta text-muted-foreground">
-          <CodeSpans text={engine.installHint} />{" "}
+          {/* A notice carries its own fix; the install hint is for a missing or broken engine. */}
+          {!notice && <CodeSpans text={`${engine.installHint} `} />}
           <Link to="/settings?section=engines" className="underline underline-offset-2">
             Engine settings
           </Link>

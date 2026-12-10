@@ -251,6 +251,8 @@ test.describe("task page: states", () => {
           installed: false,
           version: null,
           problem: "`claude` is not on PATH.",
+          loggedIn: null,
+          notice: null,
           checkedAt: Date.now(),
         },
       },
@@ -269,14 +271,16 @@ test.describe("task page: states", () => {
         status: {
           installed: true,
           version: "2.1.0",
-          problem: "Not signed in.",
+          problem: null,
+          loggedIn: false,
+          notice: "Not signed in. Run `claude /login` in a terminal.",
           checkedAt: Date.now(),
         },
       },
     });
     const banner = page.getByTestId("engine-problem");
-    await expect(banner).toContainText("Claude Code cannot run right now");
-    await expect(banner).toContainText("Not signed in.");
+    await expect(banner).toContainText("Claude Code needs attention");
+    await expect(banner).toContainText("Not signed in. Run claude /login in a terminal.");
   });
 
   test("checks that could not run are their own state", async ({ page }) => {
