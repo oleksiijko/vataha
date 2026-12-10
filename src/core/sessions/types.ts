@@ -1,8 +1,10 @@
 import type {
   Autonomy,
+  ITEM_BASE_KEYS,
   Item,
   ItemOfKind,
   ItemsPage,
+  ProposalItem,
   Session,
   SessionKind,
   TurnOrigin,
@@ -127,7 +129,14 @@ export interface SessionManager {
   stopAll(): Promise<void>;
   /** Appends a `notice` item outside any turn (setup-command output, check results). Throws for an unknown session. */
   addNotice(sessionId: string, input: { level: "info" | "warning" | "error"; text: string }): Item;
+  /** Adds a `proposal` item (a plan card) to the running turn, or outside any turn. Throws for an unknown session. */
+  addProposal(sessionId: string, fields: ProposalFields): ProposalItem;
+  /** Changes a proposal item; throws 404 for an unknown one. */
+  updateProposal(itemId: string, patch: Partial<ProposalFields>): ProposalItem;
 }
+
+/** A proposal item without the fields every item has. */
+export type ProposalFields = Omit<ProposalItem, (typeof ITEM_BASE_KEYS)[number] | "kind">;
 
 /** A page of a session's items, as `rows.ts` `listItems` returns it minus the database. */
 export type ItemPager = (

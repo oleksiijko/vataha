@@ -1,6 +1,10 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "bun";
+import type { SetupFlows } from "./assistant/plan";
+import { setupRoutes } from "./assistant/routes";
+import { createSetupService } from "./assistant/setup";
+import { registerSetupTools, setupPermissionPolicy } from "./assistant/tools";
 import { type Bus, createBus } from "./bus";
 import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
@@ -82,6 +86,8 @@ export interface CoreServices {
   sessions?: (ctx: ServiceContext) => SessionManager;
   /** The built-in engines; by default every supported engine (plus the fake one with VATAHA_FAKE_ENGINE=1). */
   engines?: BuiltinEngine[];
+  /** What the setup chat creates flows with; without it, plans that need a flow are refused. */
+  setupFlows?: SetupFlows;
 }
 
 /** Reads VATAHA_PORT, VATAHA_DATA_DIR and VATAHA_DEV_UI. Throws on a malformed value. */
@@ -133,7 +139,13 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       sessions = services.sessions(ctx);
       pageItems = (sessionId, page) => listItems(db, sessionId, page);
     } else {
-      const manager = createSessionManager({ db, bus, engines, mcpServersFor });
+      const manager = createSessionManager({
+        db,
+        bus,
+        engines,
+        mcpServersFor,
+        permissionPolicy: setupPermissionPolicy(),
+      });
       sessions = manager;
       pageItems = manager.pageItems;
     }
@@ -143,6 +155,18 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     rooms = roomService;
     const mcpTools = createMcpToolRegistry();
     registerCrewTools(mcpTools, { db, rooms: roomService, tasks: taskRuntime, sessions });
+    const setupFlows = services.setupFlows ?? null;
+    const setup = createSetupService({
+      ...ctx,
+      engines,
+      sessions,
+      pageItems,
+      tasks: taskRuntime,
+      rooms: roomService,
+      connections,
+      flows: setupFlows,
+    });
+    registerSetupTools(mcpTools, { db, engines, connections, flows: setupFlows, setup });
 
     // Feature areas add their routes here: one import and one line each.
     const routes = [
@@ -155,6 +179,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
       ...roomRoutes({ rooms: roomService }),
       ...connectionRoutes({ connections }),
+      ...setupRoutes({ setup }),
       ...mcpRoutes({ db, registry: mcpTools }),
     ];
     // After the task service subscribed to the bus, so it hears about these turns.
@@ -183,6 +208,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       services: { sessions, tasks: taskRuntime, rooms: roomService, mcpTools },
       async stop() {
         try {
+          setup.dispose();
           roomService.dispose();
           taskRuntime.dispose();
           await sessions.stopAll();

@@ -1,0 +1,463 @@
+// The setup chat (docs/ARCHITECTURE.md, section 11): one session of kind `setup` on the
+// user's default engine, with the setup MCP tools. The agent proposes plans; nothing is
+// created until the user applies one.
+//
+// A propose_setup call waits for the user's answer, and the outcome is its result. When the
+// call ends first (the engine gave up on it, the user wrote a new message, the core
+// restarted), the plan stays open and the outcome is sent to the chat as a message instead.
+
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type BreakDownLink,
+  type ProposalAnswer,
+  type ProposalItem,
+  type ProposalStatus,
+  type ProposeSetupInput,
+  proposalStatusSchema,
+  type Session,
+  type SetupView,
+  setupResultSchema,
+} from "@shared/contracts";
+import { newId } from "@shared/ids";
+import { NAME_MAX, PAGE_MAX } from "@shared/limits";
+import { z } from "zod";
+import {
+  getAgent,
+  getItem,
+  getProject,
+  getSession,
+  getSetting,
+  getSetupSession,
+  getTask,
+} from "../db/rows";
+import type { EngineRegistry } from "../engines/types";
+import { HttpError } from "../http/server";
+import { ToolError } from "../mcp/server";
+import type { ItemPager, SessionManager } from "../sessions/types";
+import { oneLine } from "../tasks/text";
+import { type Applied, applyPlan, checkPlan, failureText, type Plan, type PlanDeps } from "./plan";
+import {
+  breakDownPrompt,
+  type OutcomeInput,
+  outcomeMessage,
+  outcomeText,
+  RELEASED,
+  SETUP_PREAMBLE,
+} from "./text";
+
+export interface SetupDeps extends PlanDeps {
+  engines: Pick<EngineRegistry, "get" | "list" | "refresh">;
+  sessions: SessionManager;
+  pageItems: ItemPager;
+}
+
+export interface SetupService {
+  /** `GET /api/setup`. */
+  view(): SetupView;
+  /** Creates the setup session on first use. */
+  send(text: string): Promise<SetupView>;
+  /** Ends the session (its MCP key stops working) and starts a new one when an engine is installed. */
+  reset(): Promise<SetupView>;
+  /** The propose_setup tool: shows the plan and resolves with what the agent is told. */
+  propose(session: Session, input: ProposeSetupInput, signal: AbortSignal): Promise<string>;
+  /** Applies or dismisses a plan; answers the plan card as it is afterwards. */
+  answer(proposalId: string, answer: ProposalAnswer): Promise<ProposalItem>;
+  /** Asks the setup chat to split a task in To do. Creates nothing. */
+  breakDown(taskId: string): Promise<SetupView>;
+  /** What an applied break down of the task created; null when there was none. */
+  breakDownLink(taskId: string): BreakDownLink | null;
+  /** Ends every waiting propose_setup call; the plans stay open. */
+  dispose(): void;
+}
+
+interface ProposalRow {
+  id: string;
+  session_id: string | null;
+  item_id: string;
+  source_task_id: string | null;
+  status: string;
+  results: string | null;
+  created_at: number;
+  answered_at: number | null;
+}
+
+interface Waiter {
+  sessionId: string;
+  release(text: string): void;
+}
+
+const ANSWERED: Record<Exclude<ProposalStatus, "pending">, string> = {
+  applying: "This plan is being applied.",
+  applied: "This plan was applied already.",
+  failed: "This plan was applied already; it stopped at a failed item.",
+  dismissed: "This plan was dismissed.",
+  cancelled: "This plan was replaced by a newer one, or the chat was reset.",
+};
+
+const noEngine = () =>
+  new HttpError(
+    409,
+    "No engine is installed, so the setup chat cannot start. Settings → Engines shows how to install one; everything can also be set up by hand.",
+  );
+
+export function createSetupService(deps: SetupDeps): SetupService {
+  const { db, sessions } = deps;
+  const setupDir = join(deps.dataDir, "setup");
+  /** propose_setup calls waiting for the user, by proposal id. */
+  const waiting = new Map<string, Waiter>();
+  let creating: Promise<Session> | null = null;
+  /** A reset in progress; messages wait for it, plans are refused during it. */
+  let resetting: Promise<SetupView> | null = null;
+
+  // ─── Proposal rows ─────────────────────────────────────────────────────────────────────
+
+  const getRow = (id: string) =>
+    db.query<ProposalRow, [string]>("SELECT * FROM setup_proposals WHERE id = ?1").get(id);
+  const pendingRows = (sessionId: string) =>
+    db
+      .query<ProposalRow, [string]>(
+        "SELECT * FROM setup_proposals WHERE session_id = ?1 AND status = 'pending'",
+      )
+      .all(sessionId);
+  const statusOf = (row: ProposalRow): ProposalStatus => proposalStatusSchema.parse(row.status);
+  /** Moves a pending plan on; false when another answer got there first. */
+  const claim = (id: string, status: Exclude<ProposalStatus, "pending">) =>
+    db
+      .query(
+        "UPDATE setup_proposals SET status = ?2, answered_at = ?3 WHERE id = ?1 AND status = 'pending'",
+      )
+      .run(id, status, Date.now()).changes === 1;
+  const alreadyAnswered = (id: string) => {
+    const row = getRow(id);
+    const status = row ? statusOf(row) : "cancelled";
+    return new HttpError(409, status === "pending" ? ANSWERED.applying : ANSWERED[status]);
+  };
+
+  function releaseWhere(match: (waiter: Waiter) => boolean, text: string): void {
+    for (const waiter of [...waiting.values()]) if (match(waiter)) waiter.release(text);
+  }
+
+  function cancel(row: ProposalRow, text: string): void {
+    if (!claim(row.id, "cancelled")) return;
+    sessions.updateProposal(row.item_id, { status: "cancelled" });
+    waiting.get(row.id)?.release(text);
+  }
+
+  // ─── The session ───────────────────────────────────────────────────────────────────────
+
+  /** The default engine when it is installed, otherwise the first installed one. */
+  async function pickEngine(): Promise<string> {
+    let engines = deps.engines.list();
+    const unchecked = engines.filter((e) => e.status === null);
+    if (unchecked.length > 0) {
+      await Promise.all(unchecked.map((e) => deps.engines.refresh(e.id)));
+      engines = deps.engines.list();
+    }
+    const installed = engines.filter((e) => e.status?.installed === true);
+    const preferred = getSetting(db, "defaultEngineId");
+    const chosen = installed.find((e) => e.id === preferred) ?? installed[0];
+    if (!chosen) throw noEngine();
+    return chosen.id;
+  }
+
+  async function ensureSession(): Promise<Session> {
+    const existing = getSetupSession(db);
+    if (existing) return existing;
+    creating ??= (async () => {
+      const engineId = await pickEngine();
+      mkdirSync(setupDir, { recursive: true });
+      return sessions.create({
+        kind: "setup",
+        taskId: null,
+        engineId,
+        // An empty folder: the setup agent has nothing to edit.
+        cwd: setupDir,
+        model: null,
+        engineMode: null,
+        autonomy: "ask",
+        role: "setup",
+        preamble: SETUP_PREAMBLE,
+        agentId: null,
+      });
+    })().finally(() => {
+      creating = null;
+    });
+    return creating;
+  }
+
+  function view(): SetupView {
+    const session = getSetupSession(db);
+    return {
+      session,
+      items: session ? deps.pageItems(session.id, { limit: PAGE_MAX }).items : [],
+    };
+  }
+
+  /** A message from the user; a plan still waiting for its answer lets its call go first. */
+  async function say(text: string): Promise<SetupView> {
+    // A message sent during a reset belongs to the new chat, not the one being deleted.
+    while (resetting) await resetting.catch(() => undefined);
+    const session = await ensureSession();
+    releaseWhere((w) => w.sessionId === session.id, RELEASED.message);
+    await sessions.prompt(session.id, { text, origin: "user" });
+    return view();
+  }
+
+  /** Tells the agent the outcome: as the waiting call's result, or as a message. */
+  async function deliver(row: ProposalRow, summary: string, text: string): Promise<void> {
+    const waiter = waiting.get(row.id);
+    if (waiter) {
+      waiter.release(text);
+      return;
+    }
+    // The chat was reset since: there is nobody to tell.
+    if (!row.session_id || !getSession(db, row.session_id)) return;
+    try {
+      await sessions.prompt(row.session_id, {
+        text: outcomeMessage(summary, text),
+        origin: "user",
+      });
+    } catch (error) {
+      console.error(`[setup] the outcome of plan ${row.id} could not be sent:`, error);
+      sessions.addNotice(row.session_id, {
+        level: "warning",
+        text: `The agent was not told how the plan went: ${failureText(error)}`,
+      });
+    }
+  }
+
+  async function apply(
+    row: ProposalRow,
+    item: ProposalItem,
+    answer: Extract<ProposalAnswer, { decision: "apply" }>,
+  ): Promise<ProposalItem> {
+    if (!item.breakDown && answer.runInOrder !== undefined) {
+      throw new HttpError(400, "runInOrder applies only to a plan that breaks a task down.");
+    }
+    const plan: Plan = {
+      items: answer.items ?? item.items,
+      breakDown: item.breakDown
+        ? { ...item.breakDown, runInOrder: answer.runInOrder ?? item.breakDown.runInOrder }
+        : null,
+    };
+    const problems = checkPlan(plan, deps);
+    if (problems.length > 0) throw new HttpError(400, problems.join(" "));
+    if (!claim(row.id, "applying")) throw alreadyAnswered(row.id);
+
+    const edited =
+      answer.items !== undefined && JSON.stringify(answer.items) !== JSON.stringify(item.items);
+    sessions.updateProposal(item.id, {
+      status: "applying",
+      items: plan.items,
+      breakDown: plan.breakDown,
+    });
+    const sourceId = plan.breakDown?.taskId ?? null;
+    const flowName =
+      oneLine((sourceId ? getTask(db, sourceId)?.title : null) ?? item.summary, NAME_MAX) ??
+      "Parts";
+    let applied: Applied;
+    try {
+      applied = await applyPlan(plan, deps, flowName);
+    } catch (error) {
+      // applyPlan reports failures in its results, so this is a bug; the plan must not stay
+      // "applying" for ever.
+      db.query("UPDATE setup_proposals SET status = 'failed' WHERE id = ?1").run(row.id);
+      sessions.updateProposal(item.id, { status: "failed" });
+      waiting.get(row.id)?.release(RELEASED.broken);
+      throw error;
+    }
+
+    let archive: OutcomeInput["archive"] = null;
+    if (sourceId && !applied.failed) {
+      try {
+        await deps.tasks.archive(sourceId);
+        archive = { ok: true };
+      } catch (error) {
+        archive = { ok: false, error: failureText(error) };
+      }
+    }
+    const status = applied.failed ? "failed" : "applied";
+    db.query("UPDATE setup_proposals SET status = ?2, results = ?3 WHERE id = ?1").run(
+      row.id,
+      status,
+      JSON.stringify(applied.results),
+    );
+    const saved = sessions.updateProposal(item.id, { status, results: applied.results });
+    if (archive && !archive.ok && row.session_id) {
+      sessions.addNotice(row.session_id, {
+        level: "warning",
+        text: `The parts were created, but the original task was not archived: ${archive.error}`,
+      });
+    }
+    await deliver(
+      row,
+      item.summary,
+      outcomeText({
+        status,
+        items: plan.items,
+        results: applied.results,
+        edited,
+        breakDown: plan.breakDown,
+        archive,
+      }),
+    );
+    return saved;
+  }
+
+  /** Ends the chat for good (its items go, its MCP key stops working) and starts a new one. */
+  async function resetChat(): Promise<SetupView> {
+    const ids = db
+      .query<{ id: string }, []>("SELECT id FROM sessions WHERE kind = 'setup'")
+      .all()
+      .map((row) => row.id);
+    for (const id of ids) {
+      const busy = db
+        .query<{ id: string }, [string]>(
+          "SELECT id FROM setup_proposals WHERE session_id = ?1 AND status = 'applying'",
+        )
+        .get(id);
+      if (busy) throw new HttpError(409, "A plan is being applied. Reset once it is done.");
+    }
+    for (const id of ids) {
+      for (const row of pendingRows(id)) cancel(row, RELEASED.reset);
+      await sessions.stop(id);
+      // Deleting the session ends it for good: its items go, and its MCP key stops working.
+      // Plan rows stay, because a broken-down task links to its parts through them.
+      db.query("DELETE FROM sessions WHERE id = ?1").run(id);
+    }
+    try {
+      await ensureSession();
+    } catch (error) {
+      // With no engine installed the chat stays empty until one is.
+      if (!(error instanceof HttpError && error.status === 409)) throw error;
+    }
+    return view();
+  }
+
+  // A plan that was being applied when the app stopped can never finish: say so, or the card
+  // stays "applying" and blocks a reset for good.
+  for (const row of db
+    .query<ProposalRow, []>("SELECT * FROM setup_proposals WHERE status = 'applying'")
+    .all()) {
+    db.query("UPDATE setup_proposals SET status = 'failed' WHERE id = ?1").run(row.id);
+    if (getItem(db, row.item_id)?.kind !== "proposal") continue;
+    sessions.updateProposal(row.item_id, { status: "failed" });
+    if (row.session_id) {
+      sessions.addNotice(row.session_id, { level: "warning", text: RELEASED.interrupted });
+    }
+  }
+
+  return {
+    view,
+    send: say,
+
+    reset() {
+      resetting ??= resetChat().finally(() => {
+        resetting = null;
+      });
+      return resetting;
+    },
+
+    async propose(session, input, signal) {
+      if (session.kind !== "setup") throw new ToolError("Only the setup chat proposes setups.");
+      if (resetting) throw new ToolError(RELEASED.reset);
+      const plan: Plan = { items: input.items, breakDown: input.breakDown ?? null };
+      const problems = checkPlan(plan, deps);
+      if (problems.length > 0) {
+        throw new ToolError(
+          [
+            "The plan was not shown to the user. Fix these and call propose_setup again:",
+            ...problems.map((p) => `- ${p}`),
+          ].join("\n"),
+        );
+      }
+      // One open plan per chat: a newer one replaces it, once it is stored.
+      const replaced = pendingRows(session.id);
+      const proposalId = newId();
+      const item = sessions.addProposal(session.id, {
+        proposalId,
+        summary: input.summary,
+        items: input.items,
+        status: "pending",
+        results: null,
+        breakDown: plan.breakDown,
+      });
+      db.query(
+        "INSERT INTO setup_proposals (id, session_id, item_id, source_task_id, status, results, created_at) VALUES (?1, ?2, ?3, ?4, 'pending', NULL, ?5)",
+      ).run(proposalId, session.id, item.id, plan.breakDown?.taskId ?? null, Date.now());
+      for (const row of replaced) cancel(row, RELEASED.replaced);
+
+      return new Promise<string>((resolve) => {
+        const onAbort = () => waiter.release(RELEASED.cancelled);
+        const waiter: Waiter = {
+          sessionId: session.id,
+          release(text) {
+            if (waiting.get(proposalId) !== waiter) return;
+            waiting.delete(proposalId);
+            signal.removeEventListener("abort", onAbort);
+            resolve(text);
+          },
+        };
+        waiting.set(proposalId, waiter);
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      });
+    },
+    async answer(proposalId, answer) {
+      const row = getRow(proposalId);
+      const item = row ? getItem(db, row.item_id) : null;
+      if (!row || item?.kind !== "proposal") throw new HttpError(404, "No such plan.");
+      if (statusOf(row) !== "pending") throw alreadyAnswered(row.id);
+      if (answer.decision === "apply") return apply(row, item, answer);
+
+      if (!claim(row.id, "dismissed")) throw alreadyAnswered(row.id);
+      const saved = sessions.updateProposal(item.id, { status: "dismissed" });
+      await deliver(
+        row,
+        item.summary,
+        outcomeText({
+          status: "dismissed",
+          items: item.items,
+          results: [],
+          edited: false,
+          breakDown: item.breakDown ?? null,
+          archive: null,
+        }),
+      );
+      return saved;
+    },
+
+    async breakDown(taskId) {
+      const task = getTask(db, taskId);
+      if (!task) throw new HttpError(404, "No such task.");
+      if (task.archivedAt !== null) throw new HttpError(409, "The task is archived.");
+      if (task.kind !== "single" || task.parentTaskId !== null) {
+        throw new HttpError(409, "Only an ordinary task can be broken down.");
+      }
+      if (task.status !== "todo") {
+        throw new HttpError(409, "Only a task in To do can be broken down.");
+      }
+      const project = getProject(db, task.projectId);
+      const agent = task.agentId ? getAgent(db, task.agentId) : null;
+      return say(breakDownPrompt(task, project, agent));
+    },
+
+    breakDownLink(taskId) {
+      const row = db
+        .query<ProposalRow, [string]>(
+          "SELECT * FROM setup_proposals WHERE source_task_id = ?1 AND status = 'applied' ORDER BY answered_at DESC LIMIT 1",
+        )
+        .get(taskId);
+      if (!row) return null;
+      const results = z.array(setupResultSchema).parse(JSON.parse(row.results ?? "[]"));
+      const ids = (target: string) =>
+        results.flatMap((r) => (r.target === target && r.id !== null ? [r.id] : []));
+      return { proposalId: row.id, taskIds: ids("task"), flowId: ids("flow")[0] ?? null };
+    },
+
+    dispose() {
+      releaseWhere(() => true, RELEASED.stopping);
+    },
+  };
+}

@@ -20,6 +20,7 @@ import { z } from "zod";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import {
+  getItem,
   getSession,
   type ItemRow,
   insertRow,
@@ -823,6 +824,19 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const live = load(sessionId);
       closeText(live);
       return addItem(sessionId, null, { kind: "notice", level: input.level, text: input.text });
+    },
+
+    addProposal(sessionId, fields) {
+      const live = load(sessionId);
+      // The card follows whatever the agent wrote before calling the tool.
+      closeText(live);
+      return addItem(sessionId, live.stream.turnId, { kind: "proposal", ...fields });
+    },
+
+    updateProposal(itemId, patch) {
+      const item = getItem(db, itemId);
+      if (item?.kind !== "proposal") throw new HttpError(404, "No such plan.");
+      return saveItem({ ...item, ...patch });
     },
 
     pageItems(sessionId, page): ItemsPage {

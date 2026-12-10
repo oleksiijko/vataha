@@ -1,0 +1,884 @@
+// The setup chat end to end: the real core with the fake engine, which calls MCP tools when a
+// prompt line reads `mcp:<tool> <json>`. Those lines stand in for the agent's own choices.
+
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  test,
+} from "bun:test";
+import { rmSync } from "node:fs";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type {
+  Agent,
+  BreakDownLink,
+  FlowGraph,
+  Item,
+  Project,
+  ProposalItem,
+  ProposalOutcome,
+  PublicConnection,
+  RoomWithMembers,
+  SetupView,
+  Task,
+} from "@shared/contracts";
+import { newId } from "@shared/ids";
+import { getSessionMcpKey, getTask, getTaskSession } from "../db/rows";
+import { BUILTIN_SERVER_NAME, createMcpServersFor } from "../mcp/server";
+import { makeTempDir, startTestCore, type TestCore } from "../testing";
+import type { SetupFlows } from "./plan";
+import { SETUP_TOOL_NAMES, setupPermissionPolicy } from "./tools";
+
+const WAIT_MS = 15_000;
+setDefaultTimeout(60_000);
+
+async function eventually<T>(read: () => T | undefined | Promise<T | undefined>): Promise<T> {
+  const deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    const value = await read();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`Nothing within ${WAIT_MS} ms`);
+    await Bun.sleep(20);
+  }
+}
+
+function clientOf(core: TestCore) {
+  return async <T>(method: string, path: string, body?: unknown, status = 200): Promise<T> => {
+    const res = await core.api(path, {
+      method,
+      ...(body === undefined
+        ? {}
+        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    if (res.status !== status) throw new Error(`${method} ${path}: ${res.status} ${text}`);
+    return (text === "" ? null : JSON.parse(text)) as T;
+  };
+}
+
+/** A prompt line that makes the fake engine call propose_setup. */
+const propose = (input: unknown) => `mcp:propose_setup ${JSON.stringify(input)}`;
+
+async function toolCall(key: string, core: TestCore, name: string, args = {}) {
+  const client = new Client({ name: "test", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${core.url}/mcp/${key}`)));
+  try {
+    const tools = (await client.listTools()).tools.map((t) => t.name).sort();
+    try {
+      const result = (await client.callTool({ name, arguments: args })) as CallToolResult;
+      const first = result.content[0];
+      return {
+        tools,
+        isError: result.isError === true,
+        text: first?.type === "text" ? first.text : "",
+      };
+    } catch (error) {
+      return { tools, isError: true, text: error instanceof Error ? error.message : String(error) };
+    }
+  } finally {
+    await client.close();
+  }
+}
+
+// ─── One core with the fake engine and fake flows ───────────────────────────────────────
+
+const flowsMade: { id: string; name: string; graph: FlowGraph }[] = [];
+const fakeFlows: SetupFlows = {
+  templates: [
+    {
+      id: "build-review",
+      name: "Build, review",
+      roles: ["builder", "reviewer"],
+      build: (agents) => ({
+        blocks: [
+          {
+            id: "build",
+            type: "agent",
+            name: "Build",
+            position: { x: 0, y: 0 },
+            agentId: agents.builder ?? "",
+            instructions: "Build it.",
+            access: "write",
+          },
+          {
+            id: "review",
+            type: "agent",
+            name: "Review",
+            position: { x: 300, y: 0 },
+            agentId: agents.reviewer ?? "",
+            instructions: "Review it.",
+            access: "read",
+          },
+        ],
+        edges: [{ id: "e1", from: "build", to: "review" }],
+        startBlockId: "build",
+        maxSteps: 20,
+      }),
+    },
+  ],
+  validateFlowGraph: (graph) => (graph.blocks.length > 0 ? null : "A flow needs a block."),
+  createFlow(graph, name) {
+    const flow = { id: newId(), name, graph };
+    flowsMade.push(flow);
+    return { id: flow.id };
+  },
+};
+
+describe("the setup chat", () => {
+  let core: TestCore;
+  let call: ReturnType<typeof clientOf>;
+  let projectDir: string;
+  let project: Project;
+  let builder: Agent;
+
+  beforeAll(async () => {
+    core = await startTestCore({}, { setupFlows: fakeFlows });
+    call = clientOf(core);
+    projectDir = makeTempDir("vataha-setup-project-");
+    project = await call<Project>("POST", "/api/projects", { path: projectDir }, 201);
+    builder = await call<Agent>("POST", "/api/agents", { name: "Builder", engineId: "fake" }, 201);
+  });
+
+  afterAll(async () => {
+    await core.dispose();
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  // Every test starts a fresh chat; reset is under test too.
+  beforeEach(async () => {
+    await call("POST", "/api/setup/reset");
+  });
+
+  const view = () => call<SetupView>("GET", "/api/setup");
+  const say = (...lines: string[]) =>
+    call<SetupView>("POST", "/api/setup/send", { text: lines.join("\n") });
+  const answer = (proposal: ProposalItem, body: unknown, status = 200) =>
+    call<ProposalOutcome>(
+      "POST",
+      `/api/setup/proposals/${proposal.proposalId}/answer`,
+      body,
+      status,
+    );
+
+  const findItem = <T extends Item>(match: (item: Item) => item is T) =>
+    eventually(async () => (await view()).items.find(match));
+  const pendingProposal = () =>
+    findItem((i): i is ProposalItem => i.kind === "proposal" && i.status === "pending");
+  const agentSaid = async (match: (text: string) => boolean) =>
+    (
+      await findItem(
+        (i): i is Extract<Item, { kind: "agent_message" }> =>
+          i.kind === "agent_message" && match(i.text),
+      )
+    ).text;
+
+  /** Everything the chat could create, counted. */
+  async function snapshot() {
+    const [projects, agents, tasks, rooms, connections] = await Promise.all([
+      call<Project[]>("GET", "/api/projects"),
+      call<Agent[]>("GET", "/api/agents"),
+      call<Task[]>("GET", "/api/tasks"),
+      call<RoomWithMembers[]>("GET", "/api/rooms"),
+      call<PublicConnection[]>("GET", "/api/connections"),
+    ]);
+    return {
+      projects: projects.map((p) => [p.id, p.setupCommand, p.checkCommand]),
+      agents: agents.map((a) => a.id),
+      tasks: tasks.map((t) => [t.id, t.status, t.archivedAt]),
+      rooms: rooms.map((r) => r.id),
+      connections: connections.map((c) => c.id),
+      flows: flowsMade.length,
+    };
+  }
+
+  test("the agent looks first, then proposes; apply creates an agent and starts a task", async () => {
+    const before = await snapshot();
+    await say(
+      "mcp:list_projects {}",
+      propose({
+        summary: "A reviewer and its first task.",
+        items: [
+          { op: "create_agent", ref: "rev", name: "Reviewer", engineId: "fake" },
+          {
+            op: "create_task",
+            ref: "first",
+            project: project.id,
+            agent: "rev",
+            title: "First review",
+            prompt: "reply: reviewed",
+            start: true,
+          },
+        ],
+      }),
+    );
+    const listed = await agentSaid((t) => t.includes("--- END setup data"));
+    expect(listed).toContain(project.id);
+    expect(listed).toContain("--- BEGIN setup data");
+
+    const proposal = await pendingProposal();
+    expect(proposal.items.map((i) => i.op)).toEqual(["create_agent", "create_task"]);
+    expect(await snapshot()).toEqual(before);
+
+    const outcome = await answer(proposal, { decision: "apply" });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.proposal.status).toBe("applied");
+    expect(outcome.proposal.results?.map((r) => [r.ref, r.status, r.target, r.error])).toEqual([
+      ["rev", "created", "agent", null],
+      ["first", "created", "task", null],
+    ]);
+    const reviewer = (await call<Agent[]>("GET", "/api/agents")).find((a) => a.name === "Reviewer");
+    const taskId = outcome.proposal.results?.[1]?.id;
+    const task = await eventually(async () =>
+      (await call<Task[]>("GET", "/api/tasks")).find(
+        (t) => t.id === taskId && t.status === "review",
+      ),
+    );
+    expect(task.agentId).toBe(reviewer?.id ?? "missing");
+    expect(task.title).toBe("First review");
+
+    const told = await agentSaid((t) => t.includes("what they can do next"));
+    expect(told).toStartWith("mcp:propose_setup -> The user applied the plan. Every item");
+    expect(told).toContain('first (create_task "First review"): created, task');
+    expect(told).toContain(", started");
+
+    // A task that is not in To do cannot be broken down.
+    await call("POST", `/api/tasks/${task.id}/break-down`, undefined, 409);
+  });
+
+  test("the user edits, removes and reorders items before applying", async () => {
+    const before = await snapshot();
+    await say(
+      propose({
+        summary: "Two agents and a task.",
+        items: [
+          { op: "create_agent", ref: "plan", name: "Planner", engineId: "fake" },
+          { op: "create_agent", ref: "write", name: "Writer", engineId: "fake" },
+          {
+            op: "create_task",
+            ref: "draft",
+            project: project.id,
+            agent: "plan",
+            prompt: "Plan it.",
+          },
+        ],
+      }),
+    );
+    const proposal = await pendingProposal();
+    expect(await snapshot()).toEqual(before);
+    const [planner, writer] = proposal.items;
+    if (!planner || !writer) throw new Error("The proposal lost its items");
+
+    // An edit that leaves a dangling ref is refused, and the plan stays open.
+    const refused = await core.api(`/api/setup/proposals/${proposal.proposalId}/answer`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ decision: "apply", items: [writer, proposal.items[2]] }),
+    });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toContain(
+      '"plan", which is neither the ref of an earlier item',
+    );
+    expect((await pendingProposal()).proposalId).toBe(proposal.proposalId);
+    expect(await snapshot()).toEqual(before);
+
+    const outcome = await answer(proposal, {
+      decision: "apply",
+      items: [writer, { ...planner, name: "Strategist" }],
+    });
+    expect(outcome.proposal.status).toBe("applied");
+    expect(outcome.proposal.items.map((i) => i.ref)).toEqual(["write", "plan"]);
+    expect(outcome.proposal.results?.map((r) => r.ref)).toEqual(["write", "plan"]);
+    const names = (await call<Agent[]>("GET", "/api/agents")).map((a) => a.name);
+    expect(names).toContain("Strategist");
+    expect(names).toContain("Writer");
+    expect(names).not.toContain("Planner");
+    expect((await call<Task[]>("GET", "/api/tasks")).some((t) => t.prompt === "Plan it.")).toBe(
+      false,
+    );
+    expect(await agentSaid((t) => t.includes("after editing it"))).toContain(
+      'plan (create_agent "Strategist"): created',
+    );
+  });
+
+  test("an invalid proposal is refused back to the agent, and nothing is shown or created", async () => {
+    const before = await snapshot();
+    await say(
+      propose({
+        summary: "Broken.",
+        items: [
+          { op: "create_agent", ref: "ghost", name: "Ghost", engineId: "no-such-engine" },
+          { op: "create_task", ref: "lost", project: "nowhere", prompt: "Do it." },
+        ],
+      }),
+      propose({ summary: "Unknown.", items: [{ op: "delete_everything", ref: "x" }] }),
+    );
+    const refused = await agentSaid((t) => t.includes("The plan was not shown to the user"));
+    expect(refused).toStartWith("mcp:propose_setup error ->");
+    expect(refused).toContain('there is no engine "no-such-engine"');
+    expect(refused).toContain('"nowhere", which is neither the ref of an earlier item nor an id');
+    const schema = await agentSaid(
+      (t) => t.startsWith("mcp:propose_setup error ->") && t !== refused,
+    );
+    expect(schema).toContain("items");
+    expect((await view()).items.some((i) => i.kind === "proposal")).toBe(false);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  test("dismiss creates nothing and tells the agent", async () => {
+    const before = await snapshot();
+    await say(
+      propose({
+        summary: "Not wanted.",
+        items: [{ op: "create_agent", ref: "nope", name: "Unwanted", engineId: "fake" }],
+      }),
+    );
+    const outcome = await answer(await pendingProposal(), { decision: "dismiss" });
+    expect(outcome.proposal.status).toBe("dismissed");
+    expect(outcome.proposal.results).toBeNull();
+    expect(await agentSaid((t) => t.includes("dismissed"))).toStartWith(
+      "mcp:propose_setup -> The user dismissed the plan. Nothing was created.",
+    );
+    expect(await snapshot()).toEqual(before);
+  });
+
+  test("a plan is applied at most once", async () => {
+    await say(
+      propose({
+        summary: "Once.",
+        items: [{ op: "create_agent", ref: "once", name: "Once", engineId: "fake" }],
+      }),
+    );
+    const proposal = await pendingProposal();
+    await answer(proposal, { decision: "apply" });
+    const again = await core.api(`/api/setup/proposals/${proposal.proposalId}/answer`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ decision: "apply" }),
+    });
+    expect(again.status).toBe(409);
+    expect(await again.text()).toContain("applied already");
+    await answer(proposal, { decision: "dismiss" }, 409);
+    const agents = await call<Agent[]>("GET", "/api/agents");
+    expect(agents.filter((a) => a.name === "Once")).toHaveLength(1);
+  });
+
+  test("applying stops at the first failed item; the items before it stay", async () => {
+    const before = await snapshot();
+    await say(
+      propose({
+        summary: "Fails halfway.",
+        items: [
+          { op: "create_agent", ref: "kept", name: "Survivor", engineId: "fake" },
+          // The project is no git repository, so a base ref fails once the task is created.
+          {
+            op: "create_task",
+            ref: "bad",
+            project: project.id,
+            prompt: "Never made.",
+            baseRef: "main",
+          },
+          { op: "create_room", ref: "room", name: "Never", tasks: ["bad"] },
+        ],
+      }),
+    );
+    const proposal = await pendingProposal();
+    expect(await snapshot()).toEqual(before);
+    const outcome = await answer(proposal, { decision: "apply" });
+    expect(outcome.proposal.status).toBe("failed");
+    expect(outcome.proposal.results?.map((r) => r.status)).toEqual([
+      "created",
+      "failed",
+      "skipped",
+    ]);
+    expect(outcome.proposal.results?.[1]?.error).toContain("base ref");
+    expect((await call<Agent[]>("GET", "/api/agents")).some((a) => a.name === "Survivor")).toBe(
+      true,
+    );
+    expect((await call<Task[]>("GET", "/api/tasks")).some((t) => t.prompt === "Never made.")).toBe(
+      false,
+    );
+    expect(
+      (await call<RoomWithMembers[]>("GET", "/api/rooms")).some((r) => r.name === "Never"),
+    ).toBe(false);
+    expect(await agentSaid((t) => t.includes("stopped at a failed item"))).toContain(
+      'room (create_room "Never"): skipped',
+    );
+  });
+
+  test("projects, connections, rooms and flows from a template", async () => {
+    const existing = await call<Task>(
+      "POST",
+      "/api/tasks",
+      { projectId: project.id, agentId: builder.id, prompt: "Stays in To do." },
+      201,
+    );
+    await call("PATCH", `/api/projects/${project.id}`, { setupCommand: "bun install" });
+    await say(
+      propose({
+        summary: "Checks, two connections, a room and a flow.",
+        items: [
+          {
+            op: "set_project_commands",
+            ref: "checks",
+            project: project.id,
+            checkCommand: "bun test",
+          },
+          {
+            op: "add_connection",
+            ref: "docs",
+            name: "Docs server",
+            connection: { transport: "stdio", command: "docs-mcp", envKeys: ["DOCS_TOKEN"] },
+          },
+          {
+            op: "add_connection",
+            ref: "search",
+            name: "Search",
+            connection: { transport: "http", url: "https://search.example.com/mcp" },
+          },
+          { op: "create_room", ref: "team", name: "Team", tasks: [existing.id] },
+          { op: "create_agent", ref: "critic", name: "Critic", engineId: "fake" },
+          {
+            op: "create_flow",
+            ref: "flow",
+            name: "Build then review",
+            template: "build-review",
+            roles: { builder: builder.id, reviewer: "critic" },
+          },
+        ],
+      }),
+    );
+    const outcome = await answer(await pendingProposal(), { decision: "apply" });
+    expect(outcome.proposal.results?.map((r) => [r.status, r.target])).toEqual([
+      ["updated", "project"],
+      ["created", "connection"],
+      ["created", "connection"],
+      ["created", "room"],
+      ["created", "agent"],
+      ["created", "flow"],
+    ]);
+    const updated = (await call<Project[]>("GET", "/api/projects")).find(
+      (p) => p.id === project.id,
+    );
+    expect(updated?.checkCommand).toBe("bun test");
+    // Only the named command changes.
+    expect(updated?.setupCommand).toBe("bun install");
+    // The setup chat itself gets no user connections, only its own tools.
+    const setupSession = (await view()).session;
+    if (!setupSession) throw new Error("No setup session");
+    const servers = createMcpServersFor({
+      db: core.db,
+      baseUrl: () => core.url,
+      connections: {
+        enabled: () => [
+          {
+            id: newId(),
+            name: "Search",
+            enabled: true,
+            createdAt: 0,
+            transport: "http",
+            config: { url: "https://search.example.com/mcp", headers: {} },
+          },
+        ],
+      },
+    })(setupSession);
+    expect(servers.map((server) => server.name)).toEqual([BUILTIN_SERVER_NAME]);
+    const connections = await call<PublicConnection[]>("GET", "/api/connections");
+    const docs = connections.find((c) => c.name === "Docs server");
+    // It needs a value the user fills in, so it waits disabled.
+    expect(docs?.enabled).toBe(false);
+    expect(docs?.transport === "stdio" ? docs.config.envKeys : null).toEqual(["DOCS_TOKEN"]);
+    expect(connections.find((c) => c.name === "Search")?.enabled).toBe(true);
+    const room = (await call<RoomWithMembers[]>("GET", "/api/rooms")).find(
+      (r) => r.name === "Team",
+    );
+    expect(room?.members.map((m) => m.taskId)).toEqual([existing.id]);
+    const critic = (await call<Agent[]>("GET", "/api/agents")).find((a) => a.name === "Critic");
+    const flow = flowsMade.at(-1);
+    expect(flow?.name).toBe("Build then review");
+    expect(flow?.graph.blocks.map((b) => (b.type === "agent" ? b.agentId : null))).toEqual([
+      builder.id,
+      critic?.id ?? "missing",
+    ]);
+  });
+
+  test("a message sent while a plan waits ends the call; the outcome then comes as a message", async () => {
+    await say(
+      propose({
+        summary: "Later.",
+        items: [{ op: "create_agent", ref: "late", name: "Latecomer", engineId: "fake" }],
+      }),
+    );
+    const proposal = await pendingProposal();
+    await say("reply: noted");
+    expect(await agentSaid((t) => t.includes("instead of answering"))).toContain(
+      "The plan stays open on its card",
+    );
+    await agentSaid((t) => t === "noted");
+    expect((await pendingProposal()).proposalId).toBe(proposal.proposalId);
+
+    await answer(proposal, { decision: "apply" });
+    const message = await findItem(
+      (i): i is Extract<Item, { kind: "user_message" }> =>
+        i.kind === "user_message" && i.text.includes("was answered"),
+    );
+    expect(message.text).toContain("The user applied the plan");
+    expect(message.text).toContain('late (create_agent "Latecomer"): created');
+  });
+
+  test("reset ends the session: the old MCP key stops working, the new one works", async () => {
+    await say("reply: hello");
+    await agentSaid((t) => t === "hello");
+    const old = (await view()).session;
+    if (!old) throw new Error("No setup session");
+    const oldKey = getSessionMcpKey(core.db, old.id);
+    if (!oldKey) throw new Error("No MCP key");
+
+    const after = await call<SetupView>("POST", "/api/setup/reset");
+    if (!after.session) throw new Error("No new setup session");
+    expect(after.session.id).not.toBe(old.id);
+    expect(after.items).toEqual([]);
+    const newKey = getSessionMcpKey(core.db, after.session.id);
+    expect(newKey).not.toBeNull();
+    expect(newKey).not.toBe(oldKey);
+
+    const stale = await fetch(`${core.url}/mcp/${oldKey}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(stale.status).toBe(404);
+    const fresh = await toolCall(newKey ?? "", core, "list_agents");
+    expect(fresh.tools).toEqual([...SETUP_TOOL_NAMES].sort());
+    expect(fresh.text).toContain("Builder");
+  });
+
+  test("a message sent during a reset goes to the new chat", async () => {
+    await say("reply: before");
+    await agentSaid((t) => t === "before");
+    const old = (await view()).session;
+    const reset = call<SetupView>("POST", "/api/setup/reset");
+    await Bun.sleep(1);
+    const sent = await say("reply: after");
+    const after = await reset;
+    expect(after.session?.id).not.toBe(old?.id);
+    expect(sent.session?.id).toBe(after.session?.id ?? "missing");
+    await agentSaid((t) => t === "after");
+    const texts = (await view()).items.flatMap((i) => (i.kind === "user_message" ? [i.text] : []));
+    expect(texts).toEqual(["reply: after"]);
+  });
+
+  test("a setup key cannot call crew tools, and a task key cannot call setup tools", async () => {
+    await say("reply: ready");
+    await agentSaid((t) => t === "ready");
+    const setupSession = (await view()).session;
+    const setupKey = setupSession ? getSessionMcpKey(core.db, setupSession.id) : null;
+    const crewCall = await toolCall(setupKey ?? "", core, "set_status", { text: "sneaky" });
+    expect(crewCall.isError).toBe(true);
+    expect(crewCall.text).toContain("set_status");
+
+    const task = await call<Task>(
+      "POST",
+      "/api/tasks",
+      { projectId: project.id, agentId: builder.id, prompt: "reply: done" },
+      201,
+    );
+    await call("POST", `/api/tasks/${task.id}/start`, undefined, 202);
+    const session = await eventually(() => getTaskSession(core.db, task.id) ?? undefined);
+    await eventually(async () =>
+      (await call<Task[]>("GET", "/api/tasks")).find(
+        (t) => t.id === task.id && t.status === "review",
+      ),
+    );
+    const taskKey = getSessionMcpKey(core.db, session.id);
+    const setupCall = await toolCall(taskKey ?? "", core, "list_projects");
+    expect(setupCall.tools).not.toContain("list_projects");
+    expect(setupCall.tools).not.toContain("propose_setup");
+    expect(setupCall.isError).toBe(true);
+    expect(setupCall.text).toContain("list_projects");
+  });
+
+  describe("break down", () => {
+    async function todoTask(prompt: string) {
+      return call<Task>(
+        "POST",
+        "/api/tasks",
+        { projectId: project.id, agentId: builder.id, prompt },
+        201,
+      );
+    }
+    /** The fake engine reads the plan from the task's own prompt, which the chat is shown fenced. */
+    async function withPlan(task: Task, items: unknown[]) {
+      await call("PATCH", `/api/tasks/${task.id}`, {
+        prompt: [
+          task.prompt,
+          propose({ summary: "In parts.", breakDown: { taskId: task.id }, items }),
+        ].join("\n"),
+      });
+    }
+    const parts = (tag: string) => [
+      {
+        op: "create_task",
+        ref: "form",
+        project: project.id,
+        agent: builder.id,
+        title: "Form",
+        prompt: `Build the form (${tag}).`,
+      },
+      {
+        op: "create_task",
+        ref: "api",
+        project: project.id,
+        title: "API",
+        prompt: `Build the API (${tag}).`,
+      },
+    ];
+
+    test("from a task, as separate tasks in To do", async () => {
+      const source = await todoTask("Build the login page.");
+      await withPlan(source, parts(source.id));
+      const before = await snapshot();
+      await call<SetupView>("POST", `/api/tasks/${source.id}/break-down`);
+      const proposal = await pendingProposal();
+      expect(proposal.breakDown).toEqual({ taskId: source.id, runInOrder: false });
+      expect(await snapshot()).toEqual(before);
+      await call("GET", `/api/tasks/${source.id}/break-down`, undefined, 404);
+
+      const outcome = await answer(proposal, { decision: "apply" });
+      expect(outcome.proposal.status).toBe("applied");
+      const ids = outcome.proposal.results?.map((r) => r.id) ?? [];
+      const tasks = await call<Task[]>("GET", "/api/tasks");
+      expect(ids.map((id) => tasks.find((t) => t.id === id)?.status)).toEqual(["todo", "todo"]);
+      expect(ids.map((id) => tasks.find((t) => t.id === id)?.title)).toEqual(["Form", "API"]);
+      expect(getTask(core.db, source.id)?.archivedAt).not.toBeNull();
+      expect(await call<BreakDownLink>("GET", `/api/tasks/${source.id}/break-down`)).toEqual({
+        proposalId: proposal.proposalId,
+        taskIds: ids.flatMap((id) => (id ? [id] : [])),
+        flowId: null,
+      });
+      expect(await agentSaid((t) => t.includes("was archived"))).toContain(source.id);
+    });
+
+    test("from a task, run in order as one flow", async () => {
+      const source = await todoTask("Ship the signup flow.");
+      await withPlan(source, parts(source.id));
+      const before = await snapshot();
+      await call<SetupView>("POST", `/api/tasks/${source.id}/break-down`);
+      const proposal = await pendingProposal();
+      expect(await snapshot()).toEqual(before);
+
+      const outcome = await answer(proposal, { decision: "apply", runInOrder: true });
+      expect(outcome.proposal.breakDown).toEqual({ taskId: source.id, runInOrder: true });
+      const flow = flowsMade.at(-1);
+      if (!flow) throw new Error("No flow was made");
+      expect(flow.name).toBe(source.title);
+      expect(flow.graph.blocks.map((b) => [b.name, b.type === "agent" ? b.agentId : null])).toEqual(
+        [
+          ["Form", builder.id],
+          // A part without an agent gets the task's.
+          ["API", builder.id],
+        ],
+      );
+      expect(flow.graph.edges.map((e) => [e.from, e.to])).toEqual([["part-1", "part-2"]]);
+      expect(outcome.proposal.results?.map((r) => [r.status, r.target, r.id])).toEqual([
+        ["created", "flow", flow.id],
+        ["created", "flow", flow.id],
+      ]);
+      const tasks = await call<Task[]>("GET", "/api/tasks");
+      expect(tasks.some((t) => t.prompt === `Build the form (${source.id}).`)).toBe(false);
+      expect(getTask(core.db, source.id)?.archivedAt).not.toBeNull();
+      expect((await call<BreakDownLink>("GET", `/api/tasks/${source.id}/break-down`)).flowId).toBe(
+        flow.id,
+      );
+    });
+
+    test("from a goal typed in the chat, with and without run in order", async () => {
+      const goal = (runInOrder: boolean) =>
+        propose({
+          summary: "A goal in parts.",
+          breakDown: { runInOrder },
+          items: [
+            {
+              op: "create_task",
+              ref: "one",
+              project: project.id,
+              agent: builder.id,
+              prompt: `Part one ${runInOrder}.`,
+            },
+            {
+              op: "create_task",
+              ref: "two",
+              project: project.id,
+              agent: builder.id,
+              prompt: `Part two ${runInOrder}.`,
+            },
+          ],
+        });
+      const before = await snapshot();
+      await say(goal(true));
+      const inOrder = await pendingProposal();
+      expect(inOrder.breakDown).toEqual({ taskId: null, runInOrder: true });
+      expect(await snapshot()).toEqual(before);
+      await answer(inOrder, { decision: "apply" });
+      expect(flowsMade.at(-1)?.name).toBe("A goal in parts.");
+      expect(
+        (await call<Task[]>("GET", "/api/tasks")).some((t) => t.prompt === "Part one true."),
+      ).toBe(false);
+
+      await say(goal(false));
+      const separate = await pendingProposal();
+      const flows = flowsMade.length;
+      await answer(separate, { decision: "apply" });
+      expect(flowsMade.length).toBe(flows);
+      const tasks = await call<Task[]>("GET", "/api/tasks");
+      expect(
+        tasks.filter((t) => t.prompt.startsWith("Part") && t.prompt.endsWith("false.")).length,
+      ).toBe(2);
+    });
+
+    test("a break down holds only tasks in the task's project", async () => {
+      const source = await todoTask("Mixed plan.");
+      await withPlan(source, [
+        { op: "create_agent", ref: "extra", name: "Extra", engineId: "fake" },
+      ]);
+      await call<SetupView>("POST", `/api/tasks/${source.id}/break-down`);
+      expect(await agentSaid((t) => t.includes("only create_task items"))).toStartWith(
+        "mcp:propose_setup error ->",
+      );
+    });
+  });
+});
+
+describe("without flows or engines", () => {
+  const cores: TestCore[] = [];
+  afterEach(async () => {
+    await Promise.all(cores.splice(0).map((c) => c.dispose()));
+  });
+
+  test("a plan left applying when the app stopped is marked failed at the next start", async () => {
+    const dataDir = makeTempDir("vataha-setup-restart-");
+    const first = await startTestCore({ dataDir });
+    const firstCall = clientOf(first);
+    await firstCall("POST", "/api/setup/send", {
+      text: propose({
+        summary: "Cut short.",
+        items: [{ op: "create_agent", ref: "cut", name: "Cut short", engineId: "fake" }],
+      }),
+    });
+    const proposal = await eventually(async () => {
+      const found = (await firstCall<SetupView>("GET", "/api/setup")).items.find(
+        (i): i is ProposalItem => i.kind === "proposal",
+      );
+      return found;
+    });
+    // As if the app stopped halfway through applying it.
+    first.db
+      .query("UPDATE setup_proposals SET status = 'applying' WHERE id = ?1")
+      .run(proposal.proposalId);
+    await first.stop();
+
+    const second = await startTestCore({ dataDir });
+    cores.push(second);
+    const call = clientOf(second);
+    const items = (await call<SetupView>("GET", "/api/setup")).items;
+    const card = items.find((i): i is ProposalItem => i.kind === "proposal");
+    expect(card?.status).toBe("failed");
+    expect(items.some((i) => i.kind === "notice" && i.text.includes("interrupted"))).toBe(true);
+    await call(
+      "POST",
+      `/api/setup/proposals/${proposal.proposalId}/answer`,
+      { decision: "apply" },
+      409,
+    );
+    const reset = await call<SetupView>("POST", "/api/setup/reset");
+    expect(reset.items).toEqual([]);
+  });
+
+  test("with no engine installed the chat says so and stays empty", async () => {
+    const core = await startTestCore({}, { engines: [] });
+    cores.push(core);
+    const call = clientOf(core);
+    const res = await core.api("/api/setup/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "hello" }),
+    });
+    expect(res.status).toBe(409);
+    expect(await res.text()).toContain("No engine is installed");
+    expect(await call<SetupView>("GET", "/api/setup")).toEqual({ session: null, items: [] });
+    expect(await call<SetupView>("POST", "/api/setup/reset")).toEqual({ session: null, items: [] });
+  });
+
+  test("without the flows service a plan with a flow is refused with the reason", async () => {
+    const core = await startTestCore();
+    cores.push(core);
+    const call = clientOf(core);
+    await call("POST", "/api/setup/send", {
+      text: propose({
+        summary: "A flow.",
+        items: [{ op: "create_flow", ref: "f", name: "Flow", template: "build-review", roles: {} }],
+      }),
+    });
+    const text = await eventually(async () => {
+      const found = (await call<SetupView>("GET", "/api/setup")).items.find(
+        (i) => i.kind === "agent_message" && i.text.includes("cannot be created"),
+      );
+      return found?.kind === "agent_message" ? found.text : undefined;
+    });
+    expect(text).toContain("flows cannot be created from this chat yet");
+  });
+});
+
+describe("the setup permission policy", () => {
+  const request = (
+    fields: Partial<{
+      kind: "other" | "execute";
+      title: string;
+      command: string | null;
+      paths: string[];
+    }>,
+  ) => ({
+    kind: "other" as const,
+    title: "mcp__crew__propose_setup",
+    command: null,
+    paths: [],
+    ...fields,
+  });
+  const decide = (taskId: string | null, fields: Parameters<typeof request>[0] = {}) =>
+    setupPermissionPolicy().decide({
+      sessionId: "s",
+      taskId,
+      agentId: null,
+      request: request(fields),
+    });
+
+  test("the setup chat may call its own tools and nothing else", () => {
+    expect(decide(null)).toBe("allow");
+    expect(decide(null, { title: "list_projects" })).toBe("allow");
+    expect(decide(null, { title: "mcp__other__propose_setup" })).toBe("deny");
+    expect(decide(null, { kind: "execute", title: "Bash", command: "rm -rf ~" })).toBe("deny");
+    expect(decide(null, { command: "propose_setup" })).toBe("deny");
+    expect(decide(null, { paths: ["/etc/hosts"] })).toBe("deny");
+  });
+
+  test("task sessions are left to the next policy", () => {
+    expect(decide("task0000000a")).toBe("ask");
+    const next = { decide: () => "allow" as const };
+    expect(
+      setupPermissionPolicy(next).decide({
+        sessionId: "s",
+        taskId: "task0000000a",
+        agentId: null,
+        request: request({ kind: "execute", title: "Bash", command: "ls" }),
+      }),
+    ).toBe("allow");
+  });
+});

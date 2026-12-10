@@ -211,6 +211,8 @@ export function createMcpServersFor(deps: {
       transport: "http",
       url: `${deps.baseUrl()}/mcp/${encodeURIComponent(key)}`,
     };
+    // The setup chat gets only its own tools; the user's connections are for task work.
+    if (session.kind !== "task") return [builtin];
     const external = deps.connections.enabled().map((c): McpServerSpec => {
       const name = serverName(c.name, taken);
       return c.transport === "stdio"

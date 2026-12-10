@@ -430,6 +430,9 @@ export const flowGraphInputSchema = z
     if (!startValid) ctx.addIssue({ code: "custom", message: "The start block does not exist" });
   });
 
+/** Names of environment variables or headers a connection needs; the user fills in the values. */
+const secretNamesInput = z.array(z.string().trim().min(1).max(200)).max(50).default([]);
+
 export const setupOperationSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("add_project"),
@@ -439,6 +442,19 @@ export const setupOperationSchema = z.discriminatedUnion("op", [
     setupCommand: commandInput.optional(),
     checkCommand: commandInput.optional(),
   }),
+  z
+    .object({
+      op: z.literal("set_project_commands"),
+      ref: setupRefSchema,
+      project: refOrId,
+      /** null removes the command. */
+      setupCommand: commandInput.nullable().optional(),
+      checkCommand: commandInput.nullable().optional(),
+    })
+    .refine(
+      (op) => op.setupCommand !== undefined || op.checkCommand !== undefined,
+      "Set setupCommand, checkCommand or both",
+    ),
   z.object({
     op: z.literal("create_agent"),
     ref: setupRefSchema,
@@ -461,54 +477,121 @@ export const setupOperationSchema = z.discriminatedUnion("op", [
     baseRef: gitRefInput.optional(),
     start: z.boolean().default(false),
   }),
-  z.object({
-    op: z.literal("create_flow"),
-    ref: setupRefSchema,
-    name: nameInput,
-    graph: flowGraphInputSchema,
-  }),
-  z.object({
-    op: z.literal("run_flow"),
-    ref: setupRefSchema,
-    flow: refOrId,
-    project: refOrId,
-    goal: promptInput,
-    baseRef: gitRefInput.optional(),
-  }),
+  z
+    .object({
+      op: z.literal("create_flow"),
+      ref: setupRefSchema,
+      name: nameInput,
+      /** A whole graph; block agents may be refs. Give this or `template`. */
+      graph: flowGraphInputSchema.optional(),
+      /** A flow template id, with an agent (ref or id) for each of the template's roles. */
+      template: z.string().trim().min(1).max(64).optional(),
+      roles: z.record(z.string().trim().min(1).max(64), refOrId).optional(),
+    })
+    .refine(
+      (op) => (op.graph === undefined) !== (op.template === undefined),
+      "Give either graph or template",
+    ),
   z.object({
     op: z.literal("create_room"),
     ref: setupRefSchema,
     name: nameInput,
     tasks: z.array(refOrId).max(20),
   }),
+  /** Created disabled when it needs values: secrets never pass through the setup chat. */
+  z.object({
+    op: z.literal("add_connection"),
+    ref: setupRefSchema,
+    name: nameInput,
+    connection: z.discriminatedUnion("transport", [
+      z.object({
+        transport: z.literal("stdio"),
+        command: commandInput,
+        args: z.array(z.string().max(L.COMMAND_MAX)).max(50).default([]),
+        envKeys: secretNamesInput,
+      }),
+      z.object({
+        transport: z.literal("http"),
+        url: z.url({ protocol: /^https?$/ }),
+        headerNames: secretNamesInput,
+      }),
+    ]),
+  }),
 ]);
 export type SetupOperation = z.infer<typeof setupOperationSchema>;
+export type SetupOperationKind = SetupOperation["op"];
+
+/** Refs name items within one plan, so two items may not share one. */
+function uniqueRefs(items: readonly SetupOperation[], ctx: z.RefinementCtx): void {
+  const refs = new Set<string>();
+  for (const item of items) {
+    if (refs.has(item.ref))
+      ctx.addIssue({ code: "custom", message: `Duplicate ref "${item.ref}"` });
+    refs.add(item.ref);
+  }
+}
+
+/** A plan that splits a task, or a goal typed in the setup chat, into smaller tasks (section 11). */
+export const breakDownSchema = z.object({
+  /** The task in To do being split; null for a goal typed in the chat. */
+  taskId: idSchema.nullable().default(null),
+  /** Create the parts as one linear flow instead of separate tasks. The user can change it. */
+  runInOrder: z.boolean().default(false),
+});
+export type BreakDown = z.infer<typeof breakDownSchema>;
+
+const setupItemsInput = z.array(setupOperationSchema).min(1).max(30);
 
 /** Input of the `propose_setup` MCP tool. */
 export const proposeSetupInputSchema = z
   .object({
-    summary: z.string().trim().min(1).max(2_000),
-    items: z.array(setupOperationSchema).min(1).max(30),
+    summary: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2_000)
+      .describe("One or two sentences for the user: what the plan sets up and why."),
+    items: setupItemsInput.describe(
+      "The operations in the order they run. Each has a short lowercase ref; a later item points at an earlier one by its ref, or at an existing object by its id.",
+    ),
+    breakDown: breakDownSchema
+      .optional()
+      .describe(
+        "Set only when splitting a task or a goal into smaller tasks: then every item is a create_task without start.",
+      ),
   })
-  .superRefine((input, ctx) => {
-    const refs = new Set<string>();
-    for (const item of input.items) {
-      if (refs.has(item.ref))
-        ctx.addIssue({ code: "custom", message: `Duplicate ref "${item.ref}"` });
-      refs.add(item.ref);
-    }
-  });
+  .superRefine((input, ctx) => uniqueRefs(input.items, ctx));
 export type ProposeSetupInput = z.infer<typeof proposeSetupInputSchema>;
+
+/** What a result's `id` names, so the plan card can link to it. */
+export const setupTargetSchema = z.enum(["project", "agent", "task", "flow", "room", "connection"]);
+export type SetupTarget = z.infer<typeof setupTargetSchema>;
 
 export const setupResultSchema = z.object({
   ref: z.string(),
   op: z.string(),
-  status: z.enum(["created", "failed", "skipped"]),
-  /** Id of the created object. */
+  /** "updated" for set_project_commands; "skipped" for items after a failed one. */
+  status: z.enum(["created", "updated", "failed", "skipped"]),
+  /** Id of the created or updated object (for a part of a run-in-order break down, the flow). */
   id: z.string().nullable(),
+  target: setupTargetSchema.nullable(),
+  /** Why the item failed, or what went wrong after it was created (a task that did not start). */
   error: z.string().nullable(),
 });
 export type SetupResult = z.infer<typeof setupResultSchema>;
+
+export const proposalStatusSchema = z.enum([
+  "pending",
+  "applying",
+  /** Every item was created. */
+  "applied",
+  /** Applying stopped at a failed item; the items before it exist. */
+  "failed",
+  "dismissed",
+  /** Replaced by a newer plan, or the chat was reset. */
+  "cancelled",
+]);
+export type ProposalStatus = z.infer<typeof proposalStatusSchema>;
 
 // ─── Item union ──────────────────────────────────────────────────────────────────────────
 
@@ -521,6 +604,21 @@ const itemBase = z.object({
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
 });
+
+/** A propose_setup call, shown as a plan card; answered through the proposals route. */
+export const proposalItemSchema = itemBase.extend({
+  kind: z.literal("proposal"),
+  proposalId: idSchema,
+  summary: z.string(),
+  /** As proposed; once applied, as the user edited them. */
+  items: z.array(setupOperationSchema),
+  status: proposalStatusSchema,
+  /** One per item, in order, once applied. */
+  results: z.array(setupResultSchema).nullable(),
+  /** Set for a break down; `runInOrder` is the switch as the user left it. */
+  breakDown: breakDownSchema.nullable().optional(),
+});
+export type ProposalItem = z.infer<typeof proposalItemSchema>;
 
 export const itemSchema = z.discriminatedUnion("kind", [
   itemBase.extend({ kind: z.literal("user_message"), text: z.string(), queued: z.boolean() }),
@@ -568,15 +666,7 @@ export const itemSchema = z.discriminatedUnion("kind", [
     level: z.enum(["info", "warning", "error"]),
     text: z.string(),
   }),
-  /** A propose_setup call, shown as a plan card; answered through the proposals route. */
-  itemBase.extend({
-    kind: z.literal("proposal"),
-    proposalId: idSchema,
-    summary: z.string(),
-    items: z.array(setupOperationSchema),
-    status: z.enum(["pending", "accepted", "declined", "cancelled"]),
-    results: z.array(setupResultSchema).nullable(),
-  }),
+  proposalItemSchema,
 ]);
 export type Item = z.infer<typeof itemSchema>;
 export type ItemKind = Item["kind"];
@@ -1020,11 +1110,34 @@ export const questionAnswerSchema = z.object({
 export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;
 
 export const proposalAnswerSchema = z.discriminatedUnion("decision", [
-  /** Perform the operations whose refs are listed, in proposal order. */
-  z.object({ decision: z.literal("accept"), refs: z.array(setupRefSchema).min(1) }),
-  z.object({ decision: z.literal("decline") }),
+  /** Performs the items in order; stops at the first one that fails. */
+  z
+    .object({
+      decision: z.literal("apply"),
+      /** The items as the user edited, removed and reordered them; the proposed ones when omitted. */
+      items: setupItemsInput.optional(),
+      /** For a break down: the run-in-order switch; the proposed value when omitted. */
+      runInOrder: z.boolean().optional(),
+    })
+    .superRefine((answer, ctx) => uniqueRefs(answer.items ?? [], ctx)),
+  /** Creates nothing. */
+  z.object({ decision: z.literal("dismiss") }),
 ]);
 export type ProposalAnswer = z.infer<typeof proposalAnswerSchema>;
+
+/** What `POST /api/setup/proposals/:id/answer` answers: the plan card after the answer. */
+export const proposalOutcomeSchema = okSchema.extend({ proposal: proposalItemSchema });
+export type ProposalOutcome = z.infer<typeof proposalOutcomeSchema>;
+
+/** `GET /api/tasks/:id/break-down`: what an applied break down of the task created. */
+export const breakDownLinkSchema = z.object({
+  proposalId: idSchema,
+  /** The parts, when they were created as tasks. */
+  taskIds: z.array(idSchema),
+  /** The flow, when the parts were created to run in order. */
+  flowId: z.string().nullable(),
+});
+export type BreakDownLink = z.infer<typeof breakDownLinkSchema>;
 
 // ─── API: rooms ──────────────────────────────────────────────────────────────────────────
 

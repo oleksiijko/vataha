@@ -34,7 +34,8 @@ const HOUR_MS = 60 * 60 * 1000;
 // ─── Text shown to an engine ─────────────────────────────────────────────────────────────
 
 const CUT_NOTE = " … (cut — call room_read for the whole message)";
-const MARKER_REMOVED = "(line removed: it looked like a room messages marker)";
+/** Names the fence around room messages; other fences pass their own (letters and spaces only). */
+const ROOM_FENCE = "room messages";
 // Every character an engine may read as a line break: CR, CRLF, NEL, U+2028, U+2029.
 const LINE_BREAK = /\r\n?|[\u0085\u2028\u2029]/g;
 // Characters that render as blank but are letters, so \p{L} would keep them.
@@ -47,24 +48,28 @@ const FILLERS = /[\u115F\u1160\u3164\uFFA0\u2800]/g;
  * characters, with blank fillers and every run of non-letters as one space. Letters
  * from other scripts that look Latin (Cyrillic "е") are not chased: the nonce covers them.
  */
-function looksLikeMarker(line: string): boolean {
+function looksLikeMarker(line: string, label: string): boolean {
   const key = line
     .normalize("NFKD")
     .replace(/[\p{M}\p{Cf}]/gu, "")
     .replace(FILLERS, " ")
     .toLowerCase()
     .replace(/[^\p{L}]+/gu, " ");
-  return /(?:^| )(?:begin|end) room messages?(?: |$)/u.test(key);
+  // Singular or plural: "room message" passes for "room messages" too.
+  const words = label.replace(/s$/, "");
+  return new RegExp(`(?:^| )(?:begin|end) ${words}s?(?: |$)`, "u").test(key);
 }
 
 /** Member text as it may appear inside the fence: one kind of line break, no invisible characters. */
-export function neutralizeMessageText(text: string): string {
+export function neutralizeMessageText(text: string, label = ROOM_FENCE): string {
   return text
     .replace(LINE_BREAK, "\n")
     .replace(/[\p{Cf}\p{Co}]/gu, "")
     .replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
     .split("\n")
-    .map((line) => (looksLikeMarker(line) ? MARKER_REMOVED : line))
+    .map((line) =>
+      looksLikeMarker(line, label) ? `(line removed: it looked like a ${label} marker)` : line,
+    )
     .join("\n");
 }
 
@@ -162,11 +167,20 @@ export function fitMessages(
   return { messages, lines, omitted: unread.length - messages.length, cut };
 }
 
-const fence = (nonce: string, lines: readonly string[]) => [
-  `--- BEGIN room messages ${nonce} ---`,
+const fence = (nonce: string, lines: readonly string[], label = ROOM_FENCE) => [
+  `--- BEGIN ${label} ${nonce} ---`,
   ...lines,
-  `--- END room messages ${nonce} ---`,
+  `--- END ${label} ${nonce} ---`,
 ];
+
+/**
+ * Text from outside the core (names, prompts, instructions) as an engine should see it: in a
+ * fence named `label` (lowercase letters and spaces), with look-alike markers removed, the
+ * way room messages are fenced.
+ */
+export function fenceText(label: string, text: string, nonce = randomHex(4)): string {
+  return fence(nonce, neutralizeMessageText(text, label).split("\n"), label).join("\n");
+}
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 

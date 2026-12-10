@@ -5,6 +5,7 @@ import {
   type AgentColor,
   agentColorSchema,
   agentPatchSchema,
+  type NewAgent,
   newAgentSchema,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
@@ -21,6 +22,33 @@ function freeColor(agents: Agent[]): AgentColor {
   );
 }
 
+/** Names are unique regardless of case (the column is NOCASE). */
+function assertNameFree(db: Db, name: string, exceptId: string | null): void {
+  const clash = db
+    .query<{ id: string }, [string]>("SELECT id FROM agents WHERE name = ?1 COLLATE NOCASE")
+    .get(name);
+  if (clash && clash.id !== exceptId) {
+    throw new HttpError(409, `An agent named "${name}" already exists.`);
+  }
+}
+
+/** `POST /api/agents`; the setup chat creates agents through it too. */
+export function createAgent(deps: { db: Db; bus: Bus }, body: NewAgent): Agent {
+  const { db, bus } = deps;
+  assertNameFree(db, body.name, null);
+  const now = Date.now();
+  const agent: Agent = {
+    ...body,
+    id: newId(),
+    color: body.color ?? freeColor(listAgents(db)),
+    createdAt: now,
+    updatedAt: now,
+  };
+  insertRow(db, "agents", agentToRow(agent));
+  bus.emit("agent.updated", { agent });
+  return agent;
+}
+
 export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
   const { db, bus } = deps;
   const mustAgent = (id: string | undefined): Agent => {
@@ -28,36 +56,13 @@ export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
     if (!agent) throw new HttpError(404, "No such agent.");
     return agent;
   };
-  /** Names are unique regardless of case (the column is NOCASE). */
-  const assertNameFree = (name: string, exceptId: string | null) => {
-    const clash = db
-      .query<{ id: string }, [string]>("SELECT id FROM agents WHERE name = ?1 COLLATE NOCASE")
-      .get(name);
-    if (clash && clash.id !== exceptId) {
-      throw new HttpError(409, `An agent named "${name}" already exists.`);
-    }
-  };
 
   return [
     { method: "GET", path: "/api/agents", handler: () => json(listAgents(db)) },
     {
       method: "POST",
       path: "/api/agents",
-      handler: async ({ req }) => {
-        const body = await readBody(req, newAgentSchema);
-        assertNameFree(body.name, null);
-        const now = Date.now();
-        const agent: Agent = {
-          ...body,
-          id: newId(),
-          color: body.color ?? freeColor(listAgents(db)),
-          createdAt: now,
-          updatedAt: now,
-        };
-        insertRow(db, "agents", agentToRow(agent));
-        bus.emit("agent.updated", { agent });
-        return json(agent, 201);
-      },
+      handler: async ({ req }) => json(createAgent(deps, await readBody(req, newAgentSchema)), 201),
     },
     {
       method: "PATCH",
@@ -65,7 +70,7 @@ export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
       handler: async ({ req, params }) => {
         const agent = mustAgent(params.id);
         const patch = await readBody(req, agentPatchSchema);
-        if (patch.name !== undefined) assertNameFree(patch.name, agent.id);
+        if (patch.name !== undefined) assertNameFree(db, patch.name, agent.id);
         const next: Agent = { ...agent, ...patch, updatedAt: Date.now() };
         const row = agentToRow(next);
         db.query<unknown, [Record<string, string | number | null>]>(
