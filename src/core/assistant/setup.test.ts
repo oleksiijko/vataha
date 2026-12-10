@@ -69,7 +69,16 @@ function clientOf(core: TestCore) {
 }
 
 /** A prompt line that makes the fake engine call propose_setup. */
-const propose = (input: unknown) => `mcp:propose_setup ${JSON.stringify(input)}`;
+/**
+ * The fake agent's propose_setup call. Every character outside printable ASCII is written as a
+ * JSON escape, so the user's message is plain (a message refuses hidden characters) while the
+ * agent's tool input carries whatever the test needs, as a real agent's could.
+ */
+const propose = (input: unknown) =>
+  `mcp:propose_setup ${JSON.stringify(input).replace(
+    /[^\x20-\x7e]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  )}`;
 
 async function toolCall(key: string, core: TestCore, name: string, args = {}) {
   const client = new Client({ name: "test", version: "1.0.0" });

@@ -284,6 +284,12 @@ describe("tasks", () => {
     }
     expect((await call("PATCH", `/api/tasks/${task.id}`, { title: "" })).status).toBe(400);
     expect((await call("POST", `/api/tasks/${task.id}/send`, { text: "" })).status).toBe(400);
+    // A message is text: a hidden character is refused before the task's state is looked at.
+    const hidden = await call<{ error: string }>("POST", `/api/tasks/${task.id}/send`, {
+      text: "ship it\u202e",
+    });
+    expect(hidden.status).toBe(400);
+    expect(hidden.body.error).toContain("Remove the invisible character U+202E");
     expect((await call("POST", `/api/tasks/${task.id}/send`, { text: "hi" })).status).toBe(409);
     expect((await call("POST", `/api/tasks/${task.id}/stop`)).status).toBe(409);
     expect((await call("POST", `/api/tasks/${task.id}/continue`)).status).toBe(409);

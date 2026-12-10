@@ -76,6 +76,9 @@ test("the rooms routes answer clear errors", async () => {
   expect((await send("/api/rooms/../x/messages", { text: "x" })).status).toBe(404);
   const empty = await send(`/api/rooms/${room.id}/messages`, { text: "" });
   expect(empty.status).toBe(400);
+  const hidden = await send(`/api/rooms/${room.id}/messages`, { text: "@Mira go\u200b" });
+  expect(hidden.status).toBe(400);
+  expect(await hidden.text()).toContain("U+200B");
   const busy = await send(`/api/rooms/${room.id}/members`, { taskId: mira.id });
   expect(busy.status).toBe(409);
   expect(((await busy.json()) as { error: string }).error).toContain("already in this room");

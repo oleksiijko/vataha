@@ -1364,7 +1364,9 @@ export const unsavedWorkSchema = errorBodySchema.extend({
 export type UnsavedWork = z.infer<typeof unsavedWorkSchema>;
 
 /** Body of /api/tasks/:id/send and /api/setup/send. */
-export const sendMessageSchema = z.object({ text: z.string().trim().min(1).max(L.MESSAGE_MAX) });
+export const sendMessageSchema = z.object({
+  text: z.string().trim().min(1).max(L.MESSAGE_MAX).superRefine(visibleAs("text")),
+});
 export type SendMessage = z.infer<typeof sendMessageSchema>;
 
 /** `before` is an item seq; pages go backwards from the newest item. */
@@ -1402,7 +1404,7 @@ export const permissionAnswerSchema = z.object({ optionId: z.string().min(1).nul
 export type PermissionAnswer = z.infer<typeof permissionAnswerSchema>;
 
 export const questionAnswerSchema = z.object({
-  answer: z.string().trim().min(1).max(L.MESSAGE_MAX),
+  answer: z.string().trim().min(1).max(L.MESSAGE_MAX).superRefine(visibleAs("text")),
 });
 export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;
 
@@ -1456,7 +1458,7 @@ export type RoomMessagesPage = z.infer<typeof roomMessagesPageSchema>;
 
 /** A user post; "@handle" in the text names a member. */
 export const postRoomMessageSchema = z.object({
-  text: z.string().trim().min(1).max(L.ROOM_MESSAGE_MAX),
+  text: z.string().trim().min(1).max(L.ROOM_MESSAGE_MAX).superRefine(visibleAs("text")),
 });
 export type PostRoomMessage = z.infer<typeof postRoomMessageSchema>;
 
@@ -1633,6 +1635,7 @@ export const roomPostInputSchema = z.object({
     .trim()
     .min(1, "Write the message in text")
     .max(L.ROOM_MESSAGE_MAX)
+    .superRefine(visibleAs("text"))
     .describe("The message for the room."),
   to: z
     .array(

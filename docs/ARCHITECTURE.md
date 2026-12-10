@@ -1205,12 +1205,14 @@ Global frames go to every client. Item frames go only to clients that sent
   `src/shared/hidden-chars.ts`, adapted from agetor. `command` (commands, refs,
   ids, models, URLs) refuses every control, format, private-use and
   default-ignorable character; `line` (names, titles, paths) and `text`
-  (prompts, instructions) allow only what real text needs, in context: emoji
+  (prompts, instructions, messages) allow only what real text needs, in context: emoji
   joiners and presentation selectors, keycaps, the England/Scotland/Wales
   flags, and the joiners of Arabic-family and Indic words. The error names the
   code point and its position. It is the only check: agents, tasks, projects,
   notes (titles and ref paths `line`, bodies `text`, and the resolved file
-  name of a ref), flows (section 10), the project file (`instructions` as
+  name of a ref), messages (a task's or the setup chat's, an answer to a
+  question, a room post by the user or by the `room_post` tool, all `text`),
+  flows (section 10), the project file (`instructions` as
   `text`, globs `line`, branch templates, rule commands and agent launch
   arguments `command`), imports and the `set_status` tool (`line`, after line
   breaks fold to a space). Text shown to an engine inside a fence is also

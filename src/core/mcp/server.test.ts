@@ -182,6 +182,11 @@ describe("keys", () => {
     expect(posted.isError).toBe(false);
     expect(rooms.messages(room.id, { limit: 10 }).messages.map((m) => m.text)).toEqual(["hello"]);
     expect(rooms.messages(otherRoom.id, { limit: 10 }).messages).toEqual([]);
+    // A post is text: a bidi override is refused, nothing is posted.
+    const hidden = await call(client, "room_post", { text: "done\u202e" });
+    expect(hidden.isError).toBe(true);
+    expect(hidden.text).toContain("U+202E");
+    expect(rooms.messages(room.id, { limit: 10 }).messages).toHaveLength(1);
     rooms.postFromUser(otherRoom.id, "secret plans");
     expect((await call(client, "room_read", {})).text).not.toContain("secret plans");
   });
