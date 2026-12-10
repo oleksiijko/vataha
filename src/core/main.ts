@@ -4,6 +4,11 @@ import type { Server } from "bun";
 import { type Advisor, createAdvisor } from "./advisor/advisor";
 import { advisorRoutes } from "./advisor/routes";
 import { type Bus, createBus } from "./bus";
+import { agentLaunchRoutes, createAgentLaunch } from "./config/agent-launch";
+import { bundleRoutes, databaseFlowBundleStore, type FlowBundleStore } from "./config/bundle";
+import { createProjectConfig } from "./config/config";
+import { connectionAccessRoutes, createConnectionAccess } from "./config/connection-access";
+import { configRoutes } from "./config/routes";
 import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
 import { listItems } from "./db/rows";
@@ -22,6 +27,7 @@ import { registerCrewTools } from "./mcp/tools-crew";
 import { createNoteService } from "./notes/notes";
 import { noteRoutes, registerNoteTools } from "./notes/routes";
 import { onStopSignal } from "./platform/process";
+import { createPermissionPolicy } from "./policy/policy";
 import { createRoomService, type Rooms } from "./rooms/rooms";
 import { roomRoutes } from "./rooms/routes";
 import {
@@ -86,6 +92,11 @@ export interface CoreServices {
   sessions?: (ctx: ServiceContext) => SessionManager;
   /** The built-in engines; by default every supported engine (plus the fake one with VATAHA_FAKE_ENGINE=1). */
   engines?: BuiltinEngine[];
+  /**
+   * Section 19: where export and import read and write flows. The flows service passes its
+   * own store; until then flows are read and written straight from the `flows` table.
+   */
+  flowBundleStore?: (ctx: ServiceContext) => FlowBundleStore;
 }
 
 /** Reads VATAHA_PORT, VATAHA_DATA_DIR and VATAHA_DEV_UI. Throws on a malformed value. */
@@ -129,9 +140,18 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...(services.engines ? { builtins: services.engines } : {}),
     });
     const connections = createConnections(db);
+    // Section 19: project configuration, per-agent launch settings, connection access.
+    const projectConfig = createProjectConfig({ db, bus });
+    const launch = createAgentLaunch(db);
+    const access = createConnectionAccess(db);
     // Known once the server listens; engines read it when their session opens, never before.
     let coreUrl = "";
-    const mcpServersFor = createMcpServersFor({ db, baseUrl: () => coreUrl, connections });
+    const mcpServersFor = createMcpServersFor({
+      db,
+      baseUrl: () => coreUrl,
+      connections,
+      allowed: access.allows,
+    });
     const notes = createNoteService({ db, bus });
     let sessions: SessionManager;
     let pageItems: ItemPager;
@@ -144,6 +164,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         bus,
         engines,
         mcpServersFor,
+        permissionPolicy: createPermissionPolicy({ db, rulesFor: projectConfig.rulesFor }),
+        launchExtras: launch.extrasFor,
         // A task session's preamble is followed by the project notes, read when it is sent.
         preambleContext: async (session, prompt) =>
           session.taskId === null ? null : notes.promptSection(session.taskId, prompt),
@@ -151,9 +173,21 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       sessions = manager;
       pageItems = manager.pageItems;
     }
-    const taskRuntime = createTaskService({ ...ctx, sessions });
+    const taskRuntime = createTaskService({
+      ...ctx,
+      sessions,
+      settingsFor: projectConfig.settingsFor,
+    });
     tasks = taskRuntime;
-    const roomService = createRoomService({ db, bus, tasks: taskRuntime, sessions });
+    // A raised limit of working tasks starts waiting tasks at once.
+    projectConfig.onChange((projectId) => taskRuntime.releaseSlots(projectId));
+    const roomService = createRoomService({
+      db,
+      bus,
+      tasks: taskRuntime,
+      sessions,
+      limitsFor: projectConfig.limitsFor,
+    });
     rooms = roomService;
     const mcpTools = createMcpToolRegistry();
     registerCrewTools(mcpTools, { db, rooms: roomService, tasks: taskRuntime, sessions });
@@ -166,7 +200,12 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...metaRoutes({ db, engines: () => engines.list() }),
       ...engineRoutes({ engines }),
       ...sessionRoutes({ sessions }),
-      ...projectRoutes({ db, bus, dataDir: config.dataDir }),
+      ...projectRoutes({
+        db,
+        bus,
+        dataDir: config.dataDir,
+        commandsLocked: projectConfig.commandsLocked,
+      }),
       ...agentRoutes({ db, bus }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
@@ -175,6 +214,15 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...noteRoutes({ db, notes }),
       ...mcpRoutes({ db, registry: mcpTools }),
       ...advisorRoutes({ advisor: advisorService }),
+      ...configRoutes({ config: projectConfig }),
+      ...agentLaunchRoutes({ launch }),
+      ...connectionAccessRoutes({ access }),
+      ...bundleRoutes({
+        db,
+        bus,
+        flows: services.flowBundleStore?.(ctx) ?? databaseFlowBundleStore(db),
+        launch,
+      }),
     ];
     // After the task service subscribed to the bus, so it hears about these turns.
     markInterruptedTurns(db, bus);
@@ -191,6 +239,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const port = running.port ?? config.port;
     const url = `http://127.0.0.1:${port}`;
     coreUrl = url;
+    // Tasks that waited for a slot when the core stopped start now, in their order.
+    taskRuntime.releaseSlots();
     return {
       config,
       url,

@@ -43,6 +43,8 @@ const REASON_WORDS: Record<AttentionKind, string> = {
   interrupted: "interrupted turns",
   room_paused: "paused rooms",
   gate: "gate approvals",
+  // Section 19: a task at its token budget needs the user to raise it or continue anyway.
+  budget: "used-up token budgets",
 };
 const reasonWords = (kind: AttentionKind | null) =>
   kind === null ? "reasons that were not recorded" : REASON_WORDS[kind];

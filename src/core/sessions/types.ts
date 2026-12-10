@@ -123,6 +123,11 @@ export interface SessionManager {
    * `cancelled`; queued prompts are held and sent first when the next prompt arrives.
    */
   stop(sessionId: string): Promise<void>;
+  /**
+   * Sends the prompts held by `stop` without a new prompt. Returns false when none are
+   * held. (Section 19: a task past its token budget continues this way.)
+   */
+  release(sessionId: string): boolean;
   /** Stops every child; called once when the core shuts down. */
   stopAll(): Promise<void>;
   /** Appends a `notice` item outside any turn (setup-command output, check results). Throws for an unknown session. */

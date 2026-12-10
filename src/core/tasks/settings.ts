@@ -11,6 +11,8 @@ import { HttpError, json, type RouteModule, readBody } from "../http/server";
 export const SETTINGS = {
   /** The agent a new task gets when none was chosen and no task was created before. */
   defaultAgentId: idSchema.nullable(),
+  /** Section 19: browser notifications when something needs the user; off until turned on. */
+  notifications: z.boolean(),
 } satisfies Record<string, z.ZodType>;
 
 type SettingKey = keyof typeof SETTINGS;
@@ -38,7 +40,11 @@ export function settingsRoutes(deps: { db: Db }): RouteModule {
         const { value } = await readBody(req, settingValueSchema);
         const parsed = SETTINGS[key].safeParse(value);
         if (!parsed.success) throw new HttpError(400, `${key}: ${z.prettifyError(parsed.error)}`);
-        if (key === "defaultAgentId" && parsed.data !== null && !getAgent(db, parsed.data)) {
+        if (
+          key === "defaultAgentId" &&
+          typeof parsed.data === "string" &&
+          !getAgent(db, parsed.data)
+        ) {
           throw new HttpError(400, "defaultAgentId: no such agent.");
         }
         db.query(

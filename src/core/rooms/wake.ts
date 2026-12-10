@@ -5,14 +5,10 @@
 // completes, with whatever is still unread then (so messages it already read with
 // room_read are not shown again, and nothing at all is sent when nothing is left).
 
+import type { Limits } from "@shared/config";
 import type { RoomMessage } from "@shared/contracts";
 import { randomHex } from "@shared/ids";
-import {
-  ROOM_DIGEST_MAX_BYTES,
-  ROOM_DIGEST_MAX_MESSAGES,
-  ROOM_MAX_DEPTH,
-  ROOM_MAX_WAKES_PER_HOUR,
-} from "@shared/limits";
+import { DEFAULT_LIMITS, ROOM_DIGEST_MAX_BYTES, ROOM_DIGEST_MAX_MESSAGES } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { getRoom, getSession, getTask, getTaskSession } from "../db/rows";
@@ -247,6 +243,8 @@ export interface WakerDeps {
   /** The member's read mark moved. */
   readChanged(roomId: string): void;
   now(): number;
+  /** Section 19: the limits of a member's project (wake depth, wakes per hour); defaults when omitted. */
+  limitsFor?: (projectId: string) => Limits;
 }
 
 /** What naming a member in a message did. */
@@ -315,14 +313,15 @@ export function createWaker(deps: WakerDeps): Waker {
         ),
       ) + 1;
 
-    if (depth > ROOM_MAX_DEPTH) {
-      const reason = `Agents woke each other ${ROOM_MAX_DEPTH} times in a row without you.`;
+    const limits = deps.limitsFor?.(task.projectId) ?? DEFAULT_LIMITS;
+    if (depth > limits.roomMaxDepth) {
+      const reason = `Agents woke each other ${limits.roomMaxDepth} times in a row without you.`;
       deps.selfPause(roomId, reason);
       return { kind: "paused", reason };
     }
     const at = deps.now();
-    if (countWakesSince(db, roomId, taskId, at - HOUR_MS) >= ROOM_MAX_WAKES_PER_HOUR) {
-      const reason = `@${member.handle} was woken ${ROOM_MAX_WAKES_PER_HOUR} times in the last hour.`;
+    if (countWakesSince(db, roomId, taskId, at - HOUR_MS) >= limits.roomWakesPerHour) {
+      const reason = `@${member.handle} was woken ${limits.roomWakesPerHour} times in the last hour.`;
       deps.selfPause(roomId, reason);
       return { kind: "paused", reason };
     }

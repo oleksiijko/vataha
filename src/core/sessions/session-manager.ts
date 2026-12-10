@@ -122,6 +122,8 @@ export interface SessionManagerDeps {
   mcpServersFor?: (session: Session) => McpServerSpec[];
   /** Rules consulted before a permission request reaches the user; by default always "ask". */
   permissionPolicy?: PermissionPolicy;
+  /** Section 19: an agent's extra engine arguments and variables, added when its session opens. */
+  launchExtras?: (agentId: string | null) => { args: string[]; env: Record<string, string> };
   idleStopMs?: number;
   cancelGraceMs?: number;
   /**
@@ -175,6 +177,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
   const { db, bus } = deps;
   const mcpServersFor = deps.mcpServersFor ?? (() => []);
   const permissionPolicy = deps.permissionPolicy ?? ASK_ALWAYS;
+  const launchExtras = deps.launchExtras ?? (() => ({ args: [], env: {} }));
   const idleStopMs = deps.idleStopMs ?? SESSION_IDLE_STOP_MS;
   const cancelGraceMs = deps.cancelGraceMs ?? CANCEL_GRACE_MS;
   const lives = new Map<string, Live>();
@@ -357,6 +360,15 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   // ─── Permissions and questions ─────────────────────────────────────────────────────────
 
+  /** The folder or file a tool's input names (Grep and Glob send it there, not as a location). */
+  const inputPaths = (input: unknown): string[] => {
+    if (typeof input !== "object" || input === null) return [];
+    return ["path", "file_path", "directory"].flatMap((key) => {
+      const value = (input as Record<string, unknown>)[key];
+      return typeof value === "string" && value !== "" ? [value] : [];
+    });
+  };
+
   function policyDecision(live: Live, tool: ToolItem | undefined): "allow" | "deny" | "ask" {
     try {
       return permissionPolicy.decide({
@@ -367,7 +379,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
           kind: tool?.toolKind ?? "other",
           title: tool?.title ?? "Tool call",
           command: commandInputSchema.safeParse(tool?.input).data?.command ?? null,
-          paths: tool?.locations.map((l) => l.path) ?? [],
+          paths: [...(tool?.locations.map((l) => l.path) ?? []), ...inputPaths(tool?.input)],
         },
       });
     } catch (error) {
@@ -495,27 +507,40 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const abort = new AbortController();
     live.openAbort = abort;
     let current: EngineSession | null = null;
-    const opened = await openEngineSession(engine, {
-      signal: abort.signal,
-      cwd: session.cwd,
-      mcpServers: mcpServersFor(session),
-      resumeId: session.engineSessionId,
-      model: live.launch.model,
-      mode: live.launch.engineMode,
-      autonomy: live.launch.autonomy,
-      handlers: {
-        onEvent: (event) => onEvent(live, event),
-        onPermission: (request, signal) => onPermission(live, request, signal),
-        onSessionId: (engineSessionId) => saveEngineSessionId(live, engineSessionId),
-        onExit: (problem) => {
-          if (current === null || live.engine !== current) return;
-          live.engine = null;
-          // A running turn reports the failure through its prompt; between turns, say why
-          // the next one starts a new child.
-          if (!live.turn) console.error(`[sessions] engine of ${session.id} ended: ${problem}`);
+    const extras = launchExtras(live.launch.agentId);
+    const withExtras = <T extends { args: string[]; env?: Record<string, string> }>(l: T): T => ({
+      ...l,
+      args: [...l.args, ...extras.args],
+      env: { ...l.env, ...extras.env },
+    });
+    const opened = await openEngineSession(
+      {
+        ...engine,
+        launch: withExtras(engine.launch),
+        exec: engine.exec && withExtras(engine.exec),
+      },
+      {
+        signal: abort.signal,
+        cwd: session.cwd,
+        mcpServers: mcpServersFor(session),
+        resumeId: session.engineSessionId,
+        model: live.launch.model,
+        mode: live.launch.engineMode,
+        autonomy: live.launch.autonomy,
+        handlers: {
+          onEvent: (event) => onEvent(live, event),
+          onPermission: (request, signal) => onPermission(live, request, signal),
+          onSessionId: (engineSessionId) => saveEngineSessionId(live, engineSessionId),
+          onExit: (problem) => {
+            if (current === null || live.engine !== current) return;
+            live.engine = null;
+            // A running turn reports the failure through its prompt; between turns, say why
+            // the next one starts a new child.
+            if (!live.turn) console.error(`[sessions] engine of ${session.id} ended: ${problem}`);
+          },
         },
       },
-    });
+    );
     if (abort.signal.aborted) {
       await opened.session.close();
       throw new Error("The session was stopped while its engine started");
@@ -838,6 +863,14 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
           },
         });
       });
+    },
+
+    release(sessionId) {
+      const live = load(sessionId);
+      if (!live.held || live.queue.length === 0) return false;
+      live.held = false;
+      runNext(live);
+      return true;
     },
 
     isBusy(sessionId) {

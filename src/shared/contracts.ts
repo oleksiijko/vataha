@@ -20,11 +20,11 @@ export const engineIdSchema = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "Use lowercase letters, digits and dashes");
 
-const nameInput = z.string().trim().min(1, "Required").max(L.NAME_MAX);
+export const nameInput = z.string().trim().min(1, "Required").max(L.NAME_MAX);
 const titleInput = z.string().trim().min(1, "Required").max(L.TITLE_MAX);
 const promptInput = z.string().trim().min(1, "Required").max(L.PROMPT_MAX);
 /** One line on every platform: `cmd /c` runs only the first line of a longer one. */
-const commandInput = z
+export const commandInput = z
   .string()
   .trim()
   .min(1)
@@ -129,7 +129,16 @@ export const isolationSchema = z.enum(["worktree", "none"]);
 export type Isolation = z.infer<typeof isolationSchema>;
 
 export const attentionSchema = z.object({
-  kind: z.enum(["permission", "question", "failed", "interrupted", "room_paused", "gate"]),
+  /** "budget": the task's token budget is used up (section 19). */
+  kind: z.enum([
+    "permission",
+    "question",
+    "failed",
+    "interrupted",
+    "room_paused",
+    "gate",
+    "budget",
+  ]),
   detail: z.string(),
 });
 export type Attention = z.infer<typeof attentionSchema>;
