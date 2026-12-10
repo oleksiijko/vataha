@@ -9,6 +9,7 @@ import type { ExportDocument, ImportResult, ProjectConfigView } from "@shared/co
 import {
   type AdvisorView,
   type Agent,
+  type AgentRecord,
   type ApplyTipResult,
   type Autonomy,
   type Block,
@@ -1043,6 +1044,111 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
       expect(after.tips.map((t) => t.id)).toContain(tipOf(steadyCodex));
     } finally {
       await exec.dispose();
+    }
+  });
+
+  test("a flow card's notice-only session is never opened, counted or swept at a restart", async () => {
+    const dataDir = makeTempDir();
+    const repo = await makeRepo();
+    dirs.push(dataDir, repo);
+    const first = await startTestCore({ dataDir });
+    let cardId = "";
+    let noticeSessionId = "";
+    try {
+      const to = client(first);
+      const project = await to.post<Project>("/api/projects", { path: repo }, 201);
+      await to.request("PATCH", `/api/projects/${project.id}`, {
+        setupCommand: bunLine("console.log('ready')"),
+      });
+      const agent = await to.post<Agent>(
+        "/api/agents",
+        { name: "Card builder", engineId: "fake", autonomy: "free" },
+        201,
+      );
+      const block: Block = {
+        id: "Build",
+        name: "Build",
+        position: { x: 0, y: 0 },
+        type: "agent",
+        agentId: agent.id,
+        instructions: 'mcp:finish {"summary":"built"}',
+        access: "write",
+      };
+      const flow = await to.post<Flow>(
+        "/api/flows",
+        {
+          name: "Setup first",
+          graph: { blocks: [block], edges: [], startBlockId: "Build", maxSteps: 5 },
+        },
+        201,
+      );
+      const run = await to.post<FlowRun>(
+        `/api/flows/${flow.id}/run`,
+        { projectId: project.id, goal: "Build it." },
+        201,
+      );
+      await eventually(async () => {
+        const view = await to.get<FlowRunView>(`/api/flow-runs/${run.id}`);
+        return view.run.status === "completed" || undefined;
+      });
+      cardId = run.taskId;
+      const notices = getTaskSession(first.db, cardId);
+      if (!notices) throw new Error("The setup report has no session");
+      noticeSessionId = notices.id;
+      expect(notices.engineId).toBe("");
+      const cardItems = (await to.get<ItemsPage>(`/api/tasks/${cardId}/items?limit=200`)).items;
+      expect(cardItems.map((i) => i.kind)).toEqual(["notice"]);
+
+      // Opening or resuming: refused before any turn exists.
+      await to.request("POST", `/api/tasks/${cardId}/send`, { text: "hello" }, 409);
+      await to.request("POST", `/api/tasks/${cardId}/continue`, undefined, 409);
+      await expect(
+        first.services.sessions.prompt(noticeSessionId, { text: "hello", origin: "user" }),
+      ).rejects.toThrow("only holds notices");
+      // A room message wakes members; the card is not one.
+      const card = (await to.get<Task[]>("/api/tasks")).find((t) => t.id === cardId);
+      if (!card?.roomId) throw new Error("The card has no room");
+      await to.post(`/api/rooms/${card.roomId}/messages`, { text: "Anyone there?" }, 201);
+      await Bun.sleep(200);
+      expect(listTurns(first.db, noticeSessionId)).toEqual([]);
+
+      // The Advisor and usage count turns, and the notice-only session has none: the card
+      // reports no usage, and only the block task's turns are in the agent's record.
+      expect(card.usage).toBeNull();
+      const blockTurns = (await to.get<Task[]>("/api/tasks"))
+        .filter((t) => t.parentTaskId === cardId)
+        .flatMap((t) => {
+          const session = getTaskSession(first.db, t.id);
+          return session ? listTurns(first.db, session.id) : [];
+        })
+        .filter((t) => t.status === "completed");
+      const records = await to.get<AgentRecord[]>("/api/advisor/agents");
+      expect(records.find((r) => r.agentId === agent.id)?.medianTurnMs.sample).toBe(
+        blockTurns.length,
+      );
+      expect(records.every((r) => r.agentId !== null)).toBe(true);
+      await to.get<AdvisorView>(`/api/advisor?projectId=${project.id}&days=7`);
+      expect((await to.get<Engine[]>("/api/engines")).map((e) => e.id)).not.toContain("");
+    } finally {
+      await first.stop();
+    }
+    // As a crash mid-run would leave the card: working.
+    const db = new Database(join(dataDir, "vataha.sqlite"), { strict: true });
+    db.query("UPDATE tasks SET status = 'working', attention = NULL WHERE id = ?1").run(cardId);
+    db.close();
+
+    // The restart sweep leaves the card and its notices as they were: its flow owns its
+    // status, and the notice-only session had no turn to interrupt.
+    const second = await startTestCore({ dataDir });
+    try {
+      const to = client(second);
+      const card = (await to.get<Task[]>("/api/tasks")).find((t) => t.id === cardId);
+      expect(card).toMatchObject({ status: "working", attention: null });
+      expect(listTurns(second.db, noticeSessionId)).toEqual([]);
+      const items = (await to.get<ItemsPage>(`/api/tasks/${cardId}/items?limit=200`)).items;
+      expect(items.map((i) => i.kind)).toEqual(["notice"]);
+    } finally {
+      await second.stop();
     }
   });
 });

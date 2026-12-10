@@ -829,6 +829,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
     async prompt(sessionId, input) {
       const live = load(sessionId);
+      // A flow card's chat (engine id "") only holds notices such as the setup report: every
+      // send, wake and continue ends here, before a turn exists or an engine is looked for.
+      if (live.session.engineId === "") {
+        throw new HttpError(409, "This chat only holds notices; it has no agent to send to.");
+      }
       live.held = false;
       if (live.turn || live.queue.length > 0) {
         enqueue(live, input);

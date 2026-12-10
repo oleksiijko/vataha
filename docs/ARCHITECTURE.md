@@ -976,8 +976,10 @@ tasks do). It never holds the run's queue: the block shows as preparing
 (`active.preparing`), the command runs through the same code a task's first
 prompt uses, and its end comes back as an event, like a command block's. Success
 starts the block; failure blocks the run with the setup report as the reason
-and posts the same notice on the flow card's chat (a session that only holds
-notices; it never starts an engine). Stop, delete and archive stop the setup
+and posts the same notice on the flow card's chat (a session with engine id
+`""` that only holds notices: the session manager refuses any prompt to it, so
+no send, wake or continue starts an engine; it has no turns, so the Advisor,
+usage and the restart sweep never count it). Stop, delete and archive stop the setup
 command's process tree at once. The replay shows each setup run as one `setup`
 event with its outcome (`done`, `failed`, `stopped`). A graph has at most
 50 blocks and 200 edges (`limits.ts`, enforced by its zod schema); block names
