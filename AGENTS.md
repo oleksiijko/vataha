@@ -23,7 +23,11 @@ bun run build      # production build of the UI
 
 ## Rules
 
-- **Original code only.** Do not copy code from other projects. Use libraries
+- **Sources.** Code may be adapted from agetor (MIT, <https://github.com/alamops/agetor>):
+  rewrite it to this project's architecture, types, vocabulary and rules, start the
+  file with `// Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.`, and keep
+  `THIRD_PARTY_NOTICES.md` in place. Do not carry over its product name, env variable
+  names or tmux-based process hosting. Copy code from no other project; use libraries
   through their published packages.
 - **Vocabulary.** Engine, Agent, Project, Task, Session, Turn, Item, Room, Flow,
   Block, Connection — as defined in the architecture. No synonyms.

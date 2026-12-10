@@ -35,7 +35,8 @@ temporary data folder; never point a test at `~/.vataha`.
   it pass.
 - Database changes are new numbered migrations; an applied migration is never
   edited.
-- Write original code. Use libraries through their published packages.
+- Write original code, or adapt code from agetor under the rule in `AGENTS.md` ("Sources").
+  Use libraries through their published packages.
 
 By contributing you agree that your work is released under the
 [MIT License](LICENSE) and that you follow the [code of conduct](CODE_OF_CONDUCT.md).
