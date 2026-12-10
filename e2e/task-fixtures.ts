@@ -181,5 +181,7 @@ export async function openTask(page: Page, setup: Setup = {}): Promise<Task> {
     route.fulfill({ json: { messages: ROOM_MESSAGES, hasMore: false } }),
   );
   await openApp(page, `/tasks/${task.id}`, { state, theme: setup.theme });
+  // The page's code loads on first visit; keys pressed before it replaces the skeleton are lost.
+  await page.getByRole("status", { name: "Loading the task" }).waitFor({ state: "detached" });
   return task;
 }
