@@ -1,4 +1,4 @@
-import type { Room, RoomMessage } from "@shared/contracts";
+import type { Room, RoomMessage, RoomPauseKind } from "@shared/contracts";
 
 export interface PostInput {
   sender: "user" | "agent" | "system";
@@ -25,6 +25,6 @@ export interface RoomService {
   post(roomId: string, message: PostInput): RoomMessage;
   /** Unread messages for that member, oldest first; marks them read. */
   read(roomId: string, taskId: string): RoomMessage[];
-  pause(roomId: string, reason: string): void;
+  pause(roomId: string, reason: string, kind: RoomPauseKind): void;
   resume(roomId: string): void;
 }

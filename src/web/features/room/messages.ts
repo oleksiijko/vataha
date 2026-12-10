@@ -75,19 +75,9 @@ export function groupMessages(messages: readonly RoomMessage[], now: number): Me
   return blocks;
 }
 
-/**
- * The reasons the core pauses a room with when it stops itself at a limit
- * (src/core/rooms/wake.ts). Anything else was paused by someone.
- */
-const SELF_PAUSE_REASONS = [
-  /^Agents woke each other \d+ times in a row without you\.$/,
-  /^@\S+ was woken \d+ times in the last hour\.$/,
-];
-
-/** True when the room paused itself at a limit, false when someone paused it. */
+/** True when the room paused itself at a wake limit, as the core says; false otherwise. */
 export function pausedItself(room: RoomWithMembers): boolean {
-  const reason = room.paused ? room.pauseReason : null;
-  return reason !== null && SELF_PAUSE_REASONS.some((pattern) => pattern.test(reason));
+  return room.paused && room.pauseKind === "wake-limit";
 }
 
 /** The core's "Room paused: <reason> …" line for the room's current pause. */

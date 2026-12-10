@@ -445,6 +445,7 @@ describe("status", () => {
       name: "Auth",
       paused: false,
       pauseReason: null,
+      pauseKind: null,
       createdAt: Date.now(),
     };
     insertRow(h.db, "rooms", roomToRow(room));
@@ -500,6 +501,7 @@ describe("status", () => {
       name: "Auth",
       paused: false,
       pauseReason: null,
+      pauseKind: null,
       createdAt: Date.now(),
     };
     insertRow(h.db, "rooms", roomToRow(room));
@@ -1044,6 +1046,7 @@ describe("one writer per workspace", () => {
       name: "R",
       paused: false,
       pauseReason: null,
+      pauseKind: null,
       createdAt: Date.now(),
     };
     insertRow(h.db, "rooms", roomToRow(room));

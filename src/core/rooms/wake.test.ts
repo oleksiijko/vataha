@@ -354,6 +354,7 @@ describe("loop guards", () => {
     const paused = rooms.get(room.id);
     expect(paused.paused).toBe(true);
     expect(paused.pauseReason).toContain("woke each other");
+    expect(paused.pauseKind).toBe("wake-limit");
     expect(systemTexts(room.id)).toHaveLength(1);
     expect(systemTexts(room.id)[0]).toStartWith("Room paused:");
     expect(kit.frames.some((f) => f.t === "room.updated" && f.room.paused)).toBe(true);
@@ -371,6 +372,7 @@ describe("loop guards", () => {
     await flush();
     expect(tasks.wakes).toHaveLength(ROOM_MAX_WAKES_PER_HOUR);
     expect(rooms.get(room.id).pauseReason).toContain(`woken ${ROOM_MAX_WAKES_PER_HOUR} times`);
+    expect(rooms.get(room.id).pauseKind).toBe("wake-limit");
     expect(members).toHaveLength(1);
   });
 
@@ -391,7 +393,7 @@ describe("loop guards", () => {
     const { room, members } = team("Mira", "Theo");
     const [mira, theo] = members;
     if (!mira || !theo) throw new Error("fixture");
-    rooms.pause(room.id, "Lunch");
+    rooms.pause(room.id, "Lunch", "user");
     rooms.postFromUser(room.id, "@Mira hi");
     await flush();
     expect(tasks.wakes).toEqual([]);
@@ -403,7 +405,7 @@ describe("loop guards", () => {
     await flush();
     expect(rooms.get(room.id).paused).toBe(true);
     rooms.resume(room.id);
-    expect(rooms.get(room.id)).toMatchObject({ paused: false, pauseReason: null });
+    expect(rooms.get(room.id)).toMatchObject({ paused: false, pauseReason: null, pauseKind: null });
     rooms.postFromUser(room.id, "@Theo go on");
     await flush();
     expect(tasks.wakes.map((w) => [w.taskId, w.digest.depth])).toEqual([[theo.id, 1]]);
@@ -448,7 +450,7 @@ describe("loop guards", () => {
     const sessionId = kit.sessionOf(members[0]?.id ?? "").session.id;
     sessions.busy.add(sessionId);
     rooms.postFromUser(room.id, "@Mira hi");
-    rooms.pause(room.id, "stop");
+    rooms.pause(room.id, "stop", "user");
     sessions.busy.delete(sessionId);
     kit.turn(sessionId, "completed");
     await flush();

@@ -42,6 +42,7 @@ function room(n: number, patch: Partial<RoomWithMembers> = {}): RoomWithMembers 
     name: `Room ${n}`,
     paused: false,
     pauseReason: null,
+    pauseKind: null,
     createdAt: 500,
     members: [],
     ...patch,

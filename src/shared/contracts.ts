@@ -821,11 +821,17 @@ export const ITEM_BASE_KEYS = [
 
 // ─── Rooms ───────────────────────────────────────────────────────────────────────────────
 
+/** Who paused a room: someone, the room itself at a wake limit, or anything else. */
+export const roomPauseKindSchema = z.enum(["user", "wake-limit", "other"]);
+export type RoomPauseKind = z.infer<typeof roomPauseKindSchema>;
+
 export const roomSchema = z.object({
   id: idSchema,
   name: z.string(),
   paused: z.boolean(),
   pauseReason: z.string().nullable(),
+  /** null while the room is not paused. */
+  pauseKind: roomPauseKindSchema.nullable(),
   createdAt: timestampSchema,
 });
 export type Room = z.infer<typeof roomSchema>;

@@ -79,6 +79,7 @@ test.describe("rooms, injected states", () => {
       name: "Roadmap",
       paused: false,
       pauseReason: null,
+      pauseKind: null,
       createdAt: NOW,
       members: [],
     };

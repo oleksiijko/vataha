@@ -148,6 +148,7 @@ export function sampleState(now = Date.now()): State {
         name: "API change",
         paused: false,
         pauseReason: null,
+        pauseKind: null,
         createdAt: now - 3_600_000,
         members: [],
       },

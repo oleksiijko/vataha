@@ -487,9 +487,9 @@ As built (ui-rooms), and why it differs:
   "@Ada hasn't read it yet", from the read marks the core reports. The core's
   post route answers with the message only, not with who woke; a done member
   and a failed wake arrive as the core's own system lines.
-- The pause banner says which kind of pause it is, judged from the room's
-  pause reason (the core's two self-pause sentences), not from the last
-  message. When the room stopped itself: "The room paused itself", the core's
+- The pause banner says which kind of pause it is, from the pause kind the
+  core gives with the room (`wake-limit` when it stopped itself), never from
+  the reason's words or the last message. When the room stopped itself: "The room paused itself", the core's
   reason, and that resuming lets the agents wake each other again with the
   count starting from zero. Otherwise: messages still arrive, but naming a
   member wakes nobody. The header button only changes its label ("Pause the

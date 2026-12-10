@@ -30,6 +30,7 @@ function room(patch: Partial<RoomWithMembers> = {}): RoomWithMembers {
     name: "API change",
     paused: false,
     pauseReason: null,
+    pauseKind: null,
     createdAt: NOW - 1000 * MINUTE,
     members: [
       {
@@ -225,16 +226,14 @@ describe("groupMessages", () => {
 });
 
 describe("pausedItself", () => {
-  test("reads the core's own limit reasons, whatever messages are loaded", () => {
-    // The two reasons src/core/rooms/wake.ts pauses a room with.
-    for (const reason of [
-      "Agents woke each other 6 times in a row without you.",
-      "@Wren-2 was woken 12 times in the last hour.",
-    ]) {
-      expect(pausedItself(room({ paused: true, pauseReason: reason }))).toBe(true);
-    }
-    expect(pausedItself(room({ paused: true, pauseReason: "Paused by the user." }))).toBe(false);
-    expect(pausedItself(room({ paused: true, pauseReason: "Waiting for the release." }))).toBe(
+  test("reads the pause's kind from the core, never its sentence", () => {
+    const limit = "Agents woke each other 6 times in a row without you.";
+    expect(
+      pausedItself(room({ paused: true, pauseKind: "wake-limit", pauseReason: "New words" })),
+    ).toBe(true);
+    // The core's own wording, but the user paused it: not "paused itself".
+    expect(pausedItself(room({ paused: true, pauseKind: "user", pauseReason: limit }))).toBe(false);
+    expect(pausedItself(room({ paused: true, pauseKind: "other", pauseReason: "Waiting." }))).toBe(
       false,
     );
     expect(pausedItself(room())).toBe(false);

@@ -267,6 +267,7 @@ test.describe("inbox", () => {
       name: "API change",
       paused: true,
       pauseReason: "Paused after 12 messages.",
+      pauseKind: "user",
       createdAt: Date.now() - 60_000,
       members: [
         {
@@ -280,7 +281,7 @@ test.describe("inbox", () => {
     };
     state.rooms = [room];
     await page.route(`**/api/rooms/${room.id}/resume`, (route) =>
-      route.fulfill({ json: { ...room, paused: false, pauseReason: null } }),
+      route.fulfill({ json: { ...room, paused: false, pauseReason: null, pauseKind: null } }),
     );
     await openApp(page, "/inbox", { state });
     const roomRows = page.locator('[data-inbox-group="rooms"]').getByTestId("inbox-row");

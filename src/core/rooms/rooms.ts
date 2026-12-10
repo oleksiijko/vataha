@@ -8,6 +8,7 @@ import type {
   RoomMessage,
   RoomMessagesPage,
   RoomMessagesQuery,
+  RoomPauseKind,
   RoomWithMembers,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
@@ -138,7 +139,7 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
     sessions: deps.sessions,
     now,
     selfPause(roomId, reason) {
-      pause(roomId, reason);
+      pause(roomId, reason, "wake-limit");
       post(roomId, {
         sender: "system",
         text: `Room paused: ${reason} Resume the room to let the agents continue.`,
@@ -154,7 +155,14 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
   });
 
   function create(name: string): Room {
-    const room: Room = { id: newId(), name, paused: false, pauseReason: null, createdAt: now() };
+    const room: Room = {
+      id: newId(),
+      name,
+      paused: false,
+      pauseReason: null,
+      pauseKind: null,
+      createdAt: now(),
+    };
     insertRow(db, "rooms", roomToRow(room));
     return room;
   }
@@ -267,9 +275,13 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
     return fitted;
   }
 
-  function pause(roomId: string, reason: string): void {
+  function pause(roomId: string, reason: string, kind: RoomPauseKind): void {
     get(roomId);
-    db.query("UPDATE rooms SET paused = 1, pause_reason = ?2 WHERE id = ?1").run(roomId, reason);
+    db.query("UPDATE rooms SET paused = 1, pause_reason = ?2, pause_kind = ?3 WHERE id = ?1").run(
+      roomId,
+      reason,
+      kind,
+    );
     waker.forgetRoom(roomId);
     emitRoom(roomId);
   }
@@ -278,7 +290,7 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
     get(roomId);
     transaction(db, () => {
       db.query(
-        "UPDATE rooms SET paused = 0, pause_reason = NULL, resumed_after = ?2 WHERE id = ?1",
+        "UPDATE rooms SET paused = 0, pause_reason = NULL, pause_kind = NULL, resumed_after = ?2 WHERE id = ?1",
       ).run(roomId, newestMessageId(db, roomId));
       db.query("DELETE FROM room_wakes WHERE room_id = ?1").run(roomId);
     });

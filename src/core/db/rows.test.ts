@@ -100,6 +100,7 @@ const room: Room = {
   name: "Checkout",
   paused: true,
   pauseReason: "Depth",
+  pauseKind: "wake-limit",
   createdAt: T,
 };
 

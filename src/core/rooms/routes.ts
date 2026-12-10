@@ -63,7 +63,7 @@ export function roomRoutes(deps: { rooms: Rooms }): RouteModule {
       handler: async (ctx) => {
         const id = roomId(ctx);
         const { reason } = await readBody(ctx.req, pauseRoomSchema);
-        rooms.pause(id, reason || "Paused by the user.");
+        rooms.pause(id, reason || "Paused by the user.", "user");
         return json(rooms.get(id));
       },
     },

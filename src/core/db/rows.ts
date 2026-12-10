@@ -607,6 +607,7 @@ export interface RoomRow {
   name: string;
   paused: number;
   pause_reason: string | null;
+  pause_kind: string | null;
   created_at: number;
 }
 
@@ -618,6 +619,7 @@ export function roomFromRow(row: RoomRow): Room {
       name: row.name,
       paused: bool(row.paused),
       pauseReason: row.pause_reason,
+      pauseKind: row.pause_kind,
       createdAt: row.created_at,
     },
     "rooms",
@@ -631,6 +633,7 @@ export function roomToRow(r: Room): RoomRow {
     name: r.name,
     paused: bit(r.paused),
     pause_reason: r.pauseReason,
+    pause_kind: r.pauseKind,
     created_at: r.createdAt,
   };
 }
