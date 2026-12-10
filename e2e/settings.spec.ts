@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -390,6 +391,18 @@ test.describe("settings, from injected state", () => {
     await expect(page.getByRole("switch", { name: "Notifications" })).not.toBeChecked();
     await expect(page.getByRole("switch", { name: "Notifications" })).toBeDisabled();
     await expect(page.getByText(/Your browser blocks notifications from Vataha/)).toBeVisible();
+
+    // Refused at the prompt: read again right after asking, without a reload.
+    await page.evaluate(() => {
+      localStorage.setItem("e2e.permission", "default");
+      localStorage.setItem("e2e.answer", "denied");
+    });
+    await page.reload();
+    const again = page.getByRole("switch", { name: "Notifications" });
+    await again.click();
+    await expect(again).not.toBeChecked();
+    await expect(again).toBeDisabled();
+    await expect(page.getByText(/Your browser blocks notifications from Vataha/)).toBeVisible();
   });
 });
 
@@ -763,6 +776,28 @@ test.describe("settings, against the real core", () => {
     await row("Toggled elsewhere").getByRole("switch").click();
     await expect(row("Toggled elsewhere")).toHaveCount(0);
     await removeElsewhere(kept);
+  });
+
+  test("a repository with no commits is told to commit once first", async ({ page }) => {
+    const folder = mkdtempSync(join(tmpdir(), "vataha-empty-repo-"));
+    try {
+      execFileSync("git", ["init", "--quiet", folder]);
+      const project = await coreSend<Project>(page, "POST", "/api/projects", {
+        path: folder,
+        name: "Empty repo",
+      });
+      await openApp(page, `/settings?section=projects&project=${project.id}`, { sample: false });
+      await expect(
+        page.getByText(
+          "This repository has no commits yet, so Vataha can't create a task in it. Commit once before the first task.",
+        ),
+      ).toBeVisible();
+      await page.request.delete(`/api/projects/${project.id}`, {
+        headers: { Authorization: `Bearer ${token()}` },
+      });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   test("the theme survives a reload", async ({ page }) => {

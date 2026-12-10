@@ -370,6 +370,12 @@ function Isolation({ project }: { project: Project }) {
             Try again
           </Button>
         </p>
+      ) : branches.data.branches.length === 0 && branches.data.current !== null ? (
+        // A repository whose HEAD names a branch that has no commit yet.
+        <p className="text-ui text-muted-foreground">
+          This repository has no commits yet, so Vataha can't create a task in it. Commit once
+          before the first task.
+        </p>
       ) : branches.data.current !== null || branches.data.branches.length > 0 ? (
         <p className="text-ui text-muted-foreground">
           Each task gets its own {worktree}, so tasks never change each other's files.
