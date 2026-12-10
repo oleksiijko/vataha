@@ -49,8 +49,17 @@ const reasonWords = (kind: AttentionKind | null) =>
 
 const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
 const agentRoute = (agentId: string) => `/agents?agent=${agentId}`;
-const tipId = (rule: TipRule, kind: Tip["subject"]["kind"], subject: string) =>
-  `${rule}:${kind}:${subject}`;
+/** The subject kind each rule's tips name: the middle part of their ids. */
+export const RULE_SUBJECT: Record<TipRule, Tip["subject"]["kind"]> = {
+  waiting_on_you: "project",
+  review_backlog: "project",
+  checks_fail_first: "agent",
+  rework: "agent",
+  cost_outlier: "agent",
+  file_overlap: "task",
+  earned_autonomy: "agent",
+};
+const tipId = (rule: TipRule, subject: string) => `${rule}:${RULE_SUBJECT[rule]}:${subject}`;
 
 // ─── Rules ───────────────────────────────────────────────────────────────────────────────
 
@@ -89,7 +98,7 @@ export function waitingOnYou(waiting: WaitingMetric, ctx: ProjectContext): Tip |
     evidence.topAgentMs = top.ms;
   }
   return {
-    id: tipId("waiting_on_you", "project", ctx.projectId),
+    id: tipId("waiting_on_you", ctx.projectId),
     rule: "waiting_on_you",
     severity: "warning",
     title:
@@ -125,7 +134,7 @@ export function reviewBacklog(
   if (review.longestMs !== null) evidence.longestMs = review.longestMs;
   if (review.longest) evidence.longestTaskId = review.longest.taskId;
   return {
-    id: tipId("review_backlog", "project", ctx.projectId),
+    id: tipId("review_backlog", ctx.projectId),
     rule: "review_backlog",
     severity: "warning",
     title,
@@ -146,7 +155,7 @@ export function checksFailFirst(checks: CheckCounts, agent: Agent): Tip | null {
   if (checks.checked < L.CHECKS_MIN_TASKS) return null;
   if (checks.failedFirst <= checks.checked * L.CHECKS_FAIL_FIRST_SHARE) return null;
   return {
-    id: tipId("checks_fail_first", "agent", agent.id),
+    id: tipId("checks_fail_first", agent.id),
     rule: "checks_fail_first",
     severity: "warning",
     title: `${agent.name}'s first check round failed in ${checks.failedFirst} of ${checks.checked} tasks.`,
@@ -170,7 +179,7 @@ export function rework(finished: FinishedSummary, agent: Agent): Tip | null {
   const average = finished.reworkTurns / finished.reworkTasks;
   if (average < L.REWORK_MIN_AVERAGE_TURNS) return null;
   return {
-    id: tipId("rework", "agent", agent.id),
+    id: tipId("rework", agent.id),
     rule: "rework",
     severity: "info",
     title: `You sent ${agent.name} ${average.toFixed(1)} more messages per task after it first reached Review (${finished.reworkTasks} finished tasks).`,
@@ -203,7 +212,7 @@ export function costOutlier(
   const ratio = high.median / low.median;
   if (ratio < L.COST_OUTLIER_RATIO) return null;
   return {
-    id: tipId("cost_outlier", "agent", high.agent.id),
+    id: tipId("cost_outlier", high.agent.id),
     rule: "cost_outlier",
     severity: "info",
     title: `${high.agent.name} used ${ratio.toFixed(1)}× the tokens per finished task that ${low.agent.name} did (median ${tokens(high.median)} vs ${tokens(low.median)}).`,
@@ -225,7 +234,7 @@ export function fileOverlap(pair: OverlapPair): Tip {
   const n = pair.files.length;
   const ids = [pair.a.taskId, pair.b.taskId].sort();
   return {
-    id: tipId("file_overlap", "task", ids.join("+")),
+    id: tipId("file_overlap", ids.join("+")),
     rule: "file_overlap",
     severity: "warning",
     title: `“${pair.a.title}” and “${pair.b.title}” changed ${n === 1 ? "the same file" : `${n} of the same files`}.`,
@@ -253,7 +262,7 @@ export function earnedAutonomy(record: AgentRecordMetric): Tip | null {
   const checkPart =
     checks.checked > 0 ? `, and checks passed first time in ${passed} of ${checks.checked}` : "";
   return {
-    id: tipId("earned_autonomy", "agent", agent.id),
+    id: tipId("earned_autonomy", agent.id),
     rule: "earned_autonomy",
     severity: "info",
     title: `${agent.name} finished ${finished.finished} tasks in ${record.period.days} days; you allowed ${record.permissionsAllowed} ${plural(record.permissionsAllowed, "permission request")} and refused none${checkPart}.`,

@@ -179,6 +179,47 @@ describe("the advisor service", () => {
     expect(await statusOf(() => advisor.dismiss("not a tip"))).toBe(400);
   });
 
+  test("an id names the subject kind its rule issues, or it is no tip id", async () => {
+    const kai = seed.agent({ name: "Kai" });
+    seedCleanRecord(seed, project, kai, NOW);
+    seeded(kai);
+    for (const kind of ["task", "flow", "block", "project"]) {
+      expect(await statusOf(() => advisor.apply(`earned_autonomy:${kind}:${kai.id}`))).toBe(400);
+      expect(await statusOf(() => advisor.dismiss(`earned_autonomy:${kind}:${kai.id}`))).toBe(400);
+    }
+    expect(getAgent(db, kai.id)?.autonomy).toBe("ask");
+    // file_overlap names two task ids, sorted; every other rule one id.
+    const [low, high] = [newId(), newId()].sort();
+    expect(await statusOf(() => advisor.dismiss(`file_overlap:task:${high}+${low}`))).toBe(400);
+    expect(await statusOf(() => advisor.dismiss(`rework:agent:${low}+${high}`))).toBe(400);
+  });
+
+  test("only a tip that holds now can be dismissed, and the stored list is capped", async () => {
+    const made = [`waiting_on_you:project:${project.id}`, `rework:agent:${newId()}`];
+    for (const id of made) expect(await statusOf(() => advisor.dismiss(id))).toBe(404);
+    expect(getSetting(db, DISMISSED_SETTING)).toBeUndefined();
+
+    // A full list of older dismissals still in force, written before this one.
+    const older = Object.fromEntries(
+      Array.from({ length: L.ADVISOR_DISMISSED_MAX }, (_, i) => [
+        `rework:agent:${newId()}`,
+        NOW + DAY + i,
+      ]),
+    );
+    db.query("INSERT INTO settings (key, value) VALUES (?1, ?2)").run(
+      DISMISSED_SETTING,
+      JSON.stringify(older),
+    );
+    const jo = seed.agent({ name: "Jo" });
+    seedCleanRecord(seed, project, jo, NOW);
+    seeded(jo);
+    await advisor.dismiss(`earned_autonomy:agent:${jo.id}`);
+    const stored = z.record(z.string(), z.number()).parse(getSetting(db, DISMISSED_SETTING));
+    expect(Object.keys(stored)).toHaveLength(L.ADVISOR_DISMISSED_MAX);
+    expect(stored[`earned_autonomy:agent:${jo.id}`]).toBe(NOW + L.ADVISOR_DISMISS_MS);
+    db.query("DELETE FROM settings WHERE key = ?1").run(DISMISSED_SETTING);
+  });
+
   test("a dismissed tip stays hidden for the dismissal period, then returns", async () => {
     const ines = seed.agent({ name: "Ines" });
     seedCleanRecord(seed, project, ines, NOW);
@@ -187,7 +228,7 @@ describe("the advisor service", () => {
     const recordOf = () => advisor.agentRecords().find((r) => r.agentId === ines.id);
     expect((await advisor.view(project.id, 30)).tips.map((t) => t.id)).toContain(tipId);
 
-    expect(dismissTipResultSchema.parse(advisor.dismiss(tipId))).toEqual({
+    expect(dismissTipResultSchema.parse(await advisor.dismiss(tipId))).toEqual({
       id: tipId,
       until: NOW + L.ADVISOR_DISMISS_MS,
     });
@@ -202,10 +243,13 @@ describe("the advisor service", () => {
     expect(recordOf()?.tip?.id).toBe(tipId);
 
     // A later dismissal drops the expired entry instead of keeping it forever.
-    advisor.dismiss(`review_backlog:project:${project.id}`);
+    const una = seed.agent({ name: "Una" });
+    seedCleanRecord(seed, project, una, clock);
+    seeded(una);
+    await advisor.dismiss(`earned_autonomy:agent:${una.id}`);
     expect(
       Object.keys(z.record(z.string(), z.number()).parse(getSetting(db, DISMISSED_SETTING))),
-    ).toEqual([`review_backlog:project:${project.id}`]);
+    ).toEqual([`earned_autonomy:agent:${una.id}`]);
     clock = NOW;
   });
 
@@ -347,6 +391,11 @@ describe("the advisor routes", () => {
     );
     expect(after.tips).toEqual([]);
     await request("POST", "/api/advisor/tips/nonsense/dismiss", 400);
+    await request(
+      "POST",
+      `/api/advisor/tips/${encodeURIComponent(`waiting_on_you:project:${project.id}`)}/dismiss`,
+      404,
+    );
   });
 });
 

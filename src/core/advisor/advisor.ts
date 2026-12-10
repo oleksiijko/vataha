@@ -9,15 +9,17 @@ import {
   type ApplyTipResult,
   type DismissTipResult,
   type Figure,
+  idSchema,
   type Tip,
   timestampSchema,
   tipIdSchema,
+  tipRuleSchema,
 } from "@shared/contracts";
 import * as L from "@shared/limits";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
-import { getAgent, getSetting } from "../db/rows";
+import { getAgent, getProject, getSetting, getTask } from "../db/rows";
 import { HttpError } from "../http/server";
 import { updateAgent } from "../tasks/agents";
 import {
@@ -27,7 +29,7 @@ import {
   periodOf,
   projectMetrics,
 } from "./metrics";
-import { earnedAutonomy, projectTips } from "./rules";
+import { earnedAutonomy, projectTips, RULE_SUBJECT } from "./rules";
 
 /** Setting that maps a dismissed tip's id to the time it comes back. */
 export const DISMISSED_SETTING = "advisor.dismissed";
@@ -41,7 +43,7 @@ export interface Advisor {
   /** Recomputes the tip and performs its action; 409 when it no longer holds. */
   apply(tipId: string): ApplyTipResult;
   /** Hides the tip for ADVISOR_DISMISS_MS. */
-  dismiss(tipId: string): DismissTipResult;
+  dismiss(tipId: string): Promise<DismissTipResult>;
   dispose(): void;
 }
 
@@ -213,29 +215,72 @@ export function createAdvisor(deps: { db: Db; bus: Bus; now?: () => number }): A
     };
   }
 
-  const parseTipId = (id: string) => {
+  function answer(projectId: string, days: AdvisorDays): Promise<ProjectAnswer> {
+    const key = `${projectId}:${days}`;
+    const cached = projects.get(key);
+    if (fresh(cached)) return cached.value;
+    const value = computeProject(projectId, days);
+    const entry = { at: now(), value };
+    projects.set(key, entry);
+    // A failed computation is not cached; the next request tries again.
+    value.catch(() => {
+      if (projects.get(key) === entry) projects.delete(key);
+    });
+    return value;
+  }
+
+  /** Only an id the Advisor issues: a rule, the subject kind it names, and well-formed ids. */
+  function parseTipId(id: string) {
     const parsed = tipIdSchema.safeParse(id);
-    if (!parsed.success) throw new HttpError(400, `"${id}" is not a tip id.`);
-    const [rule = "", kind = "", subject = ""] = parsed.data.split(":");
-    return { id: parsed.data, rule, kind, subject };
-  };
+    const [rulePart = "", kind = "", subject = ""] = parsed.success ? id.split(":") : [];
+    const rule = tipRuleSchema.safeParse(rulePart);
+    const ids = subject.split("+");
+    const shape =
+      rule.success && rule.data === "file_overlap"
+        ? ids.length === 2 && (ids[0] ?? "") < (ids[1] ?? "")
+        : ids.length === 1;
+    if (
+      !rule.success ||
+      RULE_SUBJECT[rule.data] !== kind ||
+      !shape ||
+      !ids.every((part) => idSchema.safeParse(part).success)
+    ) {
+      throw new HttpError(400, `"${id}" is not a tip id.`);
+    }
+    return { id, rule: rule.data, kind, subject, ids };
+  }
+
+  /** Whether a tip with this id holds now, dismissed or not, in any period of its projects. */
+  async function isCurrent(tip: ReturnType<typeof parseTipId>): Promise<boolean> {
+    if (tip.rule === "earned_autonomy") {
+      const record = cachedRecords().get(tip.subject);
+      return record !== undefined && earnedAutonomy(record) !== null;
+    }
+    const projectIds =
+      tip.kind === "project"
+        ? [tip.subject]
+        : tip.kind === "task"
+          ? [getTask(db, tip.ids[0] ?? "")?.projectId ?? ""]
+          : db
+              .query<{ projectId: string }, [string]>(
+                "SELECT DISTINCT project_id AS projectId FROM tasks WHERE agent_id = ?1",
+              )
+              .all(tip.subject)
+              .map((r) => r.projectId);
+    for (const projectId of projectIds) {
+      if (!getProject(db, projectId)) continue;
+      for (const days of [7, 30] as const) {
+        if ((await answer(projectId, days)).tips.some((t) => t.id === tip.id)) return true;
+      }
+    }
+    return false;
+  }
 
   return {
     async view(projectId, days) {
-      const key = `${projectId}:${days}`;
-      let entry = projects.get(key);
-      if (!fresh(entry)) {
-        const value = computeProject(projectId, days);
-        entry = { at: now(), value };
-        projects.set(key, entry);
-        // A failed computation is not cached; the next request tries again.
-        value.catch(() => {
-          if (projects.get(key) === entry) projects.delete(key);
-        });
-      }
-      const answer = await entry.value;
+      const { view, tips } = await answer(projectId, days);
       const dismissed = readDismissed();
-      return { ...answer.view, tips: answer.tips.filter((tip) => !dismissed.has(tip.id)) };
+      return { ...view, tips: tips.filter((tip) => !dismissed.has(tip.id)) };
     },
 
     agentRecords() {
@@ -270,15 +315,22 @@ export function createAdvisor(deps: { db: Db; bus: Bus; now?: () => number }): A
       };
     },
 
-    dismiss(id) {
+    async dismiss(id) {
       const tip = parseTipId(id);
+      if (!(await isCurrent(tip))) {
+        throw new HttpError(404, "No such tip now; it may no longer hold.");
+      }
       const until = now() + L.ADVISOR_DISMISS_MS;
-      // readDismissed drops the expired entries, so the setting does not grow without end.
-      const dismissed = Object.fromEntries(readDismissed());
-      dismissed[tip.id] = until;
+      // readDismissed drops the expired entries; the cap keeps the newest dismissals.
+      const kept = [...readDismissed()].filter(([key]) => key !== tip.id);
+      kept.push([tip.id, until]);
+      kept.sort((x, y) => y[1] - x[1]);
       db.query(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      ).run(DISMISSED_SETTING, JSON.stringify(dismissed));
+      ).run(
+        DISMISSED_SETTING,
+        JSON.stringify(Object.fromEntries(kept.slice(0, L.ADVISOR_DISMISSED_MAX))),
+      );
       return { id: tip.id, until };
     },
 

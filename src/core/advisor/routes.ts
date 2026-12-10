@@ -24,7 +24,7 @@ export function advisorRoutes(deps: { advisor: Advisor }): RouteModule {
     {
       method: "POST",
       path: "/api/advisor/tips/:id/dismiss",
-      handler: ({ params }) => json(advisor.dismiss(params.id ?? "")),
+      handler: async ({ params }) => json(await advisor.dismiss(params.id ?? "")),
     },
   ];
 }

@@ -31,6 +31,8 @@ export const ADVISOR_DEFAULT_DAYS = 7;
 export const ADVISOR_RECORD_DAYS = 30;
 export const ADVISOR_CACHE_MS = MINUTE;
 export const ADVISOR_DISMISS_MS = 7 * DAY;
+/** Dismissals kept at most; the oldest go first. */
+export const ADVISOR_DISMISSED_MAX = 200;
 /** Below this many finished (done) tasks the screen says "Not enough finished work yet". */
 export const ADVISOR_ENOUGH_FINISHED = 5;
 /** `waiting_on_you`: total waiting above this much per day of the period, over enough waits and tasks. */
