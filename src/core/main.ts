@@ -209,6 +209,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       sessions,
       engines,
       store: flows,
+      maxStepsFor: (projectId) => projectConfig.limitsFor(projectId).flowMaxSteps,
     });
     flowRuns = flowRunner;
     registerFlowTools(mcpTools, flowRunner);

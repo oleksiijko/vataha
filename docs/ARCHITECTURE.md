@@ -892,7 +892,8 @@ Running a flow (`{ flowId, projectId, goal, baseRef? }`):
    a control block the user picks the way on).
 8. Cycles are allowed; `maxSteps` (default 20) bounds the run: entering a block
    counts a step, and the block that would pass the limit blocks the run;
-   retry then allows `maxSteps` more.
+   retry then allows `maxSteps` more. The project's `flowMaxSteps` limit
+   (section 19) caps both: the run uses the smaller of the two.
 9. A **race** block gives the same job to 2–3 contenders at once. Each
    contender is a hidden task with its own worktree, branched from the tip of
    the flow's branch. When every contender has called `finish` or failed, the
@@ -1514,8 +1515,9 @@ As built (`core/config/`, migration 060):
   `{ "overrideBudget": true }`, which starts a fresh budget from the current
   usage. An engine that reports no usage is never stopped;
 - check rounds and the check time limit;
-- room wake depth and wakes per hour; flow `maxSteps`. There is no flow runner
-  yet: it must use `min(graph.maxSteps, limitsFor(projectId).flowMaxSteps)`.
+- room wake depth and wakes per hour; flow steps: a run uses
+  `min(graph.maxSteps, flowMaxSteps)` steps, and each retry of a run blocked at
+  its limit allows that many more.
 
 **Permission rules.** The core evaluates them when an engine asks for
 permission, before the user is asked. The first matching rule wins. No match

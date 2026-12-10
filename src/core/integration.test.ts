@@ -5,13 +5,17 @@ import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { ProjectConfigView } from "@shared/config";
+import type { ExportDocument, ImportResult, ProjectConfigView } from "@shared/config";
 import {
   type AdvisorView,
   type Agent,
   type ApplyTipResult,
   type Autonomy,
+  type Block,
   engineSchema,
+  type Flow,
+  type FlowRun,
+  type FlowRunView,
   type Item,
   type ItemsPage,
   type NoteView,
@@ -37,6 +41,7 @@ import { z } from "zod";
 import { periodOf, projectMetrics } from "./advisor/metrics";
 import { DAY, HOUR, MINUTE, seeder } from "./advisor/test-kit";
 import { getTaskSession, listTaskEvents, listTurns } from "./db/rows";
+import { blockAgentIds } from "./flows/graph";
 import { createPermissionPolicy } from "./policy/policy";
 import { makeTempDir, startTestCore, type TestCore } from "./testing";
 import { gitOk } from "./workspaces/git";
@@ -577,7 +582,7 @@ describe("(g) a core restart", () => {
   });
 });
 
-describe("wave 2: the advisor, configuration and project notes together", () => {
+describe("wave 2: the advisor, configuration, project notes and flows together", () => {
   let core: TestCore;
   let api: ReturnType<typeof client>;
   const dirs: string[] = [];
@@ -823,5 +828,117 @@ describe("wave 2: the advisor, configuration and project notes together", () => 
       await api.get<ItemsPage>(`/api/tasks/${task.id}/items?limit=200`)
     ).items.flatMap((i) => (i.kind === "notice" ? [i.text] : []));
     expect(notices).toContain("Refused by rule: rm -rf build");
+  });
+
+  test("a flow run takes at most the project's flowMaxSteps, and each retry that many more", async () => {
+    const project = await newProject(folder({ "README.md": "hello\n" }));
+    await put(`/api/projects/${project.id}/config`, { limits: { flowMaxSteps: 1 } });
+    const agent = await newAgent("free");
+    const block = (id: string): Block => ({
+      id,
+      name: id,
+      position: { x: 0, y: 0 },
+      type: "agent",
+      agentId: agent.id,
+      instructions: `mcp:finish {"summary":"${id} done"}`,
+      access: "write",
+    });
+    const flow = await api.post<Flow>(
+      "/api/flows",
+      {
+        name: "Two steps",
+        graph: {
+          blocks: [block("First"), block("Second")],
+          edges: [{ id: "e1", from: "First", to: "Second" }],
+          startBlockId: "First",
+          maxSteps: 5,
+        },
+      },
+      201,
+    );
+    const run = await api.post<FlowRun>(
+      `/api/flows/${flow.id}/run`,
+      { projectId: project.id, goal: "Both steps." },
+      201,
+    );
+    const viewWhen = (status: FlowRun["status"]) =>
+      eventually(async () => {
+        const view = await api.get<FlowRunView>(`/api/flow-runs/${run.id}`);
+        return view.run.status === status ? view : undefined;
+      });
+    // The graph allows 5 steps, the project 1: the second block is past the limit.
+    const blocked = await viewWhen("blocked");
+    expect(blocked.run.state.blocked).toMatchObject({ kind: "max_steps", blockId: "Second" });
+    expect(blocked.run.state.blocked?.reason).toContain("Retry to allow 1 more.");
+    await api.post(`/api/flow-runs/${run.id}/retry`, {});
+    const done = await viewWhen("completed");
+    expect(done.run.state.steps).toBe(2);
+  });
+
+  test("an exported race and debate flow imports with every agent reference remapped", async () => {
+    const [builder, critic, judge] = [
+      await newAgent("ask"),
+      await newAgent("ask"),
+      await newAgent("ask"),
+    ];
+    if (!builder || !critic || !judge) throw new Error("No agents");
+    const base = { position: { x: 0, y: 0 }, instructions: "Do it." };
+    const race: Block = {
+      ...base,
+      id: "Race",
+      name: "Race",
+      type: "race",
+      contenders: [{ agentId: builder.id }, { agentId: critic.id }],
+      judge: { agentId: judge.id },
+    };
+    const debate: Block = {
+      ...base,
+      id: "Debate",
+      name: "Debate",
+      type: "debate",
+      authorAgentId: builder.id,
+      criticAgentId: critic.id,
+      maxRounds: 2,
+    };
+    const single = (b: Block) => ({ blocks: [b], edges: [], startBlockId: b.id, maxSteps: 20 });
+    await api.post<Flow>("/api/flows", { name: "Exported race", graph: single(race) }, 201);
+    await api.post<Flow>("/api/flows", { name: "Exported debate", graph: single(debate) }, 201);
+    const document = await api.get<ExportDocument>("/api/export");
+    const keys = new Set(document.agents.map((a) => a.key));
+    const exportedRefs = document.flows
+      .filter((f) => f.name.startsWith("Exported "))
+      .flatMap((f) => f.graph.blocks.flatMap(blockAgentIds));
+    expect(exportedRefs).toHaveLength(5);
+    // Keys, never this core's ids.
+    for (const ref of exportedRefs) expect(keys.has(ref)).toBe(true);
+
+    const other = await startTestCore();
+    try {
+      const to = client(other);
+      const result = await to.post<ImportResult>("/api/import", { document }, 201);
+      expect(result.plan.problems).toEqual([]);
+      const ids = new Set((await to.get<Agent[]>("/api/agents")).map((a) => a.id));
+      const imported = (await to.get<Flow[]>("/api/flows")).filter((f) =>
+        f.name.startsWith("Exported "),
+      );
+      expect(imported).toHaveLength(2);
+      for (const ref of imported.flatMap((f) => f.graph.blocks.flatMap(blockAgentIds))) {
+        expect(ids.has(ref)).toBe(true);
+      }
+      // A flow the flows service would refuse is left out of the import, with its reason.
+      const [first] = document.flows;
+      if (!first) throw new Error("Nothing was exported");
+      const twice = { ...first, name: "Twice", graph: single({ ...race, id: "Other" }) };
+      twice.graph.blocks.push(race);
+      const dry = await to.post<ImportResult>("/api/import", {
+        document: { ...document, flows: [twice] },
+        dryRun: true,
+      });
+      expect(dry.plan.problems).toEqual([
+        expect.stringContaining('was left out: Two blocks are named "Race".'),
+      ]);
+    } finally {
+      await other.dispose();
+    }
   });
 });

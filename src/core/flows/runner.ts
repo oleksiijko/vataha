@@ -15,6 +15,7 @@ import type {
   Flow,
   FlowActive,
   FlowEvent,
+  FlowGraph,
   FlowHandoff,
   FlowReplayPage,
   FlowReplayQuery,
@@ -97,6 +98,8 @@ export interface FlowRunnerDeps {
   sessions: Pick<SessionManager, "isBusy">;
   engines: Pick<EngineRegistry, "get">;
   store: FlowStore;
+  /** The project's cap on steps per run (section 19, `flowMaxSteps`); none when omitted. */
+  maxStepsFor?: (projectId: string) => number;
 }
 
 /** The run routes of section 12, the `finish` tool, and the replay of section 17. */
@@ -152,6 +155,10 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
   /** The first run of each started block task, until it has wound down. */
   const starting = new Map<string, Promise<unknown>>();
   let disposed = false;
+
+  /** Steps a run may take before it blocks, and again after each retry of that block. */
+  const stepsPerBatch = (graph: FlowGraph, projectId: string) =>
+    Math.min(graph.maxSteps, deps.maxStepsFor?.(projectId) ?? graph.maxSteps);
 
   // ─── Queue and persistence ──────────────────────────────────────────────────────────────
 
@@ -927,14 +934,15 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
   async function enterBlock(ctx: Job, blockId: string, countStep = true): Promise<void> {
     const { run } = ctx;
     const block = mustBlock(run, blockId);
-    const limit = run.state.stepLimit ?? run.snapshot.maxSteps;
+    const batch = stepsPerBatch(run.snapshot, run.state.projectId);
+    const limit = run.state.stepLimit ?? batch;
     if (countStep) {
       if (run.state.steps >= limit) {
         return setBlocked(ctx, {
           blockId,
           taskId: null,
           kind: "max_steps",
-          reason: `The run reached its limit of ${limit} steps before "${block.name}". Retry to allow ${run.snapshot.maxSteps} more.`,
+          reason: `The run reached its limit of ${limit} steps before "${block.name}". Retry to allow ${batch} more.`,
         });
       }
       run.state.steps += 1;
@@ -1566,7 +1574,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
           handoffs: [],
           waiting: null,
           blocked: null,
-          stepLimit: flow.graph.maxSteps,
+          stepLimit: stepsPerBatch(flow.graph, input.projectId),
           loops: {},
           contenders: [],
         },
@@ -1646,8 +1654,8 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
           return nextRound(ctx, active, active.debate.objections.at(-1) ?? "");
         }
         if (blocked.kind === "max_steps") {
-          ctx.run.state.stepLimit =
-            (ctx.run.state.stepLimit ?? ctx.run.snapshot.maxSteps) + ctx.run.snapshot.maxSteps;
+          const batch = stepsPerBatch(ctx.run.snapshot, ctx.run.state.projectId);
+          ctx.run.state.stepLimit = (ctx.run.state.stepLimit ?? batch) + batch;
           return enterBlock(ctx, blocked.blockId);
         }
         await abandonActive(ctx);
