@@ -38,7 +38,14 @@ import { HttpError } from "../http/server";
 import { ToolError } from "../mcp/server";
 import type { ItemPager, SessionManager } from "../sessions/types";
 import { oneLine } from "../tasks/text";
-import { type Applied, applyPlan, checkPlan, failureText, type Plan, type PlanDeps } from "./plan";
+import {
+  type Applied,
+  applyPlan,
+  checkPlan,
+  failureText,
+  type PlanDeps,
+  resolveAgents,
+} from "./plan";
 import {
   breakDownPrompt,
   type OutcomeInput,
@@ -261,21 +268,26 @@ export function createSetupService(deps: SetupDeps): SetupService {
     if (!item.breakDown && answer.runInOrder !== undefined) {
       throw new HttpError(400, "runInOrder applies only to a plan that breaks a task down.");
     }
-    const plan: Plan = {
-      items: answer.items ?? item.items,
-      breakDown: item.breakDown
-        ? { ...item.breakDown, runInOrder: answer.runInOrder ?? item.breakDown.runInOrder }
-        : null,
-    };
-    const problems = checkPlan(plan, deps);
+    const resolved = resolveAgents(
+      {
+        items: answer.items ?? item.items,
+        breakDown: item.breakDown
+          ? { ...item.breakDown, runInOrder: answer.runInOrder ?? item.breakDown.runInOrder }
+          : null,
+      },
+      db,
+    );
+    const plan = resolved.plan;
+    const problems = [...resolved.problems, ...checkPlan(plan, deps)];
     if (problems.length > 0) throw new HttpError(400, problems.join(" "));
     if (!claim(row.id, "applying")) throw alreadyAnswered(row.id);
 
     const edited =
-      answer.items !== undefined && JSON.stringify(answer.items) !== JSON.stringify(item.items);
+      answer.items !== undefined && JSON.stringify(plan.items) !== JSON.stringify(item.items);
     sessions.updateProposal(item.id, {
       status: "applying",
       items: plan.items,
+      agents: resolved.agents,
       breakDown: plan.breakDown,
     });
     const sourceId = plan.breakDown?.taskId ?? null;
@@ -401,8 +413,12 @@ export function createSetupService(deps: SetupDeps): SetupService {
     async propose(session, input, signal) {
       if (session.kind !== "setup") throw new ToolError("Only the setup chat proposes setups.");
       if (resetting) throw new ToolError(RELEASED.reset);
-      const plan: Plan = { items: input.items, breakDown: input.breakDown ?? null };
-      const problems = checkPlan(plan, deps);
+      const resolved = resolveAgents(
+        { items: input.items, breakDown: input.breakDown ?? null },
+        db,
+      );
+      const plan = resolved.plan;
+      const problems = [...resolved.problems, ...checkPlan(plan, deps)];
       if (problems.length > 0) {
         throw new ToolError(
           [
@@ -417,7 +433,8 @@ export function createSetupService(deps: SetupDeps): SetupService {
       const item = sessions.addProposal(session.id, {
         proposalId,
         summary: input.summary,
-        items: input.items,
+        items: plan.items,
+        agents: resolved.agents,
         status: "pending",
         results: null,
         breakDown: plan.breakDown,

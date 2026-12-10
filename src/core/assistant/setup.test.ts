@@ -336,6 +336,47 @@ describe("the setup chat", () => {
     );
   });
 
+  test("a task without an agent shows who will run it: the default agent, never the last used", async () => {
+    const careful = await call<Agent>(
+      "POST",
+      "/api/agents",
+      { name: "Careful", engineId: "fake", autonomy: "ask" },
+      201,
+    );
+    const free = await call<Agent>(
+      "POST",
+      "/api/agents",
+      { name: "Unleashed", engineId: "fake", autonomy: "free" },
+      201,
+    );
+    // The newest task uses the free agent: the task route alone would fall back to it.
+    await call(
+      "POST",
+      "/api/tasks",
+      { projectId: project.id, agentId: free.id, prompt: "Newest." },
+      201,
+    );
+    const plan = propose({
+      summary: "Go.",
+      items: [{ op: "create_task", ref: "t", project: project.id, prompt: "Default agent." }],
+    });
+    await say(plan);
+    expect(await agentSaid((t) => t.includes("Name the agent for item 1 (t)"))).toStartWith(
+      "mcp:propose_setup error ->",
+    );
+    await call("PUT", "/api/settings/defaultAgentId", { value: careful.id });
+    try {
+      await say(plan);
+      const card = await pendingProposal();
+      expect(card.items[0]).toMatchObject({ op: "create_task", agent: careful.id });
+      expect(card.agents).toEqual({ t: { name: "Careful", autonomy: "ask" } });
+      const outcome = await answer(card, { decision: "apply" });
+      expect(getTask(core.db, outcome.proposal.results?.[0]?.id ?? "")?.agentId).toBe(careful.id);
+    } finally {
+      await call("PUT", "/api/settings/defaultAgentId", { value: null });
+    }
+  });
+
   test("an invalid proposal is refused back to the agent, and nothing is shown or created", async () => {
     const before = await snapshot();
     await say(
@@ -410,6 +451,7 @@ describe("the setup chat", () => {
             op: "create_task",
             ref: "bad",
             project: project.id,
+            agent: builder.id,
             prompt: "Never made.",
             baseRef: "main",
           },
@@ -722,6 +764,37 @@ describe("the setup chat", () => {
         flowId: null,
       });
       expect(await agentSaid((t) => t.includes("was archived"))).toContain(source.id);
+    });
+
+    test("a part without an agent gets the task's agent, not the last one used", async () => {
+      const source = await todoTask("Mine.");
+      const other = await call<Agent>(
+        "POST",
+        "/api/agents",
+        { name: "Latest", engineId: "fake" },
+        201,
+      );
+      await call(
+        "POST",
+        "/api/tasks",
+        { projectId: project.id, agentId: other.id, prompt: "Later." },
+        201,
+      );
+      await withPlan(source, [
+        {
+          op: "create_task",
+          ref: "part",
+          project: project.id,
+          title: "Part",
+          prompt: "Only part.",
+        },
+      ]);
+      await call<SetupView>("POST", `/api/tasks/${source.id}/break-down`);
+      const card = await pendingProposal();
+      expect(card.items[0]).toMatchObject({ agent: builder.id });
+      expect(card.agents).toEqual({ part: { name: "Builder", autonomy: "ask" } });
+      const outcome = await answer(card, { decision: "apply" });
+      expect(getTask(core.db, outcome.proposal.results?.[0]?.id ?? "")?.agentId).toBe(builder.id);
     });
 
     test("a task started while its break down is applied is left as it is", async () => {

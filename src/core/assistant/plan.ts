@@ -3,6 +3,7 @@
 // route's schema and is carried out by the same service the UI uses.
 
 import {
+  type Autonomy,
   type Block,
   type BreakDown,
   type FlowGraph,
@@ -23,7 +24,7 @@ import { z } from "zod";
 import type { Bus } from "../bus";
 import type { Connections } from "../connections/connections";
 import type { Db } from "../db/db";
-import { getAgent, getProject, getTask, listAgents } from "../db/rows";
+import { getAgent, getProject, getSetting, getTask, listAgents } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError } from "../http/server";
 import type { Rooms } from "../rooms/rooms";
@@ -252,6 +253,56 @@ function linearFlow(items: SetupOperation[], fallbackAgent: string | null): Flow
     startBlockId: parts.length > 0 ? "part-1" : "",
     maxSteps: Math.max(FLOW_DEFAULT_MAX_STEPS, parts.length),
   };
+}
+
+// ─── Agents ──────────────────────────────────────────────────────────────────────────────
+
+export interface PlanAgent {
+  name: string;
+  autonomy: Autonomy;
+}
+
+export interface ResolvedPlan {
+  plan: Plan;
+  /** Who runs each create_task, by its ref. */
+  agents: Record<string, PlanAgent>;
+  problems: string[];
+}
+
+/**
+ * Names the agent of every create_task before the user sees the plan: one left out takes the
+ * agent of the task being broken down, or else the default agent setting (never "whichever
+ * was used last"). The plan is refused when neither exists.
+ */
+export function resolveAgents(plan: Plan, db: Db): ResolvedPlan {
+  const sourceId = plan.breakDown?.taskId ?? null;
+  const setting = getSetting(db, "defaultAgentId");
+  const fallback = sourceId
+    ? (getTask(db, sourceId)?.agentId ?? null)
+    : typeof setting === "string" && getAgent(db, setting)
+      ? setting
+      : null;
+  const problems: string[] = [];
+  const items = plan.items.map((item, i): SetupOperation => {
+    if (item.op !== "create_task" || item.agent !== undefined) return item;
+    if (fallback) return { ...item, agent: fallback };
+    const why = sourceId ? "the task being broken down has none" : "there is no default agent";
+    problems.push(`Name the agent for item ${i + 1} (${item.ref}); ${why}.`);
+    return item;
+  });
+  const planned = new Map(
+    items.flatMap((item) => (item.op === "create_agent" ? [[item.ref, item] as const] : [])),
+  );
+  const agents: Record<string, PlanAgent> = {};
+  for (const item of items) {
+    if (item.op !== "create_task" || item.agent === undefined) continue;
+    const made = planned.get(item.agent);
+    const stored = made ? null : getAgent(db, item.agent);
+    // "ask" is the default of the agent route.
+    if (made) agents[item.ref] = { name: made.name, autonomy: made.autonomy ?? "ask" };
+    else if (stored) agents[item.ref] = { name: stored.name, autonomy: stored.autonomy };
+  }
+  return { plan: { ...plan, items }, agents, problems };
 }
 
 // ─── Checking ────────────────────────────────────────────────────────────────────────────

@@ -615,6 +615,11 @@ export const proposalItemSchema = itemBase.extend({
   status: proposalStatusSchema,
   /** One per item, in order, once applied. */
   results: z.array(setupResultSchema).nullable(),
+  /**
+   * Who runs each create_task, by its ref: the agent `items` names (filled in when the plan
+   * left it out) and its autonomy.
+   */
+  agents: z.record(z.string(), z.object({ name: z.string(), autonomy: autonomySchema })).optional(),
   /** Set for a break down; `runInOrder` is the switch as the user left it. */
   breakDown: breakDownSchema.nullable().optional(),
 });
