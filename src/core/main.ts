@@ -11,7 +11,7 @@ import { connectionAccessRoutes, createConnectionAccess } from "./config/connect
 import { configRoutes } from "./config/routes";
 import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
-import { listItems } from "./db/rows";
+import { getProject, getTask, listItems } from "./db/rows";
 import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
 import { flowRoutes, registerFlowTools } from "./flows/routes";
 import { createFlowRunner, type FlowRunner } from "./flows/runner";
@@ -44,6 +44,7 @@ import { projectRoutes } from "./tasks/projects";
 import { taskRoutes } from "./tasks/routes";
 import { settingsRoutes } from "./tasks/settings";
 import { createTaskService } from "./tasks/tasks";
+import { projectInstructions } from "./tasks/text";
 import type { TaskRuntime } from "./tasks/types";
 
 export const DEFAULT_PORT = 4747;
@@ -174,9 +175,18 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         mcpServersFor,
         permissionPolicy: createPermissionPolicy({ db, rulesFor: projectConfig.rulesFor }),
         launchExtras: launch.extrasFor,
-        // A task session's preamble is followed by the project notes, read when it is sent.
-        preambleContext: async (session, prompt) =>
-          session.taskId === null ? null : notes.promptSection(session.taskId, prompt),
+        // A task session's preamble is followed by the project's instructions, then the
+        // project notes, both read when it is sent; the task's prompt comes last.
+        preambleContext: async (session, prompt) => {
+          if (session.taskId === null) return null;
+          const task = getTask(db, session.taskId);
+          const project = task ? getProject(db, task.projectId) : null;
+          const parts = [
+            project ? projectInstructions(projectConfig.settingsFor(project).instructions) : null,
+            await notes.promptSection(session.taskId, prompt),
+          ].filter((part) => part !== null);
+          return parts.length > 0 ? parts.join("\n\n") : null;
+        },
       });
       sessions = manager;
       pageItems = manager.pageItems;

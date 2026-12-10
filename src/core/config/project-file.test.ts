@@ -235,9 +235,10 @@ describe("worktree settings in a real repository", () => {
     expect(readFileSync(join(tree, "secrets", "key.txt"), "utf8")).toBe("k\n");
     expect(existsSync(join(tree, ".env.link"))).toBe(false);
 
-    expect(await agentText(api, task.id)).toContain(
-      "echo-prompt\n\nInstructions for this project:\nAnswer in French.",
-    );
+    // After the preamble, ahead of the task's prompt (the fake engine joins blocks with " | ").
+    const echo = await agentText(api, task.id);
+    expect(echo).toContain("\n\nInstructions for this project:\nAnswer in French.");
+    expect(echo.endsWith(" | echo-prompt")).toBe(true);
     const notices = (await api.items(task.id)).flatMap((i: Item) =>
       i.kind === "notice" ? [i.text] : [],
     );

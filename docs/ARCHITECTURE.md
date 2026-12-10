@@ -1492,10 +1492,13 @@ As built (`core/config/`, migration 060):
 - `branchTemplate` must contain `{id}` and no other placeholder than `{slug}`;
   the rendered name must be a safe git ref. A branch outside `vataha/` is not
   deleted with its task.
-- `instructions` are appended to the first prompt as "Instructions for this
-  project:", after the task's own prompt; the preamble and the project notes
-  section (section 20) go ahead of both. They are the user's approved words,
-  so they are not fenced. `defaultAgent` names an agent (case-insensitive); a name no agent has is
+- `instructions` go to the engine as "Instructions for this project:" right
+  after a task session's preamble, ahead of the project notes section
+  (section 20) and of the task's prompt, which comes last because it is what
+  the agent acts on. They are read when the preamble is sent, so a new engine
+  session gets them again, and are never shown as the user's words. They are
+  the user's approved words, so they are not fenced.
+- `defaultAgent` names an agent (case-insensitive); a name no agent has is
   passed over.
 
 **Limits**, per project, with defaults in `src/shared/limits.ts`
@@ -1700,9 +1703,10 @@ the API and the two crew tools).
   `preambleContext(session, prompt)`: each time it sends a session's preamble
   (ahead of the first prompt, and again when a new engine session could not
   continue the old one) it asks for text to send after it, composed then for
-  the prompt it precedes. For a task's session the notes service answers with
-  the section below, read fresh with a new nonce, or nothing when the project
-  has no notes. The stored preamble never holds the section. The preamble is
+  the prompt it precedes. For a task's session `main.ts` answers with the
+  project's instructions (section 19), then the notes service's section below,
+  read fresh with a new nonce, or nothing for either that is empty; the task's
+  prompt follows them. The stored preamble never holds the section. The preamble is
   never shown as an item, so the section never appears as the user's words. If
   reading the notes fails, the turn goes without them and the session gets the
   error notice "Project notes could not be read, so this task started without

@@ -738,7 +738,7 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
     expect(decideFor(writer.id)).toBe("allow");
   });
 
-  test("the notes section and the project file's instructions reach the first prompt in order", async () => {
+  test("the first prompt: preamble, the project's instructions, the notes section, the task last", async () => {
     const project = await newProject(folder({ "src/a.ts": "export const a = 1;\n" }));
     await api.post<NoteView>(
       `/api/projects/${project.id}/notes`,
@@ -757,8 +757,8 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
     await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
     await settled(task.id, "review");
 
-    // The engine gets two blocks: the preamble with the notes section after it, then the
-    // task's prompt with the project's instructions after it.
+    // The engine gets two blocks: the preamble with the project's instructions and the notes
+    // section after it, then the task's prompt alone, the text the agent acts on.
     const echo = await agentText(task.id);
     const begin = /--- BEGIN project notes ([0-9a-f]{8}) ---/.exec(echo);
     if (!begin) throw new Error(`No notes section in: ${echo}`);
@@ -769,16 +769,22 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
     };
     const order = [
       at("Working notes for this task:"),
+      at("Instructions for this project:\nAnswer in English.\nRun the tests before you finish."),
       at(begin[0]),
       at("[fact] Sessions start in src/a.ts (src/a.ts)"),
       at(`--- END project notes ${begin[1]} ---`),
       at("Call note_list"),
       at(" | echo-prompt"),
-      at("Instructions for this project:\nAnswer in English.\nRun the tests before you finish."),
     ];
     expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(echo.endsWith(" | echo-prompt")).toBe(true);
     expect(echo.split("Instructions for this project:")).toHaveLength(2);
     expect(echo.split("--- BEGIN project notes")).toHaveLength(2);
+    // Neither is shown as the user's words: the user's message is the task's prompt only.
+    const said = (await api.get<ItemsPage>(`/api/tasks/${task.id}/items?limit=200`)).items.flatMap(
+      (i) => (i.kind === "user_message" ? [i.text] : []),
+    );
+    expect(said).toEqual(["echo-prompt"]);
   });
 
   test("an applied earned_autonomy tip does not override a project file's deny rule", async () => {

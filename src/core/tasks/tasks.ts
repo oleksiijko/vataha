@@ -68,7 +68,6 @@ import {
   crewPreamble,
   deriveTitle,
   oneLine,
-  withProjectInstructions,
 } from "./text";
 import type { CreateTaskInput, SetupRun, TaskRuntime, WakeDigest } from "./types";
 
@@ -624,7 +623,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     });
     if (sessionId === null || signal.aborted) return;
     await sessions.prompt(sessionId, {
-      text: withProjectInstructions(task.prompt, settings.instructions),
+      text: task.prompt,
       origin: task.flowBlockId ? "flow" : "user",
     });
     if (signal.aborted) await sessions.cancel(sessionId);

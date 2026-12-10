@@ -147,10 +147,13 @@ export function checkFixPrompt(
   ].join("\n");
 }
 
-/** A task's first prompt with the project's `instructions` (section 19) after it. */
-export function withProjectInstructions(prompt: string, instructions: string): string {
+/**
+ * The project's `instructions` (section 19) as sent after a task session's preamble, ahead of
+ * the project notes and the task's prompt; null when there are none.
+ */
+export function projectInstructions(instructions: string): string | null {
   const text = instructions.trim();
-  return text === "" ? prompt : `${prompt}\n\nInstructions for this project:\n${text}`;
+  return text === "" ? null : `Instructions for this project:\n${text}`;
 }
 
 /** Sent by Continue after a failed or interrupted turn. */
