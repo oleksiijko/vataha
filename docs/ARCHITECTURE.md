@@ -612,7 +612,10 @@ Guards against loops and runaway cost:
 - When depth would exceed `ROOM_MAX_DEPTH` (6), or an agent is woken more than
   `ROOM_MAX_WAKES_PER_HOUR` (12) times in one room, the room pauses itself,
   posts a system message saying why, and its tasks become `needs_you`
-  (`room_paused`). The user resumes or leaves it paused.
+  (`room_paused`): those working and those in `review` alike, while a pending
+  request, a failure or an interruption keeps its own attention. Resuming puts
+  each one back to what it is doing now: `working` while a turn, a start or a
+  check still runs, otherwise `review`. The user resumes or leaves it paused.
 - The user can pause and resume any room. A paused room still accepts posts;
   it just wakes nobody.
 - A room message can never answer a permission request or an `ask_user`
@@ -741,8 +744,29 @@ the home screen shows the manual path and how to install an engine.
 ## 12. API
 
 All routes are JSON, validated with zod, under `/api`. Errors are
-`{ error: string }` with a 4xx or 5xx status. Live updates go over one
-WebSocket, `/ws`.
+`{ error: string }` with a 4xx or 5xx status; a refusal may add fields next to
+`error` (the delete safeguard's 409 adds `unmergedCommits` and
+`uncommittedFiles`). Live updates go over one WebSocket, `/ws`.
+
+What action routes answer (the schemas sit in the meta section of
+`src/shared/contracts.ts`): every DELETE answers 204 with no body; answers to
+permissions and questions answer `{ ok: true }`; task actions (start, continue,
+stop, send, done, archive) answer the task as it is afterwards; room actions
+(members, pause, resume) answer the room; `POST /api/engines/refresh` answers
+the engine list; `PUT /api/settings/:key` answers all settings.
+
+The server keeps Bun's idle timeout (10 seconds). A route that may
+legitimately take longer is marked `waits` and is never timed out: `POST /mcp/:mcpKey`,
+`POST /api/engines/refresh`, `DELETE /api/tasks/:id`, and the task stop and
+archive actions.
+
+`startCore(config, services)` in `src/core/main.ts` builds the whole core: the
+bus, the database, the services in dependency order, the routes and the MCP
+tool registry. A feature adds its route module to the one `routes` list there
+and registers its MCP tools on the registry next to `registerCrewTools`.
+`startTestCore(overrides, services)` in `src/core/testing.ts` starts the same
+core on a free port with a fresh data folder and only the fake engine;
+`services` swaps in fakes (for example the session manager).
 
 | Area        | Routes                                                                                                                                                                                               |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
