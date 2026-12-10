@@ -493,6 +493,42 @@ describe("status", () => {
     expect(h.task(task.id)).toMatchObject({ status: "review", attention: null });
   });
 
+  test("pausing and resuming a room while the check runs never reports review early", async () => {
+    const h = await harness({ checkCommand: bunLine("Bun.sleepSync(600); process.exit(1)") });
+    const room: Room = {
+      id: newId(),
+      name: "Auth",
+      paused: false,
+      pauseReason: null,
+      createdAt: Date.now(),
+    };
+    insertRow(h.db, "rooms", roomToRow(room));
+    const task = await h.create({ roomId: room.id });
+    insertRow(
+      h.db,
+      "room_members",
+      roomMemberToRow({
+        roomId: room.id,
+        taskId: task.id,
+        handle: "@builder",
+        joinedAt: Date.now(),
+        lastReadMessageId: 0,
+      }),
+    );
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await waitFor(() => h.task(task.id).activity === "Running checks", "the check");
+    for (const paused of [true, false]) {
+      h.db.query("UPDATE rooms SET paused = ?2 WHERE id = ?1").run(room.id, paused ? 1 : 0);
+      const withMembers = getRoomWithMembers(h.db, room.id);
+      if (withMembers) h.bus.emit("room.updated", { room: withMembers });
+    }
+    expect(h.task(task.id)).toMatchObject({ status: "working", activity: "Running checks" });
+    await waitFor(() => h.sessions.prompts.length === 2, "the fix turn");
+    expect(h.sessions.prompts[1]?.input.origin).toBe("check");
+    expect(statusFlow(h, task.id)).not.toContain("working>review");
+  });
+
   test("done is the user's call, only once the agent stopped", async () => {
     const h = await harness();
     const task = await h.create();
