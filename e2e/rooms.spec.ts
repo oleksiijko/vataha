@@ -347,7 +347,7 @@ test.describe("rooms, the real core with the fake engine", () => {
       name: `Away ${tag}`,
       taskIds: [],
     });
-    const other = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+    await api.call<RoomWithMembers>("POST", "/api/rooms", {
       name: `Other ${tag}`,
       taskIds: [],
     });
