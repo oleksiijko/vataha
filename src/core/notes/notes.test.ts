@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import {
   type NoteInput,
@@ -18,7 +18,7 @@ import { HttpError } from "../http/server";
 import { makeTempDir } from "../testing";
 import { gitOk } from "../workspaces/git";
 import { commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
-import { checkRefs, revisionOf } from "./files";
+import { checkRefs } from "./files";
 import { createNoteService } from "./notes";
 import { composeNoteList, composeNotesSection, mentionedPaths } from "./prompt";
 
@@ -28,6 +28,7 @@ const dirs: string[] = [];
 afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
+const sha256 = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 const temp = () => {
   const dir = realpathSync(makeTempDir("vataha-notes-"));
   dirs.push(dir);
@@ -141,9 +142,9 @@ describe("checking refs", () => {
         { path: join(project, "empty.txt") },
       ]),
     ).toEqual([
-      { path: "src/A.ts", line: 3 },
-      { path: "src/no-newline.ts", line: 2 },
-      { path: "empty.txt" },
+      { path: "src/A.ts", line: 3, hash: sha256("one\ntwo\nthree\n") },
+      { path: "src/no-newline.ts", line: 2, hash: sha256("one\ntwo") },
+      { path: "empty.txt", hash: sha256("") },
     ]);
   });
 
@@ -259,51 +260,99 @@ describe("the note service", () => {
 });
 
 describe("freshness", () => {
-  test("only an edit to a file a note refers to makes it stale", async () => {
-    const repo = realpathSync(await makeRepo({ "a.ts": "a\n", "b.ts": "b\n", "c.ts": "c\n" }));
+  /** Notes about a, b and c; then edits, a delete and a rename, as any folder sees them. */
+  async function editsAndDeletes(dir: string) {
+    const { add, notes, project } = setup(dir);
+    for (const name of ["a", "b", "c"]) {
+      await add({ kind: "fact", title: `About ${name}`, refs: [{ path: `${name}.ts` }] });
+    }
+    const state = async () =>
+      Object.fromEntries((await notes.list(project.id)).map((n) => [n.title, n.freshness]));
+    expect(await state()).toEqual({ "About a": "fresh", "About b": "fresh", "About c": "fresh" });
+    writeFiles(dir, { "other.ts": "o\n" });
+    expect(await state()).toEqual({ "About a": "fresh", "About b": "fresh", "About c": "fresh" });
+    writeFiles(dir, { "a.ts": "a changed\n" });
+    rmSync(join(dir, "b.ts"));
+    renameSync(join(dir, "c.ts"), join(dir, "d.ts"));
+    expect(await state()).toEqual({ "About a": "stale", "About b": "stale", "About c": "stale" });
+    // Putting the old content back makes the note fresh again.
+    writeFiles(dir, { "a.ts": "a\n" });
+    expect((await state())["About a"]).toBe("fresh");
+    return { notes, project, state };
+  }
+
+  test("in a folder that is not a git repository", async () => {
+    const dir = temp();
+    writeFiles(dir, { "a.ts": "a\n", "b.ts": "b\n", "c.ts": "c\n" });
+    await editsAndDeletes(dir);
+  });
+
+  test("in a git repository, for tracked, untracked and ignored files alike", async () => {
+    const repo = realpathSync(
+      await makeRepo({ "a.ts": "a\n", "b.ts": "b\n", "c.ts": "c\n", ".gitignore": "*.env\n" }),
+    );
     dirs.push(repo);
-    const { add, notes, project } = setup(repo);
-    await add({ kind: "fact", title: "About a", refs: [{ path: "a.ts" }] });
-    await add({ kind: "fact", title: "About b", refs: [{ path: "b.ts" }] });
-    await add({ kind: "fact", title: "About c", refs: [{ path: "c.ts" }] });
-    // A file the note is about but nobody has committed yet: the working copy counts.
-    writeFiles(repo, { "new.ts": "n\n" });
-    await add({ kind: "fact", title: "About new", refs: [{ path: "new.ts" }] });
-    const state = async () => {
-      // Reading the revision refreshes the cached working copy, as a new note would.
-      await revisionOf(repo);
-      const all = await notes.list(project.id);
-      return Object.fromEntries(all.map((n) => [n.title, n.freshness]));
-    };
-    expect(await state()).toEqual({
-      "About a": "fresh",
-      "About b": "fresh",
-      "About c": "fresh",
-      "About new": "fresh",
-    });
-
-    writeFiles(repo, { "other.ts": "o\n" });
-    expect(Object.values(await state())).toEqual(["fresh", "fresh", "fresh", "fresh"]);
-
-    writeFiles(repo, { "a.ts": "a changed\n" });
-    expect((await state())["About a"]).toBe("stale");
-
-    // Committing changes nothing the notes see.
+    writeFiles(repo, { "new.ts": "n\n", "local.env": "KEY=1\n" });
+    const { notes, project, state } = await editsAndDeletes(repo);
+    const user = { author: "user" as const, sourceTaskId: null, folder: repo };
+    for (const [title, path] of [
+      ["Untracked", "new.ts"],
+      ["Ignored", "local.env"],
+    ] as const) {
+      await notes.add(
+        project.id,
+        noteInputSchema.parse({ kind: "fact", title, refs: [{ path }] }),
+        user,
+      );
+    }
+    expect(await state()).toMatchObject({ Untracked: "fresh", Ignored: "fresh" });
+    // Committing changes no file's content.
     await commitAll(repo, "work");
     expect(await state()).toMatchObject({
-      "About a": "stale",
-      "About b": "fresh",
-      "About new": "fresh",
+      "About a": "fresh",
+      Untracked: "fresh",
+      Ignored: "fresh",
     });
+    writeFiles(repo, { "new.ts": "n changed\n", "local.env": "KEY=22\n" });
+    expect(await state()).toMatchObject({ Untracked: "stale", Ignored: "stale" });
+  });
 
-    rmSync(join(repo, "b.ts"));
-    renameSync(join(repo, "c.ts"), join(repo, "d.ts"));
-    expect(await state()).toEqual({
-      "About a": "stale",
-      "About b": "stale",
-      "About c": "stale",
-      "About new": "fresh",
-    });
+  test("saving an edit hashes the files again", async () => {
+    const dir = temp();
+    writeFiles(dir, { "a.ts": "a\n" });
+    const { add, notes, project } = setup(dir);
+    const { note } = await add({ kind: "fact", title: "A", refs: [{ path: "a.ts" }] });
+    writeFiles(dir, { "a.ts": "a, rewritten\n" });
+    expect((await notes.list(project.id))[0]?.freshness).toBe("stale");
+    const edited = await notes.update(note.id, { body: "Still true." });
+    expect(edited.freshness).toBe("fresh");
+    expect(edited.refs[0]?.hash).toBe(sha256("a, rewritten\n"));
+  });
+
+  test("a file that exists but cannot be read leaves the note unchecked", async () => {
+    const dir = temp();
+    writeFiles(dir, { "a.ts": "a\n", "b.ts": "b\n" });
+    const { add, notes, project } = setup(dir);
+    await add({ kind: "fact", title: "A", refs: [{ path: "a.ts" }] });
+    await add({ kind: "fact", title: "A and B", refs: [{ path: "a.ts" }, { path: "b.ts" }] });
+    writeFiles(dir, { "a.ts": "a, longer now\n" });
+    chmodSync(join(dir, "a.ts"), 0o000);
+    try {
+      readFileSync(join(dir, "a.ts"));
+      return; // Windows, or running as root: permissions do not stop reading.
+    } catch {
+      // Unreadable, as intended.
+    }
+    try {
+      const state = async () =>
+        Object.fromEntries((await notes.list(project.id)).map((n) => [n.title, n.freshness]));
+      expect(await state()).toEqual({ A: "unchecked", "A and B": "unchecked" });
+      rmSync(join(dir, "b.ts"));
+      // A file that is gone outweighs one that cannot be read.
+      expect(await state()).toEqual({ A: "unchecked", "A and B": "stale" });
+    } finally {
+      chmodSync(join(dir, "a.ts"), 0o644);
+    }
   });
 
   test("a project in a repository's subfolder compares its own paths", async () => {
@@ -312,28 +361,9 @@ describe("freshness", () => {
     const { add, notes, project } = setup(join(repo, "app"));
     await add({ kind: "fact", title: "X", refs: [{ path: "x.ts" }] });
     writeFiles(repo, { "x.ts": "root changed\n" });
-    await revisionOf(repo);
     expect((await notes.list(project.id))[0]?.freshness).toBe("fresh");
     writeFiles(repo, { "app/x.ts": "x changed\n" });
-    await revisionOf(repo);
     expect((await notes.list(project.id))[0]?.freshness).toBe("stale");
-  });
-
-  test("outside git, or when the revision is gone, a note is unchecked", async () => {
-    const plain = temp();
-    writeFiles(plain, { "a.ts": "a\n" });
-    const outside = setup(plain);
-    const { note } = await outside.add({ kind: "fact", title: "A", refs: [{ path: "a.ts" }] });
-    expect(note).toMatchObject({ revision: null, freshness: "unchecked" });
-
-    const repo = realpathSync(await makeRepo({ "a.ts": "a\n" }));
-    dirs.push(repo);
-    const inside = setup(repo);
-    const added = await inside.add({ kind: "fact", title: "A", refs: [{ path: "a.ts" }] });
-    expect(added.note.revision).toMatch(/^[0-9a-f]{40,64}$/);
-    expect(added.note.freshness).toBe("fresh");
-    inside.db.query("UPDATE notes SET revision = ?1").run("0".repeat(40));
-    expect((await inside.notes.list(inside.project.id))[0]?.freshness).toBe("unchecked");
   });
 
   test("a note checked in a worktree is fresh once its work reaches the project", async () => {
@@ -345,27 +375,29 @@ describe("freshness", () => {
     const { notes, project } = setup(repo);
     const input = noteInputSchema.parse({ kind: "fact", title: "A", refs: [{ path: "a.ts" }] });
     await notes.add(project.id, input, { author: "agent", sourceTaskId: null, folder: tree });
-    await revisionOf(repo);
     // The project does not have the task's change yet.
     expect((await notes.list(project.id))[0]?.freshness).toBe("stale");
     await commitAll(tree, "task work");
     await gitOk(repo, ["merge", "-q", "work"]);
-    await revisionOf(repo);
     expect((await notes.list(project.id))[0]?.freshness).toBe("fresh");
   });
 });
 
 describe("the prompt section", () => {
+  const at = (path: string, line?: number) => ({
+    path,
+    ...(line ? { line } : {}),
+    hash: "0".repeat(64),
+  });
   const view = (title: string, over: Partial<NoteView> = {}): NoteView => ({
     id: newId(),
     projectId: "p",
     kind: "fact",
     title,
     body: `${title} body`,
-    refs: [{ path: "src/other.ts" }],
+    refs: [at("src/other.ts")],
     author: "agent",
     sourceTaskId: null,
-    revision: null,
     createdAt: 1,
     updatedAt: 1,
     freshness: "fresh",
@@ -383,9 +415,9 @@ describe("the prompt section", () => {
     const text = composeNotesSection({
       notes: [
         view("Recent"),
-        view("Stale", { freshness: "stale", refs: [{ path: "src/core/tasks.ts", line: 3 }] }),
-        view("Mentioned", { refs: [{ path: "src/core/tasks.ts" }] }),
-        view("By name", { refs: [{ path: "docs/notes.md" }], kind: "module" }),
+        view("Stale", { freshness: "stale", refs: [at("src/core/tasks.ts", 3)] }),
+        view("Mentioned", { refs: [at("src/core/tasks.ts")] }),
+        view("By name", { refs: [at("docs/notes.md")], kind: "module" }),
       ],
       prompt: task.prompt,
       ignoreCase: false,

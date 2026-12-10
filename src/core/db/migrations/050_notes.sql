@@ -1,9 +1,10 @@
 -- Project notes: short facts about a project, tied to files (docs/ARCHITECTURE.md, section 20).
 
--- Freshness is computed when notes are read, never stored. `revision` is the git commit or
--- tree the note's files were checked against (null outside git). `title_key` is the title
--- trimmed, whitespace collapsed and case folded: a note with the same key replaces the old one.
--- Deleting a project deletes its notes; deleting the task that wrote one keeps the note.
+-- `refs` holds `{ path, line?, hash }`: the sha-256 of each file when the note was checked.
+-- Freshness compares those hashes with the files when notes are read; it is never stored.
+-- `title_key` is the title trimmed, whitespace collapsed and case folded: a note with the
+-- same key replaces the old one. Deleting a project deletes its notes; deleting the task
+-- that wrote one keeps the note.
 CREATE TABLE notes (
   id             TEXT PRIMARY KEY,
   project_id     TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
@@ -14,7 +15,6 @@ CREATE TABLE notes (
   refs           TEXT NOT NULL CHECK (json_valid(refs)),
   author         TEXT NOT NULL,
   source_task_id TEXT REFERENCES tasks (id) ON DELETE SET NULL,
-  revision       TEXT,
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL
 );

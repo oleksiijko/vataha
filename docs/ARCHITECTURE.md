@@ -145,7 +145,7 @@ recorded in `_migrations`; an applied migration is never edited.
 | `turns`         | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                       |
 | `items`         | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
 | `task_events`   | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
-| `notes`         | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `revision` (git tree id of the working copy the note was checked against), `created_at`, `updated_at` — section 20                                                                       |
+| `notes`         | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked                                                                  |
 | `rooms`         | `id`, `name`, `paused`, `pause_reason`, `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                                                                                                                     |
 | `room_members`  | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
 | `room_messages` | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
@@ -1174,23 +1174,26 @@ the API and the two crew tools).
   that). A note with the same title (NFKC, trimmed, whitespace collapsed, case
   folded) replaces the older one, so a correction is a rewrite; replacing never
   needs room. The user's edits (`PATCH /api/notes/:id`) check the files again
-  and record a new revision; an edit cannot take another note's title (409).
+  and hash them anew; an edit cannot take another note's title (409).
   Every change emits `notes.updated` with the project id.
-- **Freshness.** A note records the revision it was checked against: the git
-  tree of the whole working copy of the folder it was checked in, uncommitted
-  and untracked (not ignored) files included, written through a copy of the
-  index so the real one is never touched. A note about a file the agent has
-  not committed yet is therefore checked against that file's content. On read
-  it is compared with the tree of the project folder's working copy now (cached
-  1.5 s; recording a revision always reads it anew): one
-  `git diff --name-only --no-renames` per distinct revision, kept while the two
-  trees stay the same. A note is `stale` when a file it refers to differs
-  (edited, deleted, renamed away), `fresh` otherwise, and `unchecked` outside
-  git, when the revision is gone (git pruned it) or when git fails. Paths
-  compare case-insensitively when git's `core.ignorecase` says so. Freshness is
-  computed when notes are read; it is not stored. Because the comparison is
-  with the project folder, a note about work still on a task's branch reads
-  `stale` until that work reaches the project, then `fresh`.
+- **Freshness.** Each ref stores `hash`, the sha-256 of the file's bytes when
+  the note was checked, read (streamed) in the folder it was checked in. No git
+  is involved, so tracked, untracked, ignored files and folders outside git all
+  behave the same, and reading notes never writes anything. On read, every
+  distinct referenced file is resolved inside the project folder exactly as
+  when a note is written and hashed again (kept in memory per absolute path,
+  size and mtime, so an unchanged file is read once; a file changed in the
+  last three seconds is read again next time, since some file systems keep
+  whole-second mtimes). A note is `fresh` when every file still has its hash,
+  `stale` when one differs or is gone (edited, deleted, renamed away, now a
+  folder or a link out of the project), and `unchecked` only when a file exists
+  but cannot be read; a gone file outweighs an unreadable one. A note without
+  files is `fresh`. Freshness is computed when notes are read; it is not
+  stored. Because the comparison is with the project folder, a note about work
+  still on a task's branch reads `stale` until that work reaches the project,
+  then `fresh`. Paths in filters and in the prompt match compare
+  case-insensitively when the project folder can be found again under its own
+  name with the case flipped.
 - **Use.** When a task's session is created, the task service asks its one
   extension point, `firstPromptContext(task)`, for text to add to the session's
   preamble; the notes service answers with the section below, or nothing when

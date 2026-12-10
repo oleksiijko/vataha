@@ -2,7 +2,8 @@
 // and what a task's first prompt shows.
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import type { Agent, ItemsPage, NoteView, Project, Task, TaskStatus } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { NOTES_PER_PROJECT_MAX, NOTES_PROMPT_MAX_BYTES } from "@shared/limits";
@@ -10,9 +11,17 @@ import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { makeRepo, writeFiles } from "../workspaces/test-repo";
 
 setDefaultTimeout(60_000);
+
+const sha256 = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
+/** Loose objects in a repository's object store (`.git/objects/<2 hex>/<rest>`). */
+function looseObjects(repo: string): number {
+  const objects = join(repo, ".git", "objects");
+  return readdirSync(objects)
+    .filter((dir) => /^[0-9a-f]{2}$/.test(dir))
+    .reduce((sum, dir) => sum + readdirSync(join(objects, dir)).length, 0);
+}
 const WAIT_MS = 20_000;
-/** How long the project's working copy is cached; a test that edits files waits this out. */
-const TREE_CACHE_MS = 1_600;
 
 describe("project notes over HTTP", () => {
   let core: TestCore;
@@ -137,11 +146,31 @@ describe("project notes over HTTP", () => {
     expect(stored[0]).toMatchObject({
       author: "agent",
       kind: "fact",
-      refs: [{ path: "src/a.ts", line: 2 }],
+      refs: [{ path: "src/a.ts", line: 2, hash: sha256("one\ntwo\n") }],
       freshness: "fresh",
     });
     expect(stored[0]?.sourceTaskId).toBeString();
-    expect(stored[0]?.revision).toMatch(/^[0-9a-f]{40,64}$/);
+  });
+
+  test("notes read and start tasks without writing into the project's git objects", async () => {
+    const project = await newProject({ "a.ts": "a\n" }, true);
+    // A large-ish untracked file, and a note about it.
+    writeFiles(project.path, { "data/big.bin": "x".repeat(4 * 1024 * 1024) });
+    const before = looseObjects(project.path);
+    expect(before).toBeGreaterThan(0);
+    await call(
+      "POST",
+      `/api/projects/${project.id}/notes`,
+      { kind: "fact", title: "Big data", refs: [{ path: "data/big.bin" }] },
+      201,
+    );
+    expect((await notesOf(project))[0]?.freshness).toBe("fresh");
+    expect(section(await runTask(project, "echo-prompt"))).toContain(
+      "[fact] Big data (data/big.bin)",
+    );
+    writeFiles(project.path, { "data/big.bin": "y".repeat(4 * 1024 * 1024) });
+    expect((await notesOf(project))[0]?.freshness).toBe("stale");
+    expect(looseObjects(project.path)).toBe(before);
   });
 
   test("a later task's first prompt shows the fresh note first and only the title of the stale one", async () => {
@@ -164,7 +193,6 @@ describe("project notes over HTTP", () => {
       ].join("\n"),
     );
     writeFiles(project.path, { "b.ts": "b changed\n" });
-    await Bun.sleep(TREE_CACHE_MS);
     const echoed = section(await runTask(project, "echo-prompt\nWork on a.ts"));
     expect(echoed).not.toBeNull();
     const nonce = /--- BEGIN project notes ([0-9a-f]{8}) ---/.exec(echoed ?? "")?.[1];

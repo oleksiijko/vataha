@@ -1213,14 +1213,21 @@ export type NoteKind = z.infer<typeof noteKindSchema>;
 export const noteAuthorSchema = z.enum(["agent", "user"]);
 export type NoteAuthor = z.infer<typeof noteAuthorSchema>;
 
-/** Computed when notes are read, never stored. */
+/**
+ * Computed when notes are read, never stored: `fresh` when every file still has the hash it
+ * was checked at, `stale` when one differs or is gone, `unchecked` when one cannot be read.
+ */
 export const noteFreshnessSchema = z.enum(["fresh", "stale", "unchecked"]);
 export type NoteFreshness = z.infer<typeof noteFreshnessSchema>;
 
-/** A file a note is about: relative to the project folder, with `/` separators. */
+/**
+ * A file a note is about: relative to the project folder, with `/` separators, and the
+ * sha-256 (hex) of its bytes when the note was checked.
+ */
 export const noteRefSchema = z.object({
   path: z.string(),
   line: z.number().int().positive().optional(),
+  hash: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type NoteRef = z.infer<typeof noteRefSchema>;
 
@@ -1234,8 +1241,6 @@ export const noteSchema = z.object({
   author: noteAuthorSchema,
   /** The task whose agent wrote it; null for the user's notes and once that task is deleted. */
   sourceTaskId: idSchema.nullable(),
-  /** The git commit or tree its files were checked against; null outside git. */
-  revision: z.string().nullable(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
 });
@@ -1275,6 +1280,7 @@ const noteBodyInput = z
   .refine(visible, HIDDEN_MESSAGE)
   .describe("The details the next agent needs, at most 2 KB.");
 
+/** A ref as the user or an agent writes it; the core adds the hash. */
 const noteRefInput = z.object({
   path: z
     .string()
@@ -1285,6 +1291,8 @@ const noteRefInput = z.object({
     .describe("A file in the project, relative to the project folder."),
   line: z.number().int().min(1).optional().describe("A line in that file, when it matters."),
 });
+
+export type NoteRefInput = z.infer<typeof noteRefInput>;
 
 const noteRefsInput = z
   .array(noteRefInput)

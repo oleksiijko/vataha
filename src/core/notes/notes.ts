@@ -7,7 +7,7 @@ import {
   type NoteAuthor,
   type NoteInput,
   type NotePatch,
-  type NoteRef,
+  type NoteRefInput,
   type NoteView,
   noteAuthorSchema,
   noteKindSchema,
@@ -23,7 +23,7 @@ import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { getProject, insertRow } from "../db/rows";
 import { HttpError } from "../http/server";
-import { checkRefs, freshnessOf, ignoresCase, revisionOf } from "./files";
+import { checkRefs, freshnessOf, ignoresCase } from "./files";
 import { composeNotesSection, normalizeRefPath } from "./prompt";
 
 export interface NoteFilter {
@@ -66,7 +66,6 @@ type NoteRow = {
   refs: string;
   author: string;
   source_task_id: string | null;
-  revision: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -94,7 +93,6 @@ function rowToNote(row: NoteRow): Note {
     refs: parsed.data.refs,
     author: parsed.data.author,
     sourceTaskId: row.source_task_id,
-    revision: row.revision,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -111,7 +109,6 @@ function noteToRow(note: Note): NoteRow {
     refs: JSON.stringify(note.refs),
     author: note.author,
     source_task_id: note.sourceTaskId,
-    revision: note.revision,
     created_at: note.createdAt,
     updated_at: note.updatedAt,
   };
@@ -136,7 +133,7 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
   const rowsOf = (projectId: string) =>
     db
       .query<NoteRow, [string]>(
-        "SELECT * FROM notes WHERE project_id = ?1 ORDER BY updated_at DESC, id",
+        "SELECT * FROM notes WHERE project_id = ?1 ORDER BY updated_at DESC, rowid DESC",
       )
       .all(projectId)
       .map(rowToNote);
@@ -157,19 +154,9 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
       .query(
         `UPDATE notes SET kind = $kind, title = $title, title_key = $title_key, body = $body,
           refs = $refs, author = $author, source_task_id = $source_task_id,
-          revision = $revision, updated_at = $updated_at WHERE id = $id`,
+          updated_at = $updated_at WHERE id = $id`,
       )
       .run(noteToRow(note));
-
-  /** The revision to record; a git failure leaves the note unchecked rather than refused. */
-  async function revisionFor(folder: string): Promise<string | null> {
-    try {
-      return await revisionOf(folder);
-    } catch (error) {
-      console.error("[notes] could not record the revision a note was checked against:", error);
-      return null;
-    }
-  }
 
   async function withFreshness(project: Project, notes: Note[]): Promise<NoteView[]> {
     const freshness = await freshnessOf(project.path, notes);
@@ -183,9 +170,7 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
     if (query) notes = notes.filter((note) => matchesQuery(note, query));
     const paths = (filter.paths ?? []).map(normalizeRefPath).filter((p) => p !== "");
     if (paths.length > 0) {
-      const fold = (await ignoresCase(project.path))
-        ? (p: string) => p.toLowerCase()
-        : (p: string) => p;
+      const fold = ignoresCase(project.path) ? (p: string) => p.toLowerCase() : (p: string) => p;
       const wanted = paths.map(fold);
       notes = notes.filter((note) =>
         note.refs.some((ref) => {
@@ -201,7 +186,6 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
     const project = mustProject(projectId);
     if (input.kind === "fact" && input.refs.length === 0) throw new HttpError(400, FACT_NEEDS_REF);
     const refs = await checkRefs(writer.folder, input.refs);
-    const revision = await revisionFor(writer.folder);
     // Everything from here is synchronous, so two adds of one title cannot interleave.
     const { note, replaced } = transaction(db, () => {
       const now = Date.now();
@@ -213,7 +197,6 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
         refs,
         author: writer.author,
         sourceTaskId: writer.sourceTaskId,
-        revision,
         updatedAt: now,
       };
       if (existing) {
@@ -246,11 +229,10 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
     if (!note) throw new HttpError(404, "No such note.");
     const project = mustProject(note.projectId);
     const kind = patch.kind ?? note.kind;
-    const wantedRefs: readonly NoteRef[] = patch.refs ?? note.refs;
+    const wantedRefs: readonly NoteRefInput[] = patch.refs ?? note.refs;
     if (kind === "fact" && wantedRefs.length === 0) throw new HttpError(400, FACT_NEEDS_REF);
-    // Saving checks the note again: its files must exist now, and they are its new revision.
+    // Saving checks the note again: its files must exist now, and are hashed anew.
     const refs = await checkRefs(project.path, wantedRefs);
-    const revision = await revisionFor(project.path);
     const next = transaction(db, () => {
       const current = getNote(noteId);
       if (!current) throw new HttpError(404, "No such note.");
@@ -265,7 +247,6 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
         title,
         body: patch.body ?? current.body,
         refs,
-        revision,
         updatedAt: Math.max(Date.now(), current.updatedAt + 1),
       };
       writeRow(updated);
@@ -292,7 +273,7 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
     return composeNotesSection({
       notes,
       prompt: task.prompt,
-      ignoreCase: await ignoresCase(project.path),
+      ignoreCase: ignoresCase(project.path),
       nonce: randomHex(4),
     });
   }
