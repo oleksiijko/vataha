@@ -693,14 +693,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const task = getTask(db, member.taskId);
       if (!task || task.archivedAt !== null || task.kind === "flow") continue;
       if (room.paused) {
-        // Only work in progress is held up. A request, a failure or an interruption says more
-        // than the pause does, and a task in review stays there (room.updated repeats while
-        // the room stays paused). A turn ending in a paused room is handled by `finalize`.
-        if (task.status !== "working") continue;
+        // Work in progress and finished work wait for the user's decision about the room. A
+        // request, a failure or an interruption says more than the pause does, so it stays.
+        // A turn ending in a paused room is handled by `finalize`.
+        if (task.status !== "working" && task.status !== "review") continue;
         write(task.id, { status: "needs_you", attention: roomPaused(room) });
       } else if (task.attention?.kind === "room_paused") {
-        if (turnBusy(task.id)) write(task.id, { status: "working", attention: null });
-        else write(task.id, { status: "review", attention: null });
+        // Back to what the task is doing now: a turn or a check may still be running.
+        const live = lives.get(task.id);
+        if (turnBusy(task.id) || live?.run || live?.check) {
+          write(task.id, { status: "working", attention: null });
+        } else {
+          write(task.id, { status: "review", attention: null });
+        }
       }
     }
   }

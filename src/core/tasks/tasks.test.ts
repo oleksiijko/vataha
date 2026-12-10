@@ -466,8 +466,13 @@ describe("status", () => {
     expect(h.task(task.id).attention?.kind).toBe("room_paused");
     setPaused(false);
     expect(h.task(task.id)).toMatchObject({ status: "review", attention: null });
-    // A later pause leaves a task in review alone.
+    // A pause also holds finished work for the user (section 9), and resuming gives it back.
     setPaused(true);
+    expect(h.task(task.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "room_paused" },
+    });
+    setPaused(false);
     expect(h.task(task.id)).toMatchObject({ status: "review", attention: null });
   });
 
