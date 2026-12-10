@@ -1,4 +1,11 @@
-import type { Agent, Engine, Item, ItemOfKind, Task } from "@shared/contracts";
+import {
+  type Agent,
+  type Engine,
+  type Item,
+  type ItemOfKind,
+  QUESTION_NOT_WAITING_NOTE,
+  type Task,
+} from "@shared/contracts";
 import { ArrowUpIcon, ChevronRightIcon, ListChecksIcon, SquareIcon } from "lucide-react";
 import {
   type ReactNode,
@@ -245,6 +252,7 @@ function RequestCard({
           {options.length > 0
             ? "Pick one, or type your own answer below."
             : "Type your answer below."}
+          {!request.agentWaiting && ` ${QUESTION_NOT_WAITING_NOTE}`}
         </p>
       )}
     </section>

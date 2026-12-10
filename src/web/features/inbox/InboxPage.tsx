@@ -1,4 +1,9 @@
-import type { Item, ItemOfKind, Task } from "@shared/contracts";
+import {
+  type Item,
+  type ItemOfKind,
+  QUESTION_NOT_WAITING_NOTE,
+  type Task,
+} from "@shared/contracts";
 import type * as React from "react";
 import { useRef, useState } from "react";
 import { Link } from "react-router";
@@ -273,7 +278,14 @@ function RequestRow({ task }: { task: Task }) {
     <RowFrame
       glyph={<StatusGlyph status={task.status} attention={task.attention} />}
       title={<TaskTitle task={task} />}
-      need={<span className="whitespace-pre-line text-foreground">{request.text}</span>}
+      need={
+        <>
+          <span className="whitespace-pre-line text-foreground">{request.text}</span>
+          {!request.agentWaiting && (
+            <span className="block text-muted-foreground">{QUESTION_NOT_WAITING_NOTE}</span>
+          )}
+        </>
+      }
       since={task.updatedAt}
     >
       <QuestionAnswers request={request} task={task} onConflict={reload} />

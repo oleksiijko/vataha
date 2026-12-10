@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import type { Item } from "../src/shared/contracts";
+import { type Item, QUESTION_NOT_WAITING_NOTE } from "../src/shared/contracts";
 import {
   itemFactory,
   longTranscript,
@@ -211,6 +211,35 @@ test.describe("task page: requests", () => {
       .click();
     await expect.poll(() => answers.length).toBe(2);
   });
+});
+
+test("a question the agent stopped waiting for says so, and Stop stays offered", async ({
+  page,
+}) => {
+  const item = itemFactory(Date.now());
+  await openTask(page, {
+    task: {
+      status: "needs_you",
+      attention: { kind: "question", detail: "Keep the old endpoint?" },
+    },
+    items: [
+      item("user_message", { text: "Move the API to v2.", queued: false }),
+      item("question", {
+        requestId: "req-old",
+        text: "Keep the old endpoint?",
+        options: ["Yes", "No"],
+        status: "pending",
+        answer: null,
+        agentWaiting: false,
+      }),
+    ],
+  });
+  const card = page.getByTestId("request-card");
+  await expect(card).toContainText("Keep the old endpoint?");
+  await expect(card).toContainText(QUESTION_NOT_WAITING_NOTE);
+  // The task still waits on the question, so its menu still offers Stop.
+  await header(page).getByRole("button", { name: "More actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Stop the agent" })).toBeVisible();
 });
 
 test.describe("task page: states", () => {

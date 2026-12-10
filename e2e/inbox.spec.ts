@@ -1,5 +1,12 @@
 import { expect, type Page, test } from "@playwright/test";
-import type { Item, ItemOfKind, RoomWithMembers, State, Task } from "../src/shared/contracts";
+import {
+  type Item,
+  type ItemOfKind,
+  QUESTION_NOT_WAITING_NOTE,
+  type RoomWithMembers,
+  type State,
+  type Task,
+} from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
 import { openApp } from "./support";
 
@@ -178,6 +185,30 @@ test.describe("inbox", () => {
     await expect
       .poll(() => answers)
       .toEqual([{ answer: "ISO, but show local time" }, { answer: "Locale" }]);
+  });
+
+  test("a question the agent stopped waiting for says its answer goes as a message", async ({
+    page,
+  }) => {
+    const state = fresh();
+    const task = taskWith(state, "question");
+    await serveItems(page, task, [
+      {
+        ...base("ses000000002", 1),
+        kind: "question",
+        requestId: "req-3",
+        text: "Keep the old endpoint?",
+        options: ["Yes", "No"],
+        status: "pending",
+        answer: null,
+        agentWaiting: false,
+      },
+    ]);
+    await openApp(page, "/inbox", { state });
+    const row = rows(page).filter({ hasText: task.title });
+    await expect(row).toContainText("Keep the old endpoint?");
+    await expect(row).toContainText(QUESTION_NOT_WAITING_NOTE);
+    await expect(row.getByRole("button", { name: "Yes" })).toBeVisible();
   });
 
   test("an answered row that stays takes the focus its buttons had", async ({ page }) => {
