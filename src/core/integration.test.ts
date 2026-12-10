@@ -732,7 +732,7 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
         sessionId: session.id,
         taskId,
         agentId: agent.id,
-        request: { kind: "other", title: "note_add", command: null, paths: [] },
+        request: { kind: "other", title: "note_add", name: "note_add", command: null, paths: [] },
       });
     };
     expect(decideFor(reader.id)).toBe("ask");

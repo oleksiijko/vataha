@@ -3,6 +3,10 @@ import { join } from "node:path";
 import type { Server } from "bun";
 import { type Advisor, createAdvisor } from "./advisor/advisor";
 import { advisorRoutes } from "./advisor/routes";
+import { SETUP_FLOW_TEMPLATES, type SetupFlows } from "./assistant/plan";
+import { setupRoutes } from "./assistant/routes";
+import { createSetupService } from "./assistant/setup";
+import { registerSetupTools, setupPermissionPolicy } from "./assistant/tools";
 import { type Bus, createBus } from "./bus";
 import { agentLaunchRoutes, createAgentLaunch } from "./config/agent-launch";
 import { bundleRoutes, databaseFlowBundleStore, type FlowBundleStore } from "./config/bundle";
@@ -13,6 +17,7 @@ import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
 import { getProject, getTask, listItems } from "./db/rows";
 import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
+import { graphProblems } from "./flows/graph";
 import { flowRoutes, registerFlowTools } from "./flows/routes";
 import { createFlowRunner, type FlowRunner } from "./flows/runner";
 import { createFlowStore, type FlowStore } from "./flows/store";
@@ -105,6 +110,8 @@ export interface CoreServices {
    * own store; until then flows are read and written straight from the `flows` table.
    */
   flowBundleStore?: (ctx: ServiceContext) => FlowBundleStore;
+  /** What the setup chat creates flows with; without it, plans that need a flow are refused. */
+  setupFlows?: SetupFlows;
 }
 
 /** Reads VATAHA_PORT, VATAHA_DATA_DIR and VATAHA_DEV_UI. Throws on a malformed value. */
@@ -173,7 +180,10 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         bus,
         engines,
         mcpServersFor,
-        permissionPolicy: createPermissionPolicy({ db, rulesFor: projectConfig.rulesFor }),
+        // The setup chat's own policy first; task sessions go on to the project rules.
+        permissionPolicy: setupPermissionPolicy(
+          createPermissionPolicy({ db, rulesFor: projectConfig.rulesFor }),
+        ),
         launchExtras: launch.extrasFor,
         // A task session's preamble is followed by the project's instructions, then the
         // project notes, both read when it is sent; the task's prompt comes last.
@@ -234,6 +244,23 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         projectConfig.rulesFor(projectId).some((rule) => rule.decision === "deny"),
     });
     advisor = advisorService;
+    const setupFlows: SetupFlows = services.setupFlows ?? {
+      createFlow: (graph, name) => flows.createFlow(graph, name),
+      validateFlowGraph: (graph) => graphProblems(graph).join(" ") || null,
+      templates: SETUP_FLOW_TEMPLATES,
+    };
+    const setup = createSetupService({
+      ...ctx,
+      engines,
+      sessions,
+      pageItems,
+      tasks: taskRuntime,
+      rooms: roomService,
+      connections,
+      flows: setupFlows,
+      commandsLocked: projectConfig.commandsLocked,
+    });
+    registerSetupTools(mcpTools, { db, engines, connections, flows: setupFlows, setup });
 
     // Feature areas add their routes here: one import and one line each.
     const routes = [
@@ -253,6 +280,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...flowRoutes({ store: flows, runner: flowRunner }),
       ...connectionRoutes({ connections }),
       ...noteRoutes({ db, notes }),
+      ...setupRoutes({ setup }),
       ...mcpRoutes({ db, registry: mcpTools }),
       ...advisorRoutes({ advisor: advisorService }),
       ...configRoutes({ config: projectConfig }),
@@ -300,6 +328,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       },
       async stop() {
         try {
+          setup.dispose();
           flowRunner.dispose();
           advisorService.dispose();
           roomService.dispose();

@@ -22,6 +22,7 @@ import { z } from "zod";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import {
+  getItem,
   getSession,
   type ItemRow,
   insertRow,
@@ -263,7 +264,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       .map(itemFromRow)
       .flatMap((item): Queued[] =>
         item.kind === "user_message"
-          ? [{ text: item.text, origin: "user", wakeDepth: 0, digest: null, item }]
+          ? [{ text: item.text, origin: item.origin ?? "user", wakeDepth: 0, digest: null, item }]
           : [],
       );
     const live: Live = {
@@ -379,7 +380,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     });
   };
 
-  function policyDecision(live: Live, tool: ToolItem | undefined): "allow" | "deny" | "ask" {
+  function policyDecision(
+    live: Live,
+    tool: ToolItem | undefined,
+    toolName: string | undefined,
+  ): "allow" | "deny" | "ask" {
+    const title = tool?.title ?? "Tool call";
     try {
       return permissionPolicy.decide({
         sessionId: live.session.id,
@@ -387,7 +393,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         agentId: live.launch.agentId,
         request: {
           kind: tool?.toolKind ?? "other",
-          title: tool?.title ?? "Tool call",
+          title,
+          name: toolName ?? title,
           command: commandInputSchema.safeParse(tool?.input).data?.command ?? null,
           paths: [...(tool?.locations.map((l) => l.path) ?? []), ...inputPaths(tool?.input)],
         },
@@ -410,7 +417,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const option = (...kinds: PermissionRequest["options"][number]["kind"][]) =>
       kinds.map((kind) => request.options.find((o) => o.kind === kind)).find((o) => o) ?? null;
 
-    const decision = policyDecision(live, tool);
+    const decision = policyDecision(live, tool, request.toolName);
     const allow = option("allow_once", "allow_always");
     // An "allow" the engine offers no allow option for goes to the user.
     if (decision === "deny" || (decision === "allow" && allow)) {
@@ -549,6 +556,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         model: live.launch.model,
         mode: live.launch.engineMode,
         autonomy: live.launch.autonomy,
+        // The setup chat may act only through its own tools (section 11).
+        toolsOff: session.kind === "setup",
         handlers: {
           onEvent: (event) => onEvent(live, event),
           onPermission: (request, signal) => onPermission(live, request, signal),
@@ -616,7 +625,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     } else if (entry.digest) {
       addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
     } else {
-      addItem(live.session.id, turn.id, { kind: "user_message", text: entry.text, queued: false });
+      addItem(live.session.id, turn.id, {
+        kind: "user_message",
+        text: entry.text,
+        queued: false,
+        ...(entry.origin !== "user" && { origin: entry.origin }),
+      });
     }
     const running: RunningTurn = { turn, cancelRequested: false, done: Promise.resolve() };
     live.turn = running;
@@ -756,6 +770,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       kind: "user_message",
       text: input.text,
       queued: true,
+      ...(input.origin !== "user" && { origin: input.origin }),
     });
     live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest: null, item });
   }
@@ -931,6 +946,19 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const live = load(sessionId);
       closeText(live);
       return addItem(sessionId, null, { kind: "notice", level: input.level, text: input.text });
+    },
+
+    addProposal(sessionId, fields) {
+      const live = load(sessionId);
+      // The card follows whatever the agent wrote before calling the tool.
+      closeText(live);
+      return addItem(sessionId, live.stream.turnId, { kind: "proposal", ...fields });
+    },
+
+    updateProposal(itemId, patch) {
+      const item = getItem(db, itemId);
+      if (item?.kind !== "proposal") throw new HttpError(404, "No such plan.");
+      return saveItem({ ...item, ...patch });
     },
 
     pageItems(sessionId, page): ItemsPage {

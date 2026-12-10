@@ -219,6 +219,8 @@ export function createMcpServersFor(deps: {
     if (key === null) throw new Error(`Session ${session.id} has no MCP key`);
     const taken = new Set([BUILTIN_SERVER_NAME]);
     const builtin = builtinMcpSpec(deps.baseUrl(), key);
+    // The setup chat gets only its own tools; the user's connections are for task work.
+    if (session.kind !== "task") return [builtin];
     const allowed = deps.allowed ?? (() => true);
     const external = deps.connections
       .enabled()

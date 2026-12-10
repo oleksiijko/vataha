@@ -36,6 +36,8 @@ export interface OpenEngineOptions {
   mode: string | null;
   /** An exec engine cannot ask, so "ask" runs it in its read-only mode. */
   autonomy: Autonomy;
+  /** Only the MCP servers given and none of the engine's own tools; refused by an engine without `toolsOff`. */
+  toolsOff?: boolean;
   handlers: EngineSessionHandlers;
   /** Aborting stops what is still starting. */
   signal?: AbortSignal;
@@ -71,7 +73,13 @@ export async function openEngineSession(
   engine: Engine,
   options: OpenEngineOptions,
 ): Promise<OpenedEngineSession> {
-  const { autonomy: _autonomy, ...acpOptions } = options;
+  const { autonomy: _autonomy, toolsOff, ...acpOptions } = options;
+  if (toolsOff) {
+    if (engine.driver !== "acp" || !engine.toolsOff) {
+      throw new Error(`${engine.label} cannot run with its own tools turned off`);
+    }
+    return AcpSession.open({ ...acpOptions, launch: engine.launch, meta: engine.toolsOff });
+  }
   if (engine.driver === "acp") {
     return AcpSession.open({ ...acpOptions, launch: engine.launch });
   }
@@ -79,7 +87,8 @@ export async function openEngineSession(
   if (!exec) throw new Error(`${engine.label} has no command-line driver`);
   const curated = new Map(EXEC_CATALOGS[exec.adapter].models.map((m) => [m.id, m]));
   return ExecSession.open({
-    ...options,
+    ...acpOptions,
+    autonomy: options.autonomy,
     label: engine.label,
     launch: exec,
     version: engine.status?.version ?? null,

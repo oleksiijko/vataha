@@ -6,6 +6,7 @@ import {
   type AgentPatch,
   agentColorSchema,
   agentPatchSchema,
+  type NewAgent,
   newAgentSchema,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
@@ -48,6 +49,23 @@ export function updateAgent(deps: { db: Db; bus: Bus }, agent: Agent, patch: Age
   return next;
 }
 
+/** `POST /api/agents`; the setup chat creates agents through it too. */
+export function createAgent(deps: { db: Db; bus: Bus }, body: NewAgent): Agent {
+  const { db, bus } = deps;
+  assertNameFree(db, body.name, null);
+  const now = Date.now();
+  const agent: Agent = {
+    ...body,
+    id: newId(),
+    color: body.color ?? freeColor(listAgents(db)),
+    createdAt: now,
+    updatedAt: now,
+  };
+  insertRow(db, "agents", agentToRow(agent));
+  bus.emit("agent.updated", { agent });
+  return agent;
+}
+
 export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
   const { db, bus } = deps;
   const mustAgent = (id: string | undefined): Agent => {
@@ -61,21 +79,7 @@ export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
     {
       method: "POST",
       path: "/api/agents",
-      handler: async ({ req }) => {
-        const body = await readBody(req, newAgentSchema);
-        assertNameFree(db, body.name, null);
-        const now = Date.now();
-        const agent: Agent = {
-          ...body,
-          id: newId(),
-          color: body.color ?? freeColor(listAgents(db)),
-          createdAt: now,
-          updatedAt: now,
-        };
-        insertRow(db, "agents", agentToRow(agent));
-        bus.emit("agent.updated", { agent });
-        return json(agent, 201);
-      },
+      handler: async ({ req }) => json(createAgent(deps, await readBody(req, newAgentSchema)), 201),
     },
     {
       method: "PATCH",

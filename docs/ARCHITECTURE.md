@@ -136,25 +136,26 @@ SQLite at `$VATAHA_DATA_DIR/vataha.sqlite` (default `~/.vataha`; `bun run dev`
 defaults to `~/.vataha-dev`), WAL, foreign keys on. Migrations are numbered `.sql` files applied in order and
 recorded in `_migrations`; an applied migration is never edited.
 
-| Table           | Columns (keys first)                                                                                                                                                                                                                                                                                                                                             |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `projects`      | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                      |
-| `agents`        | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `created_at`, `updated_at`                                                                                                                                                                                                    |
-| `tasks`         | `id`, `kind` (`single`\|`flow`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at` |
-| `sessions`      | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                      |
-| `turns`         | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                       |
-| `items`         | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
-| `task_events`   | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
-| `notes`         | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked                                                                  |
-| `rooms`         | `id`, `name`, `paused`, `pause_reason`, `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                                                                                                                     |
-| `room_members`  | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
-| `room_messages` | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
-| `room_wakes`    | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                               |
-| `flows`         | `id`, `name` (unique), `graph` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                |
-| `flow_runs`     | `id`, `flow_id`, `task_id` (the flow card), `snapshot` (JSON graph frozen at start), `state` (JSON), `status`, `created_at`, `updated_at`                                                                                                                                                                                                                        |
-| `flow_events`   | `id`, `flow_run_id`, `kind`, `data` (JSON), `created_at`                                                                                                                                                                                                                                                                                                         |
-| `connections`   | `id`, `name`, `transport` (`stdio`\|`http`), `config` (JSON), `enabled`, `created_at`                                                                                                                                                                                                                                                                            |
-| `settings`      | `key`, `value`                                                                                                                                                                                                                                                                                                                                                   |
+| Table             | Columns (keys first)                                                                                                                                                                                                                                                                                                                                             |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `projects`        | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                      |
+| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `created_at`, `updated_at`                                                                                                                                                                                                    |
+| `tasks`           | `id`, `kind` (`single`\|`flow`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at` |
+| `sessions`        | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                      |
+| `turns`           | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`\|`outcome`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                            |
+| `items`           | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
+| `task_events`     | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
+| `notes`           | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked                                                                  |
+| `rooms`           | `id`, `name`, `paused`, `pause_reason`, `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                                                                                                                     |
+| `room_members`    | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
+| `room_messages`   | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
+| `room_wakes`      | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                               |
+| `flows`           | `id`, `name` (unique), `graph` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                |
+| `flow_runs`       | `id`, `flow_id`, `task_id` (the flow card), `snapshot` (JSON graph frozen at start), `state` (JSON), `status`, `created_at`, `updated_at`                                                                                                                                                                                                                        |
+| `flow_events`     | `id`, `flow_run_id`, `kind`, `data` (JSON), `created_at`                                                                                                                                                                                                                                                                                                         |
+| `connections`     | `id`, `name`, `transport` (`stdio`\|`http`), `config` (JSON), `enabled`, `created_at`                                                                                                                                                                                                                                                                            |
+| `setup_proposals` | `id`, `session_id` (null once the chat is reset), `item_id`, `source_task_id` (the task a break down splits), `status` (`pending`\|`applying`\|`applied`\|`failed`\|`dismissed`\|`cancelled`\|`interrupted`), `results` (JSON, written item by item), `created_at`, `answered_at` — section 11                                                                   |
+| `settings`        | `key`, `value`                                                                                                                                                                                                                                                                                                                                                   |
 
 ### Task status
 
@@ -189,7 +190,7 @@ only whole messages are persisted. A tool call is one row, updated in place.
 
 ```ts
 type Item = { id; sessionId; turnId; seq; createdAt; updatedAt } & (
-  | { kind: "user_message"; text; queued: boolean }
+  | { kind: "user_message"; text; queued: boolean; origin?: TurnOrigin } // origin: set when the app wrote it
   | { kind: "agent_message"; text }
   | { kind: "agent_thought"; text }
   | {
@@ -225,9 +226,18 @@ type Item = { id; sessionId; turnId; seq; createdAt; updatedAt } & (
       kind: "proposal"; // a propose_setup plan card (section 11)
       proposalId;
       summary;
-      items: SetupOperation[];
-      status: "pending" | "accepted" | "declined" | "cancelled";
-      results: SetupResult[] | null;
+      items: SetupOperation[]; // agents filled in; once applied, as the user edited them
+      agents?: Record<string, { name; autonomy }>; // who runs each create_task, by ref
+      status:
+        | "pending"
+        | "applying"
+        | "applied"
+        | "failed"
+        | "dismissed"
+        | "cancelled"
+        | "interrupted";
+      results: SetupResult[] | null; // { ref, op, status, id, target, error }, written per item
+      breakDown?: { taskId: string | null; runInOrder: boolean } | null;
     }
 );
 ```
@@ -258,6 +268,7 @@ interface EngineDefinition {
   requires: string; // binary that must be on PATH
   installHint: string; // one line shown when it is missing
   builtin: boolean;
+  toolsOff?: Record<string, JsonValue>; // ACP _meta: own tools off, only Vataha's MCP (section 11)
 }
 ```
 
@@ -702,14 +713,17 @@ when the task belongs to a room:
 
 Tools for the setup chat (role `setup`):
 
-| Tool                                                                                                         | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `list_projects`, `list_engines`, `list_agents`, `list_tasks`, `list_flows`, `list_rooms`, `list_connections` | Read the current setup.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `propose_setup({ summary, items })`                                                                          | The only way the setup chat changes anything. `items` is an ordered list of typed operations — `add_project`, `create_agent`, `create_task` (optionally `start: true`), `create_flow`, `run_flow`, `create_room` — each with a local `ref` so later items can point at earlier ones. The user sees the list as a plan card, unticks what they do not want and presses one button; the core then performs the accepted items in order and the call returns what was created or why an item failed. |
+| Tool                                                                                                         | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_projects`, `list_engines`, `list_agents`, `list_tasks`, `list_flows`, `list_rooms`, `list_connections` | Read the current setup.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `propose_setup({ summary, items, breakDown? })`                                                              | The only way the setup chat changes anything, and it changes nothing by itself. `items` is an ordered list of typed operations — `add_project`, `set_project_commands`, `create_agent`, `create_task` (optionally `start: true`), `create_flow` (a whole graph, or a template with an agent per role), `create_room`, `add_connection` (names of env keys or headers only; the user fills in the values) — each with a local `ref` so later items can point at earlier ones. The user sees the plan as a card, may edit, remove and reorder items, and applies or dismisses it; the core then performs the items in order, stops at the first failure, and the call returns what was created or why an item failed. |
 
-The setup role cannot delete or edit existing things and cannot start work the
-user did not confirm. Every operation is validated with the same zod schemas
-the HTTP API uses and performed by the same services.
+The setup role cannot delete existing things, changes nothing but a project's
+commands, and cannot start work the user did not confirm. Every operation is
+validated with the same zod schemas the HTTP API uses and performed by the same
+services. The list tools answer one JSON object per line inside a "setup data"
+fence and never return a secret (no engine launch line, connection arguments or
+secret values).
 
 **Connections.** The user registers external MCP servers (stdio command or
 URL). Enabled connections are passed to every engine session next to the
@@ -1006,12 +1020,27 @@ that Retry runs it again even so.
 
 ## 11. Setup chat
 
-The setup chat is a session of kind `setup` on the user's default engine, with
-its working directory in an empty folder under the data dir, the `setup` MCP
-tools, and a preamble that says: ask at most a few short questions, then act
-through the tools; do not edit files or run commands; write every task prompt
-as a short spec that ends with how the result will be checked. Permission requests for
-anything other than the built-in MCP tools are rejected automatically.
+The setup chat is a session of kind `setup` on an engine that can run with its
+own tools turned off, with its working directory in an empty folder of its own,
+the `setup` MCP tools, and a preamble that says: ask at most a few short
+questions, then act through the tools; do not edit files or run commands; write
+every task prompt as a short spec that ends with how the result will be checked.
+Permission requests for anything other than the built-in MCP tools are rejected
+automatically.
+
+**Which engines can run it, and why.** The setup chat reads the user's whole
+setup and proposes changes to it, so it must act only through its own tools: an
+engine that kept its file and shell tools could read the API token or the
+database, or run commands, outside any plan the user confirms. An engine
+qualifies only when its definition carries `toolsOff`, the ACP `_meta` that
+opens a session (`session/new` and `session/load`) with the engine's own tools
+off and no MCP servers but those Vataha hands it. Today that is Claude Code:
+`{ claudeCode: { options: { tools: [], strictMcpConfig: true } } }`, which
+claude-agent-acp 0.117.0 passes to the Claude Agent SDK as `--tools=` and
+`--strict-mcp-config`, for the user's `claude` and for the adapter's own alike.
+No other built-in engine carries `toolsOff` (none has an option Vataha could
+check that turns its own tools off), so they cannot run it; nor can an exec
+engine.
 
 A `propose_setup` call renders in the chat as a plan card: one row per item
 with a checkbox, a single "Create N items" button and a "Not now" link. After
@@ -1027,6 +1056,75 @@ split: the setup session proposes smaller tasks as a plan card (title, prompt,
 agent, order). The user edits and confirms; the tasks are created in To do, or
 as a flow when "run in order" is chosen, and the original task is archived
 with a link to them. Nothing is created before the confirmation.
+
+Implementation notes (`src/core/assistant`):
+
+- The session is created on the first message (or break down), on the
+  `defaultEngineId` setting's engine when it qualifies and is installed, else on
+  the first installed engine that qualifies; with none, `POST /api/setup/send`
+  answers 409 with one sentence naming the engines that can run it. Its working
+  directory is a fresh folder `vataha-setup-*` under the OS temp folder (mode 700,
+  outside the data folder), removed by a reset; a session whose folder is gone
+  gets a new one. Its autonomy is `ask`, and its permission policy
+  (`setupPermissionPolicy`) allows only calls titled exactly
+  `mcp__crew__<setup tool>` that run no command and touch no file; everything
+  else is denied, never asked. Task sessions go to the next policy.
+- The setup session gets only the built-in MCP server; the user's connections
+  are for task sessions. Each setup tool first checks that its session still
+  exists, so a call already on its way when the chat is reset answers "The chat
+  was reset."
+- List tools answer one JSON object per line, with U+2028, U+2029 and U+0085
+  escaped. `list_engines` reports a fixed `state` (ready, not installed, not
+  signed in, failed to start, not checked), never an engine's own output.
+- `POST /api/setup/reset` stops the session and deletes it, so its items go and
+  its MCP key stops working; open plans are cancelled. A message sent during a
+  reset waits for it and goes to the new chat; a plan proposed during it is
+  refused. A new session (new key)
+  is created right away when an engine is installed.
+- Each item's result is written to the row and the card as it is applied. A
+  plan still `applying` when the core starts (it stopped halfway) is marked
+  `interrupted`, keeping those results, with a notice in the chat; answering it
+  gets 409 "This plan was interrupted; these items were created: …".
+- A plan is stored as a `proposal` item and a `setup_proposals` row. A newer
+  plan cancels an open one. `propose_setup` waits for the answer and returns
+  the outcome. When the call ends first (the engine gives up on it, the user
+  sends a message, the core restarts), the plan stays open and its outcome is
+  sent to the chat as a message once it is answered, on a turn of origin
+  `outcome` (its `user_message` item carries that origin, so the chat shows it
+  as a system line, not as the user's).
+- Before a card is shown (and again on apply), every `create_task` gets its
+  agent: the one it names, else the agent of the task being broken down, else
+  the `defaultAgentId` setting; with none the plan is refused ("Name the agent
+  for …"). The card's `agents` maps each task's ref to that agent's name and
+  autonomy. A task with `start: true` is refused when its agent's engine is not
+  installed or not signed in; the outcome says "start requested".
+- Once applied, a card keeps a connection URL without its user info, query and
+  fragment, and `GET /api/setup` shows every card that way.
+- `POST /api/setup/proposals/:id/answer` takes
+  `{ decision: "apply", items?, runInOrder? }` or `{ decision: "dismiss" }`.
+  Edited items are checked like proposed ones (a ref must name an earlier item,
+  anything else must be an existing id); a plan that fails the check is a 400
+  and stays open. The answer claims the row atomically, so a plan is applied at
+  most once (409 afterwards). It answers `{ ok: true, proposal }`, the card as
+  it is afterwards; each result says what its `id` names (`target`).
+- Break down: `POST /api/tasks/:id/break-down` (409 unless the task is in To do)
+  sends the task, fenced, to the setup chat, which proposes `create_task` items
+  with `breakDown: { taskId }`; a goal typed in the chat uses
+  `breakDown: { taskId: null }`. "Run in order" creates one linear flow of agent
+  blocks (a part without an agent gets the task's) instead of tasks. Once
+  applied, the task is archived (read again just before: a task that left To do
+  or has a running turn is left as it is, and the outcome says so) and
+  `GET /api/tasks/:id/break-down` answers `{ proposalId, taskIds, flowId }`.
+- Flows come from the flows service (`CoreServices.setupFlows`, by default the
+  flow store's `createFlow`, `graphProblems` and `SETUP_FLOW_TEMPLATES`: the
+  shared templates except "Build, check, approve", which needs a check command).
+  Agent refs in every block type (agent, team, race, debate) resolve through
+  `mapAgentIds` in `flows/graph.ts`, which export and import use too.
+- Policies compose: `setupPermissionPolicy(next)` decides for the setup session
+  and passes task sessions to the project rules (section 19). The setup session
+  has no task, so `preambleContext` adds no project instructions or notes, and
+  `set_project_commands` is refused while an approved project file governs the
+  commands, as `PATCH /api/projects/:id` is.
 
 ## 12. API
 
@@ -1065,7 +1163,7 @@ core on a free port with a fresh data folder and only the fake engine;
 | Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                         |
 | Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                           |
 | Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay` |
-| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`                                                                                                                  |
+| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                                            |
 | Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                     |
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
 | Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                         |
@@ -1096,6 +1194,16 @@ Global frames go to every client. Item frames go only to clients that sent
   not sandbox them and says so in the README.
 - Room messages, handed-over summaries and tool output are data. They are
   fenced when shown to an engine and rendered as text (never as HTML) in the UI.
+- Fields refuse characters that make text read differently from what it is
+  (bidi overrides, zero-width and tag characters, stray variation selectors):
+  `findHiddenChar(text, kind)` and `hiddenCharMessage` in
+  `src/shared/hidden-chars.ts`, adapted from agetor. `command` (commands, refs,
+  ids, models, URLs) refuses every control, format, private-use and
+  default-ignorable character; `line` (names, titles, paths) and `text`
+  (prompts, instructions) allow only what real text needs, in context: emoji
+  joiners and presentation selectors, keycaps, the England/Scotland/Wales
+  flags, and the joiners of Arabic-family and Indic words. The error names the
+  code point and its position.
 
 ## 13. Interface
 

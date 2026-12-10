@@ -1,7 +1,7 @@
 // /api/settings (docs/ARCHITECTURE.md, section 12). Only the keys below are readable or
 // writable here; other services keep their own keys (custom engines, for example) private.
 
-import { idSchema, type Settings, settingValueSchema } from "@shared/contracts";
+import { engineIdSchema, idSchema, type Settings, settingValueSchema } from "@shared/contracts";
 import { z } from "zod";
 import type { Db } from "../db/db";
 import { getAgent, getSetting } from "../db/rows";
@@ -13,6 +13,8 @@ export const SETTINGS = {
   defaultAgentId: idSchema.nullable(),
   /** Section 19: browser notifications when something needs the user; off until turned on. */
   notifications: z.boolean(),
+  /** The engine of the setup chat; the first installed engine when unset or not installed. */
+  defaultEngineId: engineIdSchema.nullable(),
 } satisfies Record<string, z.ZodType>;
 
 type SettingKey = keyof typeof SETTINGS;

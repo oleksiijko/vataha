@@ -192,7 +192,8 @@ describe("export and import", () => {
     };
     const dry = await to.post<ImportResult>("/api/import", { document: broken, dryRun: true });
     expect(dry.plan.problems).toHaveLength(3);
-    expect(dry.plan.problems[0]).toContain("hidden character");
+    // The agent's name is refused by its schema, which uses the shared hidden-character check.
+    expect(dry.plan.problems[0]).toContain("invisible character U+202E");
     expect(dry.plan.problems[1]).toContain('"nobody"');
     expect(dry.plan.problems[2]).toContain("hidden character");
 

@@ -64,9 +64,59 @@ export function blockAgentIds(b: Block): string[] {
       ];
     case "debate":
       return [b.authorAgentId, b.criticAgentId];
-    default:
+    case "gate":
+    case "condition":
+    case "loop":
+    case "command":
       return [];
+    default: {
+      // A new block type must say here which of its fields name agents.
+      const unknown: never = b;
+      return unknown;
+    }
   }
+}
+
+/**
+ * The graph with every block's agent reference replaced by `map(id)` (export, import and the
+ * setup chat's refs). Exhaustive, like `blockAgentIds`, so no reference is ever left behind.
+ */
+export function mapAgentIds(graph: FlowGraph, map: (agentId: string) => string): FlowGraph {
+  return {
+    ...graph,
+    blocks: graph.blocks.map((block): Block => {
+      switch (block.type) {
+        case "agent":
+          return { ...block, agentId: map(block.agentId) };
+        case "team":
+          return {
+            ...block,
+            members: block.members.map((m) => ({ ...m, agentId: map(m.agentId) })),
+          };
+        case "race":
+          return {
+            ...block,
+            contenders: block.contenders.map((c) => ({ ...c, agentId: map(c.agentId) })),
+            judge: block.judge === "user" ? "user" : { agentId: map(block.judge.agentId) },
+          };
+        case "debate":
+          return {
+            ...block,
+            authorAgentId: map(block.authorAgentId),
+            criticAgentId: map(block.criticAgentId),
+          };
+        case "gate":
+        case "condition":
+        case "loop":
+        case "command":
+          return block;
+        default: {
+          const unknown: never = block;
+          return unknown;
+        }
+      }
+    }),
+  };
 }
 
 /** Every agent id a graph uses, for the check before a run. */

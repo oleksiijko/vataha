@@ -19,6 +19,11 @@
  *                        and no location, as Grep arrives ("" leaves the path out)
  *   echo-env: <NAME>     replies "env:<NAME>=<value>", or "env:<NAME> unset"
  *   echo-args            replies with the agent's command-line arguments as JSON
+ *   mcp-permission: <server> <tool>
+ *                        asks permission for an MCP tool the way Claude Code (claude-agent-acp
+ *                        0.117.0) does: titled "<server>: <tool>", named
+ *                        mcp__<server>__<tool> in _meta.claudeCode.toolName; then replies
+ *                        "permission: <optionId>" (kept with its own tools off)
  *   delay: <ms>          waits; a cancel ends the turn here with stop reason "cancelled"
  *   usage: <in> <out>    reports this token usage for the turn
  *   stop: <reason>       ends the turn with this stop reason (max_tokens, refusal, …)
@@ -60,12 +65,30 @@ const STOP_REASONS: readonly acp.StopReason[] = [
 interface FakeSession {
   cwd: string;
   mcpServers: acp.McpServer[];
+  /** Opened with `_meta.fakeEngine.toolsOff`: the built-in tool markers are refused. */
+  toolsOff: boolean;
   model: string;
   mode: string;
   abort: AbortController | null;
 }
 
 const sessions = new Map<string, FakeSession>();
+
+/** Markers that call one of the engine's own tools, refused when its tools are off. */
+const BUILTIN_TOOL_MARKERS = new Set<string | undefined>([
+  "tool",
+  "tool-fail",
+  "permission",
+  "permission-run",
+  "permission-search",
+]);
+
+/** What the registry's `toolsOff` for this engine sends. */
+const toolsOffIn = (meta: unknown) =>
+  typeof meta === "object" &&
+  meta !== null &&
+  "fakeEngine" in meta &&
+  JSON.stringify(meta.fakeEngine) === JSON.stringify({ toolsOff: true });
 let counter = 0;
 const nextId = (prefix: string) => `${prefix}-${++counter}`;
 
@@ -303,6 +326,7 @@ async function runPrompt(
         );
         const info = {
           cwd: session.cwd,
+          toolsOff: session.toolsOff,
           mcpServers: servers,
           model: session.model,
           mode: session.mode,
@@ -313,6 +337,11 @@ async function runPrompt(
       if (!marker) continue;
       const [, name, arg = ""] = marker;
       acted = true;
+      if (session.toolsOff && BUILTIN_TOOL_MARKERS.has(name)) {
+        // Like an engine whose own tools are off: there is no tool to call.
+        await stream("agent_message_chunk", `no tool: ${arg}`);
+        continue;
+      }
       switch (name) {
         case "reply":
           await stream("agent_message_chunk", arg);
@@ -332,6 +361,34 @@ async function runPrompt(
         case "notice":
           await update({ sessionUpdate: "notice", severity: "warning", title: arg });
           break;
+        case "mcp-permission": {
+          const [server = "", toolName = ""] = arg.split(/\s+/);
+          const toolCallId = nextId("tool");
+          const title = `${server}: ${toolName}`;
+          await update({ sessionUpdate: "tool_call", toolCallId, title, kind: "other" });
+          const answer = await client.request("session/request_permission", {
+            sessionId,
+            toolCall: {
+              toolCallId,
+              title,
+              _meta: { claudeCode: { toolName: `mcp__${server}__${toolName}` } },
+            },
+            options: [
+              { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject", name: "Reject", kind: "reject_once" },
+            ],
+          });
+          const chosen =
+            answer.outcome.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+          await update({
+            sessionUpdate: "tool_call_update",
+            toolCallId,
+            status: chosen.startsWith("allow") ? "completed" : "failed",
+          });
+          if (signal.aborted) throw new Cancelled();
+          await stream("agent_message_chunk", `permission: ${chosen}`);
+          break;
+        }
         case "permission":
         case "permission-run":
         case "permission-search": {
@@ -425,6 +482,7 @@ function main(): void {
       const session: FakeSession = {
         cwd: params.cwd,
         mcpServers: params.mcpServers,
+        toolsOff: toolsOffIn(params._meta),
         model: MODELS[0] ?? "",
         mode: MODES[0] ?? "",
         abort: null,
@@ -438,6 +496,7 @@ function main(): void {
       const session: FakeSession = {
         cwd: params.cwd,
         mcpServers: params.mcpServers,
+        toolsOff: toolsOffIn(params._meta),
         model: MODELS[0] ?? "",
         mode: MODES[0] ?? "",
         abort: null,

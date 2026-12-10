@@ -188,6 +188,14 @@ export const fence = (nonce: string, lines: readonly string[], of: Fence = ROOM_
   `--- END ${of.label} ${nonce} ---`,
 ];
 
+/**
+ * Text from outside the core (names, prompts, instructions) as an engine should see it: in
+ * `of`'s fence with a fresh nonce, with look-alike markers removed, the way room messages are.
+ */
+export function fenceText(of: Fence, text: string, nonce = randomHex(4)): string {
+  return fence(nonce, neutralizeFencedText(text, of).split("\n"), of).join("\n");
+}
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export interface Digest {

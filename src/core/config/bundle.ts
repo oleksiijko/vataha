@@ -33,7 +33,7 @@ import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { agentToRow, flowToRow, insertRow, listAgents, listFlows } from "../db/rows";
-import { blockAgentIds, graphProblems } from "../flows/graph";
+import { blockAgentIds, graphProblems, mapAgentIds } from "../flows/graph";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type { AgentLaunchStore } from "./agent-launch";
 
@@ -69,48 +69,6 @@ const slug = (name: string) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40) || "agent";
-
-/**
- * Every block's agent reference replaced with `map(id)`. Exhaustive, so a new block type
- * with an agent cannot export a raw id or import a dangling key.
- */
-function mapAgents(graph: FlowGraph, map: (agentId: string) => string): FlowGraph {
-  return {
-    ...graph,
-    blocks: graph.blocks.map((block): Block => {
-      switch (block.type) {
-        case "agent":
-          return { ...block, agentId: map(block.agentId) };
-        case "team":
-          return {
-            ...block,
-            members: block.members.map((m) => ({ ...m, agentId: map(m.agentId) })),
-          };
-        case "race":
-          return {
-            ...block,
-            contenders: block.contenders.map((c) => ({ ...c, agentId: map(c.agentId) })),
-            judge: block.judge === "user" ? "user" : { agentId: map(block.judge.agentId) },
-          };
-        case "debate":
-          return {
-            ...block,
-            authorAgentId: map(block.authorAgentId),
-            criticAgentId: map(block.criticAgentId),
-          };
-        case "gate":
-        case "condition":
-        case "loop":
-        case "command":
-          return block;
-        default: {
-          const unknown: never = block;
-          return unknown;
-        }
-      }
-    }),
-  };
-}
 
 const agentRefs = (graph: FlowGraph): string[] => graph.blocks.flatMap(blockAgentIds);
 
@@ -176,7 +134,7 @@ export function exportDocument(deps: {
     flows: deps.flows.list().map((flow) => ({
       name: flow.name,
       // An agent deleted since keeps a key no agent in the file has; the import reports it.
-      graph: mapAgents(flow.graph, (id) => keys.get(id) ?? `missing-${id}`),
+      graph: mapAgentIds(flow.graph, (id) => keys.get(id) ?? `missing-${id}`),
     })),
   };
 }
@@ -406,7 +364,7 @@ function prepare(
       );
       continue;
     }
-    const mapped = mapAgents(graph, (key) => prepared.agentIds.get(key) ?? key);
+    const mapped = mapAgentIds(graph, (key) => prepared.agentIds.get(key) ?? key);
     const same = current.flows.find(
       (f) => fold(f.name) === fold(name) && JSON.stringify(f.graph) === JSON.stringify(mapped),
     );
