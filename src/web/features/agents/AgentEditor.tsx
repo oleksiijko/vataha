@@ -30,6 +30,7 @@ import {
   type EngineReadiness,
   engineReadiness,
   newDraft,
+  rebaseDraft,
   toNewAgent,
   toPatch,
   validateDraft,
@@ -79,9 +80,12 @@ export function AgentEditor({ open, agent, agents, engines, onClose, onDelete }:
 
 function EditorForm({ agent, agents, engines, onClose, onDelete }: Omit<AgentEditorProps, "open">) {
   const formId = useId();
-  const [draft, setDraft] = useState<AgentDraft>(() =>
-    agent ? draftFrom(agent) : newDraft(engines, agents),
-  );
+  // Where the draft started: the patch carries only what the user changed since then.
+  const [start, setStart] = useState(() => ({
+    updatedAt: agent?.updatedAt ?? null,
+    draft: agent ? draftFrom(agent) : newDraft(engines, agents),
+  }));
+  const [draft, setDraft] = useState<AgentDraft>(start.draft);
   const [touched, setTouched] = useState<ReadonlySet<DraftField>>(new Set());
   const [submitted, setSubmitted] = useState(false);
   const [serverErrors, setServerErrors] = useState<DraftErrors>({});
@@ -92,11 +96,19 @@ function EditorForm({ agent, agents, engines, onClose, onDelete }: Omit<AgentEdi
   // A new agent picks an engine as soon as the engine list arrives.
   useEffect(() => {
     if (!agent && draft.engineId === "" && engines.length > 0) {
-      setDraft((current) => ({ ...current, engineId: newDraft(engines, agents).engineId }));
+      const engineId = newDraft(engines, agents).engineId;
+      setDraft((current) => ({ ...current, engineId }));
+      setStart((current) => ({ ...current, draft: { ...current.draft, engineId } }));
     }
   }, [agent, agents, draft.engineId, engines]);
 
   const engine = engines.find((e) => e.id === draft.engineId);
+  const changedElsewhere = agent !== null && agent.updatedAt !== start.updatedAt;
+  const reload = () => {
+    if (!agent) return;
+    setDraft(rebaseDraft(start.draft, draft, agent));
+    setStart({ updatedAt: agent.updatedAt, draft: draftFrom(agent) });
+  };
   const all = validateDraft(draft, { agents, engines, editingId: agent?.id ?? null });
   const shown = (field: DraftField) =>
     serverErrors[field] ?? (submitted || touched.has(field) ? all[field] : undefined);
@@ -119,7 +131,7 @@ function EditorForm({ agent, agents, engines, onClose, onDelete }: Omit<AgentEdi
     setFailure(null);
     try {
       if (agent) {
-        const patch = toPatch(agent, draft);
+        const patch = toPatch(start.draft, draft);
         if (patch)
           applyLocally({ t: "agent.updated", agent: await api.agents.update(agent.id, patch) });
       } else {
@@ -286,6 +298,20 @@ function EditorForm({ agent, agents, engines, onClose, onDelete }: Omit<AgentEdi
         )}
       </div>
 
+      {changedElsewhere && (
+        <div
+          role="status"
+          className="flex items-center gap-3 border-t border-border bg-warning-tint px-5 py-2 text-ui"
+        >
+          <p className="min-w-0 flex-1">
+            This agent was changed in another window. Saving here changes only the fields you
+            changed.
+          </p>
+          <Button variant="outline" size="sm" onClick={reload}>
+            Reload
+          </Button>
+        </div>
+      )}
       {failure && (
         <p
           role="alert"

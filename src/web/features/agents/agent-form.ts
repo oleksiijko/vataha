@@ -152,16 +152,36 @@ export function toNewAgent(draft: AgentDraft): NewAgent {
   };
 }
 
-/** Only what changed; null when nothing did. */
-export function toPatch(agent: Agent, draft: AgentDraft): AgentPatch | null {
+/**
+ * The fields the user changed since the draft started, as a patch; null when nothing did.
+ * Diffing against the start (not the agent as it is now) keeps changes made elsewhere.
+ */
+export function toPatch(start: AgentDraft, draft: AgentDraft): AgentPatch | null {
+  const from = toNewAgent(start);
   const next = toNewAgent(draft);
   const patch: AgentPatch = {};
-  if (next.name !== agent.name) patch.name = next.name;
-  if (next.color !== agent.color) patch.color = next.color;
-  if (next.engineId !== agent.engineId) patch.engineId = next.engineId;
-  if (next.model !== agent.model) patch.model = next.model;
-  if (next.engineMode !== agent.engineMode) patch.engineMode = next.engineMode;
-  if (next.autonomy !== agent.autonomy) patch.autonomy = next.autonomy;
-  if (next.instructions !== agent.instructions) patch.instructions = next.instructions;
+  if (next.name !== from.name) patch.name = next.name;
+  if (next.color !== from.color) patch.color = next.color;
+  if (next.engineId !== from.engineId) patch.engineId = next.engineId;
+  if (next.model !== from.model) patch.model = next.model;
+  if (next.engineMode !== from.engineMode) patch.engineMode = next.engineMode;
+  if (next.autonomy !== from.autonomy) patch.autonomy = next.autonomy;
+  if (next.instructions !== from.instructions) patch.instructions = next.instructions;
   return Object.keys(patch).length > 0 ? patch : null;
+}
+
+/** The agent as it is now, with the fields the user changed since `start` kept. */
+export function rebaseDraft(start: AgentDraft, draft: AgentDraft, agent: Agent): AgentDraft {
+  const fresh = draftFrom(agent);
+  const keep = <K extends keyof AgentDraft>(key: K): AgentDraft[K] =>
+    draft[key] !== start[key] ? draft[key] : fresh[key];
+  return {
+    name: keep("name"),
+    color: keep("color"),
+    engineId: keep("engineId"),
+    model: keep("model"),
+    engineMode: keep("engineMode"),
+    autonomy: keep("autonomy"),
+    instructions: keep("instructions"),
+  };
 }

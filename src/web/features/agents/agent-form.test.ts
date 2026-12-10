@@ -7,6 +7,7 @@ import {
   engineReadiness,
   freeColor,
   newDraft,
+  rebaseDraft,
   toNewAgent,
   toPatch,
   validateDraft,
@@ -186,10 +187,21 @@ describe("saving", () => {
 
   test("a patch holds only what changed", () => {
     const saved = agent("agt000000001", { name: "Ada", model: "small" });
-    expect(toPatch(saved, draftFrom(saved))).toBeNull();
-    expect(toPatch(saved, { ...draftFrom(saved), model: null, autonomy: "free" })).toEqual({
+    const start = draftFrom(saved);
+    expect(toPatch(start, start)).toBeNull();
+    expect(toPatch(start, { ...start, model: null, autonomy: "free" })).toEqual({
       model: null,
       autonomy: "free",
     });
+  });
+
+  test("a reload takes changes made elsewhere and keeps the user's own", () => {
+    const saved = agent("agt000000001", { name: "Ada", model: "small" });
+    const start = draftFrom(saved);
+    const mine = { ...start, instructions: "Mine" };
+    const elsewhere = { ...saved, name: "Renamed elsewhere", autonomy: "free" as const };
+    const rebased = rebaseDraft(start, mine, elsewhere);
+    expect(rebased).toEqual({ ...draftFrom(elsewhere), instructions: "Mine" });
+    expect(toPatch(draftFrom(elsewhere), rebased)).toEqual({ instructions: "Mine" });
   });
 });

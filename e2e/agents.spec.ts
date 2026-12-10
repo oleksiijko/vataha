@@ -206,4 +206,85 @@ test.describe("agents, the real core with the fake engine", () => {
     await expect(sheet.getByText(`An agent named "${name}" already exists.`)).toBeVisible();
     await expect(sheet).toBeVisible();
   });
+
+  test("two windows on one agent: saving keeps what the other window changed", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const name = `Twin${api.unique()}`;
+    const made = await api.call<{ id: string }>("POST", "/api/agents", {
+      name,
+      engineId: "fake",
+      autonomy: "ask",
+      instructions: "original",
+    });
+    await openWithDialog(page, `/agents?agent=${made.id}`, { sample: false });
+    const other = await page.context().newPage();
+    await openWithDialog(other, `/agents?agent=${made.id}`, { sample: false });
+    const mine = editor(page);
+    const theirs = editor(other);
+    await expect(mine.getByLabel("Name", { exact: true })).toHaveValue(name);
+
+    await theirs.getByLabel("Name", { exact: true }).fill(`${name} Prime`);
+    await theirs.getByRole("radio", { name: "Work freely" }).click();
+    await theirs.getByRole("button", { name: "Save changes" }).click();
+    await expect(theirs).toBeHidden();
+
+    await page.bringToFront();
+    await mine.getByLabel("Instructions").fill("from the first window");
+    await expect(mine.getByRole("status")).toContainText(
+      "This agent was changed in another window.",
+    );
+    await mine.getByRole("button", { name: "Reload" }).click();
+    await expect(mine.getByLabel("Name", { exact: true })).toHaveValue(`${name} Prime`);
+    await expect(mine.getByLabel("Instructions")).toHaveValue("from the first window");
+    await expect(mine.getByRole("status")).toHaveCount(0);
+    await mine.getByRole("button", { name: "Save changes" }).click();
+    await expect(mine).toBeHidden();
+
+    const saved = (
+      await api.call<{ id: string; name: string; autonomy: string; instructions: string }[]>(
+        "GET",
+        "/api/agents",
+      )
+    ).find((agent) => agent.id === made.id);
+    expect(saved).toMatchObject({
+      name: `${name} Prime`,
+      autonomy: "free",
+      instructions: "from the first window",
+    });
+  });
+
+  test("saving without reloading changes only the fields this window changed", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const name = `Echo${api.unique()}`;
+    const made = await api.call<{ id: string }>("POST", "/api/agents", {
+      name,
+      engineId: "fake",
+      autonomy: "ask",
+    });
+    await openWithDialog(page, `/agents?agent=${made.id}`, { sample: false });
+    const mine = editor(page);
+    await expect(mine.getByLabel("Name", { exact: true })).toHaveValue(name);
+    await api.call("PATCH", `/api/agents/${made.id}`, { name: `${name} Prime`, autonomy: "free" });
+    await expect(mine.getByRole("status")).toContainText("changed in another window");
+    await mine.getByLabel("Instructions").fill("only this");
+    await mine.getByRole("button", { name: "Save changes" }).click();
+    await expect(mine).toBeHidden();
+    const saved = (
+      await api.call<{ id: string; name: string; autonomy: string; instructions: string }[]>(
+        "GET",
+        "/api/agents",
+      )
+    ).find((agent) => agent.id === made.id);
+    expect(saved).toMatchObject({
+      name: `${name} Prime`,
+      autonomy: "free",
+      instructions: "only this",
+    });
+  });
 });
