@@ -5,11 +5,20 @@ import { type Bus, createBus } from "./bus";
 import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
 import { listItems } from "./db/rows";
-import { createEngineRegistry, engineRoutes } from "./engines/registry";
+import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
 import { loadOrCreateToken } from "./http/auth";
 import { metaRoutes } from "./http/meta";
 import { startServer } from "./http/server";
 import { createWsHub, type SocketData } from "./http/ws";
+import {
+  createMcpServersFor,
+  createMcpToolRegistry,
+  type McpToolRegistry,
+  mcpRoutes,
+} from "./mcp/server";
+import { registerCrewTools } from "./mcp/tools-crew";
+import { createRoomService, type Rooms } from "./rooms/rooms";
+import { roomRoutes } from "./rooms/routes";
 import {
   createSessionManager,
   markInterruptedTurns,
@@ -46,7 +55,18 @@ export interface Core {
   bus: Bus;
   /** Where to open the UI, with the token in the fragment. */
   uiUrl: string;
+  /** The services, for features that build on them (flows, the setup chat) and for tests. */
+  services: CoreRuntime;
   stop(): Promise<void>;
+}
+
+/** What `startCore` built. Wave 2 streams create their services from these. */
+export interface CoreRuntime {
+  sessions: SessionManager;
+  tasks: TaskRuntime;
+  rooms: Rooms;
+  /** Add MCP tools here before the first engine session opens. */
+  mcpTools: McpToolRegistry;
 }
 
 export interface ServiceContext {
@@ -57,8 +77,10 @@ export interface ServiceContext {
 
 /** Implementations a caller supplies instead of the built-in ones (tests pass fakes). */
 export interface CoreServices {
+  /** Replaces the session manager; items are then paged straight from the database. */
   sessions?: (ctx: ServiceContext) => SessionManager;
-  pageItems?: (ctx: ServiceContext) => ItemPager;
+  /** The built-in engines; by default every supported engine (plus the fake one with VATAHA_FAKE_ENGINE=1). */
+  engines?: BuiltinEngine[];
 }
 
 /** Reads VATAHA_PORT, VATAHA_DATA_DIR and VATAHA_DEV_UI. Throws on a malformed value. */
@@ -83,33 +105,45 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
   };
 }
 
-/** Opens the database, applies migrations, and serves HTTP and the WebSocket. */
+/** Opens the database, applies migrations, starts every service and serves HTTP and the WebSocket. */
 export async function startCore(config: CoreConfig, services: CoreServices = {}): Promise<Core> {
   const db = openDatabase(config.dataDir);
   let server: Server<SocketData> | null = null;
   let tasks: TaskRuntime | null = null;
+  let rooms: Rooms | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
     const bus = createBus();
     const hub = createWsHub({ bus, token });
-    const engines = createEngineRegistry({ db, bus });
-
     const ctx: ServiceContext = { db, bus, dataDir: config.dataDir };
+
+    const engines = createEngineRegistry({
+      db,
+      bus,
+      ...(services.engines ? { builtins: services.engines } : {}),
+    });
+    const connections = createConnections(db);
+    // Known once the server listens; engines read it when their session opens, never before.
+    let coreUrl = "";
+    const mcpServersFor = createMcpServersFor({ db, baseUrl: () => coreUrl, connections });
     let sessions: SessionManager;
     let pageItems: ItemPager;
     if (services.sessions) {
       sessions = services.sessions(ctx);
-      pageItems = services.pageItems?.(ctx) ?? ((id, page) => listItems(db, id, page));
+      pageItems = (sessionId, page) => listItems(db, sessionId, page);
     } else {
-      const manager = createSessionManager({ db, bus, engines });
+      const manager = createSessionManager({ db, bus, engines, mcpServersFor });
       sessions = manager;
-      pageItems = services.pageItems?.(ctx) ?? manager.pageItems;
+      pageItems = manager.pageItems;
     }
-    tasks = createTaskService({ ...ctx, sessions });
-    const taskRuntime = tasks;
+    const taskRuntime = createTaskService({ ...ctx, sessions });
+    tasks = taskRuntime;
+    const roomService = createRoomService({ db, bus, tasks: taskRuntime, sessions });
+    rooms = roomService;
+    const mcpTools = createMcpToolRegistry();
+    registerCrewTools(mcpTools, { db, rooms: roomService, tasks: taskRuntime, sessions });
 
     // Feature areas add their routes here: one import and one line each.
-    const connections = createConnections(db);
     const routes = [
       ...metaRoutes({ db, engines: () => engines.list() }),
       ...engineRoutes({ engines }),
@@ -118,7 +152,9 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...agentRoutes({ db, bus }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
+      ...roomRoutes({ rooms: roomService }),
       ...connectionRoutes({ connections }),
+      ...mcpRoutes({ db, registry: mcpTools }),
     ];
     // After the task service subscribed to the bus, so it hears about these turns.
     markInterruptedTurns(db, bus);
@@ -134,6 +170,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const running = server;
     const port = running.port ?? config.port;
     const url = `http://127.0.0.1:${port}`;
+    coreUrl = url;
     return {
       config,
       url,
@@ -142,8 +179,10 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       db,
       bus,
       uiUrl: `${config.devUiOrigin ?? url}/#token=${token}`,
+      services: { sessions, tasks: taskRuntime, rooms: roomService, mcpTools },
       async stop() {
         try {
+          roomService.dispose();
           taskRuntime.dispose();
           await sessions.stopAll();
         } finally {
@@ -154,6 +193,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       },
     };
   } catch (error) {
+    rooms?.dispose();
     tasks?.dispose();
     await server?.stop(true);
     db.close();

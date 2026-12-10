@@ -11,7 +11,8 @@ import {
 import type { Db } from "../db/db";
 import { getTask, getTaskSession, listTasks } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
-import type { ItemPager, TaskRuntime } from "./types";
+import type { ItemPager } from "../sessions/types";
+import type { TaskRuntime } from "./types";
 
 export function taskRoutes(deps: {
   db: Db;

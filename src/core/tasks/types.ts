@@ -1,12 +1,4 @@
-import type {
-  BlockAccess,
-  Changes,
-  ItemsPage,
-  NewTask,
-  Task,
-  TaskKind,
-  TaskPatch,
-} from "@shared/contracts";
+import type { BlockAccess, Changes, NewTask, Task, TaskKind, TaskPatch } from "@shared/contracts";
 
 /** What `TaskService.create` accepts: the API body plus fields only the core may set. */
 export interface CreateTaskInput extends NewTask {
@@ -79,6 +71,3 @@ export interface TaskRuntime extends TaskService {
   /** Stops listening to the bus and kills running setup and check commands. */
   dispose(): void;
 }
-
-/** Pages a session's items; the sessions stream's paging function has this shape. */
-export type ItemPager = (sessionId: string, page: { before?: number; limit: number }) => ItemsPage;

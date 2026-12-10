@@ -2,6 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fakeEngine } from "./engines/registry";
 import { type Core, type CoreConfig, type CoreServices, startCore } from "./main";
 
 /** A new empty folder under the system temp folder. Never ~/.vataha. */
@@ -16,7 +17,10 @@ export interface TestCore extends Core {
   dispose(): Promise<void>;
 }
 
-/** Starts a core on a free port with a fresh data folder and no UI; `services` swaps in fakes. */
+/**
+ * Starts the real core on a free port with a fresh data folder, no UI and only the fake
+ * engine (no real CLI is ever probed); `services` swaps in fakes.
+ */
 export async function startTestCore(
   overrides: Partial<CoreConfig> = {},
   services: CoreServices = {},
@@ -24,7 +28,7 @@ export async function startTestCore(
   const dataDir = overrides.dataDir ?? makeTempDir();
   const core = await startCore(
     { port: 0, uiDir: null, devUiOrigin: null, ...overrides, dataDir },
-    services,
+    { engines: [fakeEngine()], ...services },
   );
   return {
     ...core,

@@ -198,7 +198,8 @@ describe("engine routes", () => {
 
     const list = await core.api("/api/engines");
     expect(list.status).toBe(200);
-    expect((await list.json()).map((e: { id: string }) => e.id)).toContain("claude-code");
+    // The test core registers only the fake engine as a built-in.
+    expect((await list.json()).map((e: { id: string }) => e.id)).toEqual(["fake"]);
 
     const body = { id: "custom-one", label: "Custom", command: process.execPath, args: [] };
     const created = await core.api("/api/engines/custom", {
@@ -225,7 +226,7 @@ describe("engine routes", () => {
     const state = await (await core.api("/api/state")).json();
     expect(state.engines.map((e: { id: string }) => e.id)).toContain("custom-one");
 
-    expect((await core.api("/api/engines/custom/codex", { method: "DELETE" })).status).toBe(400);
+    expect((await core.api("/api/engines/custom/fake", { method: "DELETE" })).status).toBe(400);
     expect((await core.api("/api/engines/custom/custom-one", { method: "DELETE" })).status).toBe(
       200,
     );

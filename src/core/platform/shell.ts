@@ -2,7 +2,7 @@
 // (docs/ARCHITECTURE.md, sections 7 and 18). Every other program is spawned from an argv
 // array, never through a shell.
 
-import { join } from "node:path";
+import { OWN_PROCESS_GROUP, resolveExecutable, stopOnCoreExit, stopProcessTree } from "./process";
 
 const IS_WINDOWS = process.platform === "win32";
 const KILL_GRACE_MS = 3_000;
@@ -35,39 +35,11 @@ export interface ShellOptions {
  */
 function shellArgv(commandLine: string): string[] {
   if (IS_WINDOWS) {
-    const cmd = process.env.ComSpec || Bun.which("cmd.exe") || "cmd.exe";
+    const cmd = process.env.ComSpec || resolveExecutable("cmd.exe") || "cmd.exe";
     // With verbatim arguments, /s strips exactly the outer quotes and cmd runs the rest as typed.
     return [cmd, "/d", "/s", "/c", `"${commandLine}"`];
   }
-  return [Bun.which("sh") ?? "/bin/sh", "-c", commandLine];
-}
-
-/**
- * Kills everything the command started: its process group on POSIX (it runs detached, as a
- * group leader), its process tree through taskkill on Windows.
- */
-function killTree(pid: number, force: boolean) {
-  if (IS_WINDOWS) {
-    const taskkill =
-      Bun.which("taskkill") ??
-      join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
-    try {
-      Bun.spawn([taskkill, "/pid", String(pid), "/T", "/F"], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        windowsHide: true,
-      });
-    } catch (error) {
-      console.error(`[shell] could not run taskkill for ${pid}:`, error);
-    }
-    return;
-  }
-  try {
-    process.kill(-pid, force ? "SIGKILL" : "SIGTERM");
-  } catch {
-    // ESRCH: every process of the group has already exited, which is what we want.
-  }
+  return [resolveExecutable("sh") ?? "/bin/sh", "-c", commandLine];
 }
 
 /** Runs a user-typed command line; a timeout or an abort stops its whole process tree. */
@@ -81,19 +53,22 @@ export async function runShellCommand(
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    detached: !IS_WINDOWS,
+    detached: OWN_PROCESS_GROUP,
     windowsHide: true,
     windowsVerbatimArguments: true,
   });
+  const forget = stopOnCoreExit(proc.pid);
 
   let timedOut = false;
   let aborted = false;
-  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopping = false;
+  // Stops the whole tree; on POSIX also the helpers that outlive the shell and hold its pipes.
   const stop = () => {
-    killTree(proc.pid, IS_WINDOWS);
-    // Cleared once the process and its pipes are done, so it only fires at a tree that is
-    // still holding on.
-    graceTimer = setTimeout(() => killTree(proc.pid, true), KILL_GRACE_MS);
+    if (stopping) return;
+    stopping = true;
+    stopProcessTree(proc, KILL_GRACE_MS).catch((error: unknown) =>
+      console.error(`[shell] could not stop process ${proc.pid}:`, error),
+    );
   };
   const timer = setTimeout(() => {
     timedOut = true;
@@ -135,8 +110,8 @@ export async function runShellCommand(
     const killed = timedOut || aborted || proc.signalCode !== null;
     return { exitCode: killed ? null : exitCode, outputTail, timedOut, aborted };
   } finally {
+    forget();
     clearTimeout(timer);
-    clearTimeout(graceTimer);
     options.signal?.removeEventListener("abort", onAbort);
   }
 }

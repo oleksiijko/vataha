@@ -11,23 +11,10 @@ import type { Db } from "../db/db";
 import { getSessionByMcpKey, getSessionMcpKey, getTask } from "../db/rows";
 import { VERSION } from "../http/meta";
 import { HttpError, type RouteModule } from "../http/server";
+import type { McpServerSpec } from "../sessions/types";
 
 /** The built-in server's name as engines show it; never a product name. */
 export const BUILTIN_SERVER_NAME = "crew";
-
-/**
- * An MCP server handed to an engine session. Declared here until the sessions stream's
- * identical type in src/core/sessions/types.ts is merged; then this one goes.
- */
-export type McpServerSpec =
-  | { name: string; transport: "http"; url: string; headers?: Record<string, string> }
-  | {
-      name: string;
-      transport: "stdio";
-      command: string;
-      args: string[];
-      env?: Record<string, string>;
-    };
 
 /** Which tools a session gets: task sessions are `crew`, the setup chat is `setup`. */
 export type McpRole = "crew" | "setup";
