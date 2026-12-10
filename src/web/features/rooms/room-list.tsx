@@ -14,8 +14,15 @@ export function sortRooms(rooms: readonly RoomWithMembers[]): RoomWithMembers[] 
   return [...rooms].sort((a, b) => b.createdAt - a.createdAt);
 }
 
-/** "Live · 2 working · 1 needs you", or "Paused" when the room wakes nobody. */
-function liveSummary(directory: Directory): string {
+/**
+ * "Live · 2 working · 1 needs you"; "No members" or "Everyone is done" when naming anyone
+ * would wake nobody. A paused room shows its Paused badge instead.
+ */
+export function liveSummary(directory: Directory): string {
+  if (directory.members.length === 0) return "No members";
+  if (directory.members.every((member) => member.task?.status === "done")) {
+    return "Everyone is done";
+  }
   const count = (status: string) =>
     directory.members.filter((member) => member.task?.status === status).length;
   const working = count("working");

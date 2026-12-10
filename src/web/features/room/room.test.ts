@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { RoomMessage, RoomWithMembers } from "@shared/contracts";
+import { sampleState } from "@/app/preview/sample-data";
+import { liveSummary } from "@/features/rooms/room-list";
 import { mergeNewestPage, mergeOlderPage, upsertMessages } from "@/lib/room-messages";
 import { buildDirectory, senderName } from "./members";
 import { activeMention, insertMention, matchMentions, mentionSegments } from "./mentions";
@@ -300,5 +302,37 @@ describe("room message paging", () => {
       messages: [message(3), message(4), message(5)],
       hasMore: false,
     });
+  });
+});
+
+describe("liveSummary", () => {
+  const state = sampleState(NOW);
+  const crew = state.tasks.slice(0, 2);
+  const withMembers = (tasks: typeof crew) =>
+    room({
+      members: tasks.map((task, n) => ({
+        roomId: "rom000000001",
+        taskId: task.id,
+        handle: `member${n}`,
+        joinedAt: NOW,
+        lastReadMessageId: 0,
+      })),
+    });
+
+  test("says when there is nobody to wake", () => {
+    expect(liveSummary(buildDirectory(withMembers([]), state.tasks, state.agents))).toBe(
+      "No members",
+    );
+    const done = crew.map((task) => ({ ...task, status: "done" as const }));
+    expect(liveSummary(buildDirectory(withMembers(done), done, state.agents))).toBe(
+      "Everyone is done",
+    );
+  });
+
+  test("otherwise is live, with who works or needs you", () => {
+    const working = crew.map((task) => ({ ...task, status: "working" as const }));
+    expect(liveSummary(buildDirectory(withMembers(working), working, state.agents))).toBe(
+      "Live · 2 working",
+    );
   });
 });
