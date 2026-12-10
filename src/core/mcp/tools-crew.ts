@@ -147,10 +147,11 @@ export function crewTools(deps: CrewToolDeps): McpTool[] {
         requireTask(ctx.task);
         let answer: string;
         try {
-          answer = await deps.sessions.askUser(ctx.session.id, {
-            text: input.question,
-            options: input.options ?? [],
-          });
+          answer = await deps.sessions.askUser(
+            ctx.session.id,
+            { text: input.question, options: input.options ?? [] },
+            ctx.signal,
+          );
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           throw new ToolError(`The question was withdrawn before the user answered: ${reason}`);

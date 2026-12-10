@@ -380,3 +380,78 @@ describe("mcpServersFor", () => {
     ]);
   });
 });
+
+describe("a call the engine gives up on", () => {
+  test("the tool's signal fires when the engine cancels the call or drops the connection", async () => {
+    const aborted: string[] = [];
+    registry.add(
+      "crew",
+      defineTool({
+        name: "wait",
+        description: "Waits until the caller gives up.",
+        input: z.object({ label: z.string() }),
+        run: (input, ctx) =>
+          new Promise<string>((resolve) => {
+            ctx.signal.addEventListener("abort", () => {
+              aborted.push(input.label);
+              resolve("gone");
+            });
+          }),
+      }),
+    );
+    const key = keyOf(kit.task("Mira").id);
+
+    const client = await connect(key);
+    const giveUp = new AbortController();
+    const call = client
+      .callTool({ name: "wait", arguments: { label: "cancelled" } }, undefined, {
+        signal: giveUp.signal,
+      })
+      .catch(() => "rejected");
+    await Bun.sleep(100);
+    giveUp.abort();
+    expect(await call).toBe("rejected");
+
+    const drop = new AbortController();
+    const raw = fetch(`${served.url}/mcp/${key}`, {
+      method: "POST",
+      signal: drop.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "wait", arguments: { label: "dropped" } },
+      }),
+    }).then(
+      (res) => res.body?.getReader().read(),
+      () => "dropped",
+    );
+    await Bun.sleep(100);
+    drop.abort();
+    await raw.catch(() => "dropped");
+
+    const deadline = Date.now() + 3_000;
+    while (aborted.length < 2 && Date.now() < deadline) await Bun.sleep(10);
+    expect(aborted.sort()).toEqual(["cancelled", "dropped"]);
+  });
+
+  test("ask_user withdraws its question when the engine gives up", async () => {
+    const client = await connect(keyOf(kit.task("Solo").id));
+    const giveUp = new AbortController();
+    const call = client
+      .callTool({ name: "ask_user", arguments: { question: "Which?" } }, undefined, {
+        signal: giveUp.signal,
+      })
+      .catch(() => "rejected");
+    while (sessions.questions.length === 0) await Bun.sleep(5);
+    giveUp.abort();
+    expect(await call).toBe("rejected");
+    const deadline = Date.now() + 3_000;
+    while (sessions.withdrawn.length === 0 && Date.now() < deadline) await Bun.sleep(10);
+    expect(sessions.withdrawn).toEqual(["Which?"]);
+  });
+});

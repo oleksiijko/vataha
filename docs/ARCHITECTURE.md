@@ -510,6 +510,12 @@ Implementation notes (`src/core/mcp`, `src/core/connections`):
 - `GET` and `DELETE` on `/mcp/:mcpKey` answer 405 (no server-sent stream, no
   sessions). An unknown key, or the key of an archived or deleted task, gets
   the same 404 JSON-RPC error. A call works with or without `initialize`.
+- The route never times out (`Route.waits`): `ask_user` waits as long as the
+  user takes. A tool's `signal` aborts when the engine cancels the call
+  (`notifications/cancelled`, matched by session and JSON-RPC id across
+  requests) or drops the connection; `ask_user` then withdraws its question
+  (the item shows `cancelled` and the task stops waiting). Each request's
+  server and transport are closed when its answer is sent or the client goes.
 - Tools are added through a registry by role
   (`registry.add("crew" | "setup", defineTool({...}))`); a tool throws
   `ToolError` for a message the agent should see, anything else is logged and

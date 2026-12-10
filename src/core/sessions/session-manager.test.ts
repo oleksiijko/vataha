@@ -368,11 +368,22 @@ describe("SessionManager", () => {
     expect(() => h.sessions.answerQuestion(asked.requestId, "a")).toThrow("already answered");
     expect(() => h.sessions.answerQuestion("unknown00000", "a")).toThrow("Unknown question");
 
+    // Withdrawn when the engine gives up on the call.
+    const giveUp = new AbortController();
+    const dropped = h.sessions.askUser(session.id, { text: "Still?", options: [] }, giveUp.signal);
+    const droppedItem = await until(() => ofKind(h.items(session.id), "question")[1]);
+    expect(h.sessions.isBusy(session.id)).toBe(true);
+    giveUp.abort();
+    expect(dropped).rejects.toThrow("cancelled");
+    expect(ofKind(h.items(session.id), "question")[1]?.status).toBe("cancelled");
+    expect(() => h.sessions.answerQuestion(droppedItem.requestId, "a")).toThrow();
+    expect(h.sessions.isBusy(session.id)).toBe(false);
+
     const second = h.sessions.askUser(session.id, { text: "Again?", options: [] });
-    await until(() => ofKind(h.items(session.id), "question")[1]);
+    await until(() => ofKind(h.items(session.id), "question")[2]);
     await h.sessions.stop(session.id);
     expect(second).rejects.toThrow("cancelled");
-    expect(ofKind(h.items(session.id), "question")[1]?.status).toBe("cancelled");
+    expect(ofKind(h.items(session.id), "question")[2]?.status).toBe("cancelled");
     expect(h.sessions.askUser("unknown00000", { text: "x", options: [] })).rejects.toThrow(
       "Unknown session",
     );

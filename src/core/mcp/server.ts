@@ -3,7 +3,10 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  type CallToolResult,
+  CancelledNotificationSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import type { Session, Task } from "@shared/contracts";
 import type { z } from "zod";
 import type { Connections } from "../connections/connections";
@@ -97,6 +100,12 @@ const unknownKey = () => jsonRpcError(404, -32001, "Not found");
 
 /** POST /mcp/:mcpKey, plus 405 for GET and DELETE (no sessions, no server-sent stream). */
 export function mcpRoutes(deps: { db: Db; registry: McpToolRegistry }): RouteModule {
+  // Each request gets its own server, so a client's notifications/cancelled arrives at a
+  // server that never saw the call. Calls in flight are kept here, per session, by their
+  // JSON-RPC id, so the cancellation can reach them.
+  const inFlight = new Map<string, AbortController>();
+  const callKey = (sessionId: string, requestId: string | number) =>
+    `${sessionId}\u0000${typeof requestId}:${requestId}`;
   const notAllowed = () =>
     jsonRpcError(405, -32000, "Method not allowed. This server answers POST only.", {
       Allow: "POST",
@@ -119,11 +128,26 @@ export function mcpRoutes(deps: { db: Db; registry: McpToolRegistry }): RouteMod
         const role: McpRole = session.kind === "task" ? "crew" : "setup";
         const server = new McpServer({ name: BUILTIN_SERVER_NAME, version: VERSION });
         server.server.onerror = (error) => console.warn(`[mcp] ${error.message}`);
+        server.server.setNotificationHandler(CancelledNotificationSchema, (notification) => {
+          const { requestId } = notification.params;
+          if (requestId !== undefined) inFlight.get(callKey(session.id, requestId))?.abort();
+        });
         for (const tool of deps.registry.toolsFor(role, { session, task })) {
           server.registerTool(
             tool.name,
             { description: tool.description, inputSchema: tool.input },
-            (args: unknown, extra) => runTool(tool, args, { session, task, signal: extra.signal }),
+            async (args: unknown, extra) => {
+              // The engine gives up by cancelling the call or by dropping the connection.
+              const own = new AbortController();
+              const key = callKey(session.id, extra.requestId);
+              inFlight.set(key, own);
+              const signal = AbortSignal.any([own.signal, extra.signal, req.signal]);
+              try {
+                return await runTool(tool, args, { session, task, signal });
+              } finally {
+                if (inFlight.get(key) === own) inFlight.delete(key);
+              }
+            },
           );
         }
         // Stateless: a fresh server per request. Answers stream as SSE, which carries a
@@ -131,8 +155,22 @@ export function mcpRoutes(deps: { db: Db; registry: McpToolRegistry }): RouteMod
         const transport = new WebStandardStreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
         });
+        let closed = false;
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          server.close().catch((error: unknown) => console.warn("[mcp] could not close:", error));
+        };
+        req.signal.addEventListener("abort", close, { once: true });
         await server.connect(transport);
-        return transport.handleRequest(req);
+        const response = await transport.handleRequest(req);
+        if (response.body === null) {
+          close();
+          return response;
+        }
+        // Closed once the answer is sent, or when the client goes away.
+        const body = response.body.pipeThrough(new TransformStream({ flush: close }));
+        return new Response(body, response);
       },
     },
     { method: "GET", path: "/mcp/:mcpKey", auth: "none", handler: notAllowed },

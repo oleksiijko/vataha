@@ -105,8 +105,14 @@ export interface SessionManager {
   /**
    * Adds a pending `question` item to the session and resolves with the user's answer
    * (the `ask_user` MCP tool). Rejects when the session stops or the question is cancelled.
+   * When `signal` aborts (the engine gave up on the call) the question is withdrawn: its item
+   * shows it was cancelled and it no longer waits for the user.
    */
-  askUser(sessionId: string, input: { text: string; options: string[] }): Promise<string>;
+  askUser(
+    sessionId: string,
+    input: { text: string; options: string[] },
+    signal?: AbortSignal,
+  ): Promise<string>;
   /**
    * True while a turn runs, prompts are queued (prompts held by `stop` do not count) or a
    * permission request or question waits for the user.

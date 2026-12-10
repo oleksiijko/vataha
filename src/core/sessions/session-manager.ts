@@ -774,7 +774,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       pendingRequest("question", requestId).settle(answer, "answered");
     },
 
-    async askUser(sessionId, input) {
+    async askUser(sessionId, input, signal) {
+      if (signal?.aborted) throw new Error("The question was cancelled");
       const live = load(sessionId);
       closeText(live);
       const requestId = newId();
@@ -787,12 +788,15 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         answer: null,
       });
       return new Promise((resolve, reject) => {
+        const withdraw = () => pending.get(requestId)?.settle(null, "cancelled");
+        signal?.addEventListener("abort", withdraw, { once: true });
         pending.set(requestId, {
           kind: "question",
           sessionId,
           options: [],
           settle(answer, status) {
             if (!pending.delete(requestId)) return;
+            signal?.removeEventListener("abort", withdraw);
             item = saveItem({ ...item, status, answer });
             if (status === "cancelled" || answer === null)
               reject(new Error("The question was cancelled"));

@@ -56,8 +56,19 @@ export class FakeSessions implements Pick<SessionManager, "isBusy" | "askUser"> 
     return this.busy.has(sessionId);
   }
 
-  askUser(sessionId: string, input: { text: string; options: string[] }): Promise<string> {
+  /** Questions withdrawn because the caller's signal aborted. */
+  withdrawn: string[] = [];
+
+  askUser(
+    sessionId: string,
+    input: { text: string; options: string[] },
+    signal?: AbortSignal,
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
+      signal?.addEventListener("abort", () => {
+        this.withdrawn.push(input.text);
+        reject(new Error("The question was cancelled"));
+      });
       this.questions.push({
         sessionId,
         ...input,
