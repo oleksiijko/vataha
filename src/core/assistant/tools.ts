@@ -1,7 +1,7 @@
 // The `setup` tools of the built-in MCP server (docs/ARCHITECTURE.md, section 8): read the
 // current setup, and propose changes. None of them changes anything or returns a secret.
 
-import { proposeSetupInputSchema } from "@shared/contracts";
+import { type Engine, proposeSetupInputSchema } from "@shared/contracts";
 import { z } from "zod";
 import type { Connections } from "../connections/connections";
 import type { Db } from "../db/db";
@@ -37,6 +37,15 @@ export interface SetupToolDeps {
 
 const noInput = z.object({});
 
+/** A fixed word for an engine's state: its own error output may hold a secret from its environment. */
+function engineState(engine: Engine): string {
+  const status = engine.status;
+  if (!status) return "not checked";
+  if (!status.installed) return "not installed";
+  if (status.loggedIn === false) return "not signed in";
+  return status.problem ? "failed to start" : "ready";
+}
+
 export function registerSetupTools(registry: McpToolRegistry, deps: SetupToolDeps): void {
   const { db } = deps;
   const tools = [
@@ -60,7 +69,7 @@ export function registerSetupTools(registry: McpToolRegistry, deps: SetupToolDep
     defineTool({
       name: "list_engines",
       description:
-        "Lists the engines (coding command-line tools) this app knows, whether each is installed, and the models and modes it offered. An agent can only run on an installed engine.",
+        "Lists the engines (coding command-line tools) this app knows, whether each is ready, and the models and modes it offered. An agent can only run on an installed engine.",
       input: noInput,
       run: () =>
         listing(
@@ -69,12 +78,11 @@ export function registerSetupTools(registry: McpToolRegistry, deps: SetupToolDep
           deps.engines.list().map((e) => ({
             id: e.id,
             label: e.label,
-            installed: e.status?.installed ?? null,
-            problem: e.status?.problem ?? null,
+            state: engineState(e),
             models: e.models.map((m) => m.id),
             modes: e.modes.map((m) => m.id),
           })),
-          ["installed is null for an engine that has not been checked yet."],
+          ["state is ready, not installed, not signed in, failed to start or not checked."],
         ),
     }),
     defineTool({

@@ -11,7 +11,7 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -1062,6 +1062,52 @@ describe("without flows or engines", () => {
     );
     expect(await call<SetupView>("GET", "/api/setup")).toEqual({ session: null, items: [] });
     expect(await call<SetupView>("POST", "/api/setup/reset")).toEqual({ session: null, items: [] });
+  });
+
+  test("list_engines says what state an engine is in, never its own error output", async () => {
+    const dir = makeTempDir("vataha-setup-engine-");
+    const script = join(dir, "version.ts");
+    // A version check that fails and prints a secret from the engine's environment.
+    writeFileSync(
+      script,
+      'console.error("auth failed for key " + process.env.MY_ENGINE_KEY);\nprocess.exit(3);\n',
+    );
+    const fake = fakeEngine();
+    const core = await startTestCore(
+      {},
+      {
+        engines: [
+          fake,
+          {
+            ...fake,
+            definition: {
+              ...fake.definition,
+              id: "leaky",
+              label: "Leaky",
+              launch: { ...fake.definition.launch, env: { MY_ENGINE_KEY: "sk-live-SECRET-42" } },
+            },
+            versionArgs: [script],
+          },
+        ],
+      },
+    );
+    cores.push(core);
+    try {
+      const call = clientOf(core);
+      await call("POST", "/api/setup/send", { text: "mcp:list_engines {}" });
+      const listed = await eventually(async () => {
+        const found = (await call<SetupView>("GET", "/api/setup")).items.find(
+          (i) => i.kind === "agent_message" && i.text.startsWith("mcp:list_engines"),
+        );
+        return found?.kind === "agent_message" ? found.text : undefined;
+      });
+      expect(listed.split("\n").find((l) => l.includes('"id":"leaky"'))).toContain(
+        '"state":"failed to start"',
+      );
+      expect(listed).not.toContain("SECRET");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("without the flows service a plan with a flow is refused with the reason", async () => {
