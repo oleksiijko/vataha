@@ -152,7 +152,10 @@ export interface ReviewMetric {
   medianMs: number | null;
   longestMs: number | null;
   longest: { taskId: string; title: string } | null;
-  /** Tasks in Review whose entry into it was not recorded (made before the history existed). */
+  /**
+   * Tasks in Review that cannot be timed: their entry was not recorded (made before the history
+   * existed) or is stamped after now (a clock that went back). Left out, never counted as zero.
+   */
   untimed: number;
 }
 
@@ -170,7 +173,7 @@ export function reviewMetric(db: Db, projectId: string, now: number): ReviewMetr
     "tasks in review",
   );
   const timed = inReview.flatMap((t) =>
-    t.since === null ? [] : [{ ...t, ms: Math.max(0, now - t.since) }],
+    t.since === null || t.since > now ? [] : [{ ...t, ms: now - t.since }],
   );
   const longest = timed.reduce<(typeof timed)[number] | null>(
     (best, t) => (best === null || t.ms > best.ms ? t : best),
@@ -564,6 +567,8 @@ export interface AgentRecordMetric {
   /** Median wall-clock time of the agent's completed turns. */
   medianTurnMs: number | null;
   completedTurns: number;
+  /** Completed turns stamped as ending before they started (a clock that went back): left out. */
+  untimedTurns: number;
   /** Permission requests shown to the user, and how the user answered them. */
   permissionsAsked: number;
   permissionsAllowed: number;
@@ -629,7 +634,8 @@ export function agentRecordMetrics(db: Db, period: Period): AgentRecordMetric[] 
   );
   const permissions = permissionCounts(db, scope);
   return listAgents(db).map((agent) => {
-    const times = (turnTimes.get(agent.id) ?? []).map((t) => t.ms);
+    const all = (turnTimes.get(agent.id) ?? []).map((t) => t.ms);
+    const times = all.filter((ms) => ms >= 0);
     const asked = permissions.get(agent.id);
     return {
       agent,
@@ -638,6 +644,7 @@ export function agentRecordMetrics(db: Db, period: Period): AgentRecordMetric[] 
       checks: checks.get(agent.id) ?? { checked: 0, failedFirst: 0 },
       medianTurnMs: median(times),
       completedTurns: times.length,
+      untimedTurns: all.length - times.length,
       permissionsAsked: asked?.asked ?? 0,
       permissionsAllowed: asked?.allowed ?? 0,
       permissionsRefused: asked?.refused ?? 0,

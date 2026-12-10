@@ -124,6 +124,18 @@ describe("the advisor service", () => {
     expect((await advisor.view(duo.id, 7)).tips).toEqual([]);
   });
 
+  test("a turn time that cannot be measured is explained, never shown as negative", () => {
+    const skewed = seed.agent({ name: "Skewed" });
+    const task = seed.task(project, skewed, { createdAt: NOW - DAY });
+    seed.turn(task, { startedAt: NOW - HOUR, endedAt: NOW - HOUR - 5 * MINUTE });
+    seeded(skewed);
+    expect(advisor.agentRecords().find((r) => r.agentId === skewed.id)?.medianTurnMs).toEqual({
+      value: null,
+      reason: "1 turn is left out: it ends before it starts.",
+      sample: 0,
+    });
+  });
+
   test("applying earned_autonomy changes the agent and returns the undo", async () => {
     const mira = seed.agent({ name: "Mira" });
     seedCleanRecord(seed, project, mira, NOW);

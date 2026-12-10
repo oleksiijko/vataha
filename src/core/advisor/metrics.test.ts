@@ -154,6 +154,25 @@ describe("tasks in review now", () => {
     });
   });
 
+  test("an entry stamped after now is left out of the times, not counted as zero", () => {
+    const later = seed.project();
+    seed.path(seed.task(later, agent, { createdAt: NOW - DAY }), [
+      ["working", NOW - DAY],
+      ["review", NOW + HOUR],
+    ]);
+    const timed = seed.path(seed.task(later, agent, { createdAt: NOW - DAY }), [
+      ["working", NOW - DAY],
+      ["review", NOW - 2 * HOUR],
+    ]);
+    expect(reviewMetric(db, later.id, NOW)).toEqual({
+      count: 2,
+      medianMs: 2 * HOUR,
+      longestMs: 2 * HOUR,
+      longest: { taskId: timed.id, title: timed.title },
+      untimed: 1,
+    });
+  });
+
   test("nothing in review has no durations", () => {
     expect(reviewMetric(db, seed.project().id, NOW)).toEqual({
       count: 0,
@@ -351,6 +370,15 @@ describe("agents' records", () => {
     );
     expect(performance.now() - started).toBeLessThan(500);
     expect(busyRecord?.completedTurns).toBe(40_001);
+  });
+
+  test("a turn that ends before it starts is left out of turn times and counted", () => {
+    const skewed = seed.agent({ name: "Skew" });
+    const task = seed.task(one, skewed, { createdAt: NOW - DAY });
+    seed.turn(task, { startedAt: NOW - HOUR, endedAt: NOW - HOUR - 5 * MINUTE });
+    seed.turn(task, { startedAt: NOW - HOUR, endedAt: NOW - HOUR + 2 * MINUTE });
+    const record = agentRecordMetrics(db, periodOf(30, NOW)).find((r) => r.agent.id === skewed.id);
+    expect(record).toMatchObject({ medianTurnMs: 2 * MINUTE, completedTurns: 1, untimedTurns: 1 });
   });
 
   test("a shorter period leaves the older work out", () => {

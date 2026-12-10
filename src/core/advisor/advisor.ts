@@ -88,6 +88,11 @@ export function headlineFigures(m: ProjectMetrics): AdvisorView["metrics"] {
   };
 }
 
+const untimedNote = (count: number) =>
+  count === 0
+    ? null
+    : `${count} ${count === 1 ? "turn is" : "turns are"} left out: ${count === 1 ? "it ends" : "they end"} before ${count === 1 ? "it starts" : "they start"}.`;
+
 function toRecord(r: AgentRecordMetric, tip: Tip | null, earned: boolean): AgentRecord {
   const { finished, checks } = r;
   return {
@@ -100,8 +105,8 @@ function toRecord(r: AgentRecordMetric, tip: Tip | null, earned: boolean): Agent
         : unknown("No check ran on this agent's tasks."),
     medianTurnMs:
       r.medianTurnMs !== null
-        ? known(r.medianTurnMs, r.completedTurns)
-        : unknown("No turn was completed."),
+        ? known(r.medianTurnMs, r.completedTurns, untimedNote(r.untimedTurns))
+        : unknown(untimedNote(r.untimedTurns) ?? "No turn was completed."),
     tokensPerFinishedTask:
       finished.medianTokens !== null
         ? known(
