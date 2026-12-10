@@ -14,6 +14,7 @@ import {
   flowSchema,
   ITEM_BASE_KEYS,
   type Item,
+  type ItemOfKind,
   type ItemsPage,
   itemSchema,
   type Project,
@@ -555,6 +556,17 @@ export function itemToRow(item: Item): ItemRow {
 export function getItem(db: Db, id: string): Item | null {
   const row = db.query<ItemRow, [string]>("SELECT * FROM items WHERE id = ?1").get(id);
   return row ? itemFromRow(row) : null;
+}
+
+/** Every question still waiting for the user, oldest first. */
+export function listPendingQuestions(db: Db): ItemOfKind<"question">[] {
+  return db
+    .query<ItemRow, []>(
+      "SELECT * FROM items WHERE kind = 'question' AND json_extract(data, '$.status') = 'pending' ORDER BY created_at, seq",
+    )
+    .all()
+    .map(itemFromRow)
+    .filter((item): item is ItemOfKind<"question"> => item.kind === "question");
 }
 
 /** A page of items in ascending seq order, ending just before `before` (or at the newest). */

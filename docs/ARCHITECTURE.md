@@ -739,7 +739,10 @@ Implementation notes (`src/core/mcp`, `src/core/connections`):
   it waits the task stays `needs_you` and `isBusy` stays true (a room wake
   waits too), but the idle engine is stopped as usual. Only Stop, delete or
   archive (`SessionManager.stop`) withdraws a question: the item shows
-  `cancelled`. Questions do not survive a core restart.
+  `cancelled`. A question survives a core restart (shutdown or crash): at start
+  every pending question is marked `agentWaiting: false`, its task stays
+  `needs_you` with it, and its answer goes to the session as above, resuming it
+  or starting a fresh one as any message would.
 - Where an engine lets Vataha say, its tool timeout for the built-in server is
   `MCP_TOOL_TIMEOUT_MS` (24 h), for that server only: Codex's
   `mcp_servers.crew.tool_timeout_sec` (default 60 s) and the `timeout` of the

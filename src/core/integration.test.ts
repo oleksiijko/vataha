@@ -574,6 +574,72 @@ describe("the integrated core", () => {
 });
 
 describe("(g) a core restart", () => {
+  test("keeps a question pending; its answer reaches the agent as its next message", async () => {
+    const dataDir = makeTempDir();
+    const projectDir = makeTempDir("vataha-project-");
+    try {
+      const first = await startTestCore({ dataDir });
+      const api = client(first);
+      const project = await api.post<Project>("/api/projects", { path: projectDir }, 201);
+      const agent = await api.post<Agent>(
+        "/api/agents",
+        { name: "Asker", engineId: "fake", autonomy: "free" },
+        201,
+      );
+      const task = await api.post<Task>(
+        "/api/tasks",
+        {
+          prompt: `mcp:ask_user ${JSON.stringify({ question: "Which colour?" })}`,
+          projectId: project.id,
+          agentId: agent.id,
+          isolation: "none",
+        },
+        201,
+      );
+      await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+      const itemsOf = async (core: TestCore) =>
+        (await client(core).get<ItemsPage>(`/api/tasks/${task.id}/items?limit=200`)).items;
+      const question = await eventually(async () => {
+        const found = (await itemsOf(first)).find((i) => i.kind === "question");
+        return found?.kind === "question" ? found : undefined;
+      });
+      await first.stop();
+
+      const second = await startTestCore({ dataDir });
+      try {
+        const api2 = client(second);
+        const taskOf = async () =>
+          (await api2.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
+        const waiting = await taskOf();
+        expect(waiting?.status).toBe("needs_you");
+        expect(waiting?.attention).toEqual({ kind: "question", detail: "Which colour?" });
+        expect((await itemsOf(second)).find((i) => i.kind === "question")).toMatchObject({
+          status: "pending",
+          agentWaiting: false,
+        });
+
+        // The second line makes the fake engine echo the message it got.
+        await api2.post(`/api/questions/${question.requestId}/answer`, {
+          answer: "blue\necho-prompt",
+        });
+        const done = await eventually(async () => {
+          const current = await taskOf();
+          return current?.status === "review" ? current : undefined;
+        });
+        expect(done.attention).toBeNull();
+        const after = await itemsOf(second);
+        expect(after.find((i) => i.kind === "question")).toMatchObject({ status: "answered" });
+        const echoed = after.flatMap((i) => (i.kind === "agent_message" ? [i.text] : [])).at(-1);
+        expect(echoed).toContain('Answer to your question "Which colour?": blue');
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   test("marks a running turn interrupted, and its task needs the user", async () => {
     const dataDir = makeTempDir();
     const projectDir = makeTempDir("vataha-project-");

@@ -32,6 +32,7 @@ import {
   getTaskSession,
   insertRow,
   listAgents,
+  listPendingQuestions,
   listRoomMembers,
   listTasks,
   listTurns,
@@ -102,6 +103,11 @@ const notFound = (message: string) => new HttpError(404, message);
 const badRequest = (message: string) => new HttpError(400, message);
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const DETAIL_MAX = 300;
+
+const questionAttention = (text: string): Attention => ({
+  kind: "question",
+  detail: oneLine(text, DETAIL_MAX) ?? "The agent has a question.",
+});
 
 type CheckResult = Extract<TaskEvent, { kind: "check" }>["data"];
 
@@ -769,10 +775,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (item.status === "pending") {
       let attention: Attention;
       if (item.kind === "question") {
-        attention = {
-          kind: "question",
-          detail: oneLine(item.text, DETAIL_MAX) ?? "The agent has a question.",
-        };
+        attention = questionAttention(item.text);
       } else {
         const tool = oneLine(live.toolTitles.get(item.toolCallId) ?? "", DETAIL_MAX);
         attention = { kind: "permission", detail: tool ? `Allow: ${tool}` : "Allow a tool call?" };
@@ -813,9 +816,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   // ─── Boot ──────────────────────────────────────────────────────────────────────────────
 
+  // A question survives a restart; its answer goes to the agent as a message.
+  const questions = listPendingQuestions(db);
   // No engine child survives a restart: work that was running, or waiting on an answer, ended.
   for (const task of listTasks(db, { includeArchived: true })) {
     if (task.kind === "flow") continue;
+    const sessionId = getTaskSession(db, task.id)?.id;
+    const asked = questions.filter((q) => q.sessionId === sessionId);
+    if (asked.length > 0) {
+      const live = liveOf(task.id);
+      for (const q of asked) live.pending.set(q.requestId, questionAttention(q.text));
+      write(task.id, { status: "needs_you", attention: firstPending(live), activity: null });
+      continue;
+    }
     const waiting = task.attention?.kind === "permission" || task.attention?.kind === "question";
     if (task.status === "working" || (task.status === "needs_you" && waiting)) {
       write(task.id, {

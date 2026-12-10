@@ -28,6 +28,7 @@ import {
   itemFromRow,
   itemToRow,
   listItems,
+  listPendingQuestions,
   listTurnsByStatus,
   sessionToRow,
   turnToRow,
@@ -748,6 +749,53 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return { turnId: startTurn(live, entry, null).id };
   }
 
+  /**
+   * Keeps a pending question until it is answered or withdrawn. `call` is the ask_user call
+   * still waiting for it, or null for a question kept from before a restart.
+   */
+  function trackQuestion(
+    question: ItemOfKind<"question">,
+    call: {
+      signal: AbortSignal | undefined;
+      resolve(answer: string): void;
+      reject(error: Error): void;
+    } | null,
+  ): void {
+    let item = question;
+    const { requestId, sessionId } = item;
+    const request: PendingRequest = {
+      kind: "question",
+      sessionId,
+      options: [],
+      waiting: call !== null,
+      settle(answer, status) {
+        if (!pending.has(requestId)) return;
+        if (status === "answered" && answer !== null && !request.waiting) {
+          // Throws for a session that no longer exists; the question then stays pending.
+          submit(load(sessionId), { text: answerMessage(item.text, answer), origin: "user" });
+        }
+        pending.delete(requestId);
+        call?.signal?.removeEventListener("abort", release);
+        item = saveItem({ ...item, status, answer });
+        if (status === "cancelled" || answer === null) {
+          call?.reject(new Error("the question was withdrawn"));
+        } else call?.resolve(answer);
+      },
+      release() {
+        if (!pending.has(requestId) || !request.waiting) return;
+        request.waiting = false;
+        call?.signal?.removeEventListener("abort", release);
+        item = saveItem({ ...item, agentWaiting: false });
+        call?.reject(
+          new Error("you stopped waiting, so the user's answer will reach you as a message"),
+        );
+      },
+    };
+    const release = () => request.release();
+    call?.signal?.addEventListener("abort", release, { once: true });
+    pending.set(requestId, request);
+  }
+
   async function cancelTurn(live: Live, running: RunningTurn): Promise<void> {
     running.cancelRequested = true;
     live.openAbort?.abort();
@@ -772,16 +820,24 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     clearTimeout(timer);
   }
 
-  async function stop(sessionId: string): Promise<void> {
+  /** Stop, delete and archive withdraw the session's questions; a core shutdown keeps them. */
+  async function stop(
+    sessionId: string,
+    questions: "release" | "withdraw" = "withdraw",
+  ): Promise<void> {
     const live = lives.get(sessionId);
-    if (!live) return;
+    if (!live) {
+      // A question kept from before a restart has no engine to stop.
+      cancelPending(sessionId, questions);
+      return;
+    }
     live.openAbort?.abort();
     if (live.idleTimer) clearTimeout(live.idleTimer);
     live.idleTimer = null;
     if (live.queue.length > 0) live.held = true;
     const running = live.turn;
     if (running) running.cancelRequested = true;
-    cancelPending(sessionId, "withdraw");
+    cancelPending(sessionId, questions);
     const engine = live.engine;
     live.engine = null;
     await engine?.close();
@@ -848,62 +904,28 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       if (signal?.aborted) throw new Error("you stopped waiting before the question was asked");
       const live = load(sessionId);
       closeText(live);
-      const requestId = newId();
-      let item: ItemOfKind<"question"> = addItem(sessionId, live.stream.turnId, {
+      const item: ItemOfKind<"question"> = addItem(sessionId, live.stream.turnId, {
         kind: "question",
-        requestId,
+        requestId: newId(),
         text: input.text,
         options: input.options,
         status: "pending",
         answer: null,
         agentWaiting: true,
       });
-      return new Promise((resolve, reject) => {
-        const request: PendingRequest = {
-          kind: "question",
-          sessionId,
-          options: [],
-          waiting: true,
-          settle(answer, status) {
-            if (!pending.has(requestId)) return;
-            if (status === "answered" && answer !== null && !request.waiting) {
-              // Throws for a session that no longer exists; the question then stays pending.
-              submit(load(sessionId), { text: answerMessage(input.text, answer), origin: "user" });
-            }
-            pending.delete(requestId);
-            signal?.removeEventListener("abort", release);
-            item = saveItem({ ...item, status, answer });
-            if (status === "cancelled" || answer === null) {
-              reject(new Error("the question was withdrawn"));
-            } else resolve(answer);
-          },
-          release() {
-            if (!pending.has(requestId) || !request.waiting) return;
-            request.waiting = false;
-            signal?.removeEventListener("abort", release);
-            item = saveItem({ ...item, agentWaiting: false });
-            reject(
-              new Error("you stopped waiting, so the user's answer will reach you as a message"),
-            );
-          },
-        };
-        const release = () => request.release();
-        signal?.addEventListener("abort", release, { once: true });
-        pending.set(requestId, request);
-      });
+      return new Promise((resolve, reject) => trackQuestion(item, { signal, resolve, reject }));
     },
 
     isBusy(sessionId) {
+      if ([...pending.values()].some((request) => request.sessionId === sessionId)) return true;
       const live = lives.get(sessionId);
-      if (!live) return false;
-      if (live.turn !== null || (live.queue.length > 0 && !live.held)) return true;
-      return [...pending.values()].some((request) => request.sessionId === sessionId);
+      return live !== undefined && (live.turn !== null || (live.queue.length > 0 && !live.held));
     },
 
     stop,
 
     async stopAll() {
-      await Promise.all([...lives.keys()].map((id) => stop(id)));
+      await Promise.all([...lives.keys()].map((id) => stop(id, "release")));
     },
 
     addNotice(sessionId, input) {
@@ -919,6 +941,14 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       return { ...result, items: result.items.map((item) => (item.id === open.id ? open : item)) };
     },
   };
+  // The engine calls of questions left pending died with the previous core: their answers go
+  // to the session as a message.
+  for (const question of listPendingQuestions(db)) {
+    trackQuestion(
+      question.agentWaiting ? saveItem({ ...question, agentWaiting: false }) : question,
+      null,
+    );
+  }
   return service;
 }
 

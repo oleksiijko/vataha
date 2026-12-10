@@ -441,6 +441,52 @@ describe("SessionManager", () => {
     );
   }, 20_000);
 
+  test("a question outlives the core: its answer goes to the session as a message", async () => {
+    const h = setup();
+    const session = h.create();
+    const asked = h.sessions.askUser(session.id, { text: "Colour?", options: [] });
+    const question = await until(() => ofKind(h.items(session.id), "question")[0]);
+    // Shutting down lets go of the call but keeps the question.
+    const letGo = asked.then(
+      () => "answered",
+      (error: unknown) => String(error),
+    );
+    await h.restart();
+    expect(await letGo).toContain("stopped waiting");
+    expect(ofKind(h.items(session.id), "question")[0]).toMatchObject({ status: "pending" });
+
+    // A crash leaves the call marked waiting; the next start lets go of it.
+    const row = h.db.query<{ data: string }, [string]>("SELECT data FROM items WHERE id = ?1");
+    const data = { ...JSON.parse(row.get(question.id)?.data ?? "{}"), agentWaiting: true };
+    h.db.query("UPDATE items SET data = ?1 WHERE id = ?2").run(JSON.stringify(data), question.id);
+    await h.restart();
+    expect(ofKind(h.items(session.id), "question")[0]).toMatchObject({
+      status: "pending",
+      agentWaiting: false,
+    });
+    expect(h.sessions.isBusy(session.id)).toBe(true);
+
+    h.sessions.answerQuestion(question.requestId, "red\necho-prompt");
+    const turn = await until(() => listTurns(h.db, session.id)[0]);
+    expect((await h.ended(turn.id)).status).toBe("completed");
+    expect(texts(h.items(session.id)).at(-1)).toContain('Answer to your question "Colour?": red');
+    expect(ofKind(h.items(session.id), "question")[0]).toMatchObject({
+      status: "answered",
+      answer: "red\necho-prompt",
+    });
+    expect(h.sessions.isBusy(session.id)).toBe(false);
+
+    // Stop withdraws a question kept from before a restart, though no engine runs for it.
+    const again = h.sessions.askUser(session.id, { text: "Again?", options: [] });
+    again.catch(() => {});
+    await until(() => ofKind(h.items(session.id), "question")[1]);
+    await h.restart();
+    expect(h.sessions.isBusy(session.id)).toBe(true);
+    await h.sessions.stop(session.id);
+    expect(ofKind(h.items(session.id), "question")[1]?.status).toBe("cancelled");
+    expect(h.sessions.isBusy(session.id)).toBe(false);
+  }, 20_000);
+
   test("reports failed turns", async () => {
     const h = setup();
     const session = h.create();

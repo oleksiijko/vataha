@@ -132,7 +132,7 @@ export interface SessionManager {
    * prompt arrives.
    */
   stop(sessionId: string): Promise<void>;
-  /** Stops every child; called once when the core shuts down. */
+  /** Stops every child and keeps pending questions for the next start; called once at shutdown. */
   stopAll(): Promise<void>;
   /** Appends a `notice` item outside any turn (setup-command output, check results). Throws for an unknown session. */
   addNotice(sessionId: string, input: { level: "info" | "warning" | "error"; text: string }): Item;
