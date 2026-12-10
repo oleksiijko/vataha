@@ -429,6 +429,24 @@ test.describe("settings, from injected state", () => {
     await expect(page.getByRole("link", { name: /Acme web/ })).toBeVisible();
   });
 
+  test("removing a connection keeps the keyboard's place in the list", async ({ page }) => {
+    await page.route("**/api/connections/*", (route) =>
+      route.request().method() === "DELETE" ? route.fulfill({ status: 204 }) : route.fallback(),
+    );
+    await openWithSample(page, "/settings?section=connections", { connections: true });
+    const list = page.getByRole("list", { name: "Connections" });
+    const first = list.getByRole("listitem").first();
+    const name = (await first.locator("label").textContent()) ?? "";
+    await first.getByRole("button", { name: `More for ${name}` }).press("Enter");
+    await page.getByRole("menuitem", { name: "Remove connection…" }).press("Enter");
+    await page
+      .getByRole("alertdialog", { name: `Remove ${name}?` })
+      .getByRole("button", { name: "Remove connection" })
+      .press("Enter");
+    await expect(list.getByRole("listitem")).toHaveCount(1);
+    await expect(list.locator(":focus")).toHaveCount(1);
+  });
+
   test("a pasted command with a line break is refused in the project editor", async ({
     page,
     context,
@@ -598,7 +616,7 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
     await page.unroute("**/api/engines/custom");
     await late.getByRole("button", { name: "More for Late answer" }).click();
     await page.getByRole("menuitem", { name: "Remove engine…" }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "Remove engine" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Remove engine" }).click();
     await expect(late).toBeHidden();
   });
 
@@ -668,7 +686,7 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
 
     await reloaded.getByRole("button", { name: "More for Test server 2" }).click();
     await page.getByRole("menuitem", { name: "Remove connection…" }).click();
-    const confirm = page.getByRole("dialog", { name: "Remove Test server 2?" });
+    const confirm = page.getByRole("alertdialog", { name: "Remove Test server 2?" });
     await expect(confirm).toContainText("saved secrets are deleted");
     await confirm.getByRole("button", { name: "Remove connection" }).click();
     await expect(page.getByText("No connections yet")).toBeVisible();
@@ -724,7 +742,7 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
       await page.getByRole("link", { name: /acme-app/ }).click();
       await page.getByRole("button", { name: "More for acme-app" }).click();
       await page.getByRole("menuitem", { name: "Remove project…" }).click();
-      const confirm = page.getByRole("dialog", { name: "Remove acme-app?" });
+      const confirm = page.getByRole("alertdialog", { name: "Remove acme-app?" });
       await expect(confirm).toContainText("stay on your computer");
       await confirm.getByRole("button", { name: "Remove project" }).click();
       await expect(page.getByText("No projects yet")).toBeVisible();
@@ -806,7 +824,7 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
       await openApp(page, `/settings?section=projects&project=${project.id}`, { sample: false });
       await page.getByRole("button", { name: "More for Busy app" }).click();
       await page.getByRole("menuitem", { name: "Remove project…" }).click();
-      const confirm = page.getByRole("dialog", { name: "Remove Busy app?" });
+      const confirm = page.getByRole("alertdialog", { name: "Remove Busy app?" });
       await expect(confirm).toContainText(
         "A project with tasks, archived ones included, can't be removed.",
       );

@@ -1,10 +1,11 @@
 import type { Engine, EngineDriver } from "@shared/contracts";
 import { useMutation } from "@tanstack/react-query";
 import { MoreHorizontalIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { applyLocally, useEngines } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useKeepFocus } from "@/lib/keep-focus";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
@@ -42,11 +43,14 @@ const store = (engines: Engine[]) => {
 };
 
 export function EnginesSection() {
+  // A removed engine's card takes its dialog with it; focus moves to the card in its place.
+  const section = useRef<HTMLElement>(null);
+  useKeepFocus(section);
   const engines = useEngines();
   const [adding, setAdding] = useState(false);
 
   return (
-    <section aria-labelledby="settings-engines">
+    <section ref={section} aria-labelledby="settings-engines">
       <SectionHeader
         id="settings-engines"
         title={SECTION.label}
@@ -79,7 +83,7 @@ export function EnginesSection() {
       ) : (
         <ul className="grid gap-3">
           {engines.data.map((engine) => (
-            <li key={engine.id}>
+            <li key={engine.id} data-focus-row={engine.id}>
               <EngineCard engine={engine} />
             </li>
           ))}

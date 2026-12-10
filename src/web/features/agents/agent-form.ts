@@ -8,6 +8,7 @@ import {
   type NewAgent,
 } from "@shared/contracts";
 import { INSTRUCTIONS_MAX, NAME_MAX } from "@shared/limits";
+import { changedFields } from "@/lib/changed-fields";
 
 /** What the editor holds while the user types; strings are trimmed only when saved. */
 export type AgentDraft = {
@@ -155,16 +156,7 @@ export function toNewAgent(draft: AgentDraft): NewAgent {
  * Diffing against the start (not the agent as it is now) keeps changes made elsewhere.
  */
 export function toPatch(start: AgentDraft, draft: AgentDraft): AgentPatch | null {
-  const from = toNewAgent(start);
-  const next = toNewAgent(draft);
-  const patch: AgentPatch = {};
-  if (next.name !== from.name) patch.name = next.name;
-  if (next.color !== from.color) patch.color = next.color;
-  if (next.engineId !== from.engineId) patch.engineId = next.engineId;
-  if (next.model !== from.model) patch.model = next.model;
-  if (next.engineMode !== from.engineMode) patch.engineMode = next.engineMode;
-  if (next.autonomy !== from.autonomy) patch.autonomy = next.autonomy;
-  if (next.instructions !== from.instructions) patch.instructions = next.instructions;
+  const patch: AgentPatch = changedFields(toNewAgent(draft), toNewAgent(start));
   return Object.keys(patch).length > 0 ? patch : null;
 }
 

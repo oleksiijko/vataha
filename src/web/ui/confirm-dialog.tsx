@@ -14,13 +14,18 @@ import {
 type ConfirmDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  title: string;
+  title: React.ReactNode;
   /** What happens and what does not, in plain sentences. */
   children: React.ReactNode;
   /** The button's words, e.g. "Remove project". */
   confirmLabel: string;
   /** Does the thing; the dialog closes when it resolves and shows the error when it throws. */
   onConfirm: () => Promise<void>;
+  /**
+   * For a dialog whose action removed the row that opened it: `useKeepFocus`'s restore,
+   * which puts focus back in the list. True when it moved focus.
+   */
+  onFocusLost?: () => boolean;
 };
 
 /** Asks before a destructive action; the core's refusal is shown under the button, not in a toast. */
@@ -31,6 +36,7 @@ export function ConfirmDialog({
   children,
   confirmLabel,
   onConfirm,
+  onFocusLost,
 }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +62,12 @@ export function ConfirmDialog({
 
   return (
     <Dialog open={open} onOpenChange={change}>
-      <DialogContent>
+      <DialogContent
+        role="alertdialog"
+        onCloseAutoFocus={(event) => {
+          if (onFocusLost?.()) event.preventDefault();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription asChild>

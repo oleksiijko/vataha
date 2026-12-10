@@ -63,7 +63,7 @@ test.describe("agents, injected states", () => {
 
     await page.keyboard.press("Escape");
     await page
-      .getByRole("dialog", { name: "Discard changes?" })
+      .getByRole("alertdialog", { name: "Discard changes?" })
       .getByRole("button", {
         name: "Discard changes",
       })
@@ -76,7 +76,7 @@ test.describe("agents, injected states", () => {
     await openCrew(page, "/agents", { state: crewState() });
     const open = () => card(page, "Ada").getByRole("button", { name: /^Ada/ }).click();
     const sheet = page.getByRole("dialog", { name: /^Ada/ });
-    const ask = page.getByRole("dialog", { name: "Discard changes?" });
+    const ask = page.getByRole("alertdialog", { name: "Discard changes?" });
 
     // Nothing changed: Escape just closes.
     await open();
@@ -144,6 +144,26 @@ test.describe("agents, injected states", () => {
     await confirm.getByRole("button", { name: "Cancel" }).click();
     await expect(confirm).toBeHidden();
     await expect(card(page, "Chen")).toBeVisible();
+  });
+
+  test("deleting an agent from its card keeps the keyboard's place in the list", async ({
+    page,
+  }) => {
+    await page.route("**/api/agents/*", (route) =>
+      route.request().method() === "DELETE" ? route.fulfill({ status: 204 }) : route.fallback(),
+    );
+    await openCrew(page, "/agents", { state: crewState() });
+    const more = card(page, "Chen").getByRole("button", { name: "More for Chen" });
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("menuitem", { name: "Delete…" }).press("Enter");
+    await page
+      .getByRole("alertdialog", { name: "Delete Chen?" })
+      .getByRole("button", { name: "Delete agent" })
+      .press("Enter");
+    await expect(card(page, "Chen")).toHaveCount(0);
+    // Focus lands on the card now in Chen's place, not on the page.
+    await expect(page.getByRole("list", { name: "Agents" }).locator(":focus")).toHaveCount(1);
   });
 
   test("the palette opens New agent and an agent's editor", async ({ page }) => {

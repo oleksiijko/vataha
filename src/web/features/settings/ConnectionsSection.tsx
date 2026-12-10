@@ -1,10 +1,11 @@
 import type { Engine, PublicConnection } from "@shared/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontalIcon, PlusIcon } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { ApiError, api } from "@/lib/api";
 import { CONNECTIONS_KEY, useConnections, useEngines } from "@/lib/data";
+import { useKeepFocus } from "@/lib/keep-focus";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import {
@@ -34,6 +35,9 @@ const SECTION = SETTINGS_SECTIONS[2];
 type Editing = { connection: PublicConnection | null; key: number };
 
 export function ConnectionsSection() {
+  // A removed connection's row takes its dialog with it; focus moves to the row in its place.
+  const section = useRef<HTMLElement>(null);
+  useKeepFocus(section);
   const connections = useConnections();
   const [editing, setEditing] = useState<Editing | null>(null);
   const [open, setOpen] = useState(false);
@@ -62,7 +66,7 @@ export function ConnectionsSection() {
   );
 
   return (
-    <section aria-labelledby="settings-connections">
+    <section ref={section} aria-labelledby="settings-connections">
       <SectionHeader
         id="settings-connections"
         title={SECTION.label}
@@ -195,7 +199,10 @@ function ConnectionRow({ connection, onEdit, onSaved, onRemovedElsewhere }: Conn
   const audience = connectionAudience(useEngines().data ?? []);
 
   return (
-    <li className="flex items-center gap-3 border-b border-border py-3 last:border-b-0">
+    <li
+      className="flex items-center gap-3 border-b border-border py-3 last:border-b-0"
+      data-focus-row={connection.id}
+    >
       <div className="grid min-w-0 flex-1 gap-0.5">
         <label htmlFor={switchId} className="min-w-0 font-medium text-ui">
           <Truncated>{connection.name}</Truncated>

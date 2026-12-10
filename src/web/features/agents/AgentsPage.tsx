@@ -11,16 +11,9 @@ import {
   useSettings,
   useStateQuery,
 } from "@/lib/data";
-import { describeFailure } from "@/lib/failure";
+import { useKeepFocus } from "@/lib/keep-focus";
 import { Button } from "@/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/ui/dialog";
+import { ConfirmDialog } from "@/ui/confirm-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -68,6 +61,8 @@ export function AgentsPage() {
   const tasks = useAllTasks().data ?? [];
   const [editing, setEditing] = useEditorParam();
   const [deleting, setDeleting] = useState<Agent | null>(null);
+  const page = useRef<HTMLDivElement>(null);
+  const restoreFocus = useKeepFocus(page);
 
   const agent =
     editing && editing !== "new" ? (agents.find((a) => a.id === editing) ?? null) : null;
@@ -87,7 +82,7 @@ export function AgentsPage() {
   );
 
   return (
-    <>
+    <div ref={page} className="contents">
       <PageHeader title="Agents" action={agents.length > 0 ? newAgent : undefined} />
       {state.isPending ? (
         <div role="status" aria-label="Loading agents" className={GRID}>
@@ -141,8 +136,9 @@ export function AgentsPage() {
           setDeleting(null);
           setEditing(null);
         }}
+        onFocusLost={restoreFocus}
       />
-    </>
+    </div>
   );
 }
 
@@ -175,7 +171,7 @@ function AgentCard({
       <>{engineName} needs attention</>
     ) : null;
   return (
-    <li className="relative" data-agent={agent.name}>
+    <li className="relative" data-agent={agent.name} data-focus-row={agent.id}>
       <button
         type="button"
         onClick={onOpen}
@@ -241,14 +237,14 @@ function DeleteAgentDialog({
   tasks,
   onClose,
   onDeleted,
+  onFocusLost,
 }: {
   agent: Agent | null;
   tasks: readonly Task[];
   onClose: () => void;
   onDeleted: () => void;
+  onFocusLost: () => boolean;
 }) {
-  const [deleting, setDeleting] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
   // Keep the name on screen while the dialog fades out after `agent` is cleared.
   const last = useRef(agent);
   if (agent) last.current = agent;
@@ -259,66 +255,37 @@ function DeleteAgentDialog({
   const refetchSettings = settings.refetch;
 
   useEffect(() => {
-    if (!agent) return;
-    setFailure(null);
     // Settings has no live frame; read the default agent again each time the dialog opens.
-    void refetchSettings();
+    if (agent) void refetchSettings();
   }, [agent, refetchSettings]);
 
-  const remove = async () => {
-    if (!shown) return;
-    setDeleting(true);
-    setFailure(null);
-    try {
-      await api.agents.remove(shown.id);
-      applyLocally({ t: "agent.removed", agentId: shown.id });
-      onDeleted();
-    } catch (error) {
-      setFailure(describeFailure(error).message);
-    } finally {
-      setDeleting(false);
-    }
-  };
-
+  const name = <bdi>{shown?.name}</bdi>;
   return (
-    <Dialog open={agent !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent role="alertdialog">
-        <DialogHeader>
-          <DialogTitle>
-            Delete <bdi>{shown?.name}</bdi>?
-          </DialogTitle>
-          <DialogDescription>
-            {own.length === 0 ? (
-              <>
-                No tasks use <bdi>{shown?.name}</bdi>.
-              </>
-            ) : (
-              <>
-                {own.length} task{own.length === 1 ? " uses" : "s use"} <bdi>{shown?.name}</bdi>.
-                Its tasks keep their history. To start one again, choose another agent on the task's
-                page.
-              </>
-            )}{" "}
-            This can't be undone.
-          </DialogDescription>
-        </DialogHeader>
-        {isDefault && (
-          <p className="text-ui">It is the default agent; new tasks will need another one.</p>
-        )}
-        {failure && (
-          <p role="alert" className="text-ui text-danger-foreground">
-            {failure}
-          </p>
-        )}
-        <DialogFooter>
-          <Button variant="ghost" size="lg" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="destructive" size="lg" onClick={() => void remove()} disabled={deleting}>
-            {deleting ? "Deleting…" : "Delete agent"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <ConfirmDialog
+      open={agent !== null}
+      onOpenChange={(open) => !open && onClose()}
+      title={<>Delete {name}?</>}
+      confirmLabel="Delete agent"
+      onFocusLost={onFocusLost}
+      onConfirm={async () => {
+        if (!shown) return;
+        await api.agents.remove(shown.id);
+        applyLocally({ t: "agent.removed", agentId: shown.id });
+        onDeleted();
+      }}
+    >
+      <p>
+        {own.length === 0 ? (
+          <>No tasks use {name}.</>
+        ) : (
+          <>
+            {own.length} task{own.length === 1 ? " uses" : "s use"} {name}. Its tasks keep their
+            history. To start one again, choose another agent on the task's page.
+          </>
+        )}{" "}
+        This can't be undone.
+      </p>
+      {isDefault && <p>It is the default agent; new tasks will need another one.</p>}
+    </ConfirmDialog>
   );
 }
