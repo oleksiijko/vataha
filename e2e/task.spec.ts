@@ -549,3 +549,17 @@ test("the task page's code loads when a task opens, with the app around it shown
   await opened;
   await expect(chat(page)).toBeVisible();
 });
+
+test("each tab keeps its own draft across a reload", async ({ page, context }) => {
+  await openTask(page, { items: sampleTranscript(Date.now()) });
+  const other = await context.newPage();
+  await openTask(other, { items: sampleTranscript(Date.now()) });
+  const box = (p: Page) => p.getByRole("textbox", { name: "Message" });
+  await box(page).fill("draft from tab A");
+  await box(other).fill("x");
+  await page.reload();
+  await expect(box(page)).toHaveValue("draft from tab A");
+  const third = await context.newPage();
+  await openTask(third, { items: sampleTranscript(Date.now()) });
+  await expect(box(third)).toHaveValue("x");
+});
