@@ -5,6 +5,7 @@ import {
   OWN_PROCESS_GROUP,
   resolveExecutable,
   stopProcessTree,
+  treeStopFor,
 } from "./process";
 
 test("resolveExecutable finds commands the way the OS would", () => {
@@ -12,6 +13,16 @@ test("resolveExecutable finds commands the way the OS would", () => {
   expect(basename(resolveExecutable("bun") ?? "")).toStartWith("bun");
   expect(resolveExecutable("vataha-no-such-command")).toBeNull();
   expect(resolveExecutable("bun", { PATH: "" })).toBeNull();
+});
+
+test("treeStopFor never kills by a pid that may have been reused", () => {
+  // Windows stops a tree by pid: only while the child is alive is that pid provably its own.
+  expect(treeStopFor("win32", false)).toBe("taskkill");
+  expect(treeStopFor("win32", true)).toBe("none");
+  // A process group id is not reused while any member lives, so the group kill stays.
+  expect(treeStopFor("darwin", true)).toBe("group");
+  expect(treeStopFor("linux", true)).toBe("group");
+  expect(treeStopFor("linux", false)).toBe("group");
 });
 
 test("stopProcessTree stops a child and what it started", async () => {

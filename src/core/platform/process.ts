@@ -23,6 +23,9 @@ export function resolveExecutable(
 interface ChildProcess {
   readonly pid: number;
   readonly exited: Promise<number>;
+  /** Null while the child runs (or, for signalCode, unless a signal ended it). */
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | number | null;
   kill(signal?: NodeJS.Signals | number): void;
 }
 
@@ -39,15 +42,34 @@ function taskkillArgv(pid: number): string[] {
 }
 
 /**
+ * How a child's tree is stopped. A process group id is not reused while any member of the
+ * group lives, so the group is signalled even after the child exited. Windows stops a tree by
+ * pid, and a pid is provably the child's only while the child runs (its handle keeps the pid):
+ * once it exited the pid may belong to another process, so nothing is stopped.
+ */
+export function treeStopFor(
+  platform: NodeJS.Platform,
+  exited: boolean,
+): "group" | "taskkill" | "none" {
+  if (platform !== "win32") return "group";
+  return exited ? "none" : "taskkill";
+}
+
+const hasExited = (proc: ChildProcess) => proc.exitCode !== null || proc.signalCode !== null;
+
+/**
  * Stops a child and its descendants and resolves once the child has exited. macOS and Linux:
  * SIGTERM to its process group (it must have been spawned with OWN_PROCESS_GROUP), SIGKILL
- * after `graceMs`, and SIGKILL again for helpers that outlived it. Windows: `taskkill /T /F`.
+ * after `graceMs`, and SIGKILL again for helpers that outlived it. Windows: `taskkill /T /F`
+ * while the child runs; what it left behind after its exit is not stopped (`treeStopFor`).
  */
 export async function stopProcessTree(proc: ChildProcess, graceMs = 2_000): Promise<void> {
-  if (IS_WINDOWS) {
+  const how = treeStopFor(process.platform, hasExited(proc));
+  if (how === "none") return;
+  if (how === "taskkill") {
     const taskkill = Bun.spawn(taskkillArgv(proc.pid), { stdout: "ignore", stderr: "ignore" });
     await taskkill.exited;
-    // taskkill fails for a child that already exited; stop it directly in case it did not.
+    // In case taskkill failed: the child's own handle, which cannot reach another process.
     proc.kill();
     await proc.exited;
     return;
@@ -120,13 +142,17 @@ export function onStopSignal(handler: (signal: NodeJS.Signals) => void): void {
 
 // ─── Stopping children when the core exits ───────────────────────────────────────────────
 
-const tracked = new Set<number>();
+const tracked = new Set<ChildProcess>();
 let reaperInstalled = false;
 
 function stopAllNow(): void {
-  for (const pid of tracked) {
-    if (IS_WINDOWS) Bun.spawnSync(taskkillArgv(pid), { stdout: "ignore", stderr: "ignore" });
-    else signalGroup(pid, "SIGKILL");
+  for (const proc of tracked) {
+    const how = treeStopFor(process.platform, hasExited(proc));
+    if (how === "taskkill") {
+      Bun.spawnSync(taskkillArgv(proc.pid), { stdout: "ignore", stderr: "ignore" });
+    } else if (how === "group") {
+      signalGroup(proc.pid, "SIGKILL");
+    }
   }
   tracked.clear();
 }
@@ -136,8 +162,8 @@ function stopAllNow(): void {
  * signal handler stops sessions cleanly and exits; when there is none, exit the way the
  * default action would. Returns a function that forgets the child (call it once it exited).
  */
-export function stopOnCoreExit(pid: number): () => void {
-  tracked.add(pid);
+export function stopOnCoreExit(proc: ChildProcess): () => void {
+  tracked.add(proc);
   if (!reaperInstalled) {
     reaperInstalled = true;
     process.on("exit", stopAllNow);
@@ -149,5 +175,5 @@ export function stopOnCoreExit(pid: number): () => void {
       });
     }
   }
-  return () => tracked.delete(pid);
+  return () => tracked.delete(proc);
 }

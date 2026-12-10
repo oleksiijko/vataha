@@ -205,7 +205,7 @@ export class ExecSession implements EngineSession {
       throw new Error(this.scrub(`Could not start ${this.options.launch.command}: ${reason}`));
     }
     this.proc = proc;
-    const forget = stopOnCoreExit(proc.pid);
+    const forget = stopOnCoreExit(proc);
     try {
       return await this.runTurn(proc, argv, prompt, turn.stdin, resumed);
     } finally {

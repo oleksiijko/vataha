@@ -72,7 +72,7 @@ export async function runShellCommand(
     windowsHide: true,
     windowsVerbatimArguments: true,
   });
-  const forget = stopOnCoreExit(proc.pid);
+  const forget = stopOnCoreExit(proc);
 
   let timedOut = false;
   let aborted = false;
