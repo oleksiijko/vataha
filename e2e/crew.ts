@@ -34,13 +34,26 @@ function engine(id: string, label: string, patch: Partial<Engine> = {}): Engine 
     id,
     label,
     launch: { command: id, args: [] },
+    exec: null,
+    drivers: ["acp"],
     requires: id,
     installHint: `Install it with: npm install -g ${id}`,
     builtin: true,
     experimental: false,
-    status: { installed: true, version: "2.1.0", problem: null, checkedAt: NOW },
+    status: {
+      installed: true,
+      version: "2.1.0",
+      problem: null,
+      loggedIn: null,
+      notice: null,
+      checkedAt: NOW,
+    },
     models: [],
     modes: [],
+    driver: "acp",
+    asksPermission: true,
+    mcp: true,
+    modeSupport: {},
     ...patch,
   };
 }
@@ -56,7 +69,14 @@ export const ENGINES: Engine[] = [
   }),
   engine("codex", "Codex", {
     installHint: "Install it with: npm install -g @openai/codex",
-    status: { installed: false, version: null, problem: null, checkedAt: NOW },
+    status: {
+      installed: false,
+      version: null,
+      problem: null,
+      loggedIn: null,
+      notice: null,
+      checkedAt: NOW,
+    },
   }),
 ];
 

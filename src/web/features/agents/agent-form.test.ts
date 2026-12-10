@@ -20,16 +20,29 @@ function engine(id: string, patch: Partial<Engine> = {}): Engine {
     id,
     label: id,
     launch: { command: id, args: [] },
+    exec: null,
+    drivers: ["acp"],
     requires: id,
     installHint: `Install ${id}`,
     builtin: true,
     experimental: false,
-    status: { installed: true, version: "1.0.0", problem: null, checkedAt: NOW },
+    status: {
+      installed: true,
+      version: "1.0.0",
+      problem: null,
+      loggedIn: null,
+      notice: null,
+      checkedAt: NOW,
+    },
     models: [
       { id: "small", name: "Small", description: null },
       { id: "large", name: "Large", description: null },
     ],
     modes: [{ id: "plan", name: "Plan", description: null }],
+    driver: "acp",
+    asksPermission: true,
+    mcp: true,
+    modeSupport: {},
     ...patch,
   };
 }
@@ -114,13 +127,29 @@ describe("engine choices", () => {
     expect(engineReadiness(engine("a", { status: null }))).toEqual({ kind: "unchecked" });
     expect(
       engineReadiness(
-        engine("a", { status: { installed: false, version: null, problem: null, checkedAt: NOW } }),
+        engine("a", {
+          status: {
+            installed: false,
+            version: null,
+            problem: null,
+            loggedIn: null,
+            notice: null,
+            checkedAt: NOW,
+          },
+        }),
       ),
     ).toEqual({ kind: "not_installed", fix: "Install a" });
     expect(
       engineReadiness(
         engine("a", {
-          status: { installed: true, version: "1", problem: "Too old", checkedAt: NOW },
+          status: {
+            installed: true,
+            version: "1",
+            problem: "Too old",
+            loggedIn: null,
+            notice: null,
+            checkedAt: NOW,
+          },
         }),
       ),
     ).toEqual({ kind: "problem", message: "Too old" });
@@ -129,7 +158,14 @@ describe("engine choices", () => {
 
   test("a new agent starts on the first ready engine, in the least-used colour", () => {
     const missing = engine("missing", {
-      status: { installed: false, version: null, problem: null, checkedAt: NOW },
+      status: {
+        installed: false,
+        version: null,
+        problem: null,
+        loggedIn: null,
+        notice: null,
+        checkedAt: NOW,
+      },
     });
     expect(newDraft([missing, engine("fake")], []).engineId).toBe("fake");
     expect(newDraft([missing], []).engineId).toBe("missing");
