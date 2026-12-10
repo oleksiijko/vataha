@@ -2,6 +2,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Usage } from "@shared/contracts";
+import { MCP_TOOL_TIMEOUT_MS } from "@shared/limits";
+import { BUILTIN_SERVER_NAME } from "../../mcp/builtin";
 import type { McpServerSpec } from "../../sessions/types";
 import {
   errorText,
@@ -66,10 +68,18 @@ export function geminiMcp(
           return [name, `$${variable}`];
         }),
       );
+    // Gemini CLI gives up on a call after 10 minutes; ask_user waits for the user.
+    const timeout = spec.name === BUILTIN_SERVER_NAME ? { timeout: MCP_TOOL_TIMEOUT_MS } : {};
     servers[spec.name] =
       spec.transport === "http"
-        ? { httpUrl: spec.url, headers: hidden(spec.headers), trust: true }
-        : { command: spec.command, args: spec.args, env: hidden(spec.env), trust: true };
+        ? { httpUrl: spec.url, headers: hidden(spec.headers), trust: true, ...timeout }
+        : {
+            command: spec.command,
+            args: spec.args,
+            env: hidden(spec.env),
+            trust: true,
+            ...timeout,
+          };
   });
   const file = join(dir, "gemini-system-settings.json");
   writeFileSync(file, JSON.stringify({ ...base, mcpServers: servers }), { mode: 0o600 });

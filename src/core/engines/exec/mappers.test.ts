@@ -1,5 +1,6 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import { describe, expect, test } from "bun:test";
+import { MCP_TOOL_TIMEOUT_MS } from "@shared/limits";
 import type { McpServerSpec } from "../../sessions/types";
 import { EXEC_ADAPTERS } from "./adapters";
 import { mapAntigravityEvent } from "./antigravity";
@@ -180,6 +181,8 @@ describe("codex", () => {
       "-c",
       'mcp_servers.crew.env_http_headers={ "A" = "VATAHA_MCP_TOKEN_0_0" }',
       "-c",
+      "mcp_servers.crew.tool_timeout_sec=86400",
+      "-c",
       'mcp_servers.crew.default_tools_approval_mode="approve"',
     ]);
     expect(mcp.env).toEqual({ VATAHA_MCP_TOKEN_0_0: "s3cr3t-key" });
@@ -205,6 +208,12 @@ describe("codex", () => {
   ];
   const approved = (args: string[]) =>
     args.filter((a) => a.endsWith('default_tools_approval_mode="approve"'));
+
+  test("Vataha's server waits a day for a call such as ask_user; a connection keeps Codex's 60 s", () => {
+    const timeouts = codexMcp(scope, "free").args.filter((a) => a.includes("tool_timeout_sec"));
+    expect(timeouts).toEqual([`mcp_servers.crew.tool_timeout_sec=${MCP_TOOL_TIMEOUT_MS / 1000}`]);
+    expect(MCP_TOOL_TIMEOUT_MS / 1000).toBe(86_400);
+  });
 
   test("Vataha's server is always approved; a connection only when the agent works freely", () => {
     const ask = codexMcp(scope, "ask");

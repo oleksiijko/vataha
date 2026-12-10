@@ -1,6 +1,7 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import { join } from "node:path";
 import type { Autonomy, Usage } from "@shared/contracts";
+import { MCP_TOOL_TIMEOUT_MS } from "@shared/limits";
 import { BUILTIN_SERVER_NAME } from "../../mcp/builtin";
 import { isSameOrInside } from "../../platform/paths";
 import { resolveExecutable } from "../../platform/process";
@@ -101,6 +102,8 @@ export function codexMcp(specs: McpServerSpec[], autonomy: Autonomy, cmdShim = f
       leftOut.push(spec.name);
       return;
     }
+    // Codex gives up on a call after 60 s; ask_user waits for the user.
+    if (spec.name === BUILTIN_SERVER_NAME) set("tool_timeout_sec", MCP_TOOL_TIMEOUT_MS / 1000);
     if (spec.name === BUILTIN_SERVER_NAME || autonomy === "free") {
       set("default_tools_approval_mode", "approve");
     } else {
