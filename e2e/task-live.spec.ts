@@ -258,6 +258,36 @@ test("a message sent while the task starts goes out when the first turn begins",
   await expect(pending).toHaveCount(0);
 });
 
+test("a task whose agent was deleted chooses another one", async ({ page, request }) => {
+  const gone = await api<Agent>(request, "POST", "/api/agents", {
+    name: "Gus",
+    engineId: "fake",
+    autonomy: "ask",
+    model: "fake-large",
+    engineMode: "default",
+  });
+  const task = await api<Task>(request, "POST", "/api/tasks", {
+    projectId: plain.id,
+    agentId: gone.id,
+    prompt: "reply: First answer.",
+    title: "Agent deleted",
+  });
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await waitForStatus(request, task.id, "review");
+  await api(request, "DELETE", `/api/agents/${gone.id}`);
+
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await page.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: "Faye" }).click();
+  await expect
+    .poll(
+      async () =>
+        (await api<Task[]>(request, "GET", "/api/tasks")).find((t) => t.id === task.id)?.agentId,
+    )
+    .toBe(agent.id);
+  await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
+});
+
 test("Stop holds the queue; the next message sends it first", async ({ page, request }) => {
   const task = await newTask(request, plain, "delay: 30000\nreply: never", "Stop and go on");
   await openApp(page, `/tasks/${task.id}`, { sample: false });

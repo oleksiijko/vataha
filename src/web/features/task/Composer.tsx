@@ -480,7 +480,10 @@ function ComposerChoices({
   const agents = useAgents().data ?? [];
   const model = engine?.models.find((m) => m.id === agent?.model) ?? null;
   const mode = engine?.modes.find((m) => m.id === agent?.engineMode) ?? null;
-  const editable = task.status === "todo" && task.kind === "single";
+  // Before the start, or when the task's agent was deleted and no turn runs.
+  const editable =
+    task.kind === "single" &&
+    (task.status === "todo" || (task.agentId === null && task.status !== "working"));
 
   const changeAgent = async (agentId: string) => {
     try {

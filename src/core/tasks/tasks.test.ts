@@ -628,6 +628,29 @@ describe("status", () => {
   });
 });
 
+describe("a task whose agent was deleted", () => {
+  test("can choose another agent, but not while a turn runs", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.db.query("DELETE FROM agents WHERE id = ?1").run(h.agent.id);
+    expect(h.task(task.id).agentId).toBeNull();
+    const now = Date.now();
+    const other: Agent = { ...h.agent, id: newId(), name: "Other", createdAt: now, updatedAt: now };
+    const third: Agent = { ...h.agent, id: newId(), name: "Third", createdAt: now, updatedAt: now };
+    insertRow(h.db, "agents", agentToRow(other));
+    insertRow(h.db, "agents", agentToRow(third));
+
+    await expectHttp(() => h.tasks.update(task.id, { agentId: other.id }), 409);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await waitFor(() => h.task(task.id).status === "review", "review");
+
+    expect(h.tasks.update(task.id, { agentId: other.id }).agentId).toBe(other.id);
+    // Once it has an agent again, the agent is fixed as for any task that has run.
+    await expectHttp(() => h.tasks.update(task.id, { agentId: third.id }), 409);
+  });
+});
+
 // ─── Setup and the check gate ────────────────────────────────────────────────────────────
 
 describe("a session that never got its prompt", () => {

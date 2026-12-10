@@ -1055,10 +1055,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     update(taskId, patch) {
       const task = mustTask(taskId);
       if (task.archivedAt !== null) throw conflict("The task is archived.");
-      const changesStart =
-        (patch.prompt !== undefined && patch.prompt !== task.prompt) ||
-        (patch.agentId !== undefined && patch.agentId !== task.agentId);
-      if (changesStart && task.status !== "todo") {
+      const changesPrompt = patch.prompt !== undefined && patch.prompt !== task.prompt;
+      const changesAgent = patch.agentId !== undefined && patch.agentId !== task.agentId;
+      // A task whose agent was deleted may choose another one, between turns.
+      if (changesAgent && task.agentId === null && task.status !== "todo") {
+        if (turnBusy(taskId) || liveOf(taskId).run) {
+          throw conflict("The agent cannot change while a turn runs.");
+        }
+      } else if ((changesPrompt || changesAgent) && task.status !== "todo") {
         throw conflict("The prompt and the agent can change only before the task starts.");
       }
       if (patch.agentId !== undefined && !getAgent(db, patch.agentId)) {
