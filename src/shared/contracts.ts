@@ -1241,6 +1241,141 @@ export type SetStatusInput = z.infer<typeof setStatusInputSchema>;
 export const settingValueSchema = z.object({ value: z.json() });
 export type SettingValue = z.infer<typeof settingValueSchema>;
 
+// ─── API: advisor (section 16) ───────────────────────────────────────────────────────────
+
+export const advisorDaysSchema = z.union([z.literal(7), z.literal(30)]);
+export type AdvisorDays = z.infer<typeof advisorDaysSchema>;
+
+/** Query of `GET /api/advisor`. */
+export const advisorQuerySchema = z.object({
+  projectId: idSchema,
+  days: z
+    .enum(["7", "30"], "Use 7 or 30")
+    .default("7")
+    .transform((d) => (d === "30" ? 30 : 7) as AdvisorDays),
+});
+export type AdvisorQuery = z.infer<typeof advisorQuerySchema>;
+
+/**
+ * One measured number. `value` is null when it cannot be computed (no usage reported, no
+ * checks configured, nothing happened yet) and `reason` then says why; it is never a zero
+ * standing in for "unknown". With a value, `reason` may carry a caveat ("2 finished tasks
+ * reported no usage"). `sample` is how many things the value is computed from.
+ */
+export const figureSchema = z.object({
+  value: z.number().nullable(),
+  reason: z.string().nullable(),
+  sample: count,
+});
+export type Figure = z.infer<typeof figureSchema>;
+
+export const tipRuleSchema = z.enum([
+  "waiting_on_you",
+  "review_backlog",
+  "checks_fail_first",
+  "rework",
+  "cost_outlier",
+  "file_overlap",
+  "earned_autonomy",
+]);
+export type TipRule = z.infer<typeof tipRuleSchema>;
+
+export const tipSubjectKindSchema = z.enum(["project", "agent", "task", "flow", "block"]);
+
+/** `<rule>:<subject kind>:<subject>`; stable, so a dismissal sticks. */
+export const tipIdSchema = z
+  .string()
+  .max(200)
+  .regex(
+    new RegExp(
+      `^(${tipRuleSchema.options.join("|")}):(${tipSubjectKindSchema.options.join("|")}):[A-Za-z0-9+_-]{1,120}$`,
+    ),
+    "Not a tip id",
+  );
+
+export const tipActionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("set_agent_autonomy"),
+    agentId: idSchema,
+    autonomy: z.literal("free"),
+  }),
+  /** Navigation in the UI; no route performs it. */
+  z.object({ type: z.literal("open"), route: z.string(), label: z.string() }),
+]);
+export type TipAction = z.infer<typeof tipActionSchema>;
+
+export const tipSchema = z.object({
+  id: tipIdSchema,
+  rule: tipRuleSchema,
+  severity: z.enum(["info", "warning"]),
+  /** One sentence that states the number. */
+  title: z.string(),
+  /** The raw numbers behind the title (durations in ms, shares 0–1). */
+  evidence: z.record(z.string(), z.union([z.number(), z.string()])),
+  subject: z.object({ kind: tipSubjectKindSchema, id: z.string() }),
+  action: tipActionSchema,
+});
+export type Tip = z.infer<typeof tipSchema>;
+
+/** `GET /api/advisor`: the four figures of the screen and the tips, most serious first. */
+export const advisorViewSchema = z.object({
+  projectId: idSchema,
+  days: advisorDaysSchema,
+  computedAt: timestampSchema,
+  metrics: z.object({
+    /** Milliseconds tasks spent in Needs you during the period. */
+    waitedForYou: figureSchema,
+    /** Tasks in Review now (flow blocks left out). */
+    inReviewNow: figureSchema,
+    /** Share (0–1) of checked tasks whose first check round passed. */
+    checksPassedFirstTime: figureSchema,
+    /** Median tokens of the tasks finished in the period that reported usage. */
+    tokensPerFinishedTask: figureSchema,
+    /** Tasks marked done in the period. */
+    finishedTasks: count,
+  }),
+  /** Dismissed tips are left out. */
+  tips: z.array(tipSchema),
+  /** False below ADVISOR_ENOUGH_FINISHED finished tasks: "Not enough finished work yet". */
+  enoughData: z.boolean(),
+});
+export type AdvisorView = z.infer<typeof advisorViewSchema>;
+
+/** One agent's record over ADVISOR_RECORD_DAYS, across projects (`GET /api/advisor/agents`). */
+export const agentRecordSchema = z.object({
+  agentId: idSchema,
+  days: count,
+  finishedTasks: count,
+  /** Share (0–1) of its checked tasks whose first check round passed. */
+  checksPassedFirstTime: figureSchema,
+  /** Median wall-clock time of its completed turns, in ms. */
+  medianTurnMs: figureSchema,
+  /** Median tokens per finished task, over the tasks that reported usage. */
+  tokensPerFinishedTask: figureSchema,
+  permissionsAsked: count,
+  permissionsRefused: count,
+  /** Whether `earned_autonomy` holds now. */
+  earnedAutonomy: z.boolean(),
+  /** The `earned_autonomy` tip, when it holds and was not dismissed. */
+  tip: tipSchema.nullable(),
+});
+export type AgentRecord = z.infer<typeof agentRecordSchema>;
+
+/** `POST /api/advisor/tips/:id/apply`: the changed agent and the request that undoes it. */
+export const applyTipResultSchema = z.object({
+  agent: agentSchema,
+  undo: z.object({
+    method: z.literal("PATCH"),
+    path: z.string(),
+    body: z.object({ autonomy: autonomySchema }),
+  }),
+});
+export type ApplyTipResult = z.infer<typeof applyTipResultSchema>;
+
+/** `POST /api/advisor/tips/:id/dismiss`: hidden until `until`. */
+export const dismissTipResultSchema = z.object({ id: tipIdSchema, until: timestampSchema });
+export type DismissTipResult = z.infer<typeof dismissTipResultSchema>;
+
 // ─── WebSocket ───────────────────────────────────────────────────────────────────────────
 
 /** Close code when the first frame is not a valid auth frame; clients must not reconnect. */

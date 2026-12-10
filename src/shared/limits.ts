@@ -23,6 +23,44 @@ export const CHECK_MAX_ROUNDS = 2;
 export const CHECK_OUTPUT_TAIL_BYTES = 8 * 1024;
 export const HALT_WAIT_MS = 10_000;
 
+// Advisor (section 16). A rule stays silent below its sample size.
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+export const ADVISOR_DEFAULT_DAYS = 7;
+/** The window of an agent's record (Agents page, `earned_autonomy`), across projects. */
+export const ADVISOR_RECORD_DAYS = 30;
+export const ADVISOR_CACHE_MS = MINUTE;
+export const ADVISOR_DISMISS_MS = 7 * DAY;
+/** Dismissals kept at most; the oldest go first. */
+export const ADVISOR_DISMISSED_MAX = 200;
+/** Below this many finished (done) tasks the screen says "Not enough finished work yet". */
+export const ADVISOR_ENOUGH_FINISHED = 5;
+/** `waiting_on_you`: total waiting above this much per day of the period, over enough waits and tasks. */
+export const WAITING_LIMIT_PER_DAY_MS = 20 * MINUTE;
+export const WAITING_MIN_WAITS = 5;
+export const WAITING_MIN_TASKS = 3;
+/** `review_backlog`: this many tasks in Review now, or a median stay this long over enough tasks. */
+export const REVIEW_BACKLOG_MIN_TASKS = 4;
+export const REVIEW_STALE_MS = DAY;
+export const REVIEW_STALE_MIN_TASKS = 3;
+/** `checks_fail_first`: first check round failed in more than this share of checked tasks. */
+export const CHECKS_FAIL_FIRST_SHARE = 0.5;
+export const CHECKS_MIN_TASKS = 5;
+/** `rework`: this many user turns on average after a finished task first reached Review. */
+export const REWORK_MIN_AVERAGE_TURNS = 2;
+export const REWORK_MIN_TASKS = 5;
+/** `cost_outlier`: one agent's median tokens per finished task at least this multiple of another's. */
+export const COST_OUTLIER_RATIO = 3;
+export const COST_MIN_TASKS = 5;
+/** `file_overlap`: at most this many active tasks are read, within this time. */
+export const OVERLAP_MAX_TASKS = 12;
+export const OVERLAP_TIMEOUT_MS = 5_000;
+export const OVERLAP_FILES_SHOWN = 20;
+/** `earned_autonomy`: finished tasks, permissions asked (none refused) and first-round check passes. */
+export const EARNED_MIN_FINISHED = 10;
+export const EARNED_MIN_PERMISSIONS = 5;
+export const EARNED_MIN_CHECK_PASS_SHARE = 0.8;
+
 // Engines and sessions (section 5)
 export const SESSION_IDLE_STOP_MS = 15 * MINUTE;
 export const ENGINE_DETECT_CACHE_MS = MINUTE;

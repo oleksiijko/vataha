@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { makeTempDir } from "../testing";
-import { isInside, isSameOrInside, realPath, samePath } from "./paths";
+import { ignoresCase, isInside, isSameOrInside, realPath, samePath } from "./paths";
 
 const root = makeTempDir();
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -10,13 +10,18 @@ const work = join(root, "Work");
 mkdirSync(join(work, "App"), { recursive: true });
 mkdirSync(join(root, "..Work"));
 // Asked of the disk, not of the platform: the same tests hold on any volume.
-const ignoresCase = existsSync(join(root, "WORK"));
+const diskIgnoresCase = existsSync(join(root, "WORK"));
 
 test("two spellings of one folder are the same where the file system ignores case", () => {
-  expect(samePath(join(root, "work", "app"), join(work, "App"))).toBe(ignoresCase);
+  expect(samePath(join(root, "work", "app"), join(work, "App"))).toBe(diskIgnoresCase);
   expect(samePath(join(work, "App", ".."), work)).toBe(true);
-  expect(isInside(join(root, "WORK", "app"), work)).toBe(ignoresCase);
-  expect(isSameOrInside(join(root, "work"), work)).toBe(ignoresCase);
+  expect(isInside(join(root, "WORK", "app"), work)).toBe(diskIgnoresCase);
+  expect(isSameOrInside(join(root, "work"), work)).toBe(diskIgnoresCase);
+});
+
+test("ignoresCase asks the volume holding the folder", () => {
+  expect(ignoresCase(work)).toBe(diskIgnoresCase);
+  expect(ignoresCase(join(work, "App", "not-yet"))).toBe(diskIgnoresCase);
 });
 
 test("inside means below the folder, not beside it with the same prefix", () => {

@@ -1068,16 +1068,69 @@ Nothing is backfilled: a project has tips only for work done after these rows
 exist.
 
 **Metrics** (`advisor/metrics.ts`, pure functions of the database, a project
-and a period, default 7 days): time tasks spent waiting for the user, split by
-attention kind and by agent; tasks in Review now and how long tasks stay
-there; share of tasks whose first check round failed, per agent; user turns
-sent after a task first reached Review; tokens per finished task per agent
-(only where the engine reported usage); files changed by more than one active
-task (read live from the workspaces, not stored).
+and a period of 7 or 30 days, default 7): time tasks spent waiting for the
+user, split by attention kind and by agent; tasks in Review now and how long
+tasks stay there; share of tasks whose first check round failed, per agent;
+user turns sent after a task first reached Review; tokens per finished task
+per agent (only where the engine reported usage); files changed by more than
+one active task (read live from the workspaces, not stored).
+
+As built, the definitions are:
+
+- **Waiting**: each `needs_you` stretch between consecutive status rows,
+  clipped to the period. A task still waiting counts up to now; an archived
+  one up to its archiving.
+- **Review**: tasks in `review` now (flow block tasks left out), timed from
+  their last entry into Review. A task with no recorded entry, or one stamped
+  after now, is counted but not timed.
+- **Checks**: each task's first check result ever, counted when it falls in
+  the period.
+- **Finished**: a task in `done` now whose last move to `done` falls in the
+  period.
+- **Tokens**: per finished task, the sum of `totalTokens` over the turns that
+  reported usage; the figure is the median over tasks. Tasks with no usage
+  are counted apart, never as zero.
+- **Rework**: user-origin turns started after a finished task first reached
+  Review, averaged over the finished tasks that reached Review.
+- **Turn time**: completed turns that ended in the period. A turn stamped as
+  ending before it started is left out (never clamped to zero) and counted in
+  the figure's note.
+- **Overlap**: at most `OVERLAP_MAX_TASKS` worktrees, the most recently
+  updated, within `OVERLAP_TIMEOUT_MS`. The names are listed without writing
+  to the repository — tracked changes against the task's base by
+  `git diff --name-only`, untracked files by `git ls-files --others` — one
+  read per worktree at a time, shared by the requests that arrive while it
+  runs. At the deadline the reads still running are stopped with git's whole
+  process tree, so nothing of a request outlives it; worktrees not read are
+  counted as unread. A worktree counts under its top-level task (a flow's
+  card; the oldest by `created_at`, then id, when several), the worktrees of
+  one card (a race's contenders) count as that card and are never paired, so
+  a tip only ever names a task the board shows. Names that differ only by
+  case are one file where the repository's volume ignores case.
+
+Each query starts from the project's tasks written since the start of the
+period (for waiting, also those still waiting or working), then reads their
+events, turns and items by index; the agents' records find those tasks across
+projects through `tasks_updated` (migration `055`), and turns by session (`INDEXED BY turns_session`). No query scans `items`,
+`turns` or `task_events`; a test runs every query's plan to keep it so.
+
+`room_messages` and `flow_events` are not read yet, so no tip has a `flow` or
+`block` subject.
 
 **Rules** (`advisor/rules.ts`). Each rule is `(metrics) => Tip | null`.
 Thresholds and minimum sample sizes are constants in `src/shared/limits.ts`;
 a rule stays silent below its sample size, so two tasks never produce a tip.
+Every sample is counted in tasks, never in events:
+
+| Rule                | Sample                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `waiting_on_you`    | at least 3 tasks that waited (`WAITING_MIN_TASKS`), and at least 5 waits among them  |
+| `review_backlog`    | at least 4 tasks in Review, or at least 3 timed ones (`REVIEW_STALE_MIN_TASKS`)      |
+| `checks_fail_first` | at least 5 checked tasks of the agent                                                |
+| `rework`            | at least 5 finished tasks of the agent that reached Review                           |
+| `cost_outlier`      | at least 5 finished tasks with usage for each of the two agents                      |
+| `file_overlap`      | the one exception: a pair of active tasks is the finding itself                      |
+| `earned_autonomy`   | at least 10 finished tasks of the agent (and at least 5 permission requests allowed) |
 
 | Rule                | Fires when                                                                              | Action                                         |
 | ------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
@@ -1103,16 +1156,48 @@ type Tip = {
 };
 ```
 
-`POST /api/advisor/tips/:id/apply` recomputes the tip, refuses if it no longer
-holds, and performs a `set_agent_autonomy` action through the same service a
-manual edit uses. `open` actions are navigation and need no route.
-`dismiss` hides a tip for 7 days (stored in `settings`). `GET
-/api/advisor/agents` returns each agent's record — finished tasks, first-round
-check pass rate, median turn time, tokens per finished task, permissions asked
-and refused — for the Agents page.
+A tip id is `<rule>:<subject kind>:<subject id>`; `file_overlap` uses both
+task ids, sorted and joined by `+`. Each rule has one subject kind
+(`waiting_on_you` and `review_backlog` a project, `file_overlap` a task, the
+others an agent); apply and dismiss answer 400 for any other id. Tips are sorted warnings first, then by
+rule in this order: `file_overlap`, `waiting_on_you`, `review_backlog`,
+`checks_fail_first`, `rework`, `cost_outlier`, `earned_autonomy`.
 
-Results are computed on request and cached for 60 seconds per project. The UI
-refetches when a task changes status; there is no advisor bus event.
+`earned_autonomy` reads the agent's record across every project over
+`ADVISOR_RECORD_DAYS` (30). A project lists it for agents with task history
+there in the period. It holds when the agent is set to "Ask first", finished
+at least `EARNED_MIN_FINISHED` tasks, had at least `EARNED_MIN_PERMISSIONS`
+requests allowed and none refused (an answer of "none" is a refusal), and,
+when any of its tasks was checked, passed the first round in at least
+`EARNED_MIN_CHECK_PASS_SHARE` of them.
+
+`GET /api/advisor?projectId=&days=7|30` returns `AdvisorView`: four headline
+figures, `finishedTasks`, `enoughData` (at least `ADVISOR_ENOUGH_FINISHED`
+finished tasks) and the tips, dismissed ones left out. A figure is
+`{ value, reason, sample }`: `value` is null when it cannot be computed, and
+`reason` then says why; next to a number, `reason` is a caveat or null.
+
+`POST /api/advisor/tips/:id/apply` recomputes the tip, refuses (409) if it no
+longer holds, and performs a `set_agent_autonomy` action through the same
+`updateAgent` a manual edit uses. It answers `{ agent, undo }`, where `undo`
+is the `PATCH /api/agents/:id` request that restores the previous autonomy.
+Only `earned_autonomy` can be applied; other tips answer 400, because `open`
+actions are navigation and need no route. `dismiss` hides a tip that holds now
+(in either period of a project it concerns; 404 otherwise) for 7 days and
+answers `{ id, until }`; dismissals live in the `advisor.dismissed` setting,
+which `/api/settings` does not expose. Every write drops the expired entries
+and keeps the newest `ADVISOR_DISMISSED_MAX` (200). `GET /api/advisor/agents` returns each
+agent's record — finished tasks, first-round check pass rate, median turn
+time, tokens per finished task, permissions asked and refused, whether
+`earned_autonomy` holds and its tip unless dismissed — for the Agents page.
+
+Results are computed on request and cached for 60 seconds per project and
+period, and the agents' records for 60 seconds. A change to a task's status
+or check result drops everything (the records feed every project's tips); an
+archive drops that project's answers; an agent edit or removal and a task
+removal drop everything; a project edit or removal drops that project's
+answers. Other task updates (the activity line) keep the cache. The UI refetches when a task changes status; there is no advisor bus
+event.
 
 ## 17. Floor and replay
 
