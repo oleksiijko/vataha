@@ -213,7 +213,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         try {
           flowRunner.dispose();
           roomService.dispose();
-          taskRuntime.dispose();
+          await taskRuntime.dispose();
           await sessions.stopAll();
         } finally {
           hub.close();
@@ -225,7 +225,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   } catch (error) {
     flowRuns?.dispose();
     rooms?.dispose();
-    tasks?.dispose();
+    await tasks?.dispose();
     await server?.stop(true);
     db.close();
     throw error;

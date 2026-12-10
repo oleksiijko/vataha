@@ -5,6 +5,7 @@ import { ENGINE_DETECT_CACHE_MS } from "@shared/limits";
 import { createBus } from "../bus";
 import { type Db, openDatabase } from "../db/db";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
+import { execReadiness } from "./catalog";
 import { detectEngine } from "./detect";
 import { type BuiltinEngine, builtinEngines, createEngineRegistry, fakeEngine } from "./registry";
 
@@ -27,6 +28,8 @@ const definition = (id: string, requires: string): EngineDefinition => ({
   id,
   label: id,
   launch: { command: requires, args: [] },
+  exec: null,
+  drivers: ["acp"],
   requires,
   installHint: "install it",
   builtin: true,
@@ -74,6 +77,8 @@ describe("engine registry", () => {
         installed: true,
         version: "1.0",
         problem: null,
+        loggedIn: null,
+        notice: null,
         checkedAt: options?.now?.() ?? 0,
         ...status,
       };
@@ -168,6 +173,7 @@ describe("engine registry", () => {
       "claude-code",
       "codex",
       "gemini",
+      "cursor",
       "antigravity",
       "grok-build",
     ]);
@@ -186,6 +192,102 @@ describe("engine registry", () => {
     });
     const [engine] = await registry.refresh("fake");
     expect(engine?.status).toMatchObject({ installed: true, problem: null });
+  });
+
+  test("defaults codex, gemini and cursor to the command line; Antigravity stays on ACP", () => {
+    const registry = createEngineRegistry({
+      db: tempDb(),
+      bus: createBus(),
+      builtins: builtinEngines({}),
+      detect: counting().detect,
+      readiness: async (_def, status) => ({ status, discovered: [] }),
+    });
+    const drivers = Object.fromEntries(registry.list().map((e) => [e.id, e.driver]));
+    expect(drivers).toEqual({
+      "claude-code": "acp",
+      codex: "exec",
+      gemini: "exec",
+      cursor: "exec",
+      antigravity: "acp",
+      "grok-build": "acp",
+    });
+    expect(registry.get("codex")).toMatchObject({ asksPermission: false, mcp: true });
+    expect(registry.get("antigravity")).toMatchObject({ asksPermission: true, mcp: true });
+  });
+
+  test("switches the driver, stores it and detects the driver's launch line", async () => {
+    const db = tempDb();
+    const launched: string[] = [];
+    const detect: typeof detectEngine = async (def) => {
+      launched.push(def.launch.command);
+      return {
+        installed: true,
+        version: "codex-cli 0.150.0",
+        problem: null,
+        loggedIn: null,
+        notice: null,
+        checkedAt: 0,
+      };
+    };
+    const make = () =>
+      createEngineRegistry({
+        db,
+        bus: createBus(),
+        builtins: builtinEngines({}).filter((e) => e.definition.id === "codex"),
+        detect,
+        readiness: async (definition, status) => ({
+          status: { ...status, loggedIn: false, notice: `checked ${definition.exec?.adapter}` },
+          discovered: [{ id: "gpt-7", name: "GPT-7", description: null, efforts: ["high"] }],
+        }),
+      });
+    const registry = make();
+    const [exec] = await registry.refresh("codex");
+    expect(launched).toEqual(["codex"]);
+    expect(exec?.status).toMatchObject({ loggedIn: false, notice: "checked codex" });
+    expect(exec?.models[0]?.id).toBe("gpt-7");
+
+    expect(registry.setDriver("codex", "acp").driver).toBe("acp");
+    await registry.refresh("codex");
+    expect(launched.at(-1)).toContain("codex-acp");
+    expect(make().get("codex")?.driver).toBe("acp");
+    expect(() => registry.setDriver("codex", "exec")).not.toThrow();
+    expect(() => make().setDriver("nope", "exec")).toThrow("Unknown engine");
+  });
+
+  test("refuses a driver the engine lacks", () => {
+    const registry = createEngineRegistry({
+      db: tempDb(),
+      bus: createBus(),
+      builtins: [fakeEngine()],
+    });
+    expect(() => registry.setDriver("fake", "exec")).toThrow("has no exec driver");
+  });
+});
+
+describe("execReadiness", () => {
+  test("reports a signed-out CLI and one too old for the default model", async () => {
+    const codex = builtinEngines({}).find((e) => e.definition.id === "codex");
+    if (!codex) throw new Error("no codex");
+    const definition = {
+      ...codex.definition,
+      exec: { command: process.execPath, args: [], adapter: "codex" as const },
+    };
+    const { status, discovered } = await execReadiness(
+      definition,
+      {
+        installed: true,
+        version: "codex-cli 0.150.0",
+        problem: null,
+        loggedIn: null,
+        notice: null,
+        checkedAt: 0,
+      },
+      { checkLogin: async () => false, discoverModels: async () => [] },
+    );
+    expect(discovered).toEqual([]);
+    expect(status.loggedIn).toBe(false);
+    expect(status.notice).toContain("Not signed in. Sign in with `codex login`.");
+    expect(status.notice).toContain("GPT-6.1 Sol needs Codex 0.159.0 or newer");
   });
 });
 
