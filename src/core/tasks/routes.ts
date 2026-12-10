@@ -1,0 +1,127 @@
+// /api/tasks/** (docs/ARCHITECTURE.md, section 12).
+
+import {
+  type ItemsPage,
+  itemsQuerySchema,
+  newTaskSchema,
+  sendMessageSchema,
+  type Task,
+  taskPatchSchema,
+} from "@shared/contracts";
+import type { Db } from "../db/db";
+import { getTask, getTaskSession, listTasks } from "../db/rows";
+import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
+import type { ItemPager, TaskRuntime } from "./types";
+
+export function taskRoutes(deps: {
+  db: Db;
+  tasks: TaskRuntime;
+  pageItems: ItemPager;
+}): RouteModule {
+  const { db, tasks } = deps;
+  const current = (id: string | undefined): Task => {
+    const task = id ? getTask(db, id) : null;
+    if (!task) throw new HttpError(404, "No such task.");
+    return task;
+  };
+  // Failures of the start steps are recorded on the task, which is what the UI shows.
+  const inBackground = (done: Promise<void>) => done.catch(() => {});
+
+  return [
+    { method: "GET", path: "/api/tasks", handler: () => json(listTasks(db)) },
+    {
+      method: "POST",
+      path: "/api/tasks",
+      handler: async ({ req }) => json(await tasks.create(await readBody(req, newTaskSchema)), 201),
+    },
+    {
+      method: "PATCH",
+      path: "/api/tasks/:id",
+      handler: async ({ req, params }) => {
+        const id = current(params.id).id;
+        return json(tasks.update(id, await readBody(req, taskPatchSchema)));
+      },
+    },
+    {
+      method: "DELETE",
+      path: "/api/tasks/:id",
+      handler: async ({ params }) => {
+        await tasks.remove(current(params.id).id);
+        return new Response(null, { status: 204 });
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/start",
+      handler: ({ params }) => {
+        const { task, done } = tasks.begin(current(params.id).id);
+        inBackground(done);
+        return json(task, 202);
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/continue",
+      handler: ({ params }) => {
+        const { task, done } = tasks.beginResume(current(params.id).id);
+        inBackground(done);
+        return json(task, 202);
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/send",
+      handler: async ({ req, params }) => {
+        const id = current(params.id).id;
+        const { text } = await readBody(req, sendMessageSchema);
+        await tasks.send(id, text);
+        return json(current(id));
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/stop",
+      handler: async ({ params }) => {
+        const id = current(params.id).id;
+        await tasks.stop(id);
+        return json(current(id));
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/done",
+      handler: ({ params }) => {
+        const id = current(params.id).id;
+        tasks.markDone(id);
+        return json(current(id));
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/archive",
+      handler: async ({ params }) => {
+        const id = current(params.id).id;
+        await tasks.archive(id);
+        return json(current(id));
+      },
+    },
+    {
+      method: "GET",
+      path: "/api/tasks/:id/items",
+      handler: ({ params, url }) => {
+        const task = current(params.id);
+        const query = readQuery(url, itemsQuerySchema);
+        const session = getTaskSession(db, task.id);
+        const page: ItemsPage = session
+          ? deps.pageItems(session.id, { before: query.before, limit: query.limit })
+          : { items: [], hasMore: false };
+        return json(page);
+      },
+    },
+    {
+      method: "GET",
+      path: "/api/tasks/:id/changes",
+      handler: async ({ params }) => json(await tasks.changes(current(params.id).id)),
+    },
+  ];
+}

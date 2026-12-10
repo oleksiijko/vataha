@@ -30,8 +30,10 @@ import {
   type Settings,
   sessionSchema,
   type Task,
+  type TaskEvent,
   type Turn,
   type TurnStatus,
+  taskEventSchema,
   taskSchema,
   turnSchema,
   type Usage,
@@ -44,6 +46,7 @@ export type TableName =
   | "projects"
   | "agents"
   | "tasks"
+  | "task_events"
   | "sessions"
   | "turns"
   | "items"
@@ -879,6 +882,69 @@ export function listFlowEvents(db: Db, flowRunId: string): FlowEvent[] {
     .query<FlowEventRow, [string]>("SELECT * FROM flow_events WHERE flow_run_id = ?1 ORDER BY id")
     .all(flowRunId)
     .map(flowEventFromRow);
+}
+
+// ─── Task events ─────────────────────────────────────────────────────────────────────────
+
+export interface TaskEventRow {
+  id: number;
+  task_id: string;
+  kind: string;
+  data: string;
+  created_at: number;
+}
+
+export function taskEventFromRow(row: TaskEventRow): TaskEvent {
+  return parse(
+    taskEventSchema,
+    {
+      id: row.id,
+      taskId: row.task_id,
+      kind: row.kind,
+      data: json(row.data, "task_events", row.id),
+      createdAt: row.created_at,
+    },
+    "task_events",
+    row.id,
+  );
+}
+
+/** Without `id`: the database assigns it. */
+export function taskEventToRow(e: Omit<TaskEvent, "id">): Omit<TaskEventRow, "id"> {
+  return {
+    task_id: e.taskId,
+    kind: e.kind,
+    data: JSON.stringify(e.data),
+    created_at: e.createdAt,
+  };
+}
+
+/** Task history in the order it happened; `since` is inclusive, in epoch milliseconds. */
+export function listTaskEvents(
+  db: Db,
+  filter: { taskId?: string; projectId?: string; since?: number } = {},
+): TaskEvent[] {
+  const where: string[] = [];
+  const params: Record<string, string | number> = {};
+  if (filter.taskId !== undefined) {
+    where.push("e.task_id = $taskId");
+    params.taskId = filter.taskId;
+  }
+  if (filter.projectId !== undefined) {
+    where.push("t.project_id = $projectId");
+    params.projectId = filter.projectId;
+  }
+  if (filter.since !== undefined) {
+    where.push("e.created_at >= $since");
+    params.since = filter.since;
+  }
+  const sql = `SELECT e.* FROM task_events e JOIN tasks t ON t.id = e.task_id${
+    where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""
+  } ORDER BY e.id`;
+  return db
+    .query<TaskEventRow, [Record<string, string | number>]>(sql)
+    .all(params)
+    .map(taskEventFromRow);
 }
 
 // ─── Connections ─────────────────────────────────────────────────────────────────────────

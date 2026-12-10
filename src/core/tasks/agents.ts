@@ -1,0 +1,104 @@
+// /api/agents/** (docs/ARCHITECTURE.md, sections 4 and 12).
+
+import {
+  type Agent,
+  type AgentColor,
+  agentColorSchema,
+  agentPatchSchema,
+  newAgentSchema,
+} from "@shared/contracts";
+import { newId } from "@shared/ids";
+import type { Bus } from "../bus";
+import type { Db } from "../db/db";
+import { agentToRow, getAgent, getTask, insertRow, listAgents } from "../db/rows";
+import { HttpError, json, type RouteModule, readBody } from "../http/server";
+
+/** The colour fewest agents wear, in the design system's order. */
+function freeColor(agents: Agent[]): AgentColor {
+  const uses = (color: AgentColor) => agents.filter((a) => a.color === color).length;
+  return agentColorSchema.options.reduce((best, color) =>
+    uses(color) < uses(best) ? color : best,
+  );
+}
+
+export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
+  const { db, bus } = deps;
+  const mustAgent = (id: string | undefined): Agent => {
+    const agent = id ? getAgent(db, id) : null;
+    if (!agent) throw new HttpError(404, "No such agent.");
+    return agent;
+  };
+  /** Names are unique regardless of case (the column is NOCASE). */
+  const assertNameFree = (name: string, exceptId: string | null) => {
+    const clash = db
+      .query<{ id: string }, [string]>("SELECT id FROM agents WHERE name = ?1 COLLATE NOCASE")
+      .get(name);
+    if (clash && clash.id !== exceptId) {
+      throw new HttpError(409, `An agent named "${name}" already exists.`);
+    }
+  };
+
+  return [
+    { method: "GET", path: "/api/agents", handler: () => json(listAgents(db)) },
+    {
+      method: "POST",
+      path: "/api/agents",
+      handler: async ({ req }) => {
+        const body = await readBody(req, newAgentSchema);
+        assertNameFree(body.name, null);
+        const now = Date.now();
+        const agent: Agent = {
+          ...body,
+          id: newId(),
+          color: body.color ?? freeColor(listAgents(db)),
+          createdAt: now,
+          updatedAt: now,
+        };
+        insertRow(db, "agents", agentToRow(agent));
+        bus.emit("agent.updated", { agent });
+        return json(agent, 201);
+      },
+    },
+    {
+      method: "PATCH",
+      path: "/api/agents/:id",
+      handler: async ({ req, params }) => {
+        const agent = mustAgent(params.id);
+        const patch = await readBody(req, agentPatchSchema);
+        if (patch.name !== undefined) assertNameFree(patch.name, agent.id);
+        const next: Agent = { ...agent, ...patch, updatedAt: Date.now() };
+        const row = agentToRow(next);
+        db.query<unknown, [Record<string, string | number | null>]>(
+          `UPDATE agents SET ${Object.keys(row)
+            .filter((c) => c !== "id")
+            .map((c) => `${c} = $${c}`)
+            .join(", ")} WHERE id = $id`,
+        ).run({ ...row });
+        bus.emit("agent.updated", { agent: next });
+        return json(next);
+      },
+    },
+    {
+      method: "DELETE",
+      path: "/api/agents/:id",
+      handler: ({ params }) => {
+        const agent = mustAgent(params.id);
+        const taskIds = db
+          .query<{ id: string }, [string]>("SELECT id FROM tasks WHERE agent_id = ?1")
+          .all(agent.id)
+          .map((r) => r.id);
+        // The tasks keep their history; the foreign key clears their agent.
+        db.query("DELETE FROM agents WHERE id = ?1").run(agent.id);
+        db.query("DELETE FROM settings WHERE key = 'defaultAgentId' AND value = ?1").run(
+          JSON.stringify(agent.id),
+        );
+        bus.emit("agent.removed", { agentId: agent.id });
+        for (const id of taskIds) {
+          const task = getTask(db, id);
+          if (task) bus.emit("task.updated", { task });
+        }
+        return new Response(null, { status: 204 });
+      },
+    },
+  ];
+}

@@ -1,0 +1,878 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type { Agent, Project, Room, Task } from "@shared/contracts";
+import { newId } from "@shared/ids";
+import { CHECK_MAX_ROUNDS } from "@shared/limits";
+import { type Bus, createBus } from "../bus";
+import { type Db, openDatabase } from "../db/db";
+import {
+  agentToRow,
+  getRoomWithMembers,
+  getTask,
+  insertRow,
+  listTaskEvents,
+  projectToRow,
+  roomMemberToRow,
+  roomToRow,
+} from "../db/rows";
+import { HttpError } from "../http/server";
+import { makeTempDir } from "../testing";
+import { gitOk } from "../workspaces/git";
+import { bunLine, makeRepo, writeFiles } from "../workspaces/test-repo";
+import { createFakeSessions, type FakeSessions } from "./fake-sessions";
+import { createTaskService } from "./tasks";
+import { CONTINUE_PROMPT } from "./text";
+import type { CreateTaskInput, TaskRuntime } from "./types";
+
+interface Harness {
+  db: Db;
+  bus: Bus;
+  sessions: FakeSessions;
+  tasks: TaskRuntime;
+  dataDir: string;
+  project: Project;
+  agent: Agent;
+  /** Every `task.updated` payload, in order. */
+  updates: Task[];
+  removed: string[];
+  create(input?: Partial<CreateTaskInput>): Promise<Task>;
+  task(id: string): Task;
+  sessionOf(id: string): string;
+  /** Starts a task and waits until its prompt is running. */
+  start(id: string): Promise<void>;
+  restart(): void;
+}
+
+const disposers: (() => void)[] = [];
+afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose();
+});
+
+interface HarnessOptions {
+  git?: boolean;
+  setupCommand?: string | null;
+  checkCommand?: string | null;
+  checkTimeoutMs?: number;
+}
+
+async function harness(options: HarnessOptions = {}): Promise<Harness> {
+  const dataDir = makeTempDir();
+  const folder = options.git === false ? makeTempDir("vataha-plain-") : await makeRepo();
+  const db = openDatabase(dataDir);
+  const bus = createBus();
+  const sessions = createFakeSessions(db, bus);
+  const now = Date.now();
+  const project: Project = {
+    id: newId(),
+    name: "app",
+    path: realpathSync(folder),
+    setupCommand: options.setupCommand ?? null,
+    checkCommand: options.checkCommand ?? null,
+    createdAt: now,
+  };
+  insertRow(db, "projects", projectToRow(project));
+  const agent: Agent = {
+    id: newId(),
+    name: "Builder",
+    engineId: "fake",
+    model: null,
+    engineMode: null,
+    autonomy: "free",
+    instructions: "Be brief.",
+    color: "blue",
+    createdAt: now,
+    updatedAt: now,
+  };
+  insertRow(db, "agents", agentToRow(agent));
+  const updates: Task[] = [];
+  const removed: string[] = [];
+  bus.on("task.updated", ({ task }) => updates.push(task));
+  bus.on("task.removed", ({ taskId }) => removed.push(taskId));
+
+  const make = () =>
+    createTaskService({ db, bus, sessions, dataDir, checkTimeoutMs: options.checkTimeoutMs });
+  const h: Harness = {
+    db,
+    bus,
+    sessions,
+    tasks: make(),
+    dataDir,
+    project,
+    agent,
+    updates,
+    removed,
+    create: (input = {}) =>
+      h.tasks.create({ projectId: project.id, prompt: "Fix the login bug", ...input }),
+    task(id) {
+      const task = getTask(db, id);
+      if (!task) throw new Error(`No task ${id}`);
+      return task;
+    },
+    sessionOf(id) {
+      const created = sessions.created.findLast((c) => c.taskId === id);
+      const row = db
+        .query<{ id: string }, [string]>(
+          "SELECT id FROM sessions WHERE task_id = ?1 ORDER BY created_at DESC, rowid DESC",
+        )
+        .get(id);
+      if (!created || !row) throw new Error(`Task ${id} has no session`);
+      return row.id;
+    },
+    async start(id) {
+      await h.tasks.begin(id).done;
+    },
+    restart() {
+      h.tasks.dispose();
+      h.tasks = make();
+    },
+  };
+  disposers.push(() => {
+    h.tasks.dispose();
+    db.close();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(folder, { recursive: true, force: true });
+  });
+  return h;
+}
+
+async function waitFor(check: () => boolean, label: string, ms = 5_000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${label}`);
+    await Bun.sleep(10);
+  }
+}
+
+async function expectHttp(promise: Promise<unknown> | (() => unknown), status: number) {
+  try {
+    await (typeof promise === "function" ? promise() : promise);
+  } catch (error) {
+    expect(error).toBeInstanceOf(HttpError);
+    expect((error as HttpError).status).toBe(status);
+    return (error as HttpError).message;
+  }
+  throw new Error(`Expected an HTTP ${status} error`);
+}
+
+const statusFlow = (h: Harness, taskId: string) =>
+  listTaskEvents(h.db, { taskId })
+    .filter((e) => e.kind === "status")
+    .map((e) => (e.kind === "status" ? `${e.data.from}>${e.data.to}` : ""));
+
+// Command lines for the setup command and the check gate, runnable on every platform.
+const SLEEP_30 = bunLine("Bun.sleepSync(30000)");
+const WRITE_SETUP_MARK = bunLine("require('fs').writeFileSync('.setup-ran', 'installed')");
+const NEEDS_READY = bunLine(
+  "if (!require('fs').existsSync('ready.txt')) { console.log('missing'); process.exit(4) }",
+);
+const ALL_GOOD = bunLine("console.log('all good')");
+const NEEDS_FIXED = bunLine(
+  "if (!require('fs').existsSync('fixed.txt')) { console.log('FAIL: not fixed'); process.exit(1) }",
+);
+const BROKEN = bunLine("console.log('broken'); process.exit(1)");
+const FAIL = bunLine("process.exit(1)");
+
+const head = async (dir: string) => (await gitOk(dir, ["rev-parse", "HEAD"])).trim();
+
+// ─── Creating ────────────────────────────────────────────────────────────────────────────
+
+describe("create", () => {
+  test("derives the title, pins the base commit and records the first status", async () => {
+    const h = await harness();
+    const task = await h.create({ prompt: "\n## Fix the login bug\nUsers get logged out." });
+    expect(task).toMatchObject({
+      kind: "single",
+      title: "Fix the login bug",
+      status: "todo",
+      isolation: "worktree",
+      baseRef: "HEAD",
+      baseSha: await head(h.project.path),
+      branch: null,
+      worktreePath: null,
+      agentId: h.agent.id,
+    });
+    expect(h.updates.map((t) => t.id)).toEqual([task.id]);
+    expect(listTaskEvents(h.db, { taskId: task.id })).toMatchObject([
+      { kind: "status", data: { from: null, to: "todo", attention: null } },
+    ]);
+    expect((await h.create({ title: "Mine", prompt: "x" })).title).toBe("Mine");
+  });
+
+  test("resolves a base ref and refuses one that does not exist", async () => {
+    const h = await harness();
+    const main = await head(h.project.path);
+    expect((await h.create({ baseRef: "main" })).baseSha).toBe(main);
+    expect(await expectHttp(h.create({ baseRef: "nope" }), 400)).toContain('"nope"');
+    expect(await expectHttp(h.create({ baseRef: "main", isolation: "none" }), 400)).toContain(
+      "worktree",
+    );
+    expect(h.db.query("SELECT COUNT(*) AS n FROM tasks").get()).toEqual({ n: 1 });
+  });
+
+  test("a folder outside git gets no isolation and cannot ask for a worktree", async () => {
+    const h = await harness({ git: false });
+    expect(await h.create()).toMatchObject({ isolation: "none", baseRef: null, baseSha: null });
+    await expectHttp(h.create({ isolation: "worktree" }), 400);
+    expect(await h.tasks.changes((await h.create()).id)).toEqual({
+      comparable: false,
+      baseSha: null,
+      files: [],
+      diff: "",
+    });
+  });
+
+  test("the agent defaults to the last one used, then the setting, then the only one", async () => {
+    const h = await harness();
+    const now = Date.now();
+    const reviewer = { ...h.agent, id: newId(), name: "Reviewer", createdAt: now, updatedAt: now };
+    insertRow(h.db, "agents", agentToRow(reviewer));
+    expect(await expectHttp(h.create(), 400)).toContain("Choose an agent");
+    h.db
+      .query("INSERT INTO settings (key, value) VALUES ('defaultAgentId', ?1)")
+      .run(JSON.stringify(reviewer.id));
+    expect((await h.create()).agentId).toBe(reviewer.id);
+    await h.create({ agentId: h.agent.id });
+    expect((await h.create()).agentId).toBe(h.agent.id);
+    await expectHttp(h.create({ agentId: newId() }), 404);
+  });
+
+  test("with no agents at all, the user is told to create one", async () => {
+    const h = await harness();
+    h.db.query("DELETE FROM agents").run();
+    expect(await expectHttp(h.create(), 400)).toContain("Create an agent first");
+  });
+
+  test("a block task takes its flow card's workspace", async () => {
+    const h = await harness();
+    const card = await h.create({ kind: "flow", prompt: "Ship the feature" });
+    expect(card.agentId).toBeNull();
+    const block = await h.create({ parentTaskId: card.id, prompt: "Plan it" });
+    expect(block).toMatchObject({
+      parentTaskId: card.id,
+      isolation: "worktree",
+      baseSha: card.baseSha,
+      agentId: h.agent.id,
+    });
+    await expectHttp(h.create({ parentTaskId: card.id, isolation: "none" }), 400);
+    await expectHttp(h.create({ parentTaskId: card.id, baseRef: "main" }), 400);
+    await expectHttp(h.create({ parentTaskId: newId() }), 404);
+  });
+});
+
+// ─── The status table ────────────────────────────────────────────────────────────────────
+
+describe("status", () => {
+  test("start makes the worktree and session, sends the prompt, and ends in review", async () => {
+    const h = await harness();
+    const task = await h.create();
+    const begun = h.tasks.begin(task.id);
+    expect(begun.task).toMatchObject({ status: "working", activity: "Preparing workspace" });
+    await begun.done;
+
+    const started = h.task(task.id);
+    const worktree = join(realpathSync(h.dataDir), "worktrees", task.id);
+    expect(started).toMatchObject({
+      status: "working",
+      activity: null,
+      worktreePath: worktree,
+      branch: `vataha/fix-the-login-bug-${task.id.slice(0, 6)}`,
+    });
+    expect((await gitOk(worktree, ["symbolic-ref", "--short", "HEAD"])).trim()).toBe(
+      started.branch ?? "",
+    );
+    expect(h.sessions.created).toHaveLength(1);
+    expect(h.sessions.created[0]).toMatchObject({
+      kind: "task",
+      taskId: task.id,
+      engineId: "fake",
+      cwd: worktree,
+      role: "crew",
+      autonomy: "free",
+    });
+    expect(h.sessions.created[0]?.preamble).toContain("ask_user");
+    expect(h.sessions.created[0]?.preamble).toContain("Be brief.");
+    expect(h.sessions.prompts.map((p) => p.input)).toEqual([
+      { text: "Fix the login bug", origin: "user" },
+    ]);
+
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    expect(h.task(task.id)).toMatchObject({ status: "review", attention: null, activity: null });
+    expect(statusFlow(h, task.id)).toEqual(["null>todo", "todo>working", "working>review"]);
+    await expectHttp(h.start(task.id), 409);
+  });
+
+  test("activity follows tool calls and set_status, and clears at the turn's end", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    h.sessions.toolCall(session, {
+      toolCallId: "t1",
+      title: "Edit src/login.ts",
+      status: "pending",
+    });
+    expect(h.task(task.id).activity).toBe("Edit src/login.ts");
+    h.tasks.setStatus(task.id, "  Running   the tests\n");
+    expect(h.task(task.id).activity).toBe("Running the tests");
+    h.sessions.toolCall(session, {
+      toolCallId: "t1",
+      title: "Edit src/login.ts",
+      status: "completed",
+    });
+    expect(h.task(task.id).activity).toBe("Running the tests");
+    h.sessions.finish(session, "completed");
+    expect(h.task(task.id).activity).toBeNull();
+    await expectHttp(() => h.tasks.setStatus(task.id, "late"), 409);
+  });
+
+  test("permission and question requests need the user until they are answered", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    h.sessions.toolCall(session, {
+      toolCallId: "t1",
+      title: "Run rm -rf build",
+      status: "pending",
+    });
+    h.sessions.permission(session, { requestId: "p1", toolCallId: "t1", status: "pending" });
+    expect(h.task(task.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "permission", detail: "Allow: Run rm -rf build" },
+    });
+    h.sessions.question(session, { requestId: "q1", text: "Which database?", status: "pending" });
+    // The oldest request stays on the card.
+    expect(h.task(task.id).attention?.kind).toBe("permission");
+    h.sessions.permission(session, { requestId: "p1", toolCallId: "t1", status: "answered" });
+    expect(h.task(task.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "question", detail: "Which database?" },
+    });
+    h.sessions.question(session, { requestId: "q1", text: "Which database?", status: "answered" });
+    expect(h.task(task.id)).toMatchObject({ status: "working", attention: null });
+    expect(statusFlow(h, task.id)).toEqual([
+      "null>todo",
+      "todo>working",
+      "working>needs_you",
+      "needs_you>working",
+    ]);
+    expect(listTaskEvents(h.db, { taskId: task.id })[2]).toMatchObject({
+      data: { attention: "permission" },
+    });
+  });
+
+  test("failed, interrupted and cancelled turns", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    h.sessions.finish(session, "failed", { stopReason: "max_tokens" });
+    expect(h.task(task.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "failed", detail: "The engine hit its token limit." },
+    });
+
+    await h.tasks.send(task.id, "try again");
+    expect(h.task(task.id)).toMatchObject({ status: "working", attention: null });
+    h.sessions.finish(session, "interrupted");
+    expect(h.task(task.id).attention?.kind).toBe("interrupted");
+
+    await h.tasks.send(task.id, "go on");
+    h.sessions.finish(session, "cancelled", { stopReason: "cancelled" });
+    expect(h.task(task.id)).toMatchObject({ status: "review", attention: null });
+  });
+
+  test("a queued message keeps the task working: review only when nothing is left", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    await h.tasks.send(task.id, "also update the docs");
+    expect(h.sessions.isBusy(session)).toBe(true);
+    const seen = h.updates.length;
+
+    h.sessions.finish(session, "completed");
+    expect(h.sessions.running(session)).not.toBeNull();
+    expect(h.updates.slice(seen).map((t) => t.status)).not.toContain("review");
+    expect(h.task(task.id).status).toBe("working");
+
+    h.sessions.finish(session, "completed");
+    expect(h.task(task.id).status).toBe("review");
+    expect(statusFlow(h, task.id)).toEqual(["null>todo", "todo>working", "working>review"]);
+  });
+
+  test("usage is summed into the task and announced even without a status change", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    await h.tasks.send(task.id, "more");
+    const usage = { inputTokens: 100, outputTokens: 20, totalTokens: 120 };
+    h.sessions.finish(session, "completed", { usage });
+    const afterFirst = h.updates.at(-1);
+    expect(afterFirst?.status).toBe("working");
+    expect(afterFirst?.usage).toMatchObject(usage);
+    h.sessions.finish(session, "completed", { usage });
+    expect(h.task(task.id).usage).toMatchObject({
+      inputTokens: 200,
+      outputTokens: 40,
+      totalTokens: 240,
+    });
+  });
+
+  test("a paused room needs the user; resuming puts the task back", async () => {
+    const h = await harness();
+    const room: Room = {
+      id: newId(),
+      name: "Auth",
+      paused: false,
+      pauseReason: null,
+      createdAt: Date.now(),
+    };
+    insertRow(h.db, "rooms", roomToRow(room));
+    const task = await h.create({ roomId: room.id });
+    insertRow(
+      h.db,
+      "room_members",
+      roomMemberToRow({
+        roomId: room.id,
+        taskId: task.id,
+        handle: "@builder",
+        joinedAt: Date.now(),
+        lastReadMessageId: 0,
+      }),
+    );
+    await h.start(task.id);
+    expect(h.sessions.created[0]?.preamble).toContain('You share the room "Auth"');
+    const setPaused = (paused: boolean) => {
+      h.db
+        .query("UPDATE rooms SET paused = ?2, pause_reason = ?3 WHERE id = ?1")
+        .run(room.id, paused ? 1 : 0, paused ? "Wake limit reached" : null);
+      const withMembers = getRoomWithMembers(h.db, room.id);
+      if (withMembers) h.bus.emit("room.updated", { room: withMembers });
+    };
+
+    setPaused(true);
+    expect(h.task(task.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "room_paused", detail: "Wake limit reached" },
+    });
+    setPaused(false);
+    expect(h.task(task.id)).toMatchObject({ status: "working", attention: null });
+
+    setPaused(true);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    expect(h.task(task.id).attention?.kind).toBe("room_paused");
+    setPaused(false);
+    expect(h.task(task.id)).toMatchObject({ status: "review", attention: null });
+    // A later pause leaves a task in review alone.
+    setPaused(true);
+    expect(h.task(task.id)).toMatchObject({ status: "review", attention: null });
+  });
+
+  test("done is the user's call, only once the agent stopped", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    await expectHttp(() => h.tasks.markDone(task.id), 409);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    h.tasks.markDone(task.id);
+    expect(h.task(task.id)).toMatchObject({ status: "done", attention: null });
+  });
+
+  test("stop cancels a turn, refuses when nothing runs, and undoes a start", async () => {
+    const h = await harness({ setupCommand: SLEEP_30 });
+    const task = await h.create();
+    const begun = h.tasks.begin(task.id);
+    await waitFor(() => h.task(task.id).activity === "Running setup", "setup to start");
+    await h.tasks.stop(task.id);
+    await begun.done;
+    expect(h.task(task.id)).toMatchObject({ status: "todo", activity: null });
+    expect(h.sessions.prompts).toHaveLength(0);
+
+    h.db.query("UPDATE projects SET setup_command = NULL").run();
+    await h.start(task.id);
+    await h.tasks.stop(task.id);
+    expect(h.task(task.id).status).toBe("review");
+    await expectHttp(h.tasks.stop(task.id), 409);
+  });
+
+  test("continue is for failed or interrupted work and asks the agent to carry on", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    await expectHttp(h.tasks.resume(task.id), 409);
+    const session = h.sessionOf(task.id);
+    h.sessions.finish(session, "interrupted");
+    await h.tasks.resume(task.id);
+    expect(h.sessions.prompts.at(-1)?.input).toEqual({ text: CONTINUE_PROMPT, origin: "user" });
+    expect(h.task(task.id).status).toBe("working");
+    expect(h.sessions.created).toHaveLength(1);
+  });
+
+  test("a message that cannot reach the agent is an error, not a silent drop", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await expectHttp(h.tasks.send(task.id, "hello"), 409);
+    await h.start(task.id);
+    h.sessions.failNextPrompt(new Error("engine gone"));
+    expect(await expectHttp(h.tasks.send(task.id, "hello"), 502)).toContain("engine gone");
+  });
+
+  test("a prompt that fails to start leaves the task needing the user", async () => {
+    const h = await harness();
+    const task = await h.create();
+    h.sessions.failNextPrompt(new Error("no such engine"));
+    await expect(h.start(task.id)).rejects.toThrow("no such engine");
+    expect(h.task(task.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "failed", detail: "no such engine" },
+    });
+  });
+
+  test("a restart turns running work and open requests into interruptions", async () => {
+    const h = await harness();
+    const running = await h.create();
+    const asking = await h.create();
+    const idle = await h.create();
+    await h.start(running.id);
+    h.sessions.finish(h.sessionOf(running.id), "completed");
+    h.tasks.markDone(running.id);
+    await h.start(asking.id);
+    h.sessions.question(h.sessionOf(asking.id), { requestId: "q", text: "?", status: "pending" });
+    h.db.query("UPDATE tasks SET status = 'working' WHERE id = ?1").run(idle.id);
+
+    h.restart();
+    expect(h.task(running.id).status).toBe("done");
+    for (const id of [asking.id, idle.id]) {
+      expect(h.task(id)).toMatchObject({ status: "needs_you", attention: { kind: "interrupted" } });
+    }
+  });
+});
+
+// ─── Setup and the check gate ────────────────────────────────────────────────────────────
+
+describe("setup command", () => {
+  test("runs once in a fresh worktree, before the first prompt", async () => {
+    const h = await harness({ setupCommand: WRITE_SETUP_MARK });
+    const card = await h.create({ kind: "flow" });
+    const first = await h.create({ parentTaskId: card.id, prompt: "Plan" });
+    const second = await h.create({ parentTaskId: card.id, prompt: "Build" });
+    await h.start(first.id);
+    const worktree = h.task(card.id).worktreePath ?? "";
+    expect(existsSync(join(worktree, ".setup-ran"))).toBe(true);
+    expect(h.sessions.notices).toMatchObject([{ level: "info" }]);
+    expect(h.sessions.notices[0]?.text).toContain(`setup command \`${WRITE_SETUP_MARK}\` finished`);
+    h.sessions.finish(h.sessionOf(first.id), "completed");
+
+    rmSync(join(worktree, ".setup-ran"));
+    await h.start(second.id);
+    expect(h.task(second.id).worktreePath).toBe(worktree);
+    expect(existsSync(join(worktree, ".setup-ran"))).toBe(false);
+    expect(h.sessions.notices).toHaveLength(1);
+  });
+
+  test("a failing setup sends nothing; continue runs it again", async () => {
+    const h = await harness({ setupCommand: NEEDS_READY });
+    const task = await h.create();
+    await expect(h.start(task.id)).rejects.toThrow("exit code 4");
+    expect(h.task(task.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "failed", detail: "The setup command failed with exit code 4." },
+    });
+    expect(h.sessions.prompts).toHaveLength(0);
+    expect(h.sessions.notices.at(-1)).toMatchObject({ level: "error" });
+    expect(h.sessions.notices.at(-1)?.text).toContain("missing");
+
+    writeFiles(h.task(task.id).worktreePath ?? "", { "ready.txt": "yes" });
+    await h.tasks.resume(task.id);
+    expect(h.sessions.prompts.map((p) => p.input.text)).toEqual(["Fix the login bug"]);
+    expect(h.sessions.created).toHaveLength(1);
+  });
+});
+
+describe("check gate", () => {
+  const checkEvents = (h: Harness, taskId: string) =>
+    listTaskEvents(h.db, { taskId }).flatMap((e) => (e.kind === "check" ? [e.data] : []));
+
+  test("a passing check moves the task to review and is recorded", async () => {
+    const h = await harness({ checkCommand: ALL_GOOD });
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await waitFor(() => h.task(task.id).status === "review", "review");
+    expect(h.task(task.id).checks).toEqual({ status: "passed", rounds: 0 });
+    expect(checkEvents(h, task.id)).toMatchObject([{ round: 0, passed: true }]);
+    expect(h.sessions.notices.at(-1)?.text).toBe(`The check command \`${ALL_GOOD}\` finished.`);
+  });
+
+  test("a failure goes back to the agent as a check turn, and the fix passes", async () => {
+    const h = await harness({
+      checkCommand: NEEDS_FIXED,
+    });
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    h.sessions.finish(session, "completed");
+    await waitFor(() => h.sessions.prompts.length === 2, "the check turn");
+    const checkTurn = h.sessions.prompts[1]?.input;
+    expect(checkTurn?.origin).toBe("check");
+    expect(checkTurn?.text).toMatch(
+      /--- BEGIN check output [0-9a-f]+ ---\nFAIL: not fixed\n--- END/,
+    );
+    expect(h.task(task.id)).toMatchObject({
+      status: "working",
+      checks: { status: "failed", rounds: 1 },
+    });
+
+    writeFiles(h.task(task.id).worktreePath ?? "", { "fixed.txt": "done" });
+    h.sessions.finish(session, "completed");
+    await waitFor(() => h.task(task.id).status === "review", "review");
+    expect(h.task(task.id).checks).toEqual({ status: "passed", rounds: 1 });
+    expect(checkEvents(h, task.id)).toMatchObject([
+      { round: 0, passed: false },
+      { round: 1, passed: true },
+    ]);
+    expect(statusFlow(h, task.id)).toEqual(["null>todo", "todo>working", "working>review"]);
+  });
+
+  test("after the last fix round still fails, the task goes to review marked failed", async () => {
+    const h = await harness({ checkCommand: BROKEN });
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    for (let round = 0; round < CHECK_MAX_ROUNDS; round++) {
+      h.sessions.finish(session, "completed");
+      await waitFor(() => h.sessions.prompts.length === round + 2, `fix round ${round + 1}`);
+    }
+    h.sessions.finish(session, "completed");
+    await waitFor(() => h.task(task.id).status === "review", "review");
+    expect(h.task(task.id).checks).toMatchObject({ status: "failed", rounds: CHECK_MAX_ROUNDS });
+    expect(h.sessions.prompts.filter((p) => p.input.origin === "check")).toHaveLength(
+      CHECK_MAX_ROUNDS,
+    );
+    expect(h.sessions.notices.at(-1)).toMatchObject({ level: "error" });
+    expect(checkEvents(h, task.id).map((c) => [c.round, c.passed])).toEqual([
+      [0, false],
+      [1, false],
+      [2, false],
+    ]);
+  });
+
+  test("a check that runs too long counts as failed", async () => {
+    const h = await harness({ checkCommand: bunLine("Bun.sleepSync(5000)"), checkTimeoutMs: 300 });
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await waitFor(() => h.sessions.prompts.length === 2, "the check turn");
+    expect(h.sessions.prompts[1]?.input.text).toContain("was stopped after 1 second");
+    expect(h.task(task.id).checks?.status).toBe("failed");
+  });
+
+  test("stop during the check ends it without a result", async () => {
+    const h = await harness({ checkCommand: SLEEP_30 });
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await waitFor(() => h.task(task.id).activity === "Running checks", "the check");
+    await h.tasks.stop(task.id);
+    expect(h.task(task.id)).toMatchObject({ status: "review", checks: null, activity: null });
+    await Bun.sleep(50);
+    expect(h.sessions.prompts).toHaveLength(1);
+    expect(checkEvents(h, task.id)).toEqual([]);
+  });
+
+  test("a new message during the check drops that check's result", async () => {
+    const h = await harness({ checkCommand: bunLine("Bun.sleepSync(300); process.exit(1)") });
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    h.sessions.finish(session, "completed");
+    await waitFor(() => h.task(task.id).activity === "Running checks", "the check");
+    await h.tasks.send(task.id, "one more thing");
+    await Bun.sleep(500);
+    expect(h.sessions.prompts.map((p) => p.input.origin)).toEqual(["user", "user"]);
+    expect(h.task(task.id)).toMatchObject({ status: "working", checks: null });
+  });
+
+  test("a read-only block skips the check", async () => {
+    const h = await harness({ checkCommand: FAIL });
+    const task = await h.create({ access: "read" });
+    await h.start(task.id);
+    expect(h.sessions.created[0]?.preamble).toContain("Do not change files");
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    expect(h.task(task.id)).toMatchObject({ status: "review", checks: null });
+  });
+});
+
+// ─── Workspaces ──────────────────────────────────────────────────────────────────────────
+
+describe("one writer per workspace", () => {
+  test("two writers cannot share a project folder without isolation", async () => {
+    const h = await harness({ git: false });
+    const first = await h.create();
+    const second = await h.create();
+    const reader = await h.create({ access: "read" });
+    await h.start(first.id);
+    expect(await expectHttp(() => h.tasks.begin(second.id), 409)).toContain("Fix the login bug");
+    expect(h.task(second.id).status).toBe("todo");
+    await h.start(reader.id);
+    h.sessions.finish(h.sessionOf(first.id), "completed");
+    await h.start(second.id);
+    expect(h.task(second.id).status).toBe("working");
+  });
+
+  test("block tasks share their flow card's worktree, one writer at a time", async () => {
+    const h = await harness();
+    const card = await h.create({ kind: "flow" });
+    const writer = await h.create({ parentTaskId: card.id });
+    const other = await h.create({ parentTaskId: card.id });
+    const reader = await h.create({ parentTaskId: card.id, access: "read" });
+    const separate = await h.create();
+    await h.start(writer.id);
+    const worktree = join(realpathSync(h.dataDir), "worktrees", card.id);
+    expect(h.task(card.id).worktreePath).toBe(worktree);
+    expect(h.task(writer.id).worktreePath).toBe(worktree);
+    await expectHttp(() => h.tasks.begin(other.id), 409);
+    await h.start(reader.id);
+    expect(h.task(reader.id).worktreePath).toBe(worktree);
+    await h.start(separate.id);
+    await expectHttp(() => h.tasks.begin(card.id), 409);
+  });
+});
+
+describe("changes, archive and remove", () => {
+  test("changes show the task's worktree against its base", async () => {
+    const h = await harness();
+    const task = await h.create();
+    expect(await h.tasks.changes(task.id)).toMatchObject({ comparable: true, files: [] });
+    await h.start(task.id);
+    writeFiles(h.task(task.id).worktreePath ?? "", { "notes.md": "new\n" });
+    const changes = await h.tasks.changes(task.id);
+    expect(changes.files).toMatchObject([{ path: "notes.md", status: "added", added: 1 }]);
+    expect(changes.baseSha).toBe(task.baseSha);
+  });
+
+  test("archive stops the work and keeps the task", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const session = h.sessionOf(task.id);
+    await h.tasks.archive(task.id);
+    expect(h.sessions.stopped).toContain(session);
+    expect(h.task(task.id)).toMatchObject({ status: "review", activity: null });
+    expect(h.task(task.id).archivedAt).not.toBeNull();
+    await expectHttp(h.tasks.send(task.id, "hi"), 409);
+    await expectHttp(() => h.tasks.begin(task.id), 409);
+  });
+
+  test("remove deletes the worktree and the branch, never a shared one", async () => {
+    const h = await harness();
+    const task = await h.create();
+    const sibling = await h.create();
+    await h.start(task.id);
+    await h.start(sibling.id);
+    const { worktreePath, branch } = h.task(task.id);
+    h.db
+      .query("UPDATE tasks SET branch = ?2 WHERE id = ?1")
+      .run(sibling.id, h.task(sibling.id).branch ?? "");
+    await h.tasks.remove(task.id);
+    expect(h.removed).toEqual([task.id]);
+    expect(getTask(h.db, task.id)).toBeNull();
+    expect(existsSync(worktreePath ?? "")).toBe(false);
+    const branches = (await gitOk(h.project.path, ["branch", "--format=%(refname:short)"])).trim();
+    expect(branches.split("\n")).not.toContain(branch);
+    expect(branches.split("\n")).toContain("main");
+
+    // The sibling's branch is also named by a third row: it stays.
+    const holder = await h.create();
+    const siblingBranch = h.task(sibling.id).branch ?? "";
+    h.db.query("UPDATE tasks SET branch = ?2 WHERE id = ?1").run(holder.id, siblingBranch);
+    await h.tasks.remove(sibling.id);
+    expect((await gitOk(h.project.path, ["branch"])).includes(siblingBranch)).toBe(true);
+  });
+
+  test("remove right after start waits for the worktree and leaves nothing behind", async () => {
+    const h = await harness();
+    const task = await h.create();
+    const begun = h.tasks.begin(task.id);
+    await h.tasks.remove(task.id);
+    await begun.done;
+    expect(existsSync(join(h.dataDir, "worktrees", task.id))).toBe(false);
+    const branches = await gitOk(h.project.path, ["branch", "--format=%(refname:short)"]);
+    expect(branches.trim()).toBe("main");
+    expect(h.sessions.prompts).toHaveLength(0);
+  });
+
+  test("removing a block task keeps the flow card's worktree; removing the card removes all", async () => {
+    const h = await harness();
+    const card = await h.create({ kind: "flow" });
+    const block = await h.create({ parentTaskId: card.id });
+    await h.start(block.id);
+    const worktree = h.task(card.id).worktreePath ?? "";
+    await h.tasks.remove(block.id);
+    expect(existsSync(worktree)).toBe(true);
+
+    const next = await h.create({ parentTaskId: card.id });
+    await h.tasks.remove(card.id);
+    expect(existsSync(worktree)).toBe(false);
+    expect(h.removed.sort()).toEqual([block.id, card.id, next.id].sort());
+    expect(getTask(h.db, next.id)).toBeNull();
+  });
+});
+
+// ─── History ─────────────────────────────────────────────────────────────────────────────
+
+describe("task events", () => {
+  test("a status change writes exactly one row", async () => {
+    const h = await harness();
+    const task = await h.create();
+    h.db.query("UPDATE tasks SET status = 'review' WHERE id = ?1").run(task.id);
+    const before = listTaskEvents(h.db, { taskId: task.id }).length;
+    h.tasks.markDone(task.id);
+    const events = listTaskEvents(h.db, { taskId: task.id });
+    expect(events).toHaveLength(before + 1);
+    expect(events.at(-1)).toMatchObject({
+      kind: "status",
+      taskId: task.id,
+      data: { from: "review", to: "done", attention: null },
+    });
+    // A change that is not a status change writes none.
+    h.tasks.update(task.id, { title: "Renamed" });
+    expect(listTaskEvents(h.db, { taskId: task.id })).toHaveLength(before + 1);
+  });
+
+  test("a failed transaction writes neither the change nor the row", async () => {
+    const h = await harness();
+    const task = await h.create();
+    h.db.query("UPDATE tasks SET status = 'review' WHERE id = ?1").run(task.id);
+    h.db.run(
+      "CREATE TEMP TRIGGER refuse_events BEFORE INSERT ON task_events BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    );
+    expect(() => h.tasks.markDone(task.id)).toThrow("refused");
+    expect(h.task(task.id).status).toBe("review");
+    h.db.run("DROP TRIGGER refuse_events");
+
+    h.db.run(
+      "CREATE TEMP TRIGGER refuse_done BEFORE UPDATE ON tasks WHEN NEW.status = 'done' BEGIN SELECT RAISE(ABORT, 'no done'); END",
+    );
+    const before = listTaskEvents(h.db, { taskId: task.id }).length;
+    expect(() => h.tasks.markDone(task.id)).toThrow("no done");
+    expect(listTaskEvents(h.db, { taskId: task.id })).toHaveLength(before);
+  });
+
+  test("events can be read by project and from a point in time", async () => {
+    const h = await harness();
+    const first = await h.create();
+    const cutoff = Date.now() + 1;
+    await Bun.sleep(5);
+    const second = await h.create();
+    expect(listTaskEvents(h.db, { projectId: h.project.id }).map((e) => e.taskId)).toEqual([
+      first.id,
+      second.id,
+    ]);
+    expect(listTaskEvents(h.db, { since: cutoff }).map((e) => e.taskId)).toEqual([second.id]);
+    expect(listTaskEvents(h.db, { projectId: newId() })).toEqual([]);
+  });
+});

@@ -1,0 +1,261 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Agent, Project, Task } from "@shared/contracts";
+import { newId } from "@shared/ids";
+import { makeTempDir, startTestCore, type TestCore } from "../testing";
+import { makeRepo } from "../workspaces/test-repo";
+import { createFakeSessions, type FakeSessions } from "./fake-sessions";
+
+let core: TestCore;
+let sessions: FakeSessions;
+let repo: string;
+let plain: string;
+
+beforeAll(async () => {
+  repo = realpathSync(await makeRepo());
+  plain = makeTempDir("vataha-plain-");
+  core = await startTestCore(
+    {},
+    {
+      sessions: ({ db, bus }) => {
+        sessions = createFakeSessions(db, bus);
+        return sessions;
+      },
+    },
+  );
+});
+afterAll(async () => {
+  await core.dispose();
+  rmSync(repo, { recursive: true, force: true });
+  rmSync(plain, { recursive: true, force: true });
+});
+
+async function call<T = unknown>(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; body: T }> {
+  const res = await core.api(path, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  return { status: res.status, body: (text ? JSON.parse(text) : null) as T };
+}
+
+describe("projects", () => {
+  test("create, rename, set commands, list branches, delete", async () => {
+    const created = await call<Project>("POST", "/api/projects", { path: repo });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ path: repo, setupCommand: null, checkCommand: null });
+
+    const patched = await call<Project>("PATCH", `/api/projects/${created.body.id}`, {
+      name: "Renamed",
+      setupCommand: "bun install",
+      checkCommand: "bun test",
+    });
+    expect(patched.body).toMatchObject({
+      name: "Renamed",
+      setupCommand: "bun install",
+      checkCommand: "bun test",
+    });
+    expect(
+      (await call<Project>("PATCH", `/api/projects/${created.body.id}`, { checkCommand: null }))
+        .body.checkCommand,
+    ).toBeNull();
+
+    expect((await call("GET", `/api/projects/${created.body.id}/branches`)).body).toEqual({
+      branches: ["main"],
+      current: "main",
+    });
+    expect((await call("DELETE", `/api/projects/${created.body.id}`)).status).toBe(204);
+    expect((await call<Project[]>("GET", "/api/projects")).body).toEqual([]);
+  });
+
+  test("refuses paths that are not folders, duplicates, and bad bodies", async () => {
+    const file = join(plain, "file.txt");
+    writeFileSync(file, "x");
+    expect((await call("POST", "/api/projects", { path: join(plain, "missing") })).status).toBe(
+      400,
+    );
+    expect((await call("POST", "/api/projects", { path: file })).status).toBe(400);
+    expect((await call("POST", "/api/projects", { path: "relative/dir" })).status).toBe(400);
+    expect((await call("POST", "/api/projects", {})).status).toBe(400);
+    const first = await call<Project>("POST", "/api/projects", { path: plain });
+    expect(first.status).toBe(201);
+    expect((await call("POST", "/api/projects", { path: `${plain}/` })).status).toBe(409);
+    expect((await call("GET", `/api/projects/${first.body.id}/branches`)).body).toEqual({
+      branches: [],
+      current: null,
+    });
+    expect((await call("PATCH", `/api/projects/${newId()}`, { name: "x" })).status).toBe(404);
+    expect((await call("PATCH", `/api/projects/${first.body.id}`, { name: 3 })).status).toBe(400);
+    expect((await call("DELETE", `/api/projects/${newId()}`)).status).toBe(404);
+    await call("DELETE", `/api/projects/${first.body.id}`);
+  });
+});
+
+describe("agents and settings", () => {
+  test("names are unique regardless of case; a colour is picked", async () => {
+    const created = await call<Agent>("POST", "/api/agents", {
+      name: "Builder",
+      engineId: "fake",
+      model: null,
+      engineMode: null,
+      autonomy: "free",
+      instructions: "",
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.color).toBe("red");
+    const clash = await call("POST", "/api/agents", { ...created.body, name: "builder" });
+    expect(clash.status).toBe(409);
+    expect((await call("POST", "/api/agents", { name: "" })).status).toBe(400);
+    const other = await call<Agent>("POST", "/api/agents", {
+      name: "Reviewer",
+      engineId: "fake",
+      model: null,
+      engineMode: null,
+      autonomy: "ask",
+      instructions: "",
+    });
+    expect(other.body.color).toBe("orange");
+    expect((await call("PATCH", `/api/agents/${other.body.id}`, { name: "BUILDER" })).status).toBe(
+      409,
+    );
+    expect(
+      (await call<Agent>("PATCH", `/api/agents/${other.body.id}`, { instructions: "Be kind." }))
+        .body.instructions,
+    ).toBe("Be kind.");
+    expect((await call("PATCH", `/api/agents/${newId()}`, { name: "x" })).status).toBe(404);
+    expect((await call("DELETE", `/api/agents/${other.body.id}`)).status).toBe(204);
+    expect((await call("DELETE", `/api/agents/${other.body.id}`)).status).toBe(404);
+  });
+
+  test("only allow-listed settings, with valid values", async () => {
+    expect((await call("GET", "/api/settings")).body).toEqual({});
+    expect((await call("PUT", "/api/settings/theme", { value: "dark" })).status).toBe(404);
+    expect((await call("PUT", "/api/settings/defaultAgentId", { value: 3 })).status).toBe(400);
+    expect((await call("PUT", "/api/settings/defaultAgentId", { value: newId() })).status).toBe(
+      400,
+    );
+    expect((await call("PUT", "/api/settings/defaultAgentId", {})).status).toBe(400);
+    const agents = (await call<Agent[]>("GET", "/api/agents")).body;
+    const id = agents[0]?.id;
+    expect((await call("PUT", "/api/settings/defaultAgentId", { value: id })).body).toEqual({
+      defaultAgentId: id,
+    });
+    expect((await call("PUT", "/api/settings/defaultAgentId", { value: null })).body).toEqual({
+      defaultAgentId: null,
+    });
+  });
+});
+
+describe("tasks", () => {
+  let project: Project;
+  let agent: Agent;
+  beforeAll(async () => {
+    project = (await call<Project>("POST", "/api/projects", { path: repo })).body;
+    agent = (
+      await call<Agent>("POST", "/api/agents", {
+        name: "Tasker",
+        engineId: "fake",
+        model: null,
+        engineMode: null,
+        autonomy: "free",
+        instructions: "",
+      })
+    ).body;
+  });
+
+  test("the whole route set, happy path", async () => {
+    const created = await call<Task>("POST", "/api/tasks", {
+      projectId: project.id,
+      agentId: agent.id,
+      prompt: "Add a health check",
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id;
+    expect(created.body).toMatchObject({ title: "Add a health check", status: "todo" });
+    expect((await call<Task>("PATCH", `/api/tasks/${id}`, { title: "Health" })).body.title).toBe(
+      "Health",
+    );
+
+    const started = await call<Task>("POST", `/api/tasks/${id}/start`);
+    expect(started.status).toBe(202);
+    expect(started.body.status).toBe("working");
+    let session = "";
+    for (let i = 0; i < 200 && !session; i++) {
+      await Bun.sleep(10);
+      session =
+        sessions.prompts.find((p) => p.input.text === "Add a health check")?.sessionId ?? "";
+    }
+    expect(session).not.toBe("");
+
+    expect((await call<Task>("POST", `/api/tasks/${id}/send`, { text: "and docs" })).status).toBe(
+      200,
+    );
+    const page = await call<{ items: unknown[]; hasMore: boolean }>(
+      "GET",
+      `/api/tasks/${id}/items`,
+    );
+    expect(page.body).toEqual({ items: [], hasMore: false });
+    const changes = await call<{ comparable: boolean }>("GET", `/api/tasks/${id}/changes`);
+    expect(changes.body.comparable).toBe(true);
+
+    expect((await call<Task>("POST", `/api/tasks/${id}/stop`)).body.status).toBe("working");
+    sessions.finish(session, "completed");
+    expect((await call<Task>("GET", "/api/tasks")).body).toBeArray();
+    expect((await call<Task>("POST", `/api/tasks/${id}/done`)).body.status).toBe("done");
+    expect((await call<Task>("POST", `/api/tasks/${id}/archive`)).body.archivedAt).not.toBeNull();
+    expect((await call("DELETE", `/api/tasks/${id}`)).status).toBe(204);
+    expect((await call("GET", `/api/tasks/${id}/items`)).status).toBe(404);
+  });
+
+  test("validation and state errors", async () => {
+    const post = (body: unknown) => call("POST", "/api/tasks", body);
+    expect((await post({ projectId: project.id })).status).toBe(400);
+    expect((await post({ projectId: "not an id!", prompt: "x" })).status).toBe(400);
+    expect((await post({ projectId: newId(), prompt: "x" })).status).toBe(404);
+    expect((await post({ projectId: project.id, prompt: "x", baseRef: "nope" })).status).toBe(400);
+    expect((await post({ projectId: project.id, prompt: "x", agentId: newId() })).status).toBe(404);
+
+    // Two agents and no earlier task: the core cannot guess.
+    expect((await post({ projectId: project.id, prompt: "Y" })).status).toBe(400);
+    const task = (
+      await call<Task>("POST", "/api/tasks", {
+        projectId: project.id,
+        prompt: "Y",
+        agentId: agent.id,
+      })
+    ).body;
+    const missing = newId();
+    for (const [method, path] of [
+      ["PATCH", `/api/tasks/${missing}`],
+      ["DELETE", `/api/tasks/${missing}`],
+      ["POST", `/api/tasks/${missing}/start`],
+      ["POST", `/api/tasks/${missing}/continue`],
+      ["POST", `/api/tasks/${missing}/send`],
+      ["POST", `/api/tasks/${missing}/stop`],
+      ["POST", `/api/tasks/${missing}/done`],
+      ["POST", `/api/tasks/${missing}/archive`],
+      ["GET", `/api/tasks/${missing}/items`],
+      ["GET", `/api/tasks/${missing}/changes`],
+    ] as const) {
+      const res = await call(
+        method,
+        path,
+        method === "GET" || method === "DELETE" ? undefined : {},
+      );
+      expect([path, res.status]).toEqual([path, 404]);
+    }
+    expect((await call("PATCH", `/api/tasks/${task.id}`, { title: "" })).status).toBe(400);
+    expect((await call("POST", `/api/tasks/${task.id}/send`, { text: "" })).status).toBe(400);
+    expect((await call("POST", `/api/tasks/${task.id}/send`, { text: "hi" })).status).toBe(409);
+    expect((await call("POST", `/api/tasks/${task.id}/stop`)).status).toBe(409);
+    expect((await call("POST", `/api/tasks/${task.id}/continue`)).status).toBe(409);
+    expect((await call("GET", `/api/tasks/${task.id}/items?limit=0`)).status).toBe(400);
+    expect((await call("DELETE", `/api/projects/${project.id}`)).status).toBe(409);
+  });
+});

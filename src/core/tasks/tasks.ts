@@ -1,0 +1,1054 @@
+// The task service (docs/ARCHITECTURE.md, sections 4, 6 and 7): task lifecycle, workspaces,
+// the setup command, the check gate, and the one place task status is derived.
+
+import { existsSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import type {
+  Attention,
+  BlockAccess,
+  Changes,
+  Item,
+  Project,
+  Room,
+  Task,
+  TaskEvent,
+  TaskStatus,
+  Turn,
+} from "@shared/contracts";
+import { newId } from "@shared/ids";
+import * as L from "@shared/limits";
+import type { Bus } from "../bus";
+import { type Db, transaction } from "../db/db";
+import {
+  getAgent,
+  getProject,
+  getRoom,
+  getSession,
+  getSetting,
+  getTask,
+  getTaskSession,
+  insertRow,
+  listAgents,
+  listRoomMembers,
+  listTasks,
+  listTurns,
+  taskEventToRow,
+  taskToRow,
+} from "../db/rows";
+import { HttpError } from "../http/server";
+import { runShellCommand, type ShellResult } from "../platform/shell";
+import type { PromptInput, SessionManager } from "../sessions/types";
+import {
+  deleteOwnBranch,
+  ensureWorktree,
+  removeWorktree,
+  repoOf,
+  resolveCommit,
+  workspaceChanges,
+} from "../workspaces/git";
+import {
+  branchName,
+  CONTINUE_PROMPT,
+  checkFixPrompt,
+  commandNotice,
+  crewPreamble,
+  deriveTitle,
+  oneLine,
+} from "./text";
+import type { CreateTaskInput, TaskRuntime, WakeDigest } from "./types";
+
+export interface TaskServiceDeps {
+  db: Db;
+  bus: Bus;
+  sessions: SessionManager;
+  /** Worktrees live in `<dataDir>/worktrees/<task id>`. */
+  dataDir: string;
+  /** Section 7's limits; tests shorten them. */
+  setupTimeoutMs?: number;
+  checkTimeoutMs?: number;
+}
+
+/** What the service knows about a task beyond its row; lost on restart by design. */
+interface Live {
+  /** The start steps in flight (start, or continue of a task that never reached its agent). */
+  run: AbortController | null;
+  /** The running check command. */
+  check: AbortController | null;
+  /** Fix rounds sent since the last turn that was not a check turn. */
+  checkRounds: number;
+  /** Start steps and check runs still in flight; halting waits for them to finish. */
+  work: Set<Promise<unknown>>;
+  /** Pending permission and question requests, oldest first. */
+  pending: Map<string, Attention>;
+  toolTitles: Map<string, string>;
+  /** The running turn, and the last one whose end was handled (events may repeat). */
+  turnId: string | null;
+  endedTurnId: string | null;
+}
+
+const conflict = (message: string) => new HttpError(409, message);
+const notFound = (message: string) => new HttpError(404, message);
+const badRequest = (message: string) => new HttpError(400, message);
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const DETAIL_MAX = 300;
+
+type CheckResult = Extract<TaskEvent, { kind: "check" }>["data"];
+
+interface WriteOptions {
+  /** Emit `task.updated` even when the row did not change (a turn's usage changed the payload). */
+  force?: boolean;
+  /** A check gate result to record with the change. */
+  check?: CheckResult;
+}
+
+const FAILED_DETAIL: Partial<Record<NonNullable<Turn["stopReason"]>, string>> = {
+  refusal: "The engine refused to continue.",
+  max_tokens: "The engine hit its token limit.",
+  max_turn_requests: "The engine hit its limit of requests for one turn.",
+};
+
+export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
+  const { db, bus, sessions } = deps;
+  const setupTimeoutMs = deps.setupTimeoutMs ?? L.SETUP_COMMAND_TIMEOUT_MS;
+  const checkTimeoutMs = deps.checkTimeoutMs ?? L.CHECK_COMMAND_TIMEOUT_MS;
+  const worktreesDir = join(realpathSync(deps.dataDir), "worktrees");
+  const lives = new Map<string, Live>();
+  const sessionTasks = new Map<string, string | null>();
+  const locks = new Map<string, Promise<void>>();
+
+  // ─── Rows ──────────────────────────────────────────────────────────────────────────────
+
+  const mustTask = (taskId: string): Task => {
+    const task = getTask(db, taskId);
+    if (!task) throw notFound("No such task.");
+    return task;
+  };
+
+  const mustProject = (task: Task): Project => {
+    const project = getProject(db, task.projectId);
+    if (!project) throw notFound("The task's project no longer exists.");
+    return project;
+  };
+
+  /** Task history: call only inside the transaction that makes the change it records. */
+  function appendEvent(taskId: string, at: number, event: Pick<TaskEvent, "kind" | "data">) {
+    insertRow(db, "task_events", taskEventToRow({ ...event, taskId, createdAt: at }));
+  }
+
+  const statusEvent = (from: TaskStatus | null, task: Task): Pick<TaskEvent, "kind" | "data"> => ({
+    kind: "status",
+    data: {
+      from,
+      to: task.status,
+      attention: task.status === "needs_you" ? (task.attention?.kind ?? null) : null,
+    },
+  });
+
+  let updateSql: string | null = null;
+  /**
+   * The one place a task row changes. Saves the change with its history rows in one
+   * transaction, then emits `task.updated` — only when something changed, unless forced.
+   */
+  function write(taskId: string, change: Partial<Task>, options: WriteOptions = {}): Task {
+    const current = mustTask(taskId);
+    const next: Task = { ...current, ...change };
+    const unchanged = JSON.stringify(next) === JSON.stringify(current);
+    if (unchanged && !options.force && !options.check) return current;
+    next.updatedAt = Date.now();
+    const row = taskToRow(next);
+    updateSql ??= `UPDATE tasks SET ${Object.keys(row)
+      .filter((c) => c !== "id")
+      .map((c) => `${c} = $${c}`)
+      .join(", ")} WHERE id = $id`;
+    const sql = updateSql;
+    transaction(db, () => {
+      db.query<unknown, [Record<string, string | number | null>]>(sql).run({ ...row });
+      if (next.status !== current.status) {
+        appendEvent(taskId, next.updatedAt, statusEvent(current.status, next));
+      }
+      if (options.check)
+        appendEvent(taskId, next.updatedAt, { kind: "check", data: options.check });
+    });
+    const saved = mustTask(taskId);
+    bus.emit("task.updated", { task: saved });
+    return saved;
+  }
+
+  const accessOf = (taskId: string): BlockAccess =>
+    db.query<{ access: string }, [string]>("SELECT access FROM tasks WHERE id = ?1").get(taskId)
+      ?.access === "read"
+      ? "read"
+      : "write";
+
+  const setupDone = (taskId: string): boolean =>
+    db
+      .query<{ setup_done: number }, [string]>("SELECT setup_done FROM tasks WHERE id = ?1")
+      .get(taskId)?.setup_done === 1;
+
+  const setSetupDone = (taskId: string, done: boolean) =>
+    db.query("UPDATE tasks SET setup_done = ?2 WHERE id = ?1").run(taskId, done ? 1 : 0);
+
+  const childIds = (taskId: string): string[] =>
+    db
+      .query<{ id: string }, [string]>("SELECT id FROM tasks WHERE parent_task_id = ?1")
+      .all(taskId)
+      .map((r) => r.id);
+
+  function liveOf(taskId: string): Live {
+    let live = lives.get(taskId);
+    if (!live) {
+      live = {
+        run: null,
+        check: null,
+        checkRounds: 0,
+        work: new Set(),
+        pending: new Map(),
+        toolTitles: new Map(),
+        turnId: null,
+        endedTurnId: null,
+      };
+      lives.set(taskId, live);
+    }
+    return live;
+  }
+
+  /** Remembers work in flight until it settles, so `halt` can wait for it. */
+  function track(live: Live, work: Promise<unknown>) {
+    const settled = work.then(
+      () => {},
+      () => {},
+    );
+    live.work.add(settled);
+    settled.then(() => live.work.delete(settled));
+  }
+
+  function taskOfSession(sessionId: string): string | null {
+    if (sessionTasks.has(sessionId)) return sessionTasks.get(sessionId) ?? null;
+    const session = getSession(db, sessionId);
+    if (session) sessionTasks.set(sessionId, session.taskId);
+    return session?.taskId ?? null;
+  }
+
+  const prompted = (sessionId: string) => listTurns(db, sessionId).length > 0;
+
+  function turnBusy(taskId: string): boolean {
+    const session = getTaskSession(db, taskId);
+    return session !== null && sessions.isBusy(session.id);
+  }
+
+  function notice(sessionId: string, level: "info" | "error", text: string) {
+    try {
+      sessions.addNotice(sessionId, { level, text });
+    } catch (error) {
+      // A lost notice must not stop the status update that follows it.
+      console.error("[tasks] could not add a notice:", error);
+    }
+  }
+
+  // ─── Workspaces ────────────────────────────────────────────────────────────────────────
+
+  /** Tasks sharing a key work in the same folder: a flow card's blocks, or one project folder. */
+  function workspaceKey(task: Task): string {
+    if (task.isolation === "none") return `dir:${getProject(db, task.projectId)?.path ?? ""}`;
+    return `tree:${task.parentTaskId ?? task.id}`;
+  }
+
+  /** Section 7: one task with write access active per workspace. */
+  function assertWriterFree(task: Task) {
+    if (accessOf(task.id) !== "write") return;
+    const key = workspaceKey(task);
+    const writers = db
+      .query<{ id: string }, [string, string]>(
+        "SELECT id FROM tasks WHERE project_id = ?1 AND id != ?2 AND kind = 'single' AND access = 'write' AND archived_at IS NULL",
+      )
+      .all(task.projectId, task.id);
+    for (const { id } of writers) {
+      const other = getTask(db, id);
+      if (!other || workspaceKey(other) !== key) continue;
+      if (other.status === "working" || turnBusy(id)) {
+        throw conflict(
+          `"${other.title}" is already changing files in this workspace. Wait for it or stop it first.`,
+        );
+      }
+    }
+  }
+
+  /** Runs `fn` alone for one workspace, so two block tasks never create or set it up twice. */
+  async function withWorkspaceLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const previous = locks.get(key) ?? Promise.resolve();
+    let release = () => {};
+    const tail = previous.then(() => new Promise<void>((resolve) => (release = resolve)));
+    locks.set(key, tail);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (locks.get(key) === tail) locks.delete(key);
+    }
+  }
+
+  interface Workspace {
+    cwd: string;
+    /** The task whose row holds the worktree: the task itself, or its flow card. */
+    ownerId: string;
+    setupNeeded: boolean;
+  }
+
+  async function prepareWorkspace(task: Task, project: Project): Promise<Workspace> {
+    if (!existsSync(project.path)) {
+      throw new Error(`The project folder ${project.path} no longer exists.`);
+    }
+    if (task.isolation === "none")
+      return { cwd: project.path, ownerId: task.id, setupNeeded: false };
+    const repo = await repoOf(project.path);
+    if (!repo) throw new Error(`${project.path} is no longer a git repository.`);
+    const owner = task.parentTaskId ? mustTask(task.parentTaskId) : task;
+    if (!owner.baseSha) throw new Error("The task has no base commit to start from.");
+    const path = owner.worktreePath ?? join(worktreesDir, owner.id);
+    const branch = owner.branch ?? branchName(owner.title, owner.id);
+    if (await ensureWorktree(repo.root, path, branch, owner.baseSha)) setSetupDone(owner.id, false);
+    write(owner.id, { worktreePath: path, branch });
+    if (owner.id !== task.id) write(task.id, { worktreePath: path, branch });
+    return {
+      cwd: join(path, repo.prefix),
+      ownerId: owner.id,
+      setupNeeded: project.setupCommand !== null && !setupDone(owner.id),
+    };
+  }
+
+  /** The folder the agent and the check command run in. */
+  async function taskCwd(task: Task, project: Project): Promise<string> {
+    if (task.isolation === "none" || task.worktreePath === null) return project.path;
+    return join(task.worktreePath, (await repoOf(project.path))?.prefix ?? "");
+  }
+
+  /** Returns false when the user stopped it; throws when it failed. */
+  async function runSetup(
+    taskId: string,
+    sessionId: string,
+    command: string,
+    workspace: Workspace,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    write(taskId, { activity: "Running setup" });
+    const outcome = await runShellCommand(command, {
+      cwd: workspace.cwd,
+      timeoutMs: setupTimeoutMs,
+      tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
+      signal,
+    });
+    if (outcome.aborted) return false;
+    const ok = outcome.exitCode === 0;
+    notice(
+      sessionId,
+      ok ? "info" : "error",
+      commandNotice("setup", command, outcome, setupTimeoutMs),
+    );
+    if (!ok) {
+      throw new Error(
+        outcome.timedOut
+          ? "The setup command ran out of time."
+          : `The setup command failed with exit code ${outcome.exitCode ?? "unknown"}.`,
+      );
+    }
+    setSetupDone(workspace.ownerId, true);
+    write(taskId, { activity: null });
+    return true;
+  }
+
+  function preambleFor(task: Task, instructions: string): string {
+    const room = task.roomId ? getRoom(db, task.roomId) : null;
+    const teammates = room
+      ? listRoomMembers(db, room.id)
+          .filter((m) => m.taskId !== task.id)
+          .map((m) => ({ handle: m.handle, title: getTask(db, m.taskId)?.title ?? "" }))
+      : [];
+    return crewPreamble({
+      access: accessOf(task.id),
+      isolation: task.isolation,
+      instructions,
+      room: room ? { name: room.name, teammates } : null,
+    });
+  }
+
+  // ─── Starting ──────────────────────────────────────────────────────────────────────────
+
+  /** Workspace, session, setup command, then the task's prompt. */
+  async function runFirstPrompt(taskId: string, signal: AbortSignal): Promise<void> {
+    const task = mustTask(taskId);
+    const project = mustProject(task);
+    const agent = task.agentId ? getAgent(db, task.agentId) : null;
+    const sessionId = await withWorkspaceLock(workspaceKey(task), async () => {
+      const workspace = await prepareWorkspace(task, project);
+      if (signal.aborted) return null;
+      let session = getTaskSession(db, taskId);
+      // A session that never got its prompt is reused, unless the agent changed engine since.
+      if (!session || (agent && session.engineId !== agent.engineId)) {
+        if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
+        session = sessions.create({
+          kind: "task",
+          taskId,
+          engineId: agent.engineId,
+          cwd: workspace.cwd,
+          model: agent.model,
+          engineMode: agent.engineMode,
+          autonomy: agent.autonomy,
+          role: "crew",
+          preamble: preambleFor(task, agent.instructions),
+        });
+        sessionTasks.set(session.id, taskId);
+      }
+      if (workspace.setupNeeded && project.setupCommand !== null) {
+        const ran = await runSetup(taskId, session.id, project.setupCommand, workspace, signal);
+        if (!ran) return null;
+      }
+      return session.id;
+    });
+    if (sessionId === null || signal.aborted) return;
+    await sessions.prompt(sessionId, {
+      text: task.prompt,
+      origin: task.flowBlockId ? "flow" : "user",
+    });
+    if (signal.aborted) await sessions.cancel(sessionId);
+  }
+
+  async function continueSession(sessionId: string, signal: AbortSignal): Promise<void> {
+    await sessions.prompt(sessionId, { text: CONTINUE_PROMPT, origin: "user" });
+    if (signal.aborted) await sessions.cancel(sessionId);
+  }
+
+  function begin(taskId: string, mode: "start" | "resume"): { task: Task; done: Promise<void> } {
+    const task = mustTask(taskId);
+    if (task.archivedAt !== null) throw conflict("The task is archived.");
+    if (task.kind === "flow") throw conflict("A flow card runs through its flow.");
+    const live = liveOf(taskId);
+    if (live.run) throw conflict("The task is already starting.");
+    if (mode === "start" && task.status !== "todo") {
+      throw conflict("The task has already started. Send it a message or continue it instead.");
+    }
+    const resumable =
+      task.status === "needs_you" &&
+      (task.attention?.kind === "failed" || task.attention?.kind === "interrupted");
+    if (mode === "resume" && !resumable) {
+      throw conflict("Only a failed or interrupted task can continue.");
+    }
+    const session = getTaskSession(db, taskId);
+    const reached = session !== null && prompted(session.id);
+    if (!reached && !(task.agentId && getAgent(db, task.agentId))) {
+      throw conflict("The task has no agent. Choose one first.");
+    }
+    assertWriterFree(task);
+
+    const controller = new AbortController();
+    live.run = controller;
+    const updated = write(taskId, {
+      status: "working",
+      attention: null,
+      activity: reached ? null : "Preparing workspace",
+    });
+    const work =
+      session !== null && reached
+        ? continueSession(session.id, controller.signal)
+        : runFirstPrompt(taskId, controller.signal);
+    const done = work
+      .catch((error: unknown) => {
+        // A stop is not a failure: `stop` has already set the status.
+        if (controller.signal.aborted) return;
+        write(taskId, {
+          status: "needs_you",
+          attention: {
+            kind: "failed",
+            detail: oneLine(messageOf(error), DETAIL_MAX) ?? "The task could not start.",
+          },
+          activity: null,
+        });
+        throw error;
+      })
+      .finally(() => {
+        if (live.run === controller) live.run = null;
+      });
+    track(live, done);
+    return { task: updated, done };
+  }
+
+  // ─── Status derivation ─────────────────────────────────────────────────────────────────
+
+  const firstPending = (live: Live): Attention | null => live.pending.values().next().value ?? null;
+
+  const roomPaused = (room: Room): Attention => ({
+    kind: "room_paused",
+    detail: room.pauseReason ?? `The room "${room.name}" is paused.`,
+  });
+
+  /** The agent stopped: `review`, unless the task's room is paused. */
+  function finalize(taskId: string, extra: Partial<Task> = {}, options: WriteOptions = {}) {
+    const task = mustTask(taskId);
+    const room = task.roomId ? getRoom(db, task.roomId) : null;
+    write(
+      taskId,
+      room?.paused
+        ? { ...extra, status: "needs_you", attention: roomPaused(room), activity: null }
+        : { ...extra, status: "review", attention: null, activity: null },
+      options,
+    );
+  }
+
+  /** Section 7: run the project's check command and send failures back, at most CHECK_MAX_ROUNDS times. */
+  async function checkGate(taskId: string, sessionId: string): Promise<void> {
+    const task = mustTask(taskId);
+    const project = getProject(db, task.projectId);
+    const command = project?.checkCommand ?? null;
+    // A read-only block changes nothing, so there is nothing for the gate to check.
+    if (!project || command === null || accessOf(taskId) === "read") {
+      finalize(taskId, {}, { force: true });
+      return;
+    }
+    const live = liveOf(taskId);
+    const controller = new AbortController();
+    live.check?.abort();
+    live.check = controller;
+    write(
+      taskId,
+      { status: "working", attention: null, activity: "Running checks" },
+      { force: true },
+    );
+
+    const started = Date.now();
+    let outcome: Omit<ShellResult, "aborted">;
+    try {
+      const cwd = await taskCwd(task, project);
+      if (controller.signal.aborted) return;
+      outcome = await runShellCommand(command, {
+        cwd,
+        timeoutMs: checkTimeoutMs,
+        tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
+        signal: controller.signal,
+      });
+    } catch (error) {
+      outcome = { exitCode: null, outputTail: messageOf(error), timedOut: false };
+    } finally {
+      if (live.check === controller) live.check = null;
+    }
+    // Stopped by the user, or a new turn started while the command ran: the result is stale.
+    if (controller.signal.aborted) return;
+
+    const rounds = live.checkRounds;
+    const passed = outcome.exitCode === 0;
+    const check: CheckResult = { round: rounds, passed, durationMs: Date.now() - started };
+    if (passed) {
+      notice(sessionId, "info", commandNotice("check", command, { ...outcome, outputTail: "" }, 0));
+      finalize(taskId, { checks: { status: "passed", rounds } }, { check });
+      return;
+    }
+    const summary = commandNotice("check", command, outcome, checkTimeoutMs);
+    if (rounds >= L.CHECK_MAX_ROUNDS) {
+      notice(sessionId, "error", summary);
+      finalize(taskId, { checks: { status: "failed", summary, rounds } }, { check });
+      return;
+    }
+    live.checkRounds = rounds + 1;
+    write(
+      taskId,
+      { checks: { status: "failed", summary, rounds: rounds + 1 }, activity: null },
+      { check },
+    );
+    try {
+      await sessions.prompt(sessionId, {
+        text: checkFixPrompt(command, outcome, checkTimeoutMs),
+        origin: "check",
+      });
+    } catch (error) {
+      write(taskId, {
+        status: "needs_you",
+        attention: {
+          kind: "failed",
+          detail: `The check output could not reach the agent: ${oneLine(messageOf(error), DETAIL_MAX)}`,
+        },
+        activity: null,
+      });
+    }
+  }
+
+  function onTurn(turn: Turn) {
+    const taskId = taskOfSession(turn.sessionId);
+    if (!taskId || !getTask(db, taskId)) return;
+    const live = liveOf(taskId);
+    if (turn.status === "running") {
+      if (live.turnId === turn.id) return;
+      live.turnId = turn.id;
+      live.check?.abort();
+      live.check = null;
+      if (turn.origin !== "check") live.checkRounds = 0;
+      const waiting = firstPending(live);
+      write(
+        taskId,
+        waiting
+          ? { status: "needs_you", attention: waiting }
+          : { status: "working", attention: null, activity: null },
+      );
+      return;
+    }
+    if (live.endedTurnId === turn.id) return;
+    live.endedTurnId = turn.id;
+    live.turnId = null;
+    live.pending.clear();
+    live.toolTitles.clear();
+    // Forced writes: the turn's usage changed the task payload even when its status did not.
+    if (sessions.isBusy(turn.sessionId)) {
+      write(taskId, { status: "working", attention: null, activity: null }, { force: true });
+      return;
+    }
+    switch (turn.status) {
+      case "completed":
+        track(
+          live,
+          checkGate(taskId, turn.sessionId).catch((error: unknown) => {
+            console.error(`[tasks] the check gate of ${taskId} failed:`, error);
+            if (!getTask(db, taskId)) return;
+            write(taskId, {
+              status: "needs_you",
+              attention: {
+                kind: "failed",
+                detail: `The check could not run: ${oneLine(messageOf(error), DETAIL_MAX)}`,
+              },
+              activity: null,
+            });
+          }),
+        );
+        return;
+      case "cancelled":
+        finalize(taskId, {}, { force: true });
+        return;
+      case "failed":
+        write(
+          taskId,
+          {
+            status: "needs_you",
+            attention: {
+              kind: "failed",
+              detail:
+                (turn.stopReason && FAILED_DETAIL[turn.stopReason]) ??
+                "The turn failed. The chat shows why.",
+            },
+            activity: null,
+          },
+          { force: true },
+        );
+        return;
+      case "interrupted":
+        write(
+          taskId,
+          {
+            status: "needs_you",
+            attention: { kind: "interrupted", detail: "The turn was interrupted." },
+            activity: null,
+          },
+          { force: true },
+        );
+    }
+  }
+
+  function onItem(item: Item) {
+    const taskId = taskOfSession(item.sessionId);
+    if (!taskId || !getTask(db, taskId)) return;
+    const live = liveOf(taskId);
+    if (item.kind === "tool_call") {
+      live.toolTitles.set(item.toolCallId, item.title);
+      const unfinished = item.status === "pending" || item.status === "in_progress";
+      if (unfinished && sessions.isBusy(item.sessionId)) {
+        write(taskId, { activity: oneLine(item.title, L.STATUS_TEXT_MAX) });
+      }
+      return;
+    }
+    if (item.kind !== "permission" && item.kind !== "question") return;
+    if (item.status === "pending") {
+      let attention: Attention;
+      if (item.kind === "question") {
+        attention = {
+          kind: "question",
+          detail: oneLine(item.text, DETAIL_MAX) ?? "The agent has a question.",
+        };
+      } else {
+        const tool = oneLine(live.toolTitles.get(item.toolCallId) ?? "", DETAIL_MAX);
+        attention = { kind: "permission", detail: tool ? `Allow: ${tool}` : "Allow a tool call?" };
+      }
+      live.pending.set(item.requestId, attention);
+      write(taskId, { status: "needs_you", attention: firstPending(live) });
+      return;
+    }
+    if (!live.pending.delete(item.requestId)) return;
+    const next = firstPending(live);
+    if (next) write(taskId, { status: "needs_you", attention: next });
+    else if (sessions.isBusy(item.sessionId)) write(taskId, { status: "working", attention: null });
+  }
+
+  function onRoom(room: Room & { members: { taskId: string }[] }) {
+    for (const member of room.members) {
+      const task = getTask(db, member.taskId);
+      if (!task || task.archivedAt !== null || task.kind === "flow") continue;
+      if (room.paused) {
+        // Only work in progress is held up. A request, a failure or an interruption says more
+        // than the pause does, and a task in review stays there (room.updated repeats while
+        // the room stays paused). A turn ending in a paused room is handled by `finalize`.
+        if (task.status !== "working") continue;
+        write(task.id, { status: "needs_you", attention: roomPaused(room) });
+      } else if (task.attention?.kind === "room_paused") {
+        if (turnBusy(task.id)) write(task.id, { status: "working", attention: null });
+        else write(task.id, { status: "review", attention: null });
+      }
+    }
+  }
+
+  // ─── Boot ──────────────────────────────────────────────────────────────────────────────
+
+  // No engine child survives a restart: work that was running, or waiting on an answer, ended.
+  for (const task of listTasks(db, { includeArchived: true })) {
+    if (task.kind === "flow") continue;
+    const waiting = task.attention?.kind === "permission" || task.attention?.kind === "question";
+    if (task.status === "working" || (task.status === "needs_you" && waiting)) {
+      write(task.id, {
+        status: "needs_you",
+        attention: { kind: "interrupted", detail: "Vataha stopped while this task was running." },
+        activity: null,
+      });
+    }
+  }
+
+  const unsubscribe = [
+    bus.on("turn.updated", ({ turn }) => onTurn(turn)),
+    bus.on("item.upsert", ({ item }) => onItem(item)),
+    bus.on("room.updated", ({ room }) => onRoom(room)),
+  ];
+
+  // ─── The service ───────────────────────────────────────────────────────────────────────
+
+  function pickAgent(explicit: string | undefined): string {
+    if (explicit !== undefined) {
+      if (!getAgent(db, explicit)) throw notFound("No such agent.");
+      return explicit;
+    }
+    const last = db
+      .query<{ agent_id: string }, []>(
+        "SELECT agent_id FROM tasks WHERE agent_id IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      )
+      .get();
+    if (last) return last.agent_id;
+    const fallback = getSetting(db, "defaultAgentId");
+    if (typeof fallback === "string" && getAgent(db, fallback)) return fallback;
+    const agents = listAgents(db);
+    if (agents.length === 1 && agents[0]) return agents[0].id;
+    throw badRequest(
+      agents.length === 0 ? "Create an agent first." : "Choose an agent for the task.",
+    );
+  }
+
+  async function resolveIsolation(project: Project, input: CreateTaskInput) {
+    if (!existsSync(project.path)) {
+      throw conflict(`The project folder ${project.path} no longer exists.`);
+    }
+    const repo = await repoOf(project.path);
+    const isolation = input.isolation ?? (repo ? "worktree" : "none");
+    if (isolation === "none") {
+      if (input.baseRef !== undefined) throw badRequest("A base ref needs worktree isolation.");
+      return { isolation, baseRef: null, baseSha: null };
+    }
+    if (!repo) {
+      throw badRequest(
+        `${project.name} is not a git repository, so the task cannot get its own worktree. Use isolation "none".`,
+      );
+    }
+    const baseRef = input.baseRef ?? "HEAD";
+    const baseSha = await resolveCommit(repo.root, baseRef);
+    if (!baseSha) {
+      throw badRequest(
+        baseRef === "HEAD"
+          ? `${project.name} has no commits yet. Commit once, then create the task.`
+          : `"${baseRef}" is not a branch, tag or commit in ${project.name}.`,
+      );
+    }
+    return { isolation, baseRef, baseSha };
+  }
+
+  async function deliver(taskId: string, input: PromptInput): Promise<void> {
+    const task = mustTask(taskId);
+    if (task.archivedAt !== null) throw conflict("The task is archived.");
+    if (liveOf(taskId).run) throw conflict("The task is still starting. Try again in a moment.");
+    const session = getTaskSession(db, taskId);
+    if (!session || !prompted(session.id)) {
+      throw conflict(
+        task.status === "todo"
+          ? "Start the task first."
+          : "The task has not reached its agent yet. Continue it first.",
+      );
+    }
+    assertWriterFree(task);
+    try {
+      await sessions.prompt(session.id, input);
+    } catch (error) {
+      throw new HttpError(502, `The message did not reach the agent: ${messageOf(error)}`);
+    }
+  }
+
+  /**
+   * Stops the start steps, the check command and the engine child, and waits until none of
+   * them can still touch the workspace (a worktree being created, a command running in it).
+   * History stays.
+   */
+  async function halt(taskId: string): Promise<void> {
+    const live = liveOf(taskId);
+    live.run?.abort();
+    live.check?.abort();
+    live.check = null;
+    await Promise.all(live.work);
+    const session = getTaskSession(db, taskId);
+    if (!session) return;
+    try {
+      await sessions.stop(session.id);
+    } catch (error) {
+      throw new HttpError(502, `The agent could not be stopped: ${messageOf(error)}`);
+    }
+  }
+
+  async function removeWorkspace(task: Task, family: Set<string>): Promise<void> {
+    if (task.worktreePath === null) return;
+    const project = getProject(db, task.projectId);
+    const repo = project ? ((await repoOf(project.path))?.root ?? null) : null;
+    try {
+      await removeWorktree(repo, task.worktreePath, worktreesDir);
+    } catch (error) {
+      throw new HttpError(
+        500,
+        `The worktree could not be removed, so the task was kept: ${messageOf(error)}`,
+      );
+    }
+    if (repo === null || task.branch === null) return;
+    const holders = db
+      .query<{ id: string }, [string, string]>(
+        "SELECT id FROM tasks WHERE branch = ?1 AND project_id = ?2",
+      )
+      .all(task.branch, task.projectId)
+      .filter((r) => !family.has(r.id));
+    try {
+      const kept = await deleteOwnBranch(repo, task.branch, holders.length > 0);
+      if (kept) console.info(`[tasks] kept branch ${task.branch}: ${kept}`);
+    } catch (error) {
+      // The worktree is gone and the task is about to be; a leftover branch is only clutter.
+      console.warn(`[tasks] could not delete branch ${task.branch}:`, error);
+    }
+  }
+
+  return {
+    async create(input) {
+      const project = getProject(db, input.projectId);
+      if (!project) throw notFound("No such project.");
+      const kind = input.kind ?? "single";
+      const parent = input.parentTaskId ? getTask(db, input.parentTaskId) : null;
+      if (input.parentTaskId && !parent) throw notFound("No such parent task.");
+      if (parent && parent.projectId !== project.id) {
+        throw badRequest("A block task must use its flow card's project.");
+      }
+      if (input.roomId && !getRoom(db, input.roomId)) throw notFound("No such room.");
+      let agentId: string | null;
+      if (kind === "flow") {
+        agentId = input.agentId ?? null;
+        if (agentId && !getAgent(db, agentId)) throw notFound("No such agent.");
+      } else {
+        agentId = pickAgent(input.agentId);
+      }
+
+      let workspace: Pick<Task, "isolation" | "baseRef" | "baseSha">;
+      if (parent) {
+        if (input.isolation !== undefined && input.isolation !== parent.isolation) {
+          throw badRequest("A block task uses its flow card's isolation.");
+        }
+        if (input.baseRef !== undefined)
+          throw badRequest("A block task uses its flow card's base.");
+        workspace = parent;
+      } else {
+        workspace = await resolveIsolation(project, input);
+      }
+      // Git ran in between: what was checked may be gone.
+      if (!getProject(db, project.id)) throw notFound("No such project.");
+      if (agentId && !getAgent(db, agentId)) throw notFound("No such agent.");
+
+      const now = Date.now();
+      const position =
+        db.query<{ p: number }, []>("SELECT COALESCE(MAX(position), 0) + 1 AS p FROM tasks").get()
+          ?.p ?? 1;
+      const task: Task = {
+        id: newId(),
+        kind,
+        parentTaskId: parent?.id ?? null,
+        projectId: project.id,
+        agentId,
+        title: input.title ?? deriveTitle(input.prompt),
+        prompt: input.prompt,
+        status: "todo",
+        attention: null,
+        activity: null,
+        checks: null,
+        position,
+        isolation: workspace.isolation,
+        baseRef: workspace.baseRef,
+        baseSha: workspace.baseSha,
+        branch: null,
+        worktreePath: null,
+        roomId: input.roomId ?? null,
+        flowBlockId: input.flowBlockId ?? null,
+        usage: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+      };
+      transaction(db, () => {
+        insertRow(db, "tasks", { ...taskToRow(task), access: input.access ?? "write" });
+        appendEvent(task.id, now, statusEvent(null, task));
+      });
+      const saved = mustTask(task.id);
+      bus.emit("task.updated", { task: saved });
+      return saved;
+    },
+
+    update(taskId, patch) {
+      const task = mustTask(taskId);
+      if (task.archivedAt !== null) throw conflict("The task is archived.");
+      const changesStart =
+        (patch.prompt !== undefined && patch.prompt !== task.prompt) ||
+        (patch.agentId !== undefined && patch.agentId !== task.agentId);
+      if (changesStart && task.status !== "todo") {
+        throw conflict("The prompt and the agent can change only before the task starts.");
+      }
+      if (patch.agentId !== undefined && !getAgent(db, patch.agentId)) {
+        throw notFound("No such agent.");
+      }
+      const change: Partial<Task> = {};
+      if (patch.title !== undefined) change.title = patch.title;
+      if (patch.prompt !== undefined) change.prompt = patch.prompt;
+      if (patch.agentId !== undefined) change.agentId = patch.agentId;
+      if (patch.position !== undefined) change.position = patch.position;
+      return write(taskId, change);
+    },
+
+    begin: (taskId) => begin(taskId, "start"),
+    beginResume: (taskId) => begin(taskId, "resume"),
+    // Async, so a refusal arrives as a rejection like every other failure.
+    start: async (taskId) => begin(taskId, "start").done,
+    resume: async (taskId) => begin(taskId, "resume").done,
+
+    send: (taskId, text) => deliver(taskId, { text, origin: "user" }),
+
+    wake: (taskId, digest: WakeDigest) =>
+      deliver(taskId, {
+        text: digest.text,
+        origin: "wake",
+        wakeDepth: digest.depth,
+        digest: { roomId: digest.roomId, messageIds: digest.messageIds },
+      }),
+
+    setStatus(taskId, text) {
+      mustTask(taskId);
+      if (!turnBusy(taskId)) throw conflict("set_status works only while a turn runs.");
+      write(taskId, { activity: oneLine(text, L.STATUS_TEXT_MAX) });
+    },
+
+    async stop(taskId) {
+      mustTask(taskId);
+      const live = liveOf(taskId);
+      const session = getTaskSession(db, taskId);
+      const running = session !== null && sessions.isBusy(session.id);
+      if (!live.run && !live.check && !running) throw conflict("Nothing is running.");
+      if (live.run) {
+        live.run.abort();
+        // Stopped before the prompt reached the agent: the task is as good as not started.
+        if (session === null || !prompted(session.id)) {
+          write(taskId, { status: "todo", attention: null, activity: null });
+        }
+      }
+      if (live.check) {
+        live.check.abort();
+        live.check = null;
+        finalize(taskId);
+      }
+      if (running && session) {
+        try {
+          await sessions.cancel(session.id);
+        } catch (error) {
+          throw new HttpError(502, `The agent could not be stopped: ${messageOf(error)}`);
+        }
+      }
+    },
+
+    markDone(taskId) {
+      const task = mustTask(taskId);
+      if (task.archivedAt !== null) throw conflict("The task is archived.");
+      const live = liveOf(taskId);
+      if (task.status === "working" || live.run || live.check || turnBusy(taskId)) {
+        throw conflict("Stop the task before marking it done.");
+      }
+      write(taskId, { status: "done", attention: null, activity: null });
+    },
+
+    async archive(taskId) {
+      const task = mustTask(taskId);
+      if (task.archivedAt !== null) return;
+      const family = [taskId, ...childIds(taskId)];
+      for (const id of family) await halt(id);
+      const now = Date.now();
+      for (const id of family) {
+        const current = mustTask(id);
+        const waiting =
+          current.attention?.kind === "permission" || current.attention?.kind === "question";
+        write(id, {
+          archivedAt: now,
+          activity: null,
+          ...(current.status === "working" || waiting
+            ? { status: "review" as const, attention: null }
+            : {}),
+        });
+      }
+    },
+
+    async remove(taskId) {
+      const task = mustTask(taskId);
+      const family = [taskId, ...childIds(taskId)];
+      for (const id of family) await halt(id);
+      // A block task works in its flow card's worktree; only the owner removes it. Read
+      // again: a start that was in flight may have just created the worktree.
+      if (task.parentTaskId === null) await removeWorkspace(mustTask(taskId), new Set(family));
+      db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
+      for (const id of family) {
+        lives.delete(id);
+        bus.emit("task.removed", { taskId: id });
+      }
+    },
+
+    async changes(taskId): Promise<Changes> {
+      const task = mustTask(taskId);
+      if (task.isolation === "none" || task.baseSha === null) {
+        return { comparable: false, baseSha: null, files: [], diff: "" };
+      }
+      const root = task.worktreePath;
+      if (root === null || !existsSync(root)) {
+        return { comparable: true, baseSha: task.baseSha, files: [], diff: "" };
+      }
+      try {
+        return {
+          comparable: true,
+          baseSha: task.baseSha,
+          ...(await workspaceChanges(root, task.baseSha)),
+        };
+      } catch (error) {
+        throw new HttpError(500, `The changes could not be read: ${messageOf(error)}`);
+      }
+    },
+
+    dispose() {
+      for (const off of unsubscribe) off();
+      for (const live of lives.values()) {
+        live.run?.abort();
+        live.check?.abort();
+      }
+    },
+  };
+}

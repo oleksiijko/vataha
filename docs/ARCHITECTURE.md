@@ -348,6 +348,7 @@ interface SessionManager {
   answerQuestion(requestId: string, answer: string): void;
   askUser(sessionId: string, input: { text: string; options: string[] }): Promise<string>; // ask_user
   isBusy(sessionId: string): boolean;
+  addNotice(sessionId: string, notice: { level: "info" | "warning" | "error"; text: string }): Item; // setup and check output
   stop(sessionId: string): Promise<void>; // stop the child, keep history
   stopAll(): Promise<void>; // core shutdown
 }
@@ -450,7 +451,19 @@ A task's payload carries the summed `usage` (or null when the engine reports
 none). It is shown in the inspector and on hover, never on the card face.
 
 A flow run has one workspace, owned by its flow card; block tasks share it.
-Within one workspace only one task may have write access at a time.
+Within one workspace only one task may have write access at a time: start,
+continue, send and wake are refused (409) while another writer in the same
+workspace is working (`tasks.access`, migration 020, holds a block's access).
+Tasks with `isolation: "none"` in one project folder share
+that folder as their workspace. A read-access block skips the check gate. The
+setup command runs once per worktree (`setup_done` on the worktree's owner), so
+a flow card's blocks run it once between them.
+
+A project cannot be deleted while it has tasks, archived ones included.
+`/api/settings` reads and writes only the allow-listed keys in
+`src/core/tasks/settings.ts` (today `defaultAgentId`, used when no agent was
+chosen and no task was created before). `startCore(config, services)` takes
+optional service factories so tests can supply a fake `SessionManager`.
 
 ## 8. Built-in MCP server
 

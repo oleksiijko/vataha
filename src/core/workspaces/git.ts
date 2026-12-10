@@ -1,0 +1,348 @@
+// Git plumbing for task workspaces (docs/ARCHITECTURE.md, section 7). Every call names its
+// repository with -C and runs without the variables that point git at another repository,
+// so nothing here can touch a repository other than the one passed in.
+
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import type { ChangedFile, Changes, Task } from "@shared/contracts";
+
+/** Every branch Vataha creates starts with this; only such branches are ever deleted. */
+export const BRANCH_PREFIX = "vataha/";
+
+const GIT_TIMEOUT_MS = 120_000;
+// A caller's environment (a git hook, a shell inside a worktree) may carry these; any of them
+// would redirect -C to a different repository or index.
+const REPO_VARIABLES = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE",
+];
+
+export interface GitResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+export class GitError extends Error {}
+
+function gitEnv(extra: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !REPO_VARIABLES.includes(key)) env[key] = value;
+  }
+  return { ...env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...extra };
+}
+
+/** Runs git in `dir`. Resolves with the exit code; rejects only when git cannot run at all. */
+export async function git(
+  dir: string,
+  args: string[],
+  env: Record<string, string> = {},
+): Promise<GitResult> {
+  const binary = Bun.which("git");
+  if (!binary) throw new GitError("Could not find git. Install git and make sure it is on PATH.");
+  let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
+  try {
+    proc = Bun.spawn([binary, "-C", dir, ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: gitEnv(env),
+      windowsHide: true,
+    });
+  } catch (error) {
+    throw new GitError("Could not run git. Install git and make sure it is on PATH.", {
+      cause: error,
+    });
+  }
+  const timer = setTimeout(() => proc.kill(), GIT_TIMEOUT_MS);
+  try {
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    // Plumbing output is LF everywhere, but a Windows build may still end lines with CRLF.
+    return { exitCode, stdout: stdout.replace(/\r\n/g, "\n"), stderr };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Runs git and returns stdout; a non-zero exit throws with git's own message. */
+export async function gitOk(
+  dir: string,
+  args: string[],
+  env: Record<string, string> = {},
+): Promise<string> {
+  const result = await git(dir, args, env);
+  if (result.exitCode !== 0) {
+    const reason = result.stderr.trim().split("\n").pop() || `exit code ${result.exitCode}`;
+    throw new GitError(`git ${args[0]} failed: ${reason}`);
+  }
+  return result.stdout;
+}
+
+/** The repository holding `path`: its top folder and `path` relative to it ("" or "a/b/"). */
+export async function repoOf(path: string): Promise<{ root: string; prefix: string } | null> {
+  if (!existsSync(path)) return null;
+  const result = await git(path, ["rev-parse", "--show-toplevel", "--show-prefix"]);
+  if (result.exitCode !== 0) return null;
+  const [root = "", prefix = ""] = result.stdout.split("\n");
+  // git prints C:/x on Windows; resolve gives the platform's own separators.
+  return root ? { root: resolve(root), prefix } : null;
+}
+
+/** The commit `ref` names, or null when it names none. */
+export async function resolveCommit(repo: string, ref: string): Promise<string | null> {
+  if (ref.startsWith("-")) return null;
+  const result = await git(repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+
+export interface WorktreeInfo {
+  path: string;
+  /** Short branch name; null when detached. */
+  branch: string | null;
+}
+
+export async function listWorktrees(repo: string): Promise<WorktreeInfo[]> {
+  const out = await gitOk(repo, ["worktree", "list", "--porcelain"]);
+  const worktrees: WorktreeInfo[] = [];
+  for (const block of out.split("\n\n")) {
+    const lines = block.split("\n");
+    const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+    if (!path) continue;
+    const ref = lines.find((l) => l.startsWith("branch "))?.slice("branch ".length) ?? null;
+    worktrees.push({ path, branch: ref?.replace(/^refs\/heads\//, "") ?? null });
+  }
+  return worktrees;
+}
+
+/** The real path, resolving symlinks in the part of `path` that exists. */
+function realOrSelf(path: string): string {
+  const full = resolve(path);
+  if (existsSync(full)) return realpathSync(full);
+  const parent = dirname(full);
+  return parent === full ? full : join(realOrSelf(parent), basename(full));
+}
+
+async function branchExists(repo: string, branch: string): Promise<boolean> {
+  const result = await git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+  return result.exitCode === 0;
+}
+
+/**
+ * Makes sure a worktree of `repo` exists at `path`. An existing one is reused exactly as it
+ * is — whatever branch the agent left it on — and nothing is ever checked out in it. A
+ * missing one is created on `branch` (made from `baseSha` unless it already exists).
+ * Returns true when it created the worktree.
+ */
+export async function ensureWorktree(
+  repo: string,
+  path: string,
+  branch: string,
+  baseSha: string,
+): Promise<boolean> {
+  const target = realOrSelf(path);
+  const registered = (await listWorktrees(repo)).find((w) => realOrSelf(w.path) === target);
+  if (registered && existsSync(path)) return false;
+  // The folder was deleted by hand: git still lists it and would refuse to add it again.
+  if (registered) await gitOk(repo, ["worktree", "remove", "--force", registered.path]);
+  if (existsSync(path)) {
+    throw new GitError(`${path} exists but is not a worktree of ${repo}. Move it away and retry.`);
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  const args = (await branchExists(repo, branch))
+    ? ["worktree", "add", path, branch]
+    : ["worktree", "add", "-b", branch, path, baseSha];
+  await gitOk(repo, args);
+  return true;
+}
+
+/**
+ * Deletes a worktree folder Vataha owns. `ownedRoot` is the folder every task worktree lives
+ * in; anything outside it is refused. `repo` is null when the repository is gone.
+ */
+export async function removeWorktree(
+  repo: string | null,
+  path: string,
+  ownedRoot: string,
+): Promise<void> {
+  const root = realOrSelf(ownedRoot);
+  const target = realOrSelf(path);
+  if (!target.startsWith(root + sep)) {
+    throw new GitError(`Refusing to delete ${path}: it is not a Vataha worktree`);
+  }
+  if (repo !== null && existsSync(repo)) {
+    const removed = await git(repo, ["worktree", "remove", "--force", target]);
+    if (removed.exitCode === 0) return;
+  }
+  // git refused (folder already gone, repository moved): the folder is ours either way.
+  rmSync(target, { recursive: true, force: true });
+  if (repo !== null && existsSync(repo)) await gitOk(repo, ["worktree", "prune"]);
+}
+
+/** Branch names a repository treats as its default; none of them is ever deleted. */
+export async function defaultBranches(repo: string): Promise<Set<string>> {
+  const names = new Set(["main", "master"]);
+  const remoteHead = await git(repo, [
+    "symbolic-ref",
+    "--quiet",
+    "--short",
+    "refs/remotes/origin/HEAD",
+  ]);
+  if (remoteHead.exitCode === 0) names.add(remoteHead.stdout.trim().replace(/^origin\//, ""));
+  const configured = await git(repo, ["config", "--get", "init.defaultBranch"]);
+  if (configured.exitCode === 0 && configured.stdout.trim()) names.add(configured.stdout.trim());
+  return names;
+}
+
+/**
+ * Deletes a branch Vataha created. Returns null when it was deleted, otherwise why it was
+ * kept: it is not ours, another task holds it, it is a default branch, or a worktree has it
+ * checked out.
+ */
+export async function deleteOwnBranch(
+  repo: string,
+  branch: string,
+  heldByAnotherTask: boolean,
+): Promise<string | null> {
+  if (!branch.startsWith(BRANCH_PREFIX)) return "Vataha did not create it";
+  if (heldByAnotherTask) return "another task uses it";
+  if ((await defaultBranches(repo)).has(branch)) return "it is the repository's default branch";
+  if ((await listWorktrees(repo)).some((w) => w.branch === branch)) {
+    return "a worktree has it checked out";
+  }
+  if (!(await branchExists(repo, branch))) return null;
+  await gitOk(repo, ["branch", "-D", branch]);
+  return null;
+}
+
+export async function listBranches(
+  repo: string,
+): Promise<{ branches: string[]; current: string | null }> {
+  const out = await gitOk(repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
+  const head = await git(repo, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  return {
+    branches: out.split("\n").filter((b) => b !== ""),
+    current: head.exitCode === 0 ? head.stdout.trim() : null,
+  };
+}
+
+const STATUS: Record<string, ChangedFile["status"]> = { A: "added", D: "deleted", R: "renamed" };
+
+type Diff = (...format: string[]) => Promise<string>;
+
+/**
+ * Runs `read` with a diff of everything that differs between `baseSha` and the worktree at
+ * `root`: committed, staged, unstaged and untracked (not ignored) files. A copy of the
+ * worktree's index takes the untracked files, so the agent's own index is never touched.
+ */
+async function withWorkspaceDiff<T>(
+  root: string,
+  baseSha: string,
+  read: (diff: Diff) => Promise<T>,
+): Promise<T> {
+  const indexPath = (await gitOk(root, ["rev-parse", "--git-path", "index"])).trim();
+  const realIndex = isAbsolute(indexPath) ? indexPath : join(root, indexPath);
+  const tempDir = mkdtempSync(join(tmpdir(), "vataha-index-"));
+  try {
+    const env = { GIT_INDEX_FILE: join(tempDir, "index") };
+    if (existsSync(realIndex)) copyFileSync(realIndex, env.GIT_INDEX_FILE);
+    await gitOk(root, ["add", "--all", "--", "."], env);
+    return await read((...format) =>
+      gitOk(
+        root,
+        ["diff", "--cached", "-M", "--no-color", "--no-ext-diff", ...format, baseSha, "--"],
+        env,
+      ),
+    );
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/** The Changes view: every changed file with its line counts, and the unified diff. */
+export function workspaceChanges(
+  root: string,
+  baseSha: string,
+): Promise<Pick<Changes, "files" | "diff">> {
+  return withWorkspaceDiff(root, baseSha, async (diff) => {
+    const [nameStatus, numstat, unified] = await Promise.all([
+      diff("--name-status", "-z"),
+      diff("--numstat", "-z"),
+      diff("--src-prefix=a/", "--dst-prefix=b/"),
+    ]);
+    return { files: parseChanges(nameStatus, numstat), diff: unified };
+  });
+}
+
+/** Every path the worktree changed against `baseSha`, both sides of a rename, sorted. */
+export function changedPaths(root: string, baseSha: string): Promise<string[]> {
+  return withWorkspaceDiff(root, baseSha, async (diff) => {
+    const files = parseChanges(await diff("--name-status", "-z"), "");
+    const paths = files.flatMap((f) => (f.oldPath === null ? [f.path] : [f.oldPath, f.path]));
+    return [...new Set(paths)].sort();
+  });
+}
+
+/**
+ * The files a task changed against its base commit (two tasks editing the same files is a
+ * conflict in the making). Empty when the task has no worktree to compare.
+ */
+export async function taskChangedPaths(
+  task: Pick<Task, "isolation" | "baseSha" | "worktreePath">,
+): Promise<string[]> {
+  if (task.isolation === "none" || task.baseSha === null || task.worktreePath === null) return [];
+  if (!existsSync(task.worktreePath)) return [];
+  return changedPaths(task.worktreePath, task.baseSha);
+}
+
+/** Joins `--name-status -z` and `--numstat -z` output (same diff) into one list. */
+export function parseChanges(nameStatus: string, numstat: string): ChangedFile[] {
+  const counts = new Map<string, { added: number; removed: number; binary: boolean }>();
+  const numTokens = numstat.split("\0");
+  for (let i = 0; i < numTokens.length; i++) {
+    const token = numTokens[i];
+    if (!token) continue;
+    const [added = "", removed = "", inline = ""] = token.split("\t", 3);
+    let path = inline;
+    // A rename has an empty path here, then the old and the new path as their own tokens.
+    if (inline === "") {
+      path = numTokens[i + 2] ?? "";
+      i += 2;
+    }
+    const binary = added === "-";
+    counts.set(path, {
+      added: binary ? 0 : Number(added),
+      removed: binary ? 0 : Number(removed),
+      binary,
+    });
+  }
+
+  const files: ChangedFile[] = [];
+  const tokens = nameStatus.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i];
+    if (!code) continue;
+    const renamed = code.startsWith("R") || code.startsWith("C");
+    const oldPath = renamed ? (tokens[i + 1] ?? null) : null;
+    const path = tokens[i + (renamed ? 2 : 1)] ?? "";
+    i += renamed ? 2 : 1;
+    const count = counts.get(path) ?? { added: 0, removed: 0, binary: false };
+    files.push({
+      path,
+      oldPath,
+      status: STATUS[code.charAt(0)] ?? "modified",
+      ...count,
+    });
+  }
+  return files;
+}

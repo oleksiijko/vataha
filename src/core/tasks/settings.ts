@@ -1,0 +1,51 @@
+// /api/settings (docs/ARCHITECTURE.md, section 12). Only the keys below are readable or
+// writable here; other services keep their own keys (custom engines, for example) private.
+
+import { idSchema, type Settings, settingValueSchema } from "@shared/contracts";
+import { z } from "zod";
+import type { Db } from "../db/db";
+import { getAgent, getSetting } from "../db/rows";
+import { HttpError, json, type RouteModule, readBody } from "../http/server";
+
+/** Every user-editable setting and the values it accepts. */
+export const SETTINGS = {
+  /** The agent a new task gets when none was chosen and no task was created before. */
+  defaultAgentId: idSchema.nullable(),
+} satisfies Record<string, z.ZodType>;
+
+type SettingKey = keyof typeof SETTINGS;
+const isSettingKey = (key: string): key is SettingKey => Object.hasOwn(SETTINGS, key);
+
+export function settingsRoutes(deps: { db: Db }): RouteModule {
+  const { db } = deps;
+  const read = (): Settings => {
+    const settings: Settings = {};
+    for (const key of Object.keys(SETTINGS)) {
+      const value = getSetting(db, key);
+      if (value !== undefined) settings[key] = value;
+    }
+    return settings;
+  };
+
+  return [
+    { method: "GET", path: "/api/settings", handler: () => json(read()) },
+    {
+      method: "PUT",
+      path: "/api/settings/:key",
+      handler: async ({ req, params }) => {
+        const key = params.key ?? "";
+        if (!isSettingKey(key)) throw new HttpError(404, `There is no setting "${key}".`);
+        const { value } = await readBody(req, settingValueSchema);
+        const parsed = SETTINGS[key].safeParse(value);
+        if (!parsed.success) throw new HttpError(400, `${key}: ${z.prettifyError(parsed.error)}`);
+        if (key === "defaultAgentId" && parsed.data !== null && !getAgent(db, parsed.data)) {
+          throw new HttpError(400, "defaultAgentId: no such agent.");
+        }
+        db.query(
+          "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        ).run(key, JSON.stringify(parsed.data));
+        return json(read());
+      },
+    },
+  ];
+}

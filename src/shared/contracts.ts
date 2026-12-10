@@ -132,6 +132,31 @@ export const checksSchema = z.object({
 });
 export type Checks = z.infer<typeof checksSchema>;
 
+const taskEventBase = z.object({
+  id: z.number().int().positive(),
+  taskId: idSchema,
+  createdAt: timestampSchema,
+});
+
+/** Task history (for the Advisor), appended in the same transaction as the change it records. */
+export const taskEventSchema = z.discriminatedUnion("kind", [
+  taskEventBase.extend({
+    kind: z.literal("status"),
+    /** `from` is null on creation; `attention` is the attention kind when `to` is needs_you. */
+    data: z.object({
+      from: taskStatusSchema.nullable(),
+      to: taskStatusSchema,
+      attention: attentionSchema.shape.kind.nullable(),
+    }),
+  }),
+  taskEventBase.extend({
+    kind: z.literal("check"),
+    /** `round` counts the fix rounds sent before this check ran: 0 for the first check. */
+    data: z.object({ round: count, passed: z.boolean(), durationMs: count }),
+  }),
+]);
+export type TaskEvent = z.infer<typeof taskEventSchema>;
+
 export const taskSchema = z.object({
   id: idSchema,
   kind: taskKindSchema,

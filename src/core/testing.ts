@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Core, type CoreConfig, startCore } from "./main";
+import { type Core, type CoreConfig, type CoreServices, startCore } from "./main";
 
 /** A new empty folder under the system temp folder. Never ~/.vataha. */
 export function makeTempDir(prefix = "vataha-test-"): string {
@@ -16,10 +16,16 @@ export interface TestCore extends Core {
   dispose(): Promise<void>;
 }
 
-/** Starts a core on a free port with a fresh data folder and no UI. */
-export async function startTestCore(overrides: Partial<CoreConfig> = {}): Promise<TestCore> {
+/** Starts a core on a free port with a fresh data folder and no UI; `services` swaps in fakes. */
+export async function startTestCore(
+  overrides: Partial<CoreConfig> = {},
+  services: CoreServices = {},
+): Promise<TestCore> {
   const dataDir = overrides.dataDir ?? makeTempDir();
-  const core = await startCore({ port: 0, uiDir: null, devUiOrigin: null, ...overrides, dataDir });
+  const core = await startCore(
+    { port: 0, uiDir: null, devUiOrigin: null, ...overrides, dataDir },
+    services,
+  );
   return {
     ...core,
     api(path, init = {}) {

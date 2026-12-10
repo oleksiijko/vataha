@@ -1,4 +1,12 @@
-import type { NewTask, Task, TaskKind, TaskPatch } from "@shared/contracts";
+import type {
+  BlockAccess,
+  Changes,
+  ItemsPage,
+  NewTask,
+  Task,
+  TaskKind,
+  TaskPatch,
+} from "@shared/contracts";
 
 /** What `TaskService.create` accepts: the API body plus fields only the core may set. */
 export interface CreateTaskInput extends NewTask {
@@ -8,6 +16,11 @@ export interface CreateTaskInput extends NewTask {
   parentTaskId?: string | null;
   roomId?: string | null;
   flowBlockId?: string | null;
+  /**
+   * "write" when omitted. Only one task with write access may be active in a workspace at a
+   * time; flow blocks with `access: "read"` run beside the writer.
+   */
+  access?: BlockAccess;
 }
 
 /** A batch of room messages for one member, already fenced as information (section 9). */
@@ -50,3 +63,22 @@ export interface TaskService {
   /** Stops the session, deletes the worktree and the branch Vataha created, then the task. */
   remove(taskId: string): Promise<void>;
 }
+
+/** The task service as `main.ts` builds it: the interface plus what its routes need. */
+export interface TaskRuntime extends TaskService {
+  /**
+   * Validates synchronously (throws HttpError), marks the task `working` and returns it, then
+   * prepares the workspace and sends the first prompt in `done`. A failure is recorded on the
+   * task (`needs_you`, attention `failed`) before `done` rejects; a stop resolves it.
+   */
+  begin(taskId: string): { task: Task; done: Promise<void> };
+  /** The same for `resume`: a never-prompted task runs the start steps again. */
+  beginResume(taskId: string): { task: Task; done: Promise<void> };
+  /** GET /api/tasks/:id/changes. */
+  changes(taskId: string): Promise<Changes>;
+  /** Stops listening to the bus and kills running setup and check commands. */
+  dispose(): void;
+}
+
+/** Pages a session's items; the sessions stream's paging function has this shape. */
+export type ItemPager = (sessionId: string, page: { before?: number; limit: number }) => ItemsPage;
