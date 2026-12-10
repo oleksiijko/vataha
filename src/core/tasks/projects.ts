@@ -1,8 +1,8 @@
 // /api/projects/** (docs/ARCHITECTURE.md, sections 4 and 12).
 
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, sep } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import {
   type Branches,
   type NewProject,
@@ -17,6 +17,7 @@ import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import { getProject, insertRow, listProjects, projectToRow } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
+import { isSameOrInside, realPath, samePath } from "../platform/paths";
 import { listBranches, repoOf } from "../workspaces/git";
 
 /**
@@ -26,16 +27,11 @@ import { listBranches, repoOf } from "../workspaces/git";
 export function projectFolder(path: string, dataDir: string): string {
   const expanded = /^~[\\/]/.test(path) ? join(homedir(), path.slice(2)) : path;
   if (!isAbsolute(expanded)) throw new HttpError(400, `${expanded} is not an absolute path.`);
-  let real: string;
-  try {
-    real = realpathSync(expanded);
-  } catch {
-    throw new HttpError(400, `There is no folder at ${expanded}.`);
-  }
+  if (!existsSync(expanded)) throw new HttpError(400, `There is no folder at ${expanded}.`);
+  const real = realPath(expanded);
   if (!statSync(real).isDirectory())
     throw new HttpError(400, `${expanded} is a file, not a folder.`);
-  const data = realpathSync(dataDir);
-  if (real === data || real.startsWith(data.endsWith(sep) ? data : data + sep)) {
+  if (isSameOrInside(real, dataDir)) {
     throw new HttpError(
       400,
       `${expanded} is inside Vataha's data folder, so it cannot be a project.`,
@@ -48,10 +44,7 @@ type ProjectDeps = { db: Db; bus: Bus; dataDir: string };
 
 /** The name of the project that already uses this folder, if any. */
 export function projectAt(db: Db, folder: string): string | null {
-  return (
-    db.query<{ name: string }, [string]>("SELECT name FROM projects WHERE path = ?1").get(folder)
-      ?.name ?? null
-  );
+  return listProjects(db).find((p) => samePath(p.path, folder))?.name ?? null;
 }
 
 /** `POST /api/projects`; the setup chat adds projects through it too. */

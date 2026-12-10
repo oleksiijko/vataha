@@ -4,10 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeEngine } from "./engines/registry";
 import { type Core, type CoreConfig, type CoreServices, startCore } from "./main";
+import { realPath } from "./platform/paths";
 
-/** A new empty folder under the system temp folder. Never ~/.vataha. */
+/**
+ * A new empty folder under the system temp folder, never ~/.vataha, in the form git reports
+ * it (Windows runners name the temp folder with a short name, `C:\Users\RUNNER~1\…`).
+ */
 export function makeTempDir(prefix = "vataha-test-"): string {
-  return mkdtempSync(join(tmpdir(), prefix));
+  return realPath(mkdtempSync(join(tmpdir(), prefix)));
 }
 
 export interface TestCore extends Core {

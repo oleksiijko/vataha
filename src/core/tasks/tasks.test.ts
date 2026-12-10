@@ -41,12 +41,12 @@ interface Harness {
   sessionOf(id: string): string;
   /** Starts a task and waits until its prompt is running. */
   start(id: string): Promise<void>;
-  restart(): void;
+  restart(): Promise<void>;
 }
 
-const disposers: (() => void)[] = [];
-afterEach(() => {
-  for (const dispose of disposers.splice(0)) dispose();
+const disposers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const dispose of disposers.splice(0)) await dispose();
 });
 
 interface HarnessOptions {
@@ -130,13 +130,13 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
     async start(id) {
       await h.tasks.begin(id).done;
     },
-    restart() {
-      h.tasks.dispose();
+    async restart() {
+      await h.tasks.dispose();
       h.tasks = make();
     },
   };
-  disposers.push(() => {
-    h.tasks.dispose();
+  disposers.push(async () => {
+    await h.tasks.dispose();
     db.close();
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(folder, { recursive: true, force: true });
@@ -620,7 +620,7 @@ describe("status", () => {
     h.sessions.question(h.sessionOf(asking.id), { requestId: "q", text: "?", status: "pending" });
     h.db.query("UPDATE tasks SET status = 'working' WHERE id = ?1").run(idle.id);
 
-    h.restart();
+    await h.restart();
     expect(h.task(running.id).status).toBe("done");
     for (const id of [asking.id, idle.id]) {
       expect(h.task(id)).toMatchObject({ status: "needs_you", attention: { kind: "interrupted" } });
