@@ -274,9 +274,21 @@ test.describe("settings, from injected state", () => {
     await expect(limits).toContainText(
       "Agents on Signed-out CLI, Two-driver CLI (Command line) get connections only when set to “Work freely”",
     );
+    // One account of who gets a connection: the box, each row and the dialog agree.
+    await expect(limits).toContainText(
+      "Every agent whose engine can use connections gets every connection that is on (see above).",
+    );
     const github = page.getByRole("listitem").filter({ hasText: "GitHub" });
     await expect(github).toContainText("npx -y @modelcontextprotocol/server-github");
-    await expect(github).toContainText("Secret set: GITHUB_TOKEN");
+    await expect(github).toContainText(
+      "Agents whose engine can use connections · Secret set: GITHUB_TOKEN",
+    );
+    await expect(page.getByText("All agents")).toHaveCount(0);
+    await github.getByRole("button", { name: "Edit" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit GitHub" });
+    await expect(dialog.getByText("Agents whose engine can use connections")).toBeVisible();
+    await expect(dialog.getByText("All agents")).toHaveCount(0);
+    await page.keyboard.press("Escape");
     // A web address shows only its origin.
     const linear = page.getByRole("listitem").filter({ hasText: "Linear" });
     await expect(linear).toContainText("https://mcp.linear.app");

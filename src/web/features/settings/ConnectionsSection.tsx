@@ -18,7 +18,12 @@ import { IconButton } from "@/ui/icon-button";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { Switch } from "@/ui/switch";
 import { ConnectionDialog, originOf, TRANSPORT_LABEL } from "./ConnectionDialog";
-import { connectionReach, DRIVER_LABEL } from "./engine-status";
+import {
+  AUDIENCE_SENTENCE,
+  connectionAudience,
+  connectionReach,
+  DRIVER_LABEL,
+} from "./engine-status";
 import { Callout, SectionHeader } from "./parts";
 import { SETTINGS_SECTIONS } from "./sections";
 
@@ -59,7 +64,8 @@ export function ConnectionsSection() {
         help={
           <Hint label="About connections">
             A connection is an MCP server: a program that gives agents extra tools, such as reading
-            issues or querying a database. Every agent gets every connection that is on.
+            issues or querying a database. Every agent whose engine can use connections gets every
+            connection that is on.
           </Hint>
         }
         action={connections.data && connections.data.length > 0 ? addButton : undefined}
@@ -142,6 +148,7 @@ function EngineLimits() {
           first” the engine can't stop to ask, so a connection's tools are refused.
         </p>
       )}
+      <p>{AUDIENCE_SENTENCE}</p>
     </Callout>
   );
 }
@@ -176,6 +183,7 @@ function ConnectionRow({ connection, onEdit, onSaved }: ConnectionRowProps) {
   });
   const secrets = secretNames(connection);
   const switchId = `connection-${connection.id}-enabled`;
+  const audience = connectionAudience(useEngines().data ?? []);
 
   return (
     <li className="flex items-center gap-3 border-b border-border py-3 last:border-b-0">
@@ -188,7 +196,7 @@ function ConnectionRow({ connection, onEdit, onSaved }: ConnectionRowProps) {
           <span className="font-mono text-mono">{summary(connection)}</span>
         </p>
         <p className="text-meta text-muted-foreground">
-          All agents
+          {audience}
           {secrets.length > 0 &&
             ` · ${secrets.length === 1 ? "Secret" : "Secrets"} set: ${secrets.join(", ")}`}
         </p>

@@ -71,6 +71,18 @@ export function connectionReach(engine: Engine): "all" | "work-freely" | "none" 
   return adapter && WITHHOLDS_CONNECTIONS.has(adapter) ? "work-freely" : "all";
 }
 
+/** Under the engines that don't give every agent connections, which it then refers to. */
+export const AUDIENCE_SENTENCE =
+  "Every agent whose engine can use connections gets every connection that is on (see above).";
+
+/** Who gets a connection that is on, as rows and the dialog say it. */
+export function connectionAudience(engines: readonly Engine[]): string {
+  const limited = engines.some(
+    (engine) => engine.status?.installed && connectionReach(engine) !== "all",
+  );
+  return limited ? "Agents whose engine can use connections" : "All agents";
+}
+
 /** What an engine without Vataha's MCP server cannot do. */
 export const NO_MCP_SENTENCE = "It can't use connections, post in rooms or ask you questions.";
 export const WORK_FREELY_SENTENCE =

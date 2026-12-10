@@ -25,6 +25,7 @@ import {
   validateEngineForm,
 } from "./engine-form";
 import {
+  connectionAudience,
   connectionReach,
   driverChoices,
   engineHealth,
@@ -124,6 +125,15 @@ describe("connectionReach", () => {
     // Gemini is handed every connection, trusted, in both modes (exec/gemini.ts): no claim.
     const gemini = { driver: "exec" as const, asksPermission: false, exec: line("gemini") };
     expect(connectionReach(sampleEngine("gemini", gemini))).toBe("all");
+  });
+
+  test("rows say “All agents” only when every installed engine gives every agent connections", () => {
+    expect(connectionAudience([sampleEngine("a")])).toBe("All agents");
+    expect(connectionAudience([sampleEngine("a"), sampleEngine("b", { mcp: false })])).toBe(
+      "Agents whose engine can use connections",
+    );
+    const missing = sampleEngine("b", { mcp: false, status: { installed: false } });
+    expect(connectionAudience([sampleEngine("a"), missing])).toBe("All agents");
   });
 
   test("the sentence says what Codex does under “Ask first”, and no more", () => {

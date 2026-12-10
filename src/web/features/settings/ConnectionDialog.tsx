@@ -1,6 +1,7 @@
 import type { PublicConnection } from "@shared/contracts";
 import { useState } from "react";
 import { ApiError, api } from "@/lib/api";
+import { useEngines } from "@/lib/data";
 import { sortErrors } from "@/lib/form-errors";
 import { Button } from "@/ui/button";
 import {
@@ -28,6 +29,7 @@ import {
   toNewConnection,
   validateConnectionForm,
 } from "./connection-form";
+import { connectionAudience } from "./engine-status";
 import { SecretsEditor } from "./SecretsEditor";
 
 export const TRANSPORT_LABEL: Record<Transport, string> = {
@@ -56,6 +58,7 @@ export function ConnectionDialog({
   onSaved,
 }: ConnectionDialogProps) {
   const editing = connection !== null;
+  const audience = connectionAudience(useEngines().data ?? []);
   const [form, setForm] = useState<ConnectionForm>(() =>
     connection ? formFromConnection(connection) : emptyConnectionForm(),
   );
@@ -246,11 +249,11 @@ export function ConnectionDialog({
               <div className="flex items-center gap-1.5 font-medium text-ui">
                 Agents
                 <Hint label="About which agents get a connection">
-                  Every agent gets every connection that is turned on. This version can't limit a
-                  connection to some agents.
+                  Every agent whose engine can use connections gets every connection that is on.
+                  This version can't limit a connection to some agents.
                 </Hint>
               </div>
-              <p className="text-ui text-muted-foreground">All agents</p>
+              <p className="text-ui text-muted-foreground">{audience}</p>
             </div>
           </fieldset>
           {formError && (
