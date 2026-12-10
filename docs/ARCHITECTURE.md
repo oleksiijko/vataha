@@ -48,8 +48,11 @@ Use these words everywhere — code, API, UI, docs. Do not introduce synonyms.
 | **Item**       | One entry in a session: a message, a tool call, a plan, a permission request, a notice.                                   |
 | **Room**       | A shared channel where the user and agents post messages.                                                                 |
 | **Flow**       | A graph of blocks. Running a flow creates tasks and a room.                                                               |
-| **Block**      | A node in a flow: `agent`, `team` or `gate`.                                                                              |
+| **Block**      | A node in a flow: `agent`, `team`, `race`, `debate` or `gate`. |
 | **Connection** | An external MCP server the user attaches to agents.                                                                       |
+| **Floor**      | A top-down live view of a project: rooms, desks and agents as dots. A second view of tasks and flows; it stores nothing of its own. |
+| **Advisor**    | The part of the core that measures how work went and lists tips. Rules over stored data; it never calls a model. |
+| **Tip**        | One finding of the advisor with the numbers behind it and one action the user can take. |
 
 ## 3. Shape of the system
 
@@ -136,6 +139,7 @@ recorded in `_migrations`; an applied migration is never edited.
 | `sessions`      | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                      |
 | `turns`         | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                       |
 | `items`         | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
+| `task_events`   | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16) |
 | `rooms`         | `id`, `name`, `paused`, `pause_reason`, `created_at`                                                                                                                                                                                                                                                                                                             |
 | `room_members`  | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
 | `room_messages` | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
@@ -434,7 +438,7 @@ when the task belongs to a room:
 | `room_members()`                       | Who is in the room, what each is working on, their status.                              |
 | `ask_user({ question, options? })`     | Ask the user. The call returns when they answer; the card shows "needs you".            |
 | `set_status({ text })`                 | One short line shown live on the card.                                                  |
-| `finish({ summary, outcome?, next? })` | Flow blocks only: hand the result to the flow (section 10).                             |
+| `finish({ summary, outcome?, next?, verdict? })` | Flow blocks only: hand the result to the flow (section 10).                             |
 
 Tools for the setup chat (role `setup`):
 
@@ -517,6 +521,8 @@ for them.
 type Block = { id; name; position: { x; y } } & (
   | { type: "agent"; agentId; instructions; access: "write" | "read" }
   | { type: "team"; instructions; members: { agentId; role; access: "write" | "read" }[] } // 2–5, at most one "write"
+  | { type: "race"; instructions; contenders: { agentId }[]; judge: "user" | { agentId } } // 2–3 contenders
+  | { type: "debate"; instructions; authorAgentId; criticAgentId; maxRounds } // maxRounds 1–3, default 2
   | { type: "gate"; prompt }
 );
 type FlowGraph = {
@@ -548,6 +554,23 @@ Running a flow (`{ flowId, projectId, goal, baseRef? }`):
    not finish, the block is marked blocked and the flow card needs the user
    (retry the block, skip it, or stop the run).
 8. Cycles are allowed; `maxSteps` (default 20) bounds the run.
+9. A **race** block gives the same job to 2–3 contenders at once. Each
+   contender is a hidden task with its own worktree, branched from the tip of
+   the flow's branch. When every contender has called `finish` or failed, the
+   judge picks one: `judge: "user"` pauses the run like a gate and shows the
+   summaries and diffs side by side; a judge agent reads them without write
+   access and names the winner in `finish.next`. The winner's branch is
+   fast-forwarded into the flow's branch (a run executes one block at a time,
+   so the flow's branch has not moved). The other worktrees and branches stay
+   until the run ends, then are removed. The block and the run dialog say
+   "runs N agents on the same job" before anything starts.
+10. A **debate** block pairs an author (write) with a critic (read), normally
+    on different engines. The author works and calls `finish`. The critic gets
+    the author's summary and the diff since the block started and calls
+    `finish` with `verdict: "approve" | "object"`. On `object` its notes go
+    back to the author as a new turn. The block ends on `approve`; after
+    `maxRounds` objections the flow card needs the user (accept as is, send
+    back once more, or stop) and shows the open objections.
 
 Every runner decision is appended to `flow_events` in the same transaction as
 the state change; the run view's timeline reads from it. All changes to one
@@ -587,10 +610,11 @@ WebSocket, `/ws`.
 | Tasks       | `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id`, `POST /api/tasks/:id/{start,stop,send,done,archive,continue}`, `GET /api/tasks/:id/items?before=&limit=`, `GET /api/tasks/:id/changes` |
 | Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                 |
 | Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                   |
-| Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop}`                               |
+| Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay`                               |
 | Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`                                                                                                          |
 | Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                             |
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                |
+| Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}` |
 | MCP         | `POST /mcp/:mcpKey`                                                                                                                                                                          |
 
 WebSocket frames are the bus events (section 6) as `{ t: "<event>", … }`.
@@ -623,7 +647,7 @@ Global frames go to every client. Item frames go only to clients that sent
 structure it builds on:
 
 - **Shell**: a narrow sidebar — Home, Inbox, Board, Rooms, Flows — with the
-  project switcher on top and Agents and Settings at the bottom. `⌘K` opens a
+  project switcher on top and Agents, Advisor and Settings at the bottom. `⌘K` opens a
   command palette that reaches every action.
 - **Home**: the setup chat.
 - **Inbox**: everything that needs the user, across all tasks, rooms and
@@ -641,6 +665,11 @@ structure it builds on:
 - **Room**: a channel view with members on the side.
 - **Flow**: the canvas, a block palette, a config panel for the selected
   block; the run view is the same canvas with live states and a timeline.
+- **Floor**: the second view of the board (a Board | Floor switch in its
+  header) and of a flow (Canvas | Floor). Rooms, desks and agents as dots,
+  live; places the advisor has a tip about carry a marker (section 17).
+- **Advisor**: a short list of tips, each with its numbers and one action
+  (section 16).
 
 Rules for every screen:
 
@@ -662,7 +691,10 @@ restart; create pull request and statuses that follow git (committed, PR open,
 merged); import issues; tasks that span several repositories; per-task and
 per-room budgets, auto-resume after a usage limit resets, opt-in fallback to
 another engine; more blocks (condition, command, budget); terminal in the
-inspector; export/import of agents and flows; a text UI; Windows.
+inspector; export/import of agents and flows; a text UI; Windows; a rule that
+lets one agent run one named command without asking (needs a matcher that a
+shell wrapper cannot get past); an advisor pass by a model that explains the
+tips in words, started by the user. Not planned: points, levels, achievements.
 
 ## 15. Build order
 
@@ -681,9 +713,109 @@ merges them and reruns every check before the next wave starts.
 | 2    | Board, Home, Agents, Settings | `src/web/features/{board,home,agents,settings}`                                                                         |
 | 2    | Task chat & inspector         | `src/web/features/chat`                                                                                                 |
 | 2    | Rooms UI                      | `src/web/features/rooms`                                                                                                |
-| 3    | Flows UI                      | `src/web/features/flows`                                                                                                |
-| 3    | End-to-end, review, polish    | `e2e`, fixes anywhere                                                                                                   |
+| 2    | Advisor (core)                | `src/core/advisor` |
+| 3    | Flows UI (canvas, runs, replay) | `src/web/features/flows` |
+| 3    | Floor                         | `src/web/features/floor` |
+| 3    | Advisor UI and agent record   | `src/web/features/advisor`, the record on the Agents page |
+| 4    | End-to-end, review, polish    | `e2e`, fixes anywhere |
 
 A stream is finished when `bun run check` (typecheck, lint, tests) passes, its
 behaviour is covered by tests against the fake engine, and — for UI — it has
 been opened in a browser in both themes and exercised by hand or by Playwright.
+
+## 16. Advisor
+
+The advisor answers two questions from data the core already stores: where
+did work get stuck, and what one change would help. It is a set of rules over
+SQL. It never calls a model, never runs in the background and never changes
+anything until the user presses a tip's button.
+
+**History it reads.** `turns` (duration, origin, usage), `items` (permission
+requests and their answers), `room_messages`, `flow_events`, and
+`task_events`, which the task service appends in the same transaction as the
+change it records:
+
+- `kind: "status"`, `data: { from, to, attention }` — every status change,
+  with the attention kind when the new status is `needs_you`.
+- `kind: "check"`, `data: { round, passed, durationMs }` — every check gate
+  result.
+
+Nothing is backfilled: a project has tips only for work done after these rows
+exist.
+
+**Metrics** (`advisor/metrics.ts`, pure functions of the database, a project
+and a period, default 7 days): time tasks spent waiting for the user, split by
+attention kind and by agent; tasks in Review now and how long tasks stay
+there; share of tasks whose first check round failed, per agent; user turns
+sent after a task first reached Review; tokens per finished task per agent
+(only where the engine reported usage); files changed by more than one active
+task (read live from the workspaces, not stored).
+
+**Rules** (`advisor/rules.ts`). Each rule is `(metrics) => Tip | null`.
+Thresholds and minimum sample sizes are constants in `src/shared/limits.ts`;
+a rule stays silent below its sample size, so two tasks never produce a tip.
+
+| Rule                | Fires when                                                                              | Action                                         |
+| ------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `waiting_on_you`    | tasks waited for the user longer than the limit; names the most common reason           | open the agent or the Inbox                    |
+| `review_backlog`    | several tasks sit in Review, or tasks stay there too long                                | open the project's check command, or the flows |
+| `checks_fail_first` | an agent's first check round fails more often than not                                   | open the agent's instructions                  |
+| `rework`            | tasks need several more user turns after their first Review                              | open the setup chat                            |
+| `cost_outlier`      | one agent spends several times more tokens per finished task than another, same project | open the agent                                 |
+| `file_overlap`      | two active tasks changed the same files                                                  | open the tasks; lists the files                |
+| `earned_autonomy`   | an agent set to "Ask first" has a long clean record                                      | set the agent to "Work freely"                 |
+
+```ts
+type Tip = {
+  id: string; // stable: rule + subject, so a dismissal sticks
+  rule: string;
+  severity: "info" | "warning";
+  title: string; // one sentence, says the number
+  evidence: Record<string, number | string>;
+  subject: { kind: "project" | "agent" | "task" | "flow" | "block"; id: string };
+  action:
+    | { type: "set_agent_autonomy"; agentId: string; autonomy: "free" }
+    | { type: "open"; route: string; label: string };
+};
+```
+
+`POST /api/advisor/tips/:id/apply` recomputes the tip, refuses if it no longer
+holds, and performs a `set_agent_autonomy` action through the same service a
+manual edit uses. `open` actions are navigation and need no route.
+`dismiss` hides a tip for 7 days (stored in `settings`). `GET
+/api/advisor/agents` returns each agent's record — finished tasks, first-round
+check pass rate, median turn time, tokens per finished task, permissions asked
+and refused — for the Agents page.
+
+Results are computed on request and cached for 60 seconds per project. The UI
+refetches when a task changes status; there is no advisor bus event.
+
+## 17. Floor and replay
+
+**Floor.** A top-down plan of one project, drawn with the same `@xyflow/react`
+canvas as flows (rooms are group nodes, desks and agents are their children).
+It has two modes and no data of its own:
+
+- **Live** (from the board): an open area with one desk per agent that has
+  active tasks outside flows, and one wing per running flow whose rooms are
+  the blocks of the run's snapshot. An agent is a dot in its colour; the user
+  is the coral dot. A working agent pulses; an agent that needs the user
+  carries a flag saying what is needed; tasks in Review stack beside the
+  user; waiting tasks stack beside their desk; a room message draws a line
+  between sender and mentioned agents that fades after two seconds. A desk,
+  room or agent that is the subject of a tip carries a marker that opens the
+  tip. Clicking an agent opens its task.
+- **Arrange** (from a flow): the flow's blocks as rooms. Dropping an agent
+  into a room sets or adds that block's agent; dragging from one room's door
+  to another adds an edge. Both write the same `FlowGraph` through `PATCH
+  /api/flows/:id`; room positions are the blocks' `position`.
+
+Everything the floor shows or edits is also reachable from the board, the
+flow canvas and the keyboard; the floor is never the only way to do something.
+Motion respects `prefers-reduced-motion`.
+
+**Replay.** `GET /api/flow-runs/:id/replay` returns one time-ordered list for
+a finished or running run: its `flow_events`, the `task_events` of its hidden
+tasks, and its room messages as `{ at, senderTaskId, mentions }` (no text).
+The run view plays it on the canvas or the floor with a scrubber and 1×/4×/16×
+speed; clicking a moment opens the task chat at that time.

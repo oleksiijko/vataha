@@ -141,7 +141,8 @@ place of its live line.
   only when above zero, in warning), Board, Rooms, Flows. Then "Active": tasks
   grouped under Needs you / Working / Review, each a 32 px row with status
   glyph and title; groups with no tasks are not rendered. Bottom: Agents,
-  Settings, and a connection dot that appears only when the core is
+  Advisor (a muted count of open tips, never in warning — tips are not
+  urgent, the Inbox is), Settings, and a connection dot that appears only when the core is
   unreachable.
 - **Top of the content panel.** Page title on the left; the page's one primary
   action on the right; nothing else.
@@ -207,6 +208,8 @@ place of its live line.
   the project. "Options" expands agent, branch to start from, isolation and
   autonomy. Enter creates and starts; `⌘Enter` creates without starting.
 - Empty state: "No tasks yet" with "New task" and "Describe it in chat".
+- The page title is a two-way switch, Board | Floor. The choice is remembered
+  per project; Board is the default and is never replaced.
 
 ### Task — chat
 
@@ -283,6 +286,68 @@ place of its live line.
   active pulsing info, done success check, blocked warning, failed danger).
   The right panel has Timeline and Room tabs. Clicking a block opens that
   task's chat in a side sheet.
+- **Race and debate blocks.** Summary lines: "3 agents, one wins" and
+  "Author and critic". A flow with a race says "Runs up to N agents on the
+  same job" in the run dialog. When a race waits for the user, the run view
+  shows the contenders in columns — summary, then Changes — each with "Pick
+  this one".
+- **Replay.** A finished run has a scrubber at the bottom centre in place of
+  Run: play or pause, 1× / 4× / 16×, the time. Blocks take the state they had
+  at that moment; clicking opens the task chat at that time.
+- The editor and the run view have a Canvas | Floor switch next to the flow
+  name.
+
+### Floor
+
+- Reached from the board's title switch and from a flow. The sidebar collapses
+  to its rail, as on the canvas.
+- **Look.** A flat plan seen from above on `background`. No perspective, no
+  illustration, no characters. A room is a `surface` rectangle (radius 12,
+  1 px border) with its name in `label` type at the top left. A desk is a
+  56 × 40 tile (radius 8). An agent is a 16 px dot in its agent colour with
+  its name beneath. The user is one coral dot at the bottom centre, labelled
+  "You" — the only brand colour on the screen, and the same picture as the
+  mark: the crew fanned out above the lead.
+- **States** follow section 3. Working: a pulsing info ring around the dot;
+  after 60 s without an event the ring stops and the hover card says "quiet
+  for 1m". Needs you: a warning flag above the dot with the label of what is
+  needed. Review: task chips stack beside the You dot, newest on top, a count
+  above three. To do: a small stack with a count beside the desk. Done:
+  nothing.
+- **Messages.** A room message draws a 1 px line from the sender to each
+  mentioned agent for two seconds. With reduced motion the line appears and
+  disappears without animation.
+- **Tips.** A room, desk or agent the advisor has a tip about carries a 16 px
+  warning marker at its top right. Hover shows the tip's sentence; click
+  opens the tip. No other text is drawn on the plan.
+- Hover on a dot shows the board card's hover card; click opens the task chat
+  in a side sheet; right-click opens the board card's menu.
+- **Arrange** (from a flow). A tray of agents along the bottom. Drop a dot
+  into a room to put that agent in the block; drag from a room's door (a
+  12 px handle on its edge, shown on hover) to another room to connect them.
+  The primary action stays Run.
+- Pinch or `⌘+` / `⌘−` zooms, dragging the background pans, `F` fits.
+- Empty state: "Nobody is working" with "New task".
+- No scores, levels or decoration. Every mark on the plan is a state the core
+  reported.
+
+### Advisor
+
+- One 720 px column, like Home. The only control is the period: 7 days |
+  30 days.
+- **Numbers.** One row of plain figures: Waited for you, In review now,
+  Checks passed first time, Tokens per finished task. Each has a `?` saying
+  how it is counted; a figure the engines did not report shows "—". No
+  charts.
+- **Tips**, most serious first. A tip is one row: a sentence that states the
+  number ("Tasks waited for you 3 h 10 m this week, mostly for permission to
+  run tests"), the agent or project it is about, and one button named after
+  what it does ("Set to Work freely", "Open check command"). The row menu has
+  "Dismiss for a week" and "How this is counted". A warning tip has the 2 px
+  warning border on the left.
+- Applying a change shows a toast with Undo.
+- Empty states: "Not enough finished work yet" (tips need about five finished
+  tasks) and "Nothing to fix".
 
 ### Agents
 
@@ -291,6 +356,10 @@ place of its live line.
 - The editor opens as a right sheet: name, colour, engine, model, autonomy
   ("Ask first" / "Work freely", with a `?`), instructions. Engine-specific
   modes sit under "Advanced".
+- The sheet has a Record section: finished tasks, checks passed first time,
+  median turn time, tokens per finished task ("—" where the engine reports no
+  usage). When the advisor finds the record good enough, one line — "Ready to
+  work freely" — with the button.
 
 ### Settings
 
