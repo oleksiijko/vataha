@@ -25,8 +25,9 @@ const loader = new StateLoader();
 const loadState = ({ signal }: { signal: AbortSignal }) => loader.load(() => api.state(signal));
 
 /**
- * Subscribes the cache to live frames and refetches everything after a reconnect (frames
- * are not replayed). Call once at startup; returns a function that undoes it.
+ * Subscribes the cache to live frames and refetches everything each time the socket becomes
+ * ready, the first time included (frames are not replayed). Call once at startup; returns a
+ * function that undoes it.
  */
 export function connectStore(client: QueryClient = queryClient): () => void {
   const unsubscribe = subscribe((frame) => {
@@ -40,12 +41,13 @@ export function connectStore(client: QueryClient = queryClient): () => void {
     }
   });
 
+  // Frames reach the page only once the socket is ready; a change made before that (after a
+  // request was answered, or while it was in flight) is in no frame. So every `ready`, the
+  // first one included, reads everything again.
   let wasConnected = getLiveStatus() === "connected";
-  let everConnected = wasConnected;
   const unsubscribeStatus = subscribeLiveStatus(() => {
     const connected = getLiveStatus() === "connected";
-    if (connected && !wasConnected && everConnected) void client.invalidateQueries();
-    if (connected) everConnected = true;
+    if (connected && !wasConnected) void client.invalidateQueries();
     wasConnected = connected;
   });
 
