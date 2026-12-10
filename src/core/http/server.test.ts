@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { healthSchema, stateSchema } from "@shared/contracts";
 import { z } from "zod";
@@ -236,6 +236,15 @@ describe("built UI", () => {
   test("paths cannot leave the UI folder", async () => {
     // An encoded slash survives URL normalisation and reaches the server as "../".
     const res = await get(`/..%2F${basename(outside)}%2Fsecret.txt`);
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toBe("secret");
+  });
+
+  test("a link in the UI folder to a file outside it is not served", async () => {
+    // Windows needs a privilege for a file symlink; the folder check is the same there.
+    if (process.platform === "win32") return;
+    symlinkSync(join(outside, "secret.txt"), join(uiDir, "assets", "leak.js"));
+    const res = await get("/assets/leak.js");
     expect(res.status).toBe(404);
     expect(await res.text()).not.toBe("secret");
   });

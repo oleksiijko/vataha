@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTempDir } from "../testing";
 import {
@@ -34,6 +34,22 @@ describe("versions", () => {
     expect(versionSatisfies("dev build", "0.159.0")).toBe(true);
     expect(versionSatisfies(null, "0.159.0")).toBe(true);
   });
+
+  // A Homebrew CLI reached through a link elsewhere is still Homebrew's to upgrade.
+  test.skipIf(!existsSync("/opt/homebrew/bin"))(
+    "the upgrade hint follows a link into Homebrew",
+    () => {
+      const dir = makeTempDir();
+      try {
+        symlinkSync("/opt/homebrew/bin", join(dir, "bin"));
+        expect(upgradeHint(EXEC_CATALOGS.codex, join(dir, "bin", "codex"))).toBe(
+          "brew upgrade codex",
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("the upgrade hint follows where the CLI was installed", () => {
     const codex = EXEC_CATALOGS.codex;
