@@ -4,7 +4,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   type ConfigChange,
   LIMIT_KEYS,
@@ -49,6 +49,18 @@ export type FileOnDisk =
 /** Reads the project file. It must be a regular file (not a symlink) of at most 256 KB. */
 export function readProjectFile(project: Pick<Project, "path">): FileOnDisk {
   const path = projectFilePath(project);
+  try {
+    if (lstatSync(dirname(path)).isSymbolicLink()) {
+      return {
+        state: "present",
+        hash: hashOf("folder is a link"),
+        file: null,
+        problem: ".vataha must be a folder in the project, not a link.",
+      };
+    }
+  } catch {
+    // Missing or unreadable: the checks of the file below say which.
+  }
   let size: number;
   try {
     const stat = lstatSync(path);

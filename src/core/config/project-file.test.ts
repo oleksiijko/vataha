@@ -19,6 +19,7 @@ import type { Agent, Item, Project, Task } from "@shared/contracts";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { makeRepo } from "../workspaces/test-repo";
 import { copyMatchingFiles, copyPlanned, planCopies } from "./copy-files";
+import { readProjectFile } from "./project-file";
 import { type Api, agentText, apiOf, settled } from "./test-api";
 
 setDefaultTimeout(60_000);
@@ -262,6 +263,25 @@ describe("worktree settings in a real repository", () => {
         400,
       );
     }
+  });
+});
+
+describe("readProjectFile", () => {
+  // Review item 9, from the reviewer's pf.ts.
+  test("never reads through a linked .vataha folder", () => {
+    const base = makeTempDir("vataha-pf-");
+    dirs.push(base);
+    const proj = join(base, "proj");
+    const elsewhere = join(base, "elsewhere", ".vataha");
+    mkdirSync(proj);
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, "project.json"), JSON.stringify({ setupCommand: "echo away" }));
+    symlinkSync(elsewhere, join(proj, ".vataha"), "junction");
+    expect(readProjectFile({ path: proj })).toMatchObject({
+      state: "present",
+      file: null,
+      problem: ".vataha must be a folder in the project, not a link.",
+    });
   });
 });
 
