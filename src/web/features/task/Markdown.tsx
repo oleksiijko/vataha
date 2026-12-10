@@ -97,3 +97,17 @@ export const Markdown = memo(function Markdown({
     </div>
   );
 });
+
+/** One line of plain text from the core or an engine, with its `code` spans set as code. */
+export function CodeSpans({ text }: { text: string }) {
+  return text.split(/`([^`\n]+)`/).map((part, index) =>
+    index % 2 === 1 ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one string never reorder
+      <code key={index} className="rounded-sm bg-surface-2 px-1 font-mono text-mono">
+        {part}
+      </code>
+    ) : (
+      part
+    ),
+  );
+}

@@ -96,4 +96,13 @@ describe("lineDiff", () => {
   test("identical text has no rows", () => {
     expect(lineDiff("same", "same")).toEqual([]);
   });
+
+  test("the newline ending a file adds no empty last line", () => {
+    const rows = lineDiff("a\nb\n", "a\nc\n");
+    expect(rows.filter((r) => r.kind !== "hunk").map((r) => ("text" in r ? r.text : ""))).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
 });

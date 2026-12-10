@@ -34,6 +34,7 @@ import { errorText, useTaskActions } from "./actions";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Conversation, type ConversationHandle, ConversationSkeleton } from "./Conversation";
 import { Inspector, type InspectorTab, useMediaQuery } from "./Inspector";
+import { CodeSpans } from "./Markdown";
 import { INSPECTOR_SHORTCUT, STOP_SHORTCUT, TaskHeader } from "./TaskHeader";
 import {
   buildBlocks,
@@ -370,17 +371,13 @@ function TaskView({ task }: { task: Task }) {
         inspectorOpen={inspectorOpen}
         onToggleInspector={toggleInspector}
       />
-      {task.archivedAt !== null && (
-        <div className="shrink-0 border-b border-border bg-surface-2 px-4 py-2 text-center text-ui text-muted-foreground">
-          Archived — this task is read-only.
-        </div>
-      )}
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           {body}
-          {task.archivedAt === null && engineProblem(engine) && task.status !== "done" && (
-            <EngineProblem engine={engine as Engine} />
-          )}
+          {task.archivedAt === null &&
+            !failedStart &&
+            engineProblem(engine) &&
+            task.status !== "done" && <EngineProblem engine={engine as Engine} />}
           <Composer
             handle={composer}
             task={task}
@@ -464,9 +461,13 @@ function StartFailed({ task, engine }: { task: Task; engine: Engine | null }) {
       <p className="text-title-sm text-danger-foreground">The task could not start</p>
       <pre className="font-mono text-mono whitespace-pre-wrap">{task.attention?.detail}</pre>
       <p className="text-ui">
-        {problem && engine
-          ? `${engine.label}: ${engine.installHint} Then press Continue.`
-          : "Fix what the message names, then press Continue to try again."}{" "}
+        {problem && engine ? (
+          <CodeSpans
+            text={`${engine.label}: ${problem} ${engine.installHint} Then press Continue.`}
+          />
+        ) : (
+          "Fix what the message names, then press Continue to try again."
+        )}{" "}
         <Link to="/settings?section=engines" className="underline underline-offset-2">
           Engine settings
         </Link>
@@ -491,9 +492,11 @@ function EngineProblem({ engine }: { engine: Engine }) {
         className="flex flex-col gap-1 rounded-lg bg-warning-tint px-3 py-2 text-ui"
       >
         <p className="font-medium text-warning-foreground">{engine.label} cannot run right now</p>
-        <p>{engineProblem(engine)}</p>
+        <p>
+          <CodeSpans text={engineProblem(engine) ?? ""} />
+        </p>
         <p className="text-meta text-muted-foreground">
-          {engine.installHint}{" "}
+          <CodeSpans text={engine.installHint} />{" "}
           <Link to="/settings?section=engines" className="underline underline-offset-2">
             Engine settings
           </Link>

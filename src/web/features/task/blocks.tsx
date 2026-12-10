@@ -20,7 +20,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { memo, type ReactNode, useId, useMemo, useState } from "react";
+import { createContext, memo, type ReactNode, use, useId, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
@@ -33,7 +33,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import { errorText } from "./actions";
 import { DiffView } from "./DiffView";
 import { type DiffRow, diffCounts, lineDiff } from "./diff";
-import { Markdown } from "./Markdown";
+import { CodeSpans, Markdown } from "./Markdown";
 import {
   type Block,
   type CheckRound,
@@ -111,14 +111,19 @@ function sameBlock(previous: { block: Block }, next: { block: Block }): boolean 
 
 // ─── The user ────────────────────────────────────────────────────────────────────────────
 
+/** True for an archived task: its history shows, nothing in it can be acted on. */
+export const ReadOnlyChat = createContext(false);
+
 function UserBubble({ item, queue }: { item: ItemOfKind<"user_message">; queue: QueueState }) {
+  const readOnly = use(ReadOnlyChat);
   return (
     <div className="flex flex-col items-end gap-1 pl-10" data-item-kind="user_message">
       <div className="max-w-full rounded-xl rounded-br-sm bg-surface-2 px-3.5 py-2 text-body whitespace-pre-wrap break-words">
         <span className="sr-only">You said: </span>
         {item.text}
       </div>
-      {queue === "queued" && (
+      {queue && readOnly && <Badge variant="outline">Not sent</Badge>}
+      {queue === "queued" && !readOnly && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Badge variant="outline" tabIndex={0}>
@@ -128,7 +133,7 @@ function UserBubble({ item, queue }: { item: ItemOfKind<"user_message">; queue: 
           <TooltipContent>Goes to the agent when its current turn ends.</TooltipContent>
         </Tooltip>
       )}
-      {queue === "held" && (
+      {queue === "held" && !readOnly && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Badge variant="warning" tabIndex={0}>
@@ -146,16 +151,14 @@ function UserBubble({ item, queue }: { item: ItemOfKind<"user_message">; queue: 
 
 // ─── The agent's prose ───────────────────────────────────────────────────────────────────
 
+/** A caret after the last line while the message grows, inline when that line is prose. */
+const STREAMING_CARET =
+  "[&>:last-child]:after:ml-0.5 [&>:last-child]:after:inline-block [&>:last-child]:after:h-4 [&>:last-child]:after:w-1.5 [&>:last-child]:after:translate-y-0.5 [&>:last-child]:after:animate-status-pulse [&>:last-child]:after:rounded-sm [&>:last-child]:after:bg-foreground/70";
+
 function AgentText({ item, streaming }: { item: ItemOfKind<"agent_message">; streaming: boolean }) {
   return (
     <div className="relative" data-item-kind="agent_message">
-      <Markdown text={item.text} />
-      {streaming && (
-        <span
-          aria-hidden
-          className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 animate-status-pulse rounded-sm bg-foreground/70"
-        />
-      )}
+      <Markdown text={item.text} className={streaming ? STREAMING_CARET : undefined} />
     </div>
   );
 }
@@ -384,6 +387,10 @@ function ToolDetails({
   const ranInTerminal = tool.content.some((content) => content.type === "terminal");
   const raw = tool.input === undefined ? null : JSON.stringify(tool.input, null, 2);
   const nothing = !command && output.length === 0 && diffs.length === 0 && !ranInTerminal;
+  // A diff already names its file.
+  const locations = tool.locations.filter(
+    (l) => l.line || !diffs.some((diff) => diff.path === l.path),
+  );
 
   return (
     <>
@@ -404,9 +411,9 @@ function ToolDetails({
           It ran in the engine's own terminal; its output is not shown here.
         </p>
       )}
-      {tool.locations.length > 0 && (
+      {locations.length > 0 && (
         <p className="text-meta text-muted-foreground">
-          {tool.locations.map((l) => (l.line ? `${l.path}:${l.line}` : l.path)).join(" · ")}
+          {locations.map((l) => (l.line ? `${l.path}:${l.line}` : l.path)).join(" · ")}
         </p>
       )}
       {nothing && !raw && <p className="text-meta text-muted-foreground">No details.</p>}
@@ -526,6 +533,7 @@ function PermissionLine({ item }: { item: Permission }) {
 }
 
 function QuestionBlock({ item }: { item: ItemOfKind<"question"> }) {
+  const readOnly = use(ReadOnlyChat);
   return (
     <div className="flex flex-col gap-2" data-item-kind="question">
       <div className="flex flex-col gap-1">
@@ -539,6 +547,11 @@ function QuestionBlock({ item }: { item: ItemOfKind<"question"> }) {
             {item.answer}
           </div>
         </div>
+      )}
+      {item.status === "pending" && (
+        <p className="text-meta text-muted-foreground">
+          {readOnly ? "Not answered." : "Waiting for your answer below."}
+        </p>
       )}
       {item.status === "cancelled" && (
         <p className="text-meta text-muted-foreground">Not answered — the turn ended first.</p>
@@ -814,13 +827,13 @@ export function errorNextStep(text: string): string {
 }
 
 function NoticeLine({ item }: { item: ItemOfKind<"notice"> }) {
+  const readOnly = use(ReadOnlyChat);
   const [first = "", ...rest] = item.text.split("\n");
   const body = rest.join("\n").trim();
   const automatic = /^(Allowed|Refused) by rule: /.test(item.text);
   if (item.level === "error" || (item.level === "warning" && !automatic)) {
     return (
       <div
-        role={item.level === "error" ? "alert" : undefined}
         className={cn(
           "flex flex-col gap-1 rounded-lg px-3 py-2",
           item.level === "error" ? "bg-danger-tint" : "bg-warning-tint",
@@ -834,14 +847,18 @@ function NoticeLine({ item }: { item: ItemOfKind<"notice"> }) {
           )}
         >
           <CircleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
-          <span className="whitespace-pre-wrap">{first}</span>
+          <span className="whitespace-pre-wrap">
+            <CodeSpans text={first} />
+          </span>
         </p>
         {body && (
           <pre className="max-h-48 overflow-auto font-mono text-mono whitespace-pre-wrap">
             {body}
           </pre>
         )}
-        <p className="pl-5.5 text-meta text-foreground">{errorNextStep(item.text)}</p>
+        {!readOnly && (
+          <p className="pl-5.5 text-meta text-foreground">{errorNextStep(item.text)}</p>
+        )}
       </div>
     );
   }
@@ -882,6 +899,7 @@ function proposalItemName(op: ItemOfKind<"proposal">["items"][number]): string {
 }
 
 function ProposalCard({ item }: { item: ItemOfKind<"proposal"> }) {
+  const readOnly = use(ReadOnlyChat);
   const [busy, setBusy] = useState<"accept" | "decline" | null>(null);
   const answer = async (decision: "accept" | "decline") => {
     setBusy(decision);
@@ -932,7 +950,9 @@ function ProposalCard({ item }: { item: ItemOfKind<"proposal"> }) {
           );
         })}
       </ul>
-      {item.status === "pending" ? (
+      {item.status === "pending" && readOnly ? (
+        <p className="text-meta text-muted-foreground">Not answered.</p>
+      ) : item.status === "pending" ? (
         <div className="flex gap-2">
           <Button disabled={busy !== null} onClick={() => void answer("accept")}>
             {busy === "accept"

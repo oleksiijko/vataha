@@ -408,8 +408,7 @@ function ChecksTab({
 
 // ─── Details ─────────────────────────────────────────────────────────────────────────────
 
-const formatTokens = (n: number) =>
-  new Intl.NumberFormat(undefined, { notation: n >= 10_000 ? "compact" : "standard" }).format(n);
+const formatTokens = (n: number) => n.toLocaleString();
 
 function DetailsTab({
   task,
@@ -493,10 +492,8 @@ function DetailsTab({
       <PropertyRow label="Created">{relativeTime(task.createdAt, now)} ago</PropertyRow>
       {task.usage && (
         <PropertyRow label="Tokens">
-          <span title={`${task.usage.inputTokens} in, ${task.usage.outputTokens} out`}>
-            {formatTokens(task.usage.totalTokens)} · {formatTokens(task.usage.inputTokens)} in ·{" "}
-            {formatTokens(task.usage.outputTokens)} out
-          </span>
+          {formatTokens(task.usage.totalTokens)} total · {formatTokens(task.usage.inputTokens)} in ·{" "}
+          {formatTokens(task.usage.outputTokens)} out
         </PropertyRow>
       )}
     </div>

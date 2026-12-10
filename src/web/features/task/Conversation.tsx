@@ -14,7 +14,7 @@ import { Button } from "@/ui/button";
 import { Skeleton } from "@/ui/skeleton";
 import { LiveLine } from "@/ui/status";
 import { errorText } from "./actions";
-import { BlockView } from "./blocks";
+import { BlockView, ReadOnlyChat } from "./blocks";
 import { distanceFromBottom, INITIAL_PIN, pinReducer } from "./pin";
 import type { Block } from "./transcript";
 
@@ -187,11 +187,13 @@ export function Conversation({
             </div>
           )}
           {header}
-          {blocks.map((block) => (
-            <div key={block.key} data-block={block.kind}>
-              <BlockView block={block} />
-            </div>
-          ))}
+          <ReadOnlyChat value={task.archivedAt !== null}>
+            {blocks.map((block) => (
+              <div key={block.key} data-block={block.kind}>
+                <BlockView block={block} />
+              </div>
+            ))}
+          </ReadOnlyChat>
           {working && (
             <div className="flex h-6 items-center gap-2" data-testid="live-line">
               <span

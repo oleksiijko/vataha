@@ -69,7 +69,7 @@ export const DiffView = memo(function DiffView({
                   {row.kind === "added" ? "added" : row.kind === "removed" ? "removed" : ""}
                 </span>
               </span>
-              <span className="pr-3 whitespace-pre-wrap break-all">
+              <span className="pr-3 whitespace-pre-wrap [overflow-wrap:anywhere]">
                 {row.text === "" ? " " : row.text}
               </span>
             </div>

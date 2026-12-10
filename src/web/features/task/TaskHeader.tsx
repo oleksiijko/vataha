@@ -323,7 +323,7 @@ function DeleteDialog({ task, actions }: { task: Task; actions: TaskActions }) {
               ))}
               {work.uncommittedFiles.map((file) => (
                 <li key={file} className="truncate">
-                  {file}
+                  <span className="text-muted-foreground">changed</span> {file}
                 </li>
               ))}
             </ul>

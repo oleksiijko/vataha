@@ -113,9 +113,7 @@ test.describe("task page: every item kind", () => {
     await expect(inspector.getByText("Sonnet")).toBeVisible();
     await expect(inspector.getByText("vataha/add-pagination-tsk000")).toBeVisible();
     await expect(inspector.getByRole("button", { name: "Copy folder path" })).toBeVisible();
-    await expect(
-      inspector.getByText(/54,300 · 48,200 in · 6,100 out|54K · 48K in · 6,100 out/),
-    ).toBeVisible();
+    await expect(inspector.getByText("54,300 total · 48,200 in · 6,100 out")).toBeVisible();
 
     await inspector.getByRole("tab", { name: "Room" }).click();
     await expect(inspector.getByText("Cursor pagination is live on staging.")).toBeVisible();
@@ -260,7 +258,7 @@ test.describe("task page: states", () => {
     const failed = page.getByTestId("start-failed");
     await expect(failed).toContainText("The task could not start");
     await expect(failed).toContainText("spawn ENOENT");
-    await expect(failed).toContainText("Run `claude` once in a terminal to sign in.");
+    await expect(failed).toContainText("Run claude once in a terminal to sign in.");
     await expect(header(page).getByRole("button", { name: "Continue", exact: true })).toBeVisible();
   });
 
@@ -314,7 +312,9 @@ test.describe("task page: states", () => {
       task: { archivedAt: Date.now() - 60_000 },
       items: sampleTranscript(Date.now()),
     });
-    await expect(page.getByText("Archived — this task is read-only.")).toBeVisible();
+    await expect(header(page).getByText("Archived")).toBeVisible();
+    await expect(chat(page).getByText("Not sent")).toBeVisible();
+    await expect(chat(page).getByRole("button", { name: "Create 2 items" })).toHaveCount(0);
     await expect(page.getByText("This task is archived. Its chat is read-only.")).toBeVisible();
     await expect(page.getByRole("textbox", { name: "Message" })).toHaveCount(0);
     await expect(header(page).getByRole("button", { name: "Mark done", exact: true })).toHaveCount(

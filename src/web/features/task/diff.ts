@@ -85,9 +85,17 @@ const CONTEXT = 3;
  * A line diff of one edit (`oldText` → `newText`), with three lines of context around each
  * change. `oldText` null means a new file.
  */
+/** A file's lines; the newline that ends the last line does not start another. */
+function textLines(text: string): string[] {
+  if (text === "") return [];
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
 export function lineDiff(oldText: string | null, newText: string): DiffRow[] {
-  const before = oldText === null || oldText === "" ? [] : oldText.split("\n");
-  const after = newText === "" ? [] : newText.split("\n");
+  const before = oldText === null ? [] : textLines(oldText);
+  const after = textLines(newText);
   let start = 0;
   while (start < before.length && start < after.length && before[start] === after[start]) start++;
   let endBefore = before.length;
