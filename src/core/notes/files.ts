@@ -119,6 +119,30 @@ function contentOf(file: FileState): Promise<Content> {
   return started;
 }
 
+const CR = Uint8Array.of(13);
+
+/**
+ * Hashes `chunk` with every CRLF as LF, so a checkout that converts line endings (git's
+ * `core.autocrlf`, on by default in Git for Windows) does not read as a change. `pendingCr`
+ * says the previous chunk ended with a CR not hashed yet; returns whether this one does.
+ */
+function updateWithoutCr(hasher: Bun.CryptoHasher, chunk: Uint8Array, pendingCr: boolean): boolean {
+  if (pendingCr && chunk[0] !== 10) hasher.update(CR);
+  let start = 0;
+  for (let i = chunk.indexOf(13); i !== -1; i = chunk.indexOf(13, i + 1)) {
+    if (i === chunk.length - 1) {
+      hasher.update(chunk.subarray(start, i));
+      return true;
+    }
+    if (chunk[i + 1] === 10) {
+      hasher.update(chunk.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  hasher.update(chunk.subarray(start));
+  return false;
+}
+
 /** Whether `real` still resolves to itself and names the file that was opened. */
 function stillLeadsTo(real: string, opened: BigIntStats): boolean {
   try {
@@ -155,15 +179,17 @@ async function hashFile(file: FileState): Promise<Content> {
     let read = 0;
     let lines = 0;
     let last = 10;
+    let pendingCr = false;
     while (read < size) {
       const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - read));
       if (bytesRead === 0) break;
       const chunk = buffer.subarray(0, bytesRead);
-      hasher.update(chunk);
+      pendingCr = updateWithoutCr(hasher, chunk, pendingCr);
       for (let i = chunk.indexOf(10); i !== -1; i = chunk.indexOf(10, i + 1)) lines++;
       last = chunk[bytesRead - 1] ?? last;
       read += bytesRead;
     }
+    if (pendingCr) hasher.update(CR);
     filesHashed++;
     // A last line without a line break still counts.
     const content = { hash: hasher.digest("hex"), lines: last === 10 ? lines : lines + 1 };

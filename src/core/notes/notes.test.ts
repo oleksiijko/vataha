@@ -29,7 +29,7 @@ import {
   NOTES_PROMPT_MAX_BYTES,
 } from "@shared/limits";
 import { createBus } from "../bus";
-import { openDatabase } from "../db/db";
+import { type Db, openDatabase } from "../db/db";
 import { insertRow, projectToRow } from "../db/rows";
 import { HttpError } from "../http/server";
 import { makeTempDir } from "../testing";
@@ -42,7 +42,10 @@ import { composeNoteList, composeNotesSection, mentionedPaths } from "./prompt";
 setDefaultTimeout(30_000);
 
 const dirs: string[] = [];
+const dbs: Db[] = [];
 afterAll(() => {
+  // Windows cannot delete a database file that is still open.
+  for (const db of dbs) db.close();
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 const sha256 = (data: string | Uint8Array) =>
@@ -56,6 +59,7 @@ const temp = () => {
 function setup(projectPath: string) {
   const dataDir = temp();
   const db = openDatabase(dataDir);
+  dbs.push(db);
   const bus = createBus();
   const events: string[] = [];
   bus.onAny((frame) => events.push(frame.t));
@@ -262,15 +266,39 @@ describe("checking refs safely", () => {
     ]);
   });
 
+  test("CRLF hashes as LF, also across a read chunk; a lone CR is kept", async () => {
+    const dir = temp();
+    const chunk = "x".repeat(1024 * 1024 - 1); // the CR is the last byte of the first read
+    writeFiles(dir, {
+      "crlf.txt": "one\r\ntwo\r\n",
+      "split.txt": `${chunk}\r\nend\r`,
+      "cr.txt": "a\rb",
+    });
+    const paths = ["crlf.txt", "split.txt", "cr.txt"];
+    expect(
+      await checkRefs(
+        dir,
+        paths.map((path) => ({ path })),
+      ),
+    ).toEqual([
+      { path: "crlf.txt", hash: sha256("one\ntwo\n") },
+      { path: "split.txt", hash: sha256(`${chunk}\nend\r`) },
+      { path: "cr.txt", hash: sha256("a\rb") },
+    ]);
+  });
+
   test("a folder swapped for a link out after the check is not read through", async () => {
+    // Windows does not rename a folder while a file in it is open, so the swap cannot be staged.
+    if (process.platform === "win32") return;
     const dir = temp();
     const away = temp();
     writeFiles(dir, { "d/secret.txt": "decoy\n" });
     writeFiles(away, { "secret.txt": "outside\nline 2\nline 3\n" });
-    const checking = checkRefs(dir, [{ path: "d/secret.txt", line: 3 }]);
+    // Awaited from the start, so a failed swap cannot leave the refusal to a later test.
+    const checking = reason(checkRefs(dir, [{ path: "d/secret.txt", line: 3 }]));
     renameSync(join(dir, "d"), join(dir, "d-old"));
     symlinkSync(away, join(dir, "d"), "junction");
-    expect(await reason(checking)).toContain("d/secret.txt");
+    expect(await checking).toContain("d/secret.txt");
   });
 
   test("a file replaced by a FIFO does not hang the freshness check", async () => {
@@ -586,6 +614,8 @@ describe("freshness", () => {
   test("a note checked in a worktree is fresh once its work reaches the project", async () => {
     const repo = realpathSync(await makeRepo({ "a.ts": "a\n" }));
     dirs.push(repo);
+    // Git for Windows' default: a checkout writes CRLF where the commit holds LF.
+    await gitOk(repo, ["config", "core.autocrlf", "true"]);
     const tree = join(temp(), "wt");
     await gitOk(repo, ["worktree", "add", "-q", "-b", "work", tree]);
     writeFiles(tree, { "a.ts": "a from the task\n" });
