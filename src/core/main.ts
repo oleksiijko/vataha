@@ -146,7 +146,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
 
     // Feature areas add their routes here: one import and one line each.
     const routes = [
-      ...metaRoutes({ db, engines: () => engines.list() }),
+      ...metaRoutes({ db, dataDir: config.dataDir, engines: () => engines.list() }),
       ...engineRoutes({ engines }),
       ...sessionRoutes({ sessions }),
       ...projectRoutes({ db, bus, dataDir: config.dataDir }),

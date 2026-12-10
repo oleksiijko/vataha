@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
-import { SETTINGS_KEY, useAgents, useHealth, useSettings } from "@/lib/data";
+import { SETTINGS_KEY, useAgents, useHealth, useSettings, useStateQuery } from "@/lib/data";
 import {
   type NotificationPermissionState,
   turnOffNotifications,
@@ -12,6 +12,7 @@ import {
 } from "@/lib/notify";
 import { THEME_LABELS, type ThemePreference, useTheme } from "@/lib/theme";
 import { Button } from "@/ui/button";
+import { CopyButton } from "@/ui/copy-button";
 import { Hint } from "@/ui/help";
 import { AgentAvatar } from "@/ui/identity";
 import { Segmented } from "@/ui/segmented";
@@ -215,21 +216,35 @@ function DefaultAgentRow() {
 }
 
 function DataFolderRow() {
+  const state = useStateQuery();
+  const dataDir = state.data?.dataDir;
   return (
     <SettingRow
       label={
         <>
           Data folder
           <Hint label="About the data folder">
-            Vataha keeps tasks, settings and connection secrets in one folder: ~/.vataha, unless
-            VATAHA_DATA_DIR named another when Vataha started. This version doesn't report which one
-            it uses.
+            Vataha keeps tasks, settings and connection secrets in this folder. Another one can be
+            named with VATAHA_DATA_DIR when Vataha starts.
           </Hint>
         </>
       }
       description="Where Vataha keeps tasks, settings and secrets."
     >
-      <span className="text-ui text-muted-foreground">Not reported</span>
+      {dataDir ? (
+        <span className="flex min-w-0 items-center gap-1">
+          <code
+            data-testid="data-folder"
+            title={dataDir}
+            className="min-w-0 truncate font-mono text-mono"
+          >
+            {dataDir}
+          </code>
+          <CopyButton text={dataDir} label="Copy the data folder's path" />
+        </span>
+      ) : (
+        <Skeleton className="h-4 w-40" />
+      )}
     </SettingRow>
   );
 }

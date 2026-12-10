@@ -121,6 +121,7 @@ function task(seed: TaskSeed, n: number, now: number): Task {
 
 export function sampleState(now = Date.now()): State {
   return {
+    dataDir: "/Users/sample/.vataha",
     projects: [
       {
         id: SAMPLE_PROJECT_ID,

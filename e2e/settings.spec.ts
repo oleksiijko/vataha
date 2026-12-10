@@ -800,6 +800,17 @@ test.describe("settings, against the real core", () => {
     }
   });
 
+  test("General shows the data folder the core uses", async ({ page }) => {
+    await openApp(page, "/settings", { sample: false });
+    const dataDir = process.env.VATAHA_E2E_DATA_DIR ?? "";
+    await expect(page.getByTestId("data-folder")).toHaveText(dataDir);
+    await expect(page.getByRole("button", { name: "Copy the data folder's path" })).toBeVisible();
+    await page.getByRole("button", { name: "About the data folder" }).click();
+    const help = page.getByText(/Vataha keeps tasks, settings and connection secrets/);
+    await expect(help).toBeVisible();
+    await expect(help).not.toContainText("~/");
+  });
+
   test("the theme survives a reload", async ({ page }) => {
     await page.emulateMedia({ colorScheme: "light" });
     await openApp(page, "/settings", { sample: false });
