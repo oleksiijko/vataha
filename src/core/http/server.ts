@@ -144,7 +144,8 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           return errorResponse(400, "Expected a WebSocket upgrade");
         }
         if (/^\/(api|mcp)(\/|$)/.test(url.pathname)) {
-          return errorResponse(404, `No route for ${req.method} ${url.pathname}`);
+          // Never the path: a mistyped method on /mcp/:mcpKey would reflect the secret key.
+          return errorResponse(404, "No such route");
         }
         return serveUi(options.uiDir, url.pathname);
       },

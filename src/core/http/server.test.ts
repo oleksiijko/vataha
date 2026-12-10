@@ -31,9 +31,7 @@ describe("core API", () => {
       tasks: [],
       rooms: [],
       flows: [],
-      engines: expect.arrayContaining([
-        expect.objectContaining({ id: "claude-code", builtin: true }),
-      ]),
+      engines: [expect.objectContaining({ id: "fake", builtin: true })],
     });
   });
 
@@ -56,11 +54,19 @@ describe("core API", () => {
     expect(localhost.status).toBe(200);
   });
 
-  test("unknown /api and /mcp paths answer JSON 404, never the UI", async () => {
-    for (const path of ["/api/nope", "/mcp/nope"]) {
-      const res = await core.api(path);
+  test("unknown /api and /mcp paths answer JSON 404, never the UI, and never echo the path", async () => {
+    const key = "k".repeat(32);
+    for (const [method, path] of [
+      ["GET", "/api/nope"],
+      ["GET", "/mcp"],
+      ["PUT", `/mcp/${key}`],
+    ] as const) {
+      const res = await core.api(path, { method });
       expect(res.status).toBe(404);
-      expect(await res.json()).toEqual({ error: expect.stringContaining(path) });
+      const body = await res.json();
+      expect(body).toEqual({ error: expect.any(String) });
+      // An MCP key is a secret; a mistyped method must not reflect it into a log or page.
+      expect(body.error).not.toContain(path);
     }
   });
 });
