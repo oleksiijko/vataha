@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { realpathSync, rmSync } from "node:fs";
+import { realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { makeTempDir } from "../testing";
 import { bunLine } from "../workspaces/test-repo";
 import { isProcessRunning } from "./process";
@@ -109,4 +110,34 @@ test("the call returns on time even when a descendant left the process group", a
   );
   expect(result).toMatchObject({ exitCode: null, timedOut: true });
   expect(Date.now() - started).toBeLessThan(5_000);
+});
+
+test("a command still running when the core exits is killed outright", async () => {
+  // A command that ignores SIGTERM, inside a helper "core" that aborts it and exits at once,
+  // as the core does on shutdown. The grace period never comes, so only the exit hook can
+  // stop the command.
+  const line = bunLine(
+    "process.on('SIGTERM', () => {}); console.log('pid=' + process.pid); setTimeout(() => {}, 15000)",
+  );
+  const script = join(cwd, "core.ts");
+  writeFileSync(
+    script,
+    [
+      `import { runShellCommand } from ${JSON.stringify(join(import.meta.dir, "shell.ts"))};`,
+      "const controller = new AbortController();",
+      "let seen = '';",
+      `void runShellCommand(${JSON.stringify(line)}, { cwd: ${JSON.stringify(cwd)}, timeoutMs: 600000, tailBytes: 1024, signal: controller.signal, onOutput: (t) => { seen += t; process.stdout.write(t); } });`,
+      "while (!seen.includes('pid=')) await Bun.sleep(20);",
+      "controller.abort();",
+      "process.exit(0);",
+    ].join("\n"),
+  );
+  const core = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "inherit" });
+  const output = await new Response(core.stdout).text();
+  await core.exited;
+  const pid = printedPid(output);
+  expect(pid).toBeGreaterThan(0);
+  const deadline = Date.now() + 3_000;
+  while (isProcessRunning(pid) && Date.now() < deadline) await Bun.sleep(20);
+  expect(isProcessRunning(pid)).toBe(false);
 });
