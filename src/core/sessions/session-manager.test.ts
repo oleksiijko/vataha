@@ -1,0 +1,705 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import type { BusEventFrame, Item, ItemOfKind, Session, Turn } from "@shared/contracts";
+import { newId, randomHex } from "@shared/ids";
+import { z } from "zod";
+import { type Bus, createBus } from "../bus";
+import { type Db, openDatabase } from "../db/db";
+import { getSession, getTurn, insertRow, listItems, listTurns, turnToRow } from "../db/rows";
+import { createEngineRegistry, FAKE_AGENT_PATH, fakeEngine } from "../engines/registry";
+import type { EngineRegistry } from "../engines/types";
+import { startServer } from "../http/server";
+import { createWsHub } from "../http/ws";
+import { makeTempDir } from "../testing";
+import {
+  createSessionManager,
+  markInterruptedTurns,
+  type SessionManagerDeps,
+  type SessionManagerService,
+  sessionRoutes,
+} from "./session-manager";
+import type { CreateSessionInput, PermissionPolicy } from "./types";
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+function tempDir(): string {
+  const dir = makeTempDir();
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function until<T>(read: () => T | null | undefined | false, ms = 10_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = read();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error("Timed out waiting");
+    await Bun.sleep(10);
+  }
+}
+
+interface Harness {
+  db: Db;
+  bus: Bus;
+  events: BusEventFrame[];
+  engines: EngineRegistry;
+  sessions: SessionManagerService;
+  create(input?: Partial<CreateSessionInput>): Session;
+  /** A new manager over the same database, as after a core restart. */
+  restart(): Promise<SessionManagerService>;
+  items(sessionId: string): Item[];
+  ended(turnId: string): Promise<Turn>;
+}
+
+function setup(overrides: Partial<SessionManagerDeps> = {}): Harness {
+  const db = openDatabase(tempDir());
+  cleanups.push(() => db.close());
+  const bus = createBus();
+  const events: BusEventFrame[] = [];
+  bus.onAny((frame) => events.push(frame));
+  const engines = createEngineRegistry({ db, bus, builtins: [fakeEngine()] });
+  const make = () => {
+    const manager = createSessionManager({ db, bus, engines, ...overrides });
+    cleanups.push(() => manager.stopAll());
+    return manager;
+  };
+  const harness: Harness = {
+    db,
+    bus,
+    events,
+    engines,
+    sessions: make(),
+    create: (input = {}) =>
+      harness.sessions.create({
+        kind: "task",
+        taskId: null,
+        engineId: "fake",
+        cwd: tempDir(),
+        model: null,
+        engineMode: null,
+        autonomy: "ask",
+        role: "crew",
+        preamble: null,
+        ...input,
+      }),
+    async restart() {
+      await harness.sessions.stopAll();
+      harness.sessions = make();
+      return harness.sessions;
+    },
+    items: (sessionId) => harness.sessions.pageItems(sessionId, { limit: 500 }).items,
+    ended: (turnId) =>
+      until(() => {
+        const turn = getTurn(db, turnId);
+        return turn && turn.status !== "running" ? turn : null;
+      }),
+  };
+  return harness;
+}
+
+const ofKind = <K extends Item["kind"]>(items: Item[], kind: K) =>
+  items.filter((i): i is ItemOfKind<K> => i.kind === kind);
+const texts = (items: Item[]) =>
+  items.flatMap((i) => (i.kind === "agent_message" || i.kind === "user_message" ? [i.text] : []));
+
+async function promptTurn(h: Harness, sessionId: string, text: string): Promise<Turn> {
+  const started = await h.sessions.prompt(sessionId, { text, origin: "user" });
+  if (!("turnId" in started)) throw new Error("expected the prompt to start a turn");
+  return h.ended(started.turnId);
+}
+
+describe("SessionManager", () => {
+  test("streams every item kind and persists it in order", async () => {
+    const h = setup();
+    const session = h.create({ autonomy: "free" });
+    const turn = await promptTurn(
+      h,
+      session.id,
+      [
+        "reply: hello world",
+        "think: hmm",
+        "tool: Read a",
+        "plan: [~] a; b",
+        "plan: [x] a; [x] b",
+        "notice: careful",
+        "permission: Edit b",
+        "usage: 3 4",
+      ].join("\n"),
+    );
+    expect(turn).toMatchObject({
+      status: "completed",
+      stopReason: "end_turn",
+      usage: { inputTokens: 3, outputTokens: 4, totalTokens: 7 },
+    });
+
+    const items = h.items(session.id);
+    expect(items.map((i) => i.kind)).toEqual([
+      "user_message",
+      "agent_message",
+      "agent_thought",
+      "tool_call",
+      "plan",
+      "notice",
+      "tool_call",
+      "agent_message",
+    ]);
+    expect(items.every((i) => i.turnId === turn.id)).toBe(true);
+    expect(texts(items)).toEqual([
+      expect.stringContaining("reply: hello world"),
+      "hello world",
+      "permission: allow-once",
+    ]);
+    expect(ofKind(items, "agent_thought")[0]?.text).toBe("hmm");
+    const [read, edit] = ofKind(items, "tool_call");
+    expect(read).toMatchObject({
+      title: "Read a",
+      toolKind: "read",
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: "done: Read a" } }],
+    });
+    // Free autonomy allows without showing a permission request.
+    expect(edit).toMatchObject({ title: "Edit b", status: "completed" });
+    expect(ofKind(items, "permission")).toHaveLength(0);
+    expect(ofKind(items, "plan")[0]?.entries).toEqual([
+      { content: "a", status: "completed" },
+      { content: "b", status: "completed" },
+    ]);
+    expect(ofKind(items, "notice")[0]).toMatchObject({ level: "warning", text: "careful" });
+
+    // The bus saw the same items in the same order, and the deltas add up to the stored text.
+    const firstUpserts = [
+      ...new Map(
+        h.events.flatMap((e) => (e.t === "item.upsert" ? [[e.item.id, e.item] as const] : [])),
+      ).values(),
+    ];
+    expect(firstUpserts.map((i) => i.id)).toEqual(items.map((i) => i.id));
+    const reply = items[1];
+    const firstUpsert = h.events.find((e) => e.t === "item.upsert" && e.item.id === reply?.id);
+    const deltas = h.events.flatMap((e) =>
+      e.t === "item.delta" && e.itemId === reply?.id ? [e.delta] : [],
+    );
+    expect(deltas.length).toBeGreaterThan(0);
+    const streamed =
+      firstUpsert?.t === "item.upsert" && firstUpsert.item.kind === "agent_message"
+        ? firstUpsert.item.text + deltas.join("")
+        : null;
+    expect(streamed).toBe("hello world");
+    expect(
+      h.events
+        .filter((e) => e.t === "turn.updated")
+        .map((e) => (e.t === "turn.updated" ? e.turn.status : null)),
+    ).toEqual(["running", "completed"]);
+  }, 20_000);
+
+  test("fills in a message that is still streaming when items are paged", async () => {
+    const h = setup();
+    const session = h.create();
+    const started = await h.sessions.prompt(session.id, {
+      text: "reply: abcdefghi\ndelay: 2000",
+      origin: "user",
+    });
+    const replyId = await until(() =>
+      h.events.find((e) => e.t === "item.upsert" && e.item.kind === "agent_message")?.t ===
+      "item.upsert"
+        ? h.events.flatMap((e) =>
+            e.t === "item.upsert" && e.item.kind === "agent_message" ? [e.item.id] : [],
+          )[0]
+        : null,
+    );
+    await until(() => h.events.filter((e) => e.t === "item.delta").length >= 2);
+    const paged = h.sessions
+      .pageItems(session.id, { limit: 10 })
+      .items.find((i) => i.id === replyId);
+    expect(paged?.kind === "agent_message" ? paged.text : null).toBe("abcdefghi");
+    // Only whole messages are written; the row still holds the first chunk.
+    const stored = listItems(h.db, session.id, { limit: 10 }).items.find((i) => i.id === replyId);
+    expect(stored?.kind === "agent_message" ? stored.text : null).toBe("abc");
+    await h.sessions.cancel(session.id);
+    if ("turnId" in started) expect((await h.ended(started.turnId)).status).toBe("cancelled");
+  }, 20_000);
+
+  test("queues prompts while a turn runs and merges waiting wake digests", async () => {
+    const h = setup();
+    const session = h.create();
+    const roomId = newId();
+    const seen = { busyWhenFirstEnded: null as boolean | null };
+    const first = await h.sessions.prompt(session.id, {
+      text: "delay: 500\nreply: one",
+      origin: "user",
+    });
+    if (!("turnId" in first)) throw new Error("expected a turn");
+    h.bus.on("turn.updated", ({ turn }) => {
+      if (turn.id === first.turnId && turn.status !== "running")
+        seen.busyWhenFirstEnded = h.sessions.isBusy(session.id);
+    });
+
+    expect(await h.sessions.prompt(session.id, { text: "reply: two", origin: "user" })).toEqual({
+      queued: true,
+    });
+    await h.sessions.prompt(session.id, {
+      text: "echo-prompt\nroom says a",
+      origin: "wake",
+      wakeDepth: 1,
+      digest: { roomId, messageIds: [1, 2] },
+    });
+    await h.sessions.prompt(session.id, {
+      text: "room says b",
+      origin: "wake",
+      wakeDepth: 3,
+      digest: { roomId, messageIds: [2, 3] },
+    });
+    expect(h.sessions.isBusy(session.id)).toBe(true);
+    const queued = h.items(session.id);
+    expect(ofKind(queued, "user_message").map((i) => i.queued)).toEqual([false, true]);
+    expect(ofKind(queued, "room_digest").map((i) => i.messageIds)).toEqual([[1, 2, 3]]);
+
+    await until(
+      () => listTurns(h.db, session.id).filter((t) => t.status === "completed").length === 3,
+    );
+    expect(seen.busyWhenFirstEnded).toBe(true);
+    expect(h.sessions.isBusy(session.id)).toBe(false);
+    const turns = listTurns(h.db, session.id);
+    expect(turns.map((t) => [t.origin, t.wakeDepth])).toEqual([
+      ["user", 0],
+      ["user", 0],
+      ["wake", 3],
+    ]);
+    const items = h.items(session.id);
+    expect(items.map((i) => i.kind)).toEqual([
+      "user_message",
+      "agent_message",
+      "user_message",
+      "agent_message",
+      "room_digest",
+      "agent_message",
+    ]);
+    expect(ofKind(items, "user_message").map((i) => i.queued)).toEqual([false, false]);
+    expect(items[2]?.turnId).toBe(turns[1]?.id ?? "");
+    expect(items[4]?.turnId).toBe(turns[2]?.id ?? "");
+    expect(texts(items).at(-1)).toBe("echo-prompt\nroom says a\n\nroom says b");
+  }, 20_000);
+
+  test("cancels the running turn and carries on with the queue", async () => {
+    const h = setup();
+    const session = h.create();
+    const first = await h.sessions.prompt(session.id, {
+      text: "reply: started\ndelay: 30000",
+      origin: "user",
+    });
+    await h.sessions.prompt(session.id, { text: "reply: after", origin: "user" });
+    await until(() => texts(h.items(session.id)).includes("started"));
+    await h.sessions.cancel(session.id);
+    if (!("turnId" in first)) throw new Error("expected a turn");
+    expect(getTurn(h.db, first.turnId)).toMatchObject({
+      status: "cancelled",
+      stopReason: "cancelled",
+    });
+    await until(() => texts(h.items(session.id)).includes("after"));
+
+    // Cancelling while the engine is still starting needs no engine at all.
+    const fresh = h.create();
+    const turn = await h.sessions.prompt(fresh.id, { text: "reply: never", origin: "user" });
+    const started = Date.now();
+    await h.sessions.cancel(fresh.id);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    if ("turnId" in turn) expect((await h.ended(turn.turnId)).status).toBe("cancelled");
+    expect(texts(h.items(fresh.id))).not.toContain("never");
+  }, 20_000);
+
+  test("asks for permission and answers the engine", async () => {
+    const h = setup();
+    const session = h.create();
+    const pendingPermission = () =>
+      ofKind(h.items(session.id), "permission").find((p) => p.status === "pending");
+
+    let turn = await h.sessions.prompt(session.id, { text: "permission: Edit x", origin: "user" });
+    const asked = await until(pendingPermission);
+    expect(asked.options.map((o) => o.kind)).toEqual(["allow_once", "allow_always", "reject_once"]);
+    expect(() => h.sessions.answerPermission(asked.requestId, "nope")).toThrow("not one of");
+    h.sessions.answerPermission(asked.requestId, "allow-always");
+    if ("turnId" in turn) expect((await h.ended(turn.turnId)).status).toBe("completed");
+    expect(texts(h.items(session.id)).at(-1)).toBe("permission: allow-always");
+    expect(ofKind(h.items(session.id), "permission")[0]).toMatchObject({
+      status: "answered",
+      selectedOptionId: "allow-always",
+    });
+    expect(() => h.sessions.answerPermission(asked.requestId, "allow-once")).toThrow(
+      "already answered",
+    );
+    expect(() => h.sessions.answerPermission("unknown00000", null)).toThrow("Unknown permission");
+
+    turn = await h.sessions.prompt(session.id, { text: "permission: Delete y", origin: "user" });
+    h.sessions.answerPermission((await until(pendingPermission)).requestId, null);
+    if ("turnId" in turn) await h.ended(turn.turnId);
+    expect(texts(h.items(session.id)).at(-1)).toBe("permission: reject");
+    expect(ofKind(h.items(session.id), "tool_call").at(-1)?.status).toBe("failed");
+
+    turn = await h.sessions.prompt(session.id, { text: "permission: Move z", origin: "user" });
+    const cancelled = await until(pendingPermission);
+    await h.sessions.cancel(session.id);
+    if ("turnId" in turn) expect((await h.ended(turn.turnId)).status).toBe("cancelled");
+    expect(
+      ofKind(h.items(session.id), "permission").find((p) => p.id === cancelled.id)?.status,
+    ).toBe("cancelled");
+  }, 20_000);
+
+  test("round-trips a question and cancels it when the session stops", async () => {
+    const h = setup();
+    const session = h.create();
+    const answer = h.sessions.askUser(session.id, { text: "Which one?", options: ["a", "b"] });
+    const asked = await until(() => ofKind(h.items(session.id), "question")[0]);
+    expect(asked).toMatchObject({
+      text: "Which one?",
+      options: ["a", "b"],
+      status: "pending",
+      turnId: null,
+    });
+    expect(h.sessions.isBusy(session.id)).toBe(true);
+    h.sessions.answerQuestion(asked.requestId, "b");
+    expect(await answer).toBe("b");
+    expect(h.sessions.isBusy(session.id)).toBe(false);
+    expect(() => h.sessions.answerQuestion(asked.requestId, "a")).toThrow("already answered");
+    expect(() => h.sessions.answerQuestion("unknown00000", "a")).toThrow("Unknown question");
+
+    const second = h.sessions.askUser(session.id, { text: "Again?", options: [] });
+    await until(() => ofKind(h.items(session.id), "question")[1]);
+    await h.sessions.stop(session.id);
+    expect(second).rejects.toThrow("cancelled");
+    expect(ofKind(h.items(session.id), "question")[1]?.status).toBe("cancelled");
+    expect(h.sessions.askUser("unknown00000", { text: "x", options: [] })).rejects.toThrow(
+      "Unknown session",
+    );
+  }, 20_000);
+
+  test("reports failed turns", async () => {
+    const h = setup();
+    const session = h.create();
+    expect((await promptTurn(h, session.id, "fail: boom")).status).toBe("failed");
+    expect(ofKind(h.items(session.id), "notice").at(-1)).toMatchObject({
+      level: "error",
+      text: expect.stringContaining("boom"),
+    });
+
+    expect((await promptTurn(h, session.id, "reply: before\ncrash")).status).toBe("failed");
+    expect(ofKind(h.items(session.id), "notice").at(-1)?.text).toContain("exited with code 3");
+    // The next prompt starts the engine again.
+    expect((await promptTurn(h, session.id, "reply: back")).status).toBe("completed");
+
+    const missing = h.create({ engineId: "gone" });
+    expect((await promptTurn(h, missing.id, "hi")).status).toBe("failed");
+    expect(ofKind(h.items(missing.id), "notice").at(-1)?.text).toContain('"gone" no longer exists');
+
+    expect((await promptTurn(h, session.id, "stop: max_tokens")).stopReason).toBe("max_tokens");
+    expect(ofKind(h.items(session.id), "notice").at(-1)?.text).toContain("token limit");
+  }, 20_000);
+
+  test("marks turns left running by an earlier core as interrupted", () => {
+    const h = setup();
+    const session = h.create();
+    const turn: Turn = {
+      id: newId(),
+      sessionId: session.id,
+      origin: "user",
+      status: "running",
+      stopReason: null,
+      wakeDepth: 0,
+      usage: null,
+      startedAt: 1,
+      endedAt: null,
+    };
+    insertRow(h.db, "turns", turnToRow(turn));
+    const marked = markInterruptedTurns(h.db, h.bus, 5);
+    expect(marked).toEqual([{ ...turn, status: "interrupted", endedAt: 5 }]);
+    expect(getTurn(h.db, turn.id)?.status).toBe("interrupted");
+    expect(h.events).toContainEqual({
+      t: "turn.updated",
+      turn: { ...turn, status: "interrupted", endedAt: 5 },
+    });
+  });
+
+  test("stops an idle engine and continues its session later", async () => {
+    const h = setup({ idleStopMs: 200 });
+    const session = h.create();
+    await promptTurn(h, session.id, "echo-pid");
+    const pid = Number(texts(h.items(session.id)).at(-1));
+    const engineSessionId = getSession(h.db, session.id)?.engineSessionId;
+    expect(engineSessionId).toStartWith("fake-");
+    await until(() => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+
+    await promptTurn(h, session.id, "echo-pid");
+    expect(Number(texts(h.items(session.id)).at(-1))).not.toBe(pid);
+    // The engine session was loaded, not replaced, and its replayed history was not shown.
+    expect(getSession(h.db, session.id)?.engineSessionId).toBe(engineSessionId ?? "");
+    expect(texts(h.items(session.id))).not.toContain("(earlier reply)");
+  }, 20_000);
+
+  test("sends the preamble once and applies the model and mode", async () => {
+    const h = setup();
+    const session = h.create({
+      preamble: "You are a test.",
+      model: "fake-large",
+      engineMode: "plan",
+    });
+    await promptTurn(h, session.id, "echo-prompt");
+    expect(texts(h.items(session.id)).at(-1)).toBe("You are a test. | echo-prompt");
+    await promptTurn(h, session.id, "echo-session");
+    expect(JSON.parse(texts(h.items(session.id)).at(-1) ?? "{}")).toMatchObject({
+      model: "fake-large",
+      mode: "plan",
+      cwd: session.cwd,
+    });
+    await promptTurn(h, session.id, "echo-prompt");
+    expect(texts(h.items(session.id)).at(-1)).toBe("echo-prompt");
+    expect(h.engines.get("fake")?.models.map((m) => m.id)).toEqual(["fake-small", "fake-large"]);
+    expect(h.engines.get("fake")?.modes.map((m) => m.id)).toEqual(["default", "plan"]);
+
+    const other = h.create({ model: "gpt-unknown" });
+    await promptTurn(h, other.id, "reply: hi");
+    expect(ofKind(h.items(other.id), "notice")[0]?.text).toContain(
+      'does not offer the model "gpt-unknown"',
+    );
+  }, 20_000);
+
+  test("continues the engine session after a restart, or says it started fresh", async () => {
+    const h = setup();
+    const session = h.create();
+    await promptTurn(h, session.id, "reply: first");
+    const engineSessionId = getSession(h.db, session.id)?.engineSessionId;
+    await h.restart();
+    expect((await promptTurn(h, session.id, "reply: again")).status).toBe("completed");
+    expect(getSession(h.db, session.id)?.engineSessionId).toBe(engineSessionId ?? "");
+    expect(ofKind(h.items(session.id), "notice")).toHaveLength(0);
+
+    h.engines.addCustom({
+      id: "fake-no-load",
+      label: "Fake without load",
+      command: process.execPath,
+      args: [FAKE_AGENT_PATH],
+      env: { VATAHA_FAKE_NO_LOAD: "1" },
+    });
+    const custom = h.create({ engineId: "fake-no-load", preamble: "Remember this." });
+    await promptTurn(h, custom.id, "echo-prompt");
+    await h.restart();
+    await promptTurn(h, custom.id, "echo-prompt");
+    expect(ofKind(h.items(custom.id), "notice")[0]?.text).toContain(
+      "cannot continue an earlier session",
+    );
+    // A new engine session gets the preamble again.
+    expect(texts(h.items(custom.id)).at(-1)).toBe("Remember this. | echo-prompt");
+  }, 30_000);
+
+  test("stop holds the queue until the next prompt, also across a restart", async () => {
+    const h = setup();
+    const session = h.create();
+    const first = await h.sessions.prompt(session.id, {
+      text: "reply: x\ndelay: 30000",
+      origin: "user",
+    });
+    await h.sessions.prompt(session.id, { text: "reply: queued", origin: "user" });
+    await until(() => texts(h.items(session.id)).includes("x"));
+    await h.sessions.stop(session.id);
+    if ("turnId" in first) expect(getTurn(h.db, first.turnId)?.status).toBe("cancelled");
+    expect(h.sessions.isBusy(session.id)).toBe(false);
+    expect(ofKind(h.items(session.id), "user_message").map((i) => i.queued)).toEqual([false, true]);
+
+    const manager = await h.restart();
+    expect(manager.isBusy(session.id)).toBe(false);
+    expect(await manager.prompt(session.id, { text: "reply: new", origin: "user" })).toEqual({
+      queued: true,
+    });
+    await until(() => texts(h.items(session.id)).includes("new"));
+    expect(texts(h.items(session.id)).slice(-4)).toEqual([
+      "reply: queued",
+      "queued",
+      "reply: new",
+      "new",
+    ]);
+  }, 20_000);
+
+  test("adds notices outside turns", () => {
+    const h = setup();
+    const session = h.create();
+    const notice = h.sessions.addNotice(session.id, { level: "info", text: "setup ran" });
+    expect(notice).toMatchObject({ kind: "notice", turnId: null, seq: 1, text: "setup ran" });
+    expect(() => h.sessions.addNotice("unknown00000", { level: "info", text: "x" })).toThrow(
+      "Unknown session",
+    );
+  });
+
+  test("hands the session's MCP servers to the engine", async () => {
+    const seen: { sessionIds: string[]; auth: (string | null)[] } = { sessionIds: [], auth: [] };
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        seen.auth.push(req.headers.get("authorization"));
+        const mcp = new McpServer({ name: "test", version: "1.0.0" });
+        mcp.registerTool("echo", { inputSchema: { text: z.string() } }, ({ text }) => ({
+          content: [{ type: "text", text: `echo ${text}` }],
+        }));
+        const transport = new WebStandardStreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+          enableJsonResponse: true,
+        });
+        await mcp.connect(transport);
+        return transport.handleRequest(req);
+      },
+    });
+    cleanups.push(() => server.stop(true));
+    const key = randomHex(8);
+    const h = setup({
+      mcpServersFor: (session) => {
+        seen.sessionIds.push(session.id);
+        return [
+          {
+            name: "vataha",
+            transport: "http",
+            url: `http://127.0.0.1:${server.port}/mcp/${key}`,
+            headers: { Authorization: `Bearer ${key}` },
+          },
+        ];
+      },
+    });
+    const session = h.create();
+    expect((await promptTurn(h, session.id, 'mcp:echo {"text":"hi"}')).status).toBe("completed");
+    expect(texts(h.items(session.id)).at(-1)).toBe("mcp:echo -> echo hi");
+    expect(ofKind(h.items(session.id), "tool_call")[0]).toMatchObject({
+      title: "mcp: echo",
+      status: "completed",
+    });
+    expect(seen.sessionIds).toEqual([session.id]);
+    expect(seen.auth).toContain(`Bearer ${key}`);
+  }, 20_000);
+});
+
+describe("permission policy", () => {
+  const withPolicy = (answer: "allow" | "deny" | "ask") => {
+    const calls: Parameters<PermissionPolicy["decide"]>[0][] = [];
+    const h = setup({
+      permissionPolicy: {
+        decide(input) {
+          calls.push(input);
+          return answer;
+        },
+      },
+    });
+    return { h, calls };
+  };
+
+  test("allow answers the engine without asking and says so", async () => {
+    const { h, calls } = withPolicy("allow");
+    const session = h.create({ agentId: "agent000001" });
+    expect((await promptTurn(h, session.id, "permission: Edit x")).status).toBe("completed");
+    expect(calls).toEqual([
+      {
+        sessionId: session.id,
+        taskId: null,
+        agentId: "agent000001",
+        request: {
+          kind: "edit",
+          title: "Edit x",
+          command: ["edit", "Edit x"],
+          paths: [join(session.cwd, "fake.txt")],
+        },
+      },
+    ]);
+    const items = h.items(session.id);
+    expect(ofKind(items, "permission")).toHaveLength(0);
+    expect(ofKind(items, "notice")[0]).toMatchObject({
+      level: "info",
+      text: "Allowed by rule: Edit x",
+    });
+    expect(texts(items).at(-1)).toBe("permission: allow-once");
+  }, 20_000);
+
+  test("deny refuses with the engine's reject option, even with autonomy free", async () => {
+    const { h } = withPolicy("deny");
+    const session = h.create({ autonomy: "free" });
+    await promptTurn(h, session.id, "permission: Delete y");
+    const items = h.items(session.id);
+    expect(ofKind(items, "permission")).toHaveLength(0);
+    expect(ofKind(items, "notice")[0]).toMatchObject({
+      level: "warning",
+      text: "Refused by rule: Delete y",
+    });
+    expect(texts(items).at(-1)).toBe("permission: reject");
+  }, 20_000);
+
+  test("ask leaves the request to the user", async () => {
+    const { h, calls } = withPolicy("ask");
+    const session = h.create();
+    const turn = await h.sessions.prompt(session.id, {
+      text: "permission: Move z",
+      origin: "user",
+    });
+    const asked = await until(() => ofKind(h.items(session.id), "permission")[0]);
+    expect(asked.status).toBe("pending");
+    expect(calls).toHaveLength(1);
+    h.sessions.answerPermission(asked.requestId, "allow-once");
+    if ("turnId" in turn) await h.ended(turn.turnId);
+    expect(ofKind(h.items(session.id), "notice")).toHaveLength(0);
+  }, 20_000);
+});
+
+describe("request routes", () => {
+  test("answer permissions and questions over HTTP", async () => {
+    const h = setup();
+    const token = randomHex();
+    const server = startServer({
+      port: 0,
+      token,
+      routes: sessionRoutes({ sessions: h.sessions }),
+      hub: createWsHub({ bus: h.bus, token }),
+      uiDir: null,
+      devUiOrigin: null,
+    });
+    cleanups.push(() => server.stop(true));
+    const post = (path: string, body: unknown) =>
+      fetch(`http://127.0.0.1:${server.port}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const session = h.create();
+    const turn = await h.sessions.prompt(session.id, { text: "permission: Edit", origin: "user" });
+    const asked = await until(() => ofKind(h.items(session.id), "permission")[0]);
+    expect(
+      (await post(`/api/permissions/${asked.requestId}/answer`, { optionId: "bad" })).status,
+    ).toBe(400);
+    expect((await post(`/api/permissions/${asked.requestId}/answer`, {})).status).toBe(400);
+    const ok = await post(`/api/permissions/${asked.requestId}/answer`, { optionId: "allow-once" });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true });
+    expect(
+      (await post(`/api/permissions/${asked.requestId}/answer`, { optionId: null })).status,
+    ).toBe(409);
+    expect((await post("/api/permissions/unknown00000/answer", { optionId: null })).status).toBe(
+      404,
+    );
+    if ("turnId" in turn) await h.ended(turn.turnId);
+
+    const answer = h.sessions.askUser(session.id, { text: "Name?", options: [] });
+    const question = await until(() => ofKind(h.items(session.id), "question")[0]);
+    expect(
+      (await post(`/api/questions/${question.requestId}/answer`, { answer: " " })).status,
+    ).toBe(400);
+    expect(
+      (await post(`/api/questions/${question.requestId}/answer`, { answer: "Ada" })).status,
+    ).toBe(200);
+    expect(await answer).toBe("Ada");
+  }, 20_000);
+});

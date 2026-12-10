@@ -1,4 +1,27 @@
-import type { Autonomy, Session, SessionKind, TurnOrigin } from "@shared/contracts";
+import type {
+  Autonomy,
+  Item,
+  ItemOfKind,
+  ItemsPage,
+  Session,
+  SessionKind,
+  TurnOrigin,
+} from "@shared/contracts";
+
+/**
+ * An MCP server handed to the engine when its session is created. `http` servers go to
+ * engines that advertise HTTP MCP support as they are; other engines get them through the
+ * stdio shim `vataha mcp-shim <url>` (headers, if any, in `VATAHA_MCP_HEADERS` as JSON).
+ */
+export type McpServerSpec =
+  | { name: string; transport: "http"; url: string; headers?: Record<string, string> }
+  | {
+      name: string;
+      transport: "stdio";
+      command: string;
+      args: string[];
+      env?: Record<string, string>;
+    };
 
 export interface CreateSessionInput {
   kind: SessionKind;
@@ -14,6 +37,33 @@ export interface CreateSessionInput {
   role: "crew" | "setup";
   /** Sent ahead of the first prompt and never shown as an item; null for none. */
   preamble: string | null;
+  /** The agent the session runs, for permission rules; null or omitted when there is none. */
+  agentId?: string | null;
+}
+
+/** A permission request as a permission policy sees it. */
+export interface PermissionPolicyRequest {
+  kind: ItemOfKind<"tool_call">["toolKind"];
+  title: string;
+  /** The command the tool runs, as the engine gave it (text or argv); null when it gave none. */
+  command: string | string[] | null;
+  /** Files the tool call touches. */
+  paths: string[];
+}
+
+/**
+ * Consulted before a permission request reaches the user (section 19). "allow" and "deny"
+ * are answered by the session manager with the engine's allow-once / reject-once option and
+ * recorded as a notice; "ask" goes on as usual (autonomy `free` allows, otherwise the user
+ * is asked). The default policy always answers "ask".
+ */
+export interface PermissionPolicy {
+  decide(input: {
+    sessionId: string;
+    taskId: string | null;
+    agentId: string | null;
+    request: PermissionPolicyRequest;
+  }): "allow" | "deny" | "ask";
 }
 
 export interface PromptInput {
@@ -57,10 +107,24 @@ export interface SessionManager {
    * (the `ask_user` MCP tool). Rejects when the session stops or the question is cancelled.
    */
   askUser(sessionId: string, input: { text: string; options: string[] }): Promise<string>;
-  /** True while a turn runs or prompts are queued. */
+  /**
+   * True while a turn runs, prompts are queued (prompts held by `stop` do not count) or a
+   * permission request or question waits for the user.
+   */
   isBusy(sessionId: string): boolean;
-  /** Stops the engine child and cancels pending requests; history stays. */
+  /**
+   * Stops the engine child and cancels pending requests; history stays. A running turn ends
+   * `cancelled`; queued prompts are held and sent first when the next prompt arrives.
+   */
   stop(sessionId: string): Promise<void>;
   /** Stops every child; called once when the core shuts down. */
   stopAll(): Promise<void>;
+  /** Appends a `notice` item outside any turn (setup-command output, check results). Throws for an unknown session. */
+  addNotice(sessionId: string, input: { level: "info" | "warning" | "error"; text: string }): Item;
 }
+
+/** A page of a session's items, as `rows.ts` `listItems` returns it minus the database. */
+export type ItemPager = (
+  sessionId: string,
+  page: { before?: number | undefined; limit: number },
+) => ItemsPage;

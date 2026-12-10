@@ -1,0 +1,855 @@
+import {
+  type Autonomy,
+  autonomySchema,
+  type ITEM_BASE_KEYS,
+  type Item,
+  type ItemOfKind,
+  type ItemsPage,
+  permissionAnswerSchema,
+  questionAnswerSchema,
+  type Session,
+  type StopReason,
+  type Turn,
+  type TurnOrigin,
+  type Usage,
+} from "@shared/contracts";
+import { newId, randomHex } from "@shared/ids";
+import { SESSION_IDLE_STOP_MS } from "@shared/limits";
+import { z } from "zod";
+import type { Bus } from "../bus";
+import type { Db } from "../db/db";
+import {
+  getSession,
+  type ItemRow,
+  insertRow,
+  itemFromRow,
+  itemToRow,
+  listItems,
+  listTurnsByStatus,
+  sessionToRow,
+  turnToRow,
+} from "../db/rows";
+import {
+  AcpSession,
+  type EngineEvent,
+  type PermissionRequest,
+  type ToolEvent,
+} from "../engines/acp-session";
+import { messageOf } from "../engines/detect";
+import type { EngineRegistry } from "../engines/types";
+import { HttpError, json, type RouteModule, readBody } from "../http/server";
+import type {
+  CreateSessionInput,
+  ItemPager,
+  McpServerSpec,
+  PermissionPolicy,
+  PromptInput,
+  SessionManager,
+} from "./types";
+
+/** After a cancel, the engine gets this long to end the turn before its child is stopped. */
+export const CANCEL_GRACE_MS = 10_000;
+
+type ItemFields = Item extends infer I
+  ? I extends Item
+    ? Omit<I, (typeof ITEM_BASE_KEYS)[number]>
+    : never
+  : never;
+type TextItem = ItemOfKind<"agent_message"> | ItemOfKind<"agent_thought">;
+type ToolItem = ItemOfKind<"tool_call">;
+type PlanItem = ItemOfKind<"plan">;
+
+/** Where the events of the running turn (or, between turns, of no turn) land. */
+interface Stream {
+  turnId: string | null;
+  /** The message still receiving chunks; its text is persisted when it closes. */
+  open: { item: TextItem; messageId: string | null } | null;
+  tools: Map<string, ToolItem>;
+  plan: PlanItem | null;
+}
+
+interface Queued {
+  text: string;
+  origin: TurnOrigin;
+  wakeDepth: number;
+  digest: { roomId: string; messageIds: number[] } | null;
+  /** The user_message or room_digest item shown while queued. */
+  item: Item;
+}
+
+interface RunningTurn {
+  turn: Turn;
+  cancelRequested: boolean;
+  done: Promise<void>;
+}
+
+interface Launch {
+  model: string | null;
+  engineMode: string | null;
+  autonomy: Autonomy;
+  preamble: string | null;
+  agentId: string | null;
+}
+
+interface Live {
+  session: Session;
+  launch: Launch;
+  engine: AcpSession | null;
+  opening: Promise<AcpSession> | null;
+  /** Aborts the engine that is still opening (cancel or stop during the handshake). */
+  openAbort: AbortController | null;
+  /** The engine session is new, so the preamble goes ahead of the next prompt. */
+  sendPreamble: boolean;
+  turn: RunningTurn | null;
+  stream: Stream;
+  queue: Queued[];
+  /** Set by `stop`: the queue waits for the next prompt instead of running on its own. */
+  held: boolean;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface PendingRequest {
+  kind: "permission" | "question";
+  sessionId: string;
+  /** The engine's options, for permissions. */
+  options: PermissionRequest["options"];
+  /** Answers the request (the value may be null for a permission rejected without a reject option) or cancels it. */
+  settle(value: string | null, status: "answered" | "cancelled"): void;
+}
+
+export interface SessionManagerDeps {
+  db: Db;
+  bus: Bus;
+  engines: Pick<EngineRegistry, "get" | "rememberChoices">;
+  /** MCP servers handed to the engine when its session opens (section 8). */
+  mcpServersFor?: (session: Session) => McpServerSpec[];
+  /** Rules consulted before a permission request reaches the user; by default always "ask". */
+  permissionPolicy?: PermissionPolicy;
+  idleStopMs?: number;
+  cancelGraceMs?: number;
+}
+
+export interface SessionManagerService extends SessionManager {
+  /** Items with a still-streaming message's text filled in (`GET /api/tasks/:id/items`). */
+  pageItems: ItemPager;
+}
+
+const launchRowSchema = z.object({
+  model: z.string().nullable(),
+  engine_mode: z.string().nullable(),
+  autonomy: autonomySchema,
+  preamble: z.string().nullable(),
+  agent_id: z.string().nullable(),
+});
+
+/** The command a tool call runs, when the engine put one in its input. */
+const commandInputSchema = z.object({ command: z.union([z.string(), z.array(z.string())]) });
+
+const ASK_ALWAYS: PermissionPolicy = { decide: () => "ask" };
+
+const STOP_NOTICES: Partial<Record<StopReason, string>> = {
+  max_tokens: "The engine stopped because it reached its token limit.",
+  max_turn_requests: "The engine stopped because it reached its limit of requests for one turn.",
+  refusal: "The engine refused to continue.",
+};
+
+/**
+ * Marks turns left `running` by an earlier core run as `interrupted` and announces each with
+ * `turn.updated`. Call it once at boot, after every service listening to the bus exists.
+ */
+export function markInterruptedTurns(db: Db, bus: Bus, now = Date.now()): Turn[] {
+  const turns = listTurnsByStatus(db, "running").map(
+    (turn): Turn => ({ ...turn, status: "interrupted", endedAt: now }),
+  );
+  const update = db.query("UPDATE turns SET status = ?1, ended_at = ?2 WHERE id = ?3");
+  for (const turn of turns) update.run(turn.status, turn.endedAt, turn.id);
+  for (const turn of turns) bus.emit("turn.updated", { turn });
+  return turns;
+}
+
+export function createSessionManager(deps: SessionManagerDeps): SessionManagerService {
+  const { db, bus } = deps;
+  const mcpServersFor = deps.mcpServersFor ?? (() => []);
+  const permissionPolicy = deps.permissionPolicy ?? ASK_ALWAYS;
+  const idleStopMs = deps.idleStopMs ?? SESSION_IDLE_STOP_MS;
+  const cancelGraceMs = deps.cancelGraceMs ?? CANCEL_GRACE_MS;
+  const lives = new Map<string, Live>();
+  const pending = new Map<string, PendingRequest>();
+
+  // ─── Items ─────────────────────────────────────────────────────────────────────────────
+
+  const nextSeqQuery = db.query<{ seq: number }, [string]>(
+    "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM items WHERE session_id = ?1",
+  );
+  const nextSeq = (sessionId: string) => nextSeqQuery.get(sessionId)?.seq ?? 1;
+  const updateItemQuery = db.query(
+    "UPDATE items SET turn_id = $turn_id, seq = $seq, data = $data, updated_at = $updated_at WHERE id = $id",
+  );
+
+  function addItem<F extends ItemFields>(sessionId: string, turnId: string | null, fields: F) {
+    const now = Date.now();
+    const item = {
+      ...fields,
+      id: newId(),
+      sessionId,
+      turnId,
+      seq: nextSeq(sessionId),
+      createdAt: now,
+      updatedAt: now,
+    };
+    insertRow(db, "items", itemToRow(item));
+    bus.emit("item.upsert", { item });
+    return item;
+  }
+
+  function saveItem<I extends Item>(item: I): I {
+    const saved = { ...item, updatedAt: Date.now() };
+    const row = itemToRow(saved);
+    updateItemQuery.run({
+      id: row.id,
+      turn_id: row.turn_id,
+      seq: row.seq,
+      data: row.data,
+      updated_at: row.updated_at,
+    });
+    bus.emit("item.upsert", { item: saved });
+    return saved;
+  }
+
+  // ─── Loading ───────────────────────────────────────────────────────────────────────────
+
+  const emptyStream = (turnId: string | null): Stream => ({
+    turnId,
+    open: null,
+    tools: new Map(),
+    plan: null,
+  });
+
+  function load(sessionId: string): Live {
+    const existing = lives.get(sessionId);
+    if (existing) return existing;
+    const session = getSession(db, sessionId);
+    if (!session) throw new HttpError(404, `Unknown session ${sessionId}`);
+    const row = launchRowSchema.parse(
+      db
+        .query(
+          "SELECT model, engine_mode, autonomy, preamble, agent_id FROM sessions WHERE id = ?1",
+        )
+        .get(sessionId),
+    );
+    // Prompts still queued when an earlier core stopped were never sent: they wait for the
+    // next prompt, like prompts held by `stop`.
+    const queue = db
+      .query<ItemRow, [string]>(
+        "SELECT * FROM items WHERE session_id = ?1 AND kind = 'user_message' AND json_extract(data, '$.queued') = 1 ORDER BY seq",
+      )
+      .all(sessionId)
+      .map(itemFromRow)
+      .flatMap((item): Queued[] =>
+        item.kind === "user_message"
+          ? [{ text: item.text, origin: "user", wakeDepth: 0, digest: null, item }]
+          : [],
+      );
+    const live: Live = {
+      session,
+      launch: {
+        model: row.model,
+        engineMode: row.engine_mode,
+        autonomy: row.autonomy,
+        preamble: row.preamble,
+        agentId: row.agent_id,
+      },
+      engine: null,
+      opening: null,
+      openAbort: null,
+      sendPreamble: false,
+      turn: null,
+      stream: emptyStream(null),
+      queue,
+      held: queue.length > 0,
+      idleTimer: null,
+    };
+    lives.set(sessionId, live);
+    return live;
+  }
+
+  // ─── Engine events ─────────────────────────────────────────────────────────────────────
+
+  /** Persists the streaming message's text; the next chunk starts a new message. */
+  function closeText(live: Live): void {
+    const open = live.stream.open;
+    if (!open) return;
+    live.stream.open = null;
+    saveItem(open.item);
+  }
+
+  function applyText(live: Live, event: Extract<EngineEvent, { type: "text" }>): void {
+    const open = live.stream.open;
+    if (open && open.item.kind === event.kind && open.messageId === event.messageId) {
+      open.item = { ...open.item, text: open.item.text + event.text };
+      bus.emit("item.delta", {
+        sessionId: live.session.id,
+        itemId: open.item.id,
+        delta: event.text,
+      });
+      return;
+    }
+    closeText(live);
+    const item = addItem(live.session.id, live.stream.turnId, {
+      kind: event.kind,
+      text: event.text,
+    });
+    live.stream.open = { item, messageId: event.messageId };
+  }
+
+  function applyTool(live: Live, tool: ToolEvent): void {
+    closeText(live);
+    const { toolCallId, ...changes } = tool;
+    const known = live.stream.tools.get(toolCallId);
+    const item = known
+      ? saveItem({ ...known, ...changes })
+      : addItem(live.session.id, live.stream.turnId, {
+          kind: "tool_call",
+          toolCallId,
+          title: changes.title ?? "Tool call",
+          toolKind: changes.toolKind ?? "other",
+          status: changes.status ?? "pending",
+          ...(changes.input === undefined ? {} : { input: changes.input }),
+          content: changes.content ?? [],
+          locations: changes.locations ?? [],
+        });
+    live.stream.tools.set(toolCallId, item);
+  }
+
+  function onEvent(live: Live, event: EngineEvent): void {
+    switch (event.type) {
+      case "text":
+        applyText(live, event);
+        return;
+      case "tool":
+        applyTool(live, event.tool);
+        return;
+      case "plan": {
+        closeText(live);
+        const plan = live.stream.plan;
+        live.stream.plan = plan
+          ? saveItem({ ...plan, entries: event.entries })
+          : addItem(live.session.id, live.stream.turnId, { kind: "plan", entries: event.entries });
+        return;
+      }
+      case "notice":
+        closeText(live);
+        addItem(live.session.id, live.stream.turnId, {
+          kind: "notice",
+          level: event.level,
+          text: event.text,
+        });
+        return;
+      case "choices":
+        deps.engines.rememberChoices(live.session.engineId, event.choices);
+        return;
+    }
+  }
+
+  // ─── Permissions and questions ─────────────────────────────────────────────────────────
+
+  function policyDecision(live: Live, tool: ToolItem | undefined): "allow" | "deny" | "ask" {
+    try {
+      return permissionPolicy.decide({
+        sessionId: live.session.id,
+        taskId: live.session.taskId,
+        agentId: live.launch.agentId,
+        request: {
+          kind: tool?.toolKind ?? "other",
+          title: tool?.title ?? "Tool call",
+          command: commandInputSchema.safeParse(tool?.input).data?.command ?? null,
+          paths: tool?.locations.map((l) => l.path) ?? [],
+        },
+      });
+    } catch (error) {
+      // A broken rule must not decide anything: the user is asked instead.
+      console.error(`[sessions] the permission policy failed for ${live.session.id}:`, error);
+      return "ask";
+    }
+  }
+
+  /** Resolves with the option to answer the engine with, or null for "cancelled". */
+  function onPermission(
+    live: Live,
+    request: PermissionRequest,
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    applyTool(live, request.tool);
+    const tool = live.stream.tools.get(request.tool.toolCallId);
+    const option = (...kinds: PermissionRequest["options"][number]["kind"][]) =>
+      kinds.map((kind) => request.options.find((o) => o.kind === kind)).find((o) => o) ?? null;
+
+    const decision = policyDecision(live, tool);
+    const allow = option("allow_once", "allow_always");
+    // An "allow" the engine offers no allow option for goes to the user.
+    if (decision === "deny" || (decision === "allow" && allow)) {
+      const chosen = decision === "allow" ? allow : option("reject_once", "reject_always");
+      addItem(live.session.id, live.stream.turnId, {
+        kind: "notice",
+        level: decision === "allow" ? "info" : "warning",
+        text: `${decision === "allow" ? "Allowed" : "Refused"} by rule: ${tool?.title ?? "Tool call"}`,
+      });
+      return Promise.resolve(chosen?.id ?? null);
+    }
+    if (live.launch.autonomy === "free" && allow) return Promise.resolve(allow.id);
+
+    const requestId = newId();
+    let item: ItemOfKind<"permission"> = addItem(live.session.id, live.stream.turnId, {
+      kind: "permission",
+      requestId,
+      toolCallId: request.tool.toolCallId,
+      options: request.options,
+      status: "pending",
+      selectedOptionId: null,
+    });
+    return new Promise((resolve) => {
+      const settle = (optionId: string | null, status: "answered" | "cancelled") => {
+        if (!pending.delete(requestId)) return;
+        signal.removeEventListener("abort", onAbort);
+        item = saveItem({ ...item, status, selectedOptionId: optionId });
+        resolve(optionId);
+      };
+      const onAbort = () => settle(null, "cancelled");
+      pending.set(requestId, {
+        kind: "permission",
+        sessionId: live.session.id,
+        options: request.options,
+        settle,
+      });
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  function findRequestItem(kind: "permission" | "question", requestId: string): boolean {
+    return (
+      db
+        .query(
+          "SELECT 1 FROM items WHERE kind = ?1 AND json_extract(data, '$.requestId') = ?2 LIMIT 1",
+        )
+        .get(kind, requestId) !== null
+    );
+  }
+
+  function pendingRequest(kind: "permission" | "question", requestId: string): PendingRequest {
+    const request = pending.get(requestId);
+    if (request?.kind === kind) return request;
+    if (findRequestItem(kind, requestId)) {
+      throw new HttpError(409, `This ${kind} was already answered or cancelled`);
+    }
+    throw new HttpError(404, `Unknown ${kind} ${requestId}`);
+  }
+
+  /** Answers every pending permission of the session "cancelled" and cancels its questions. */
+  function cancelPending(sessionId: string): void {
+    for (const request of [...pending.values()]) {
+      if (request.sessionId === sessionId) request.settle(null, "cancelled");
+    }
+  }
+
+  // ─── Turns ─────────────────────────────────────────────────────────────────────────────
+
+  function startIdleTimer(live: Live): void {
+    if (live.idleTimer) clearTimeout(live.idleTimer);
+    live.idleTimer = setTimeout(() => {
+      live.idleTimer = null;
+      const waiting = [...pending.values()].some((r) => r.sessionId === live.session.id);
+      if (live.turn || live.opening || waiting) return;
+      const engine = live.engine;
+      live.engine = null;
+      engine?.close().catch((error: unknown) => {
+        console.error(`[sessions] stopping idle engine of ${live.session.id} failed:`, error);
+      });
+    }, idleStopMs);
+    live.idleTimer.unref();
+  }
+
+  async function openEngine(live: Live): Promise<AcpSession> {
+    const { session } = live;
+    const engine = deps.engines.get(session.engineId);
+    if (!engine) throw new Error(`The engine "${session.engineId}" no longer exists`);
+    if (engine.status && !engine.status.installed) {
+      throw new Error(
+        `${engine.label} is not available: ${engine.status.problem}. ${engine.installHint}`,
+      );
+    }
+    const abort = new AbortController();
+    live.openAbort = abort;
+    let current: AcpSession | null = null;
+    const opened = await AcpSession.open({
+      signal: abort.signal,
+      launch: engine.launch,
+      cwd: session.cwd,
+      mcpServers: mcpServersFor(session),
+      resumeId: session.engineSessionId,
+      model: live.launch.model,
+      mode: live.launch.engineMode,
+      handlers: {
+        onEvent: (event) => onEvent(live, event),
+        onPermission: (request, signal) => onPermission(live, request, signal),
+        onExit: (problem) => {
+          if (current === null || live.engine !== current) return;
+          live.engine = null;
+          // A running turn reports the failure through its prompt; between turns, say why
+          // the next one starts a new child.
+          if (!live.turn) console.error(`[sessions] engine of ${session.id} ended: ${problem}`);
+        },
+      },
+    });
+    if (abort.signal.aborted) {
+      await opened.session.close();
+      throw new Error("The session was stopped while its engine started");
+    }
+    if (opened.engineSessionId !== session.engineSessionId) {
+      db.query("UPDATE sessions SET engine_session_id = ?1 WHERE id = ?2").run(
+        opened.engineSessionId,
+        session.id,
+      );
+      live.session = { ...session, engineSessionId: opened.engineSessionId };
+    }
+    live.sendPreamble = opened.fresh;
+    deps.engines.rememberChoices(session.engineId, opened.choices);
+    for (const text of opened.notices) {
+      addItem(session.id, live.stream.turnId, { kind: "notice", level: "warning", text });
+    }
+    current = opened.session;
+    live.engine = current;
+    return current;
+  }
+
+  function ensureEngine(live: Live): Promise<AcpSession> {
+    if (live.engine?.alive) return Promise.resolve(live.engine);
+    live.opening ??= openEngine(live).finally(() => {
+      live.opening = null;
+      live.openAbort = null;
+    });
+    return live.opening;
+  }
+
+  function startTurn(live: Live, entry: Omit<Queued, "item">, queuedItem: Item | null): Turn {
+    if (live.idleTimer) clearTimeout(live.idleTimer);
+    live.idleTimer = null;
+    closeText(live);
+    const turn: Turn = {
+      id: newId(),
+      sessionId: live.session.id,
+      origin: entry.origin,
+      status: "running",
+      stopReason: null,
+      wakeDepth: entry.wakeDepth,
+      usage: null,
+      startedAt: Date.now(),
+      endedAt: null,
+    };
+    insertRow(db, "turns", turnToRow(turn));
+    live.stream = emptyStream(turn.id);
+    bus.emit("turn.updated", { turn });
+    if (queuedItem) {
+      // Moves to the end of the chat, where the turn it starts begins.
+      saveItem({
+        ...queuedItem,
+        turnId: turn.id,
+        seq: nextSeq(live.session.id),
+        ...(queuedItem.kind === "user_message" ? { queued: false } : {}),
+      });
+    } else if (entry.digest) {
+      addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
+    } else {
+      addItem(live.session.id, turn.id, { kind: "user_message", text: entry.text, queued: false });
+    }
+    const running: RunningTurn = { turn, cancelRequested: false, done: Promise.resolve() };
+    live.turn = running;
+    running.done = runTurn(live, running, entry.text);
+    return turn;
+  }
+
+  async function runTurn(live: Live, running: RunningTurn, text: string): Promise<void> {
+    let result: { stopReason: StopReason; usage: Usage | null } | null = null;
+    let failure: unknown = null;
+    try {
+      const engine = await ensureEngine(live);
+      if (!running.cancelRequested) {
+        const preamble = live.sendPreamble ? live.launch.preamble : null;
+        live.sendPreamble = false;
+        result = await engine.prompt(preamble ? [preamble, text] : [text]);
+      }
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      finishTurn(live, running, result, failure);
+    } catch (error) {
+      // Only the database can fail here; free the session so the next prompt is not stuck.
+      console.error(`[sessions] ending turn ${running.turn.id} failed:`, error);
+      if (live.turn === running) live.turn = null;
+    }
+  }
+
+  function finishTurn(
+    live: Live,
+    running: RunningTurn,
+    result: { stopReason: StopReason; usage: Usage | null } | null,
+    failure: unknown,
+  ): void {
+    closeText(live);
+    const cancelled = running.cancelRequested || result?.stopReason === "cancelled";
+    const status = cancelled ? "cancelled" : failure ? "failed" : "completed";
+    if (status === "failed") {
+      addItem(live.session.id, running.turn.id, {
+        kind: "notice",
+        level: "error",
+        text: `The turn failed: ${messageOf(failure)}`,
+      });
+    }
+    const stopNotice = result && STOP_NOTICES[result.stopReason];
+    if (stopNotice) {
+      addItem(live.session.id, running.turn.id, {
+        kind: "notice",
+        level: "warning",
+        text: stopNotice,
+      });
+    }
+    cancelPending(live.session.id);
+    const turn: Turn = {
+      ...running.turn,
+      status,
+      stopReason: result?.stopReason ?? (cancelled ? "cancelled" : null),
+      usage: result?.usage ?? null,
+      endedAt: Date.now(),
+    };
+    const row = turnToRow(turn);
+    db.query(
+      "UPDATE turns SET status = ?1, stop_reason = ?2, usage = ?3, ended_at = ?4 WHERE id = ?5",
+    ).run(row.status, row.stop_reason, row.usage, row.ended_at, row.id);
+    live.turn = null;
+    live.stream = emptyStream(null);
+    // The queue is still intact here, so `isBusy` already says whether another turn follows.
+    bus.emit("turn.updated", { turn });
+    runNext(live);
+  }
+
+  function runNext(live: Live): void {
+    const next = !live.held && !live.turn ? live.queue.shift() : undefined;
+    if (next) startTurn(live, next, next.item);
+    else if (!live.turn) startIdleTimer(live);
+  }
+
+  function enqueue(live: Live, input: PromptInput): void {
+    closeText(live);
+    const wakeDepth = input.wakeDepth ?? 0;
+    if (input.digest) {
+      const digest = input.digest;
+      const waiting = live.queue.find((q) => q.digest?.roomId === digest.roomId);
+      if (waiting?.digest && waiting.item.kind === "room_digest") {
+        waiting.text = `${waiting.text}\n\n${input.text}`;
+        waiting.wakeDepth = Math.max(waiting.wakeDepth, wakeDepth);
+        const messageIds = [...new Set([...waiting.digest.messageIds, ...digest.messageIds])];
+        waiting.digest = { roomId: digest.roomId, messageIds };
+        waiting.item = saveItem({ ...waiting.item, messageIds });
+        return;
+      }
+      const item = addItem(live.session.id, null, { kind: "room_digest", ...digest });
+      live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest, item });
+      return;
+    }
+    const item = addItem(live.session.id, null, {
+      kind: "user_message",
+      text: input.text,
+      queued: true,
+    });
+    live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest: null, item });
+  }
+
+  async function cancelTurn(live: Live, running: RunningTurn): Promise<void> {
+    running.cancelRequested = true;
+    live.openAbort?.abort();
+    const engine = live.engine;
+    if (engine) {
+      try {
+        await engine.cancel();
+      } catch (error) {
+        console.error(`[sessions] sending cancel to ${live.session.id} failed:`, error);
+      }
+    }
+    cancelPending(live.session.id);
+    // An engine that ignores the cancel is stopped; the turn then ends cancelled.
+    const timer = setTimeout(() => {
+      if (live.turn !== running || live.engine !== engine) return;
+      live.engine = null;
+      engine?.close().catch((error: unknown) => {
+        console.error(`[sessions] stopping ${live.session.id} after cancel failed:`, error);
+      });
+    }, cancelGraceMs);
+    await running.done;
+    clearTimeout(timer);
+  }
+
+  async function stop(sessionId: string): Promise<void> {
+    const live = lives.get(sessionId);
+    if (!live) return;
+    live.openAbort?.abort();
+    if (live.idleTimer) clearTimeout(live.idleTimer);
+    live.idleTimer = null;
+    if (live.queue.length > 0) live.held = true;
+    const running = live.turn;
+    if (running) running.cancelRequested = true;
+    cancelPending(sessionId);
+    const engine = live.engine;
+    live.engine = null;
+    await engine?.close();
+    await live.opening?.catch(() => {});
+    await running?.done;
+  }
+
+  // ─── The service ───────────────────────────────────────────────────────────────────────
+
+  const service: SessionManagerService = {
+    create(input: CreateSessionInput): Session {
+      const session: Session = {
+        id: newId(),
+        kind: input.kind,
+        taskId: input.taskId,
+        engineId: input.engineId,
+        engineSessionId: null,
+        cwd: input.cwd,
+        createdAt: Date.now(),
+      };
+      insertRow(db, "sessions", {
+        ...sessionToRow(session, randomHex()),
+        model: input.model,
+        engine_mode: input.engineMode,
+        autonomy: input.autonomy,
+        role: input.role,
+        preamble: input.preamble,
+        agent_id: input.agentId ?? null,
+      });
+      return session;
+    },
+
+    async prompt(sessionId, input) {
+      const live = load(sessionId);
+      live.held = false;
+      if (live.turn || live.queue.length > 0) {
+        enqueue(live, input);
+        runNext(live);
+        return { queued: true };
+      }
+      const entry = {
+        text: input.text,
+        origin: input.origin,
+        wakeDepth: input.wakeDepth ?? 0,
+        digest: input.digest ?? null,
+      };
+      return { turnId: startTurn(live, entry, null).id };
+    },
+
+    async cancel(sessionId) {
+      const live = lives.get(sessionId);
+      if (live?.turn) await cancelTurn(live, live.turn);
+    },
+
+    answerPermission(requestId, optionId) {
+      const request = pendingRequest("permission", requestId);
+      if (optionId === null) {
+        // Rejecting answers with the engine's own reject option; without one, "cancelled".
+        const reject =
+          request.options.find((o) => o.kind === "reject_once") ??
+          request.options.find((o) => o.kind === "reject_always");
+        request.settle(reject?.id ?? null, "answered");
+        return;
+      }
+      if (!request.options.some((o) => o.id === optionId)) {
+        throw new HttpError(400, `"${optionId}" is not one of this permission's options`);
+      }
+      request.settle(optionId, "answered");
+    },
+
+    answerQuestion(requestId, answer) {
+      pendingRequest("question", requestId).settle(answer, "answered");
+    },
+
+    async askUser(sessionId, input) {
+      const live = load(sessionId);
+      closeText(live);
+      const requestId = newId();
+      let item: ItemOfKind<"question"> = addItem(sessionId, live.stream.turnId, {
+        kind: "question",
+        requestId,
+        text: input.text,
+        options: input.options,
+        status: "pending",
+        answer: null,
+      });
+      return new Promise((resolve, reject) => {
+        pending.set(requestId, {
+          kind: "question",
+          sessionId,
+          options: [],
+          settle(answer, status) {
+            if (!pending.delete(requestId)) return;
+            item = saveItem({ ...item, status, answer });
+            if (status === "cancelled" || answer === null)
+              reject(new Error("The question was cancelled"));
+            else resolve(answer);
+          },
+        });
+      });
+    },
+
+    isBusy(sessionId) {
+      const live = lives.get(sessionId);
+      if (!live) return false;
+      if (live.turn !== null || (live.queue.length > 0 && !live.held)) return true;
+      return [...pending.values()].some((request) => request.sessionId === sessionId);
+    },
+
+    stop,
+
+    async stopAll() {
+      await Promise.all([...lives.keys()].map((id) => stop(id)));
+    },
+
+    addNotice(sessionId, input) {
+      const live = load(sessionId);
+      closeText(live);
+      return addItem(sessionId, null, { kind: "notice", level: input.level, text: input.text });
+    },
+
+    pageItems(sessionId, page): ItemsPage {
+      const result = listItems(db, sessionId, page);
+      const open = lives.get(sessionId)?.stream.open?.item;
+      if (!open) return result;
+      return { ...result, items: result.items.map((item) => (item.id === open.id ? open : item)) };
+    },
+  };
+  return service;
+}
+
+/** `POST /api/permissions/:id/answer` and `POST /api/questions/:id/answer`. */
+export function sessionRoutes(deps: { sessions: SessionManager }): RouteModule {
+  return [
+    {
+      method: "POST",
+      path: "/api/permissions/:id/answer",
+      async handler({ req, params }) {
+        const body = await readBody(req, permissionAnswerSchema);
+        deps.sessions.answerPermission(params.id ?? "", body.optionId);
+        return json({ ok: true });
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/questions/:id/answer",
+      async handler({ req, params }) {
+        const body = await readBody(req, questionAnswerSchema);
+        deps.sessions.answerQuestion(params.id ?? "", body.answer);
+        return json({ ok: true });
+      },
+    },
+  ];
+}

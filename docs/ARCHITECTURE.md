@@ -248,13 +248,20 @@ be verified on the build machine is listed as "experimental" in the UI.
 | Gemini CLI                   | `gemini --acp`                                                                              | native ACP                                                      |
 | Antigravity                  | `agy acp`                                                                                   | native ACP                                                      |
 | Claude Code                  | the `claude-agent-acp` bin from `@zed-industries/claude-agent-acp` (a dependency of Vataha) | adapter over the Claude Agent SDK; uses the user's Claude login |
-| Codex                        | the `codex-acp` bin from `@zed-industries/codex-acp` (a dependency)                         | adapter over Codex; uses the user's Codex login                 |
-| Grok Build (formerly Cursor) | its ACP server command                                                                      | verify the current command and binary name against its docs     |
+| Codex                        | the binary from `@zed-industries/codex-acp-<platform>-<arch>` (a dependency)                | adapter over Codex; uses the user's Codex login                 |
+| Grok Build (formerly Cursor) | `grok agent stdio` (version: `grok version`)                                                | from its docs; not installed on the build machine: experimental |
 | Custom                       | user-defined command and args (Settings → Engines)                                          | any ACP agent                                                   |
 | Fake                         | `bun src/core/engines/fake/agent.ts`                                                        | tests only, enabled by `VATAHA_FAKE_ENGINE=1`                   |
 
+The Claude Code adapter is run by the Bun running the core, with
+`CLAUDE_CODE_EXECUTABLE` set to the installed `claude`, so the user's version
+and login are used rather than the CLI bundled in the SDK. Codex is launched as
+the platform binary itself: the package's JS launcher runs it with `spawnSync`,
+so stopping the launcher would leave the agent running.
+
 `detect.ts` reports `{ installed, version, problem }` per engine by checking
-`requires` on `PATH` and running its version command with a timeout. Detection
+`requires` and the launch command with `resolveExecutable` (section 18) and
+running its version command with a 5 s timeout. Detection
 never blocks a request; results are cached for 60 s and refreshed on demand.
 
 Models and modes are **not** curated in Vataha. They come from what the engine
@@ -272,19 +279,35 @@ One child process per session. Responsibilities:
    fresh.
 2. Send prompts; map every `session/update` to item upserts and deltas.
 3. Turn an inbound permission request into a `permission` item, wait for the
-   answer, reply to the engine. With autonomy `free` the first allow option is
-   chosen automatically (prefer allow-once) and no item is shown as pending.
+   answer, reply to the engine. The permission policy (section 19) is asked
+   first: `allow`/`deny` answer with the engine's allow-once / reject-once option
+   and add a `notice` item instead. With autonomy `free` the first allow option
+   is chosen automatically (prefer allow-once) and no item is shown as pending.
 4. Cancel the running turn on request.
 5. Report the turn's stop reason and usage.
 6. Declare no client file-system or terminal capabilities in v0.1; engines use
    their own tools.
 
+It uses the SDK's `@agentclientprotocol/sdk/unstable` entry point (the stable
+one does not type the turn usage in `session/prompt`'s response, which the
+adapters send and turns record).
+Handshake requests time out after 90 s; a prompt has no deadline. An engine
+without HTTP MCP support gets each HTTP server as the stdio shim
+`[bun, src/cli/index.ts, "mcp-shim", url]`, with the headers as JSON in
+`VATAHA_MCP_HEADERS`. MCP URLs, headers and env values are redacted from error
+text, which reaches logs and the chat.
+
 Lifecycle: the child is started on the first prompt and stopped after 15 idle
-minutes or when the task is archived or deleted. Every child is tracked and
-killed when the core exits (exit hook plus the platform's stop signals, section 18). When the
-core starts and finds turns still `running` in the database, it marks them
-`interrupted` and sets the task to `needs_you` — the user continues with one
-click, which loads the engine session again.
+minutes or when the task is archived or deleted. Children are started and
+stopped as process trees through `platform/process.ts` (section 18). Every
+child is tracked and stopped when the core exits (exit hook plus
+SIGINT/SIGTERM/SIGHUP, SIGINT/SIGBREAK on Windows). When the core starts,
+`markInterruptedTurns(db, bus)` marks turns still `running` in the database
+`interrupted` and emits `turn.updated` for each; the task service, subscribed
+before it runs, sets the task to `needs_you` — the user continues with one
+click, which loads the engine session again. A session's launch choices (model,
+mode, autonomy, role, preamble, agent) are stored with it (migration 010) so a
+session created by an earlier run of the core can start its engine again.
 
 ### Fake engine
 
@@ -368,8 +391,15 @@ The exact interfaces, with their contracts documented, live in
 Rules that keep the system predictable:
 
 - **One turn at a time per session.** A prompt sent while a turn runs is queued
-  (shown as "queued" in the chat) and sent when the turn ends. The queue is
-  first-in, first-out; wake digests waiting in the queue are merged into one.
+  (shown as "queued" in the chat) and sent when the turn ends — however it ends,
+  cancelled and failed included. The queue is first-in, first-out; wake digests
+  for the same room waiting in the queue are merged into one. `stop` holds the
+  queue: held prompts are sent first when the next prompt arrives.
+- **Session manager extras.** `addNotice` adds a notice item outside a turn;
+  `pageItems` pages a session's items including the text still streaming (the
+  database holds a streaming message's first chunk until it closes).
+  `POST /api/permissions/:id/answer` and `POST /api/questions/:id/answer`
+  answer `{ ok: true }`.
 - **Status is derived from session events in one place** (`tasks.ts`): turn
   started → `working`; permission or question pending → `needs_you`; turn
   failed → `needs_you`; turn completed with an empty queue → `review`.

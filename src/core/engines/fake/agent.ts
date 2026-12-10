@@ -1,0 +1,469 @@
+/**
+ * A small ACP agent for tests, run as `bun src/core/engines/fake/agent.ts`. Each line of the
+ * prompt that starts with a marker does one thing, in order; other lines are ignored. A
+ * prompt with no marker gets the reply "ok".
+ *
+ *   reply: <text>        streams <text> as an agent message, in a few chunks
+ *   think: <text>        streams <text> as a thought
+ *   tool: <title>        a tool call: pending → in_progress → completed, with text output
+ *   tool-fail: <title>   a tool call that ends failed
+ *   plan: <a>; <b>       a plan; "[x] a" is completed, "[~] a" in progress, otherwise pending
+ *   notice: <text>       a warning notice
+ *   permission: <title>  an edit tool call (input {command: ["edit", <title>]}, location
+ *                        <cwd>/fake.txt) that asks permission, then replies
+ *                        "permission: <optionId>" or "permission: cancelled"; the tool call
+ *                        ends completed when allowed and failed otherwise
+ *   delay: <ms>          waits; a cancel ends the turn here with stop reason "cancelled"
+ *   usage: <in> <out>    reports this token usage for the turn
+ *   stop: <reason>       ends the turn with this stop reason (max_tokens, refusal, …)
+ *   fail: <message>      fails the prompt with this error message
+ *   crash                exits the process in the middle of the turn
+ *   echo-prompt          replies with every text block of the prompt, joined by " | "
+ *   echo-session         replies with the session's cwd, MCP servers, model and mode as JSON
+ *   echo-pid             replies with the agent's process id
+ *   mcp:<tool> <json>    calls <tool> with <json> arguments on the session's first MCP
+ *                        server, shows it as a tool call and replies "mcp:<tool> -> <result>"
+ *                        ("mcp:<tool> error -> <message>" when the call fails)
+ *
+ * `--version` prints a version and exits (engine detection). It offers the models
+ * fake-small and fake-large and the modes default and plan. Environment:
+ * VATAHA_FAKE_NO_HTTP_MCP=1 declares no HTTP MCP support (so the core uses the stdio shim);
+ * VATAHA_FAKE_NO_LOAD=1 declares no session loading. Loading replays one history message.
+ * Only protocol messages go to stdout; diagnostics go to stderr.
+ */
+import { join } from "node:path";
+import * as acp from "@agentclientprotocol/sdk/unstable";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import {
+  getDefaultEnvironment,
+  StdioClientTransport,
+} from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const VERSION = "vataha-fake-engine 1.0.0";
+const MODELS = ["fake-small", "fake-large"];
+const MODES = ["default", "plan"];
+const STOP_REASONS: readonly acp.StopReason[] = [
+  "end_turn",
+  "max_tokens",
+  "max_turn_requests",
+  "refusal",
+  "cancelled",
+];
+
+interface FakeSession {
+  cwd: string;
+  mcpServers: acp.McpServer[];
+  model: string;
+  mode: string;
+  abort: AbortController | null;
+}
+
+const sessions = new Map<string, FakeSession>();
+let counter = 0;
+const nextId = (prefix: string) => `${prefix}-${++counter}`;
+
+function configOptions(s: FakeSession): acp.SessionConfigOption[] {
+  const select = (id: string, category: string, current: string, values: string[]) =>
+    ({
+      id,
+      name: id,
+      category,
+      type: "select",
+      currentValue: current,
+      options: values.map((value) => ({ value, name: value })),
+    }) satisfies acp.SessionConfigOption;
+  return [select("model", "model", s.model, MODELS), select("mode", "mode", s.mode, MODES)];
+}
+
+function requireSession(sessionId: string): FakeSession {
+  const session = sessions.get(sessionId);
+  if (!session) throw acp.RequestError.invalidParams(undefined, `Unknown session ${sessionId}`);
+  return session;
+}
+
+class Cancelled extends Error {}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Cancelled());
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(new Cancelled());
+      },
+      { once: true },
+    );
+  });
+}
+
+function chunks(text: string): string[] {
+  const size = Math.max(1, Math.ceil(text.length / 3));
+  const parts: string[] = [];
+  for (let i = 0; i < text.length; i += size) parts.push(text.slice(i, i + size));
+  return parts;
+}
+
+function planEntries(spec: string): acp.PlanEntry[] {
+  return spec
+    .split(";")
+    .map((e) => e.trim())
+    .filter((e) => e !== "")
+    .map((entry) => {
+      const status = entry.startsWith("[x]")
+        ? "completed"
+        : entry.startsWith("[~]")
+          ? "in_progress"
+          : "pending";
+      return { content: entry.replace(/^\[[x~]\]\s*/, ""), status, priority: "medium" };
+    });
+}
+
+async function callMcpTool(
+  server: acp.McpServer | undefined,
+  tool: string,
+  args: unknown,
+): Promise<string> {
+  if (!server) throw new Error("the session has no MCP server");
+  if (typeof args !== "object" || args === null || Array.isArray(args)) {
+    throw new Error("the arguments must be a JSON object");
+  }
+  const transport =
+    "type" in server && server.type === "http"
+      ? new StreamableHTTPClientTransport(new URL(server.url), {
+          requestInit: {
+            headers: Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+          },
+        })
+      : "command" in server
+        ? new StdioClientTransport({
+            command: server.command,
+            args: server.args,
+            env: {
+              ...getDefaultEnvironment(),
+              ...Object.fromEntries(server.env.map((e) => [e.name, e.value])),
+            },
+            stderr: "inherit",
+          })
+        : null;
+  if (!transport)
+    throw new Error(`MCP server "${server.name}" uses a transport the fake engine does not speak`);
+  const client = new Client({ name: "vataha-fake-engine", version: "1.0.0" });
+  try {
+    await client.connect(transport);
+    const result = await client.callTool({
+      name: tool,
+      arguments: args as Record<string, unknown>,
+    });
+    const content = Array.isArray(result.content) ? result.content : [];
+    const text = content
+      .map((c: unknown) =>
+        typeof c === "object" && c !== null && "type" in c && c.type === "text" && "text" in c
+          ? String(c.text)
+          : "",
+      )
+      .join("");
+    if (result.isError) throw new Error(text || "the tool reported an error");
+    return text;
+  } finally {
+    await client.close();
+  }
+}
+
+async function runPrompt(
+  sessionId: string,
+  session: FakeSession,
+  prompt: acp.ContentBlock[],
+  client: acp.AgentContext,
+  signal: AbortSignal,
+): Promise<acp.PromptResponse> {
+  const update = (u: acp.SessionUpdate) =>
+    client.notify("session/update", { sessionId, update: u });
+  const stream = async (kind: "agent_message_chunk" | "agent_thought_chunk", text: string) => {
+    const messageId = nextId("msg");
+    for (const part of chunks(text)) {
+      await update({ sessionUpdate: kind, messageId, content: { type: "text", text: part } });
+    }
+  };
+  const tool = async (
+    title: string,
+    outcome: "completed" | "failed",
+    output: string,
+    kind: acp.ToolKind = "other",
+  ) => {
+    const toolCallId = nextId("tool");
+    await update({
+      sessionUpdate: "tool_call",
+      toolCallId,
+      title,
+      kind,
+      status: "pending",
+      rawInput: { title },
+    });
+    await update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress" });
+    await update({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: outcome,
+      content: [{ type: "content", content: { type: "text", text: output } }],
+      locations: [{ path: join(session.cwd, "fake.txt"), line: 1 }],
+    });
+  };
+
+  const texts = prompt.flatMap((b) => (b.type === "text" ? [b.text] : []));
+  const lines = texts.flatMap((t) => t.split("\n")).map((l) => l.trim());
+  let usage: acp.Usage | null = null;
+  let stopReason: acp.StopReason = "end_turn";
+  let acted = false;
+
+  try {
+    for (const line of lines) {
+      const marker = /^([a-z-]+):\s*(.*)$/.exec(line);
+      const mcp = /^mcp:(\S+)\s*(.*)$/.exec(line);
+      if (signal.aborted) throw new Cancelled();
+      if (mcp) {
+        acted = true;
+        const [, name = "", json = ""] = mcp;
+        const toolCallId = nextId("tool");
+        await update({
+          sessionUpdate: "tool_call",
+          toolCallId,
+          title: `mcp: ${name}`,
+          kind: "other",
+          status: "in_progress",
+        });
+        let reply: string;
+        let status: acp.ToolCallStatus = "completed";
+        try {
+          reply = `mcp:${name} -> ${await callMcpTool(session.mcpServers[0], name, json ? JSON.parse(json) : {})}`;
+        } catch (error) {
+          status = "failed";
+          reply = `mcp:${name} error -> ${error instanceof Error ? error.message : String(error)}`;
+        }
+        await update({
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          status,
+          content: [{ type: "content", content: { type: "text", text: reply } }],
+        });
+        await stream("agent_message_chunk", reply);
+        continue;
+      }
+      if (line === "crash") {
+        console.error("fake engine: crashing on request");
+        process.exit(3);
+      }
+      if (line === "echo-prompt") {
+        acted = true;
+        await stream("agent_message_chunk", texts.join(" | "));
+        continue;
+      }
+      if (line === "echo-pid") {
+        acted = true;
+        await stream("agent_message_chunk", String(process.pid));
+        continue;
+      }
+      if (line === "echo-session") {
+        acted = true;
+        const servers = session.mcpServers.map((s) =>
+          "command" in s
+            ? {
+                name: s.name,
+                type: "stdio",
+                command: s.command,
+                args: s.args,
+                env: s.env.map((e) => e.name),
+              }
+            : s.type === "acp"
+              ? { name: s.name, type: s.type }
+              : { name: s.name, type: s.type, url: s.url, headers: s.headers.map((h) => h.name) },
+        );
+        const info = {
+          cwd: session.cwd,
+          mcpServers: servers,
+          model: session.model,
+          mode: session.mode,
+        };
+        await stream("agent_message_chunk", JSON.stringify(info));
+        continue;
+      }
+      if (!marker) continue;
+      const [, name, arg = ""] = marker;
+      acted = true;
+      switch (name) {
+        case "reply":
+          await stream("agent_message_chunk", arg);
+          break;
+        case "think":
+          await stream("agent_thought_chunk", arg);
+          break;
+        case "tool":
+          await tool(arg, "completed", `done: ${arg}`, "read");
+          break;
+        case "tool-fail":
+          await tool(arg, "failed", `failed: ${arg}`, "execute");
+          break;
+        case "plan":
+          await update({ sessionUpdate: "plan", entries: planEntries(arg) });
+          break;
+        case "notice":
+          await update({ sessionUpdate: "notice", severity: "warning", title: arg });
+          break;
+        case "permission": {
+          const toolCallId = nextId("tool");
+          await update({
+            sessionUpdate: "tool_call",
+            toolCallId,
+            title: arg,
+            kind: "edit",
+            status: "pending",
+            rawInput: { command: ["edit", arg] },
+            locations: [{ path: join(session.cwd, "fake.txt") }],
+          });
+          const answer = await client.request("session/request_permission", {
+            sessionId,
+            toolCall: { toolCallId, title: arg },
+            options: [
+              { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+              { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
+              { optionId: "reject", name: "Reject", kind: "reject_once" },
+            ],
+          });
+          const chosen =
+            answer.outcome.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+          const allowed = chosen.startsWith("allow");
+          await update({
+            sessionUpdate: "tool_call_update",
+            toolCallId,
+            status: allowed ? "completed" : "failed",
+          });
+          if (signal.aborted) throw new Cancelled();
+          await stream("agent_message_chunk", `permission: ${chosen}`);
+          break;
+        }
+        case "delay":
+          await sleep(Number(arg) || 0, signal);
+          break;
+        case "usage": {
+          const [input = 0, output = 0] = arg.split(/\s+/).map(Number);
+          usage = { inputTokens: input, outputTokens: output, totalTokens: input + output };
+          break;
+        }
+        case "stop": {
+          const reason = STOP_REASONS.find((r) => r === arg);
+          if (!reason)
+            throw acp.RequestError.invalidParams(undefined, `Unknown stop reason ${arg}`);
+          stopReason = reason;
+          break;
+        }
+        case "fail":
+          throw acp.RequestError.internalError(undefined, arg || "fake failure");
+        default:
+          acted = false;
+      }
+    }
+    if (!acted) await stream("agent_message_chunk", "ok");
+  } catch (error) {
+    if (error instanceof Cancelled) return { stopReason: "cancelled", usage };
+    throw error;
+  }
+  return { stopReason: signal.aborted ? "cancelled" : stopReason, usage };
+}
+
+function main(): void {
+  if (process.argv.includes("--version")) {
+    console.log(VERSION);
+    return;
+  }
+  const writable = new WritableStream<Uint8Array>({
+    async write(chunk) {
+      await Bun.write(Bun.stdout, chunk);
+    },
+  });
+  const app = acp
+    .agent({ name: "vataha-fake-engine" })
+    .onRequest("initialize", () => ({
+      protocolVersion: acp.PROTOCOL_VERSION,
+      agentCapabilities: {
+        loadSession: process.env.VATAHA_FAKE_NO_LOAD !== "1",
+        mcpCapabilities: { http: process.env.VATAHA_FAKE_NO_HTTP_MCP !== "1" },
+        promptCapabilities: {},
+      },
+      agentInfo: { name: "vataha-fake-engine", version: "1.0.0" },
+    }))
+    .onRequest("session/new", ({ params }) => {
+      const sessionId = `fake-${crypto.randomUUID()}`;
+      const session: FakeSession = {
+        cwd: params.cwd,
+        mcpServers: params.mcpServers,
+        model: MODELS[0] ?? "",
+        mode: MODES[0] ?? "",
+        abort: null,
+      };
+      sessions.set(sessionId, session);
+      return { sessionId, configOptions: configOptions(session) };
+    })
+    .onRequest("session/load", async ({ params, client }) => {
+      if (process.env.VATAHA_FAKE_NO_LOAD === "1")
+        throw acp.RequestError.methodNotFound("session/load");
+      const session: FakeSession = {
+        cwd: params.cwd,
+        mcpServers: params.mcpServers,
+        model: MODELS[0] ?? "",
+        mode: MODES[0] ?? "",
+        abort: null,
+      };
+      sessions.set(params.sessionId, session);
+      const replay = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string) =>
+        client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: { sessionUpdate, content: { type: "text", text } },
+        });
+      await replay("user_message_chunk", "(earlier prompt)");
+      await replay("agent_message_chunk", "(earlier reply)");
+      return { configOptions: configOptions(session) };
+    })
+    .onRequest("session/set_config_option", ({ params }) => {
+      const session = requireSession(params.sessionId);
+      if (!("value" in params) || typeof params.value !== "string") {
+        throw acp.RequestError.invalidParams(undefined, "Expected a select value");
+      }
+      if (params.configId === "model" && MODELS.includes(params.value))
+        session.model = params.value;
+      else if (params.configId === "mode" && MODES.includes(params.value))
+        session.mode = params.value;
+      else
+        throw acp.RequestError.invalidParams(
+          undefined,
+          `Unknown ${params.configId} ${params.value}`,
+        );
+      return { configOptions: configOptions(session) };
+    })
+    .onRequest("session/prompt", async ({ params, client }) => {
+      const session = requireSession(params.sessionId);
+      if (session.abort)
+        throw acp.RequestError.invalidRequest(undefined, "A prompt is already running");
+      const abort = new AbortController();
+      session.abort = abort;
+      try {
+        return await runPrompt(params.sessionId, session, params.prompt, client, abort.signal);
+      } finally {
+        session.abort = null;
+      }
+    })
+    .onNotification("session/cancel", ({ params }) => {
+      sessions.get(params.sessionId)?.abort?.abort();
+    });
+  const connection = app.connect(acp.ndJsonStream(writable, Bun.stdin.stream()));
+  connection.closed.then(
+    () => process.exit(0),
+    (error: unknown) => {
+      console.error("fake engine: connection failed:", error);
+      process.exit(1);
+    },
+  );
+}
+
+main();

@@ -22,7 +22,7 @@ describe("core API", () => {
     expect(healthSchema.parse(await res.json())).toEqual({ name: "vataha", version: pkg.version });
   });
 
-  test("GET /api/state is empty on a fresh database", async () => {
+  test("GET /api/state is empty on a fresh database, apart from the built-in engines", async () => {
     const res = await core.api("/api/state");
     expect(res.status).toBe(200);
     expect(stateSchema.parse(await res.json())).toEqual({
@@ -31,7 +31,9 @@ describe("core API", () => {
       tasks: [],
       rooms: [],
       flows: [],
-      engines: [],
+      engines: expect.arrayContaining([
+        expect.objectContaining({ id: "claude-code", builtin: true }),
+      ]),
     });
   });
 

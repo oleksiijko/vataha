@@ -3,10 +3,16 @@ import { join } from "node:path";
 import type { Server } from "bun";
 import { type Bus, createBus } from "./bus";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
+import { createEngineRegistry, engineRoutes } from "./engines/registry";
 import { loadOrCreateToken } from "./http/auth";
 import { metaRoutes } from "./http/meta";
 import { startServer } from "./http/server";
 import { createWsHub, type SocketData } from "./http/ws";
+import {
+  createSessionManager,
+  markInterruptedTurns,
+  sessionRoutes,
+} from "./sessions/session-manager";
 
 export const DEFAULT_PORT = 4747;
 const BUILT_UI_DIR = join(import.meta.dir, "../../dist/web");
@@ -64,9 +70,17 @@ export async function startCore(config: CoreConfig): Promise<Core> {
     const token = loadOrCreateToken(config.dataDir);
     const bus = createBus();
     const hub = createWsHub({ bus, token });
+    const engines = createEngineRegistry({ db, bus });
+    const sessions = createSessionManager({ db, bus, engines });
 
     // Feature areas add their routes here: one import and one line each.
-    const routes = [...metaRoutes({ db, engines: () => [] })];
+    const routes = [
+      ...metaRoutes({ db, engines: () => engines.list() }),
+      ...engineRoutes({ engines }),
+      ...sessionRoutes({ sessions }),
+    ];
+    // After every service that listens to the bus exists, so they hear about these turns.
+    markInterruptedTurns(db, bus);
 
     server = startServer({
       port: config.port,
@@ -88,9 +102,13 @@ export async function startCore(config: CoreConfig): Promise<Core> {
       bus,
       uiUrl: `${config.devUiOrigin ?? url}/#token=${token}`,
       async stop() {
-        hub.close();
-        await running.stop(true);
-        db.close();
+        try {
+          await sessions.stopAll();
+        } finally {
+          hub.close();
+          await running.stop(true);
+          db.close();
+        }
       },
     };
   } catch (error) {

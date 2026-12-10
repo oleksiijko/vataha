@@ -2,7 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTempDir } from "../testing";
-import { type Db, migrate, openDatabase, readMigrations, resolveDataDir, transaction } from "./db";
+import {
+  type Db,
+  MIGRATIONS_DIR,
+  migrate,
+  openDatabase,
+  readMigrations,
+  resolveDataDir,
+  transaction,
+} from "./db";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -32,13 +40,15 @@ const tableNames = (db: Db) =>
     .map((row) => row.name);
 
 describe("migrations", () => {
-  test("a fresh database gets every table and records the migration once", () => {
+  test("a fresh database gets every table and records each migration once", () => {
     const db = open(tempDir());
     expect(tableNames(db)).toEqual(
       expect.arrayContaining(["projects", "agents", "tasks", "sessions", "turns", "items"]),
     );
     const applied = db.query<{ name: string }, []>("SELECT name FROM _migrations").all();
-    expect(applied.map((row) => row.name)).toEqual(["001_init.sql"]);
+    const names = readMigrations(MIGRATIONS_DIR).map((m) => m.name);
+    expect(names[0]).toBe("001_init.sql");
+    expect(applied.map((row) => row.name)).toEqual(names);
   });
 
   test("reopening applies nothing new", () => {
@@ -46,7 +56,9 @@ describe("migrations", () => {
     open(dir).close();
     const db = open(dir);
     expect(migrate(db)).toEqual([]);
-    expect(db.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({ n: 1 });
+    expect(db.query("SELECT COUNT(*) AS n FROM _migrations").get()).toEqual({
+      n: readMigrations(MIGRATIONS_DIR).length,
+    });
   });
 
   test("migrations run in number order and only once", () => {
