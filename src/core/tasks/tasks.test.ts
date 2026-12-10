@@ -54,6 +54,7 @@ interface HarnessOptions {
   setupCommand?: string | null;
   checkCommand?: string | null;
   checkTimeoutMs?: number;
+  haltWaitMs?: number;
 }
 
 async function harness(options: HarnessOptions = {}): Promise<Harness> {
@@ -91,7 +92,14 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
   bus.on("task.removed", ({ taskId }) => removed.push(taskId));
 
   const make = () =>
-    createTaskService({ db, bus, sessions, dataDir, checkTimeoutMs: options.checkTimeoutMs });
+    createTaskService({
+      db,
+      bus,
+      sessions,
+      dataDir,
+      checkTimeoutMs: options.checkTimeoutMs,
+      haltWaitMs: options.haltWaitMs,
+    });
   const h: Harness = {
     db,
     bus,
@@ -890,6 +898,27 @@ describe("changes, archive and remove", () => {
     writeFiles(h.task(forced.id).worktreePath ?? "", { "scratch.txt": "x\n" });
     await h.tasks.remove(forced.id, { force: true });
     expect(getTask(h.db, forced.id)).toBeNull();
+  });
+
+  test("delete and archive wait for stuck work only so long", async () => {
+    const h = await harness({ haltWaitMs: 300 });
+    const stuck = () => new Promise<never>(() => {});
+    h.sessions.prompt = stuck;
+    const first = await h.create();
+    h.tasks.begin(first.id);
+    await waitFor(() => h.sessions.created.length === 1, "first session made");
+    const started = Date.now();
+    await h.tasks.remove(first.id);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(h.removed).toContain(first.id);
+
+    const second = await h.create();
+    h.tasks.begin(second.id);
+    await waitFor(() => h.sessions.created.length === 2, "second session made");
+    const archiving = Date.now();
+    await h.tasks.archive(second.id);
+    expect(Date.now() - archiving).toBeLessThan(3_000);
+    expect(h.task(second.id).archivedAt).not.toBeNull();
   });
 
   test("a done task is never woken by a room", async () => {

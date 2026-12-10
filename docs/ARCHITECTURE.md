@@ -447,6 +447,8 @@ For a task with `isolation: "worktree"` in a git repository:
   moves to `review` with `checks: { status: "failed", summary }` and the user
   decides. No `check_command` means `checks` stays null and nothing runs. The
   command has a 10-minute limit and is stopped when the user stops the task.
+  Stop, archive and delete wait at most 10 seconds (`HALT_WAIT_MS`) for the
+  start steps and the check to wind down, then go on.
 - Vataha never pushes, merges or opens a pull request on its own, and the crew
   preamble tells agents to commit on their branch and not to push or merge.
 - Review comments: in the Changes view the user selects diff lines and writes a

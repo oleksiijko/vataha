@@ -21,6 +21,7 @@ export const SETUP_COMMAND_TIMEOUT_MS = 10 * MINUTE;
 export const CHECK_COMMAND_TIMEOUT_MS = 10 * MINUTE;
 export const CHECK_MAX_ROUNDS = 2;
 export const CHECK_OUTPUT_TAIL_BYTES = 8 * 1024;
+export const HALT_WAIT_MS = 10_000;
 
 // Engines and sessions (section 5)
 export const SESSION_IDLE_STOP_MS = 15 * MINUTE;

@@ -73,6 +73,8 @@ export interface TaskServiceDeps {
   /** Section 7's limits; tests shorten them. */
   setupTimeoutMs?: number;
   checkTimeoutMs?: number;
+  /** How long delete, archive and stop wait for start steps and checks to wind down. */
+  haltWaitMs?: number;
 }
 
 /** What the service knows about a task beyond its row; lost on restart by design. */
@@ -118,6 +120,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const { db, bus, sessions } = deps;
   const setupTimeoutMs = deps.setupTimeoutMs ?? L.SETUP_COMMAND_TIMEOUT_MS;
   const checkTimeoutMs = deps.checkTimeoutMs ?? L.CHECK_COMMAND_TIMEOUT_MS;
+  const haltWaitMs = deps.haltWaitMs ?? L.HALT_WAIT_MS;
   const worktreesDir = join(realpathSync(deps.dataDir), "worktrees");
   const lives = new Map<string, Live>();
   const sessionTasks = new Map<string, string | null>();
@@ -827,7 +830,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     live.run?.abort();
     live.check?.abort();
     live.check = null;
-    await Promise.all(live.work);
+    // Aborted work ends within a command's kill grace; a step stuck past that (an engine
+    // that never answers a prompt) must not hold delete or archive forever.
+    await Promise.race([Promise.all(live.work), Bun.sleep(haltWaitMs)]);
     const session = getTaskSession(db, taskId);
     if (!session) return;
     try {
