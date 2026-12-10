@@ -861,14 +861,23 @@ Running a flow (`{ flowId, projectId, goal, baseRef? }`):
 
 1. Validate the graph and freeze it as the run's `snapshot`. Refuse to start if
    an agent is missing or its engine is not installed.
-2. Create the flow card (a task with `kind: "flow"`), its workspace and its room.
+2. Create the flow card (a task with `kind: "flow"`) and its room; the request
+   answers once the run is recorded, and the workspace and the first block
+   follow in the run's queue.
 3. Run blocks from `startBlockId`. Each executed block is a hidden task
    (`parent_task_id` = the flow card) whose prompt contains the goal, the
    block's instructions and the summaries handed over by the blocks before it
    (fenced as information).
-4. An **agent** block ends when its agent calls `finish`. With one outgoing
-   edge the flow follows it; with several, `finish.next` picks one by edge
-   label or target block name. No outgoing edge means the path ends.
+4. An **agent** block ends when its agent calls
+   `finish({ summary, outcome?, next?, verdict?, data? })` and its turn ends;
+   calling it again in the same turn replaces the result. An engine without
+   MCP ends its final message with `<finish>{…same fields as JSON…}</finish>`
+   instead: the last complete block of what the agent wrote since the flow last
+   prompted it counts (a linear scan of at most 64 KB, a block of at most
+   32 KB). With one outgoing edge the flow follows it; with several,
+   `finish.next` picks one by edge label, then by target block name; a missing
+   or unknown `next` makes the flow card need the user, who picks the way on.
+   No outgoing edge means the path ends.
 5. A **team** block starts all members at once in the same room; they
    coordinate through room messages. It ends when every member has called
    `finish`; their summaries are handed on together.
@@ -876,25 +885,41 @@ Running a flow (`{ flowId, projectId, goal, baseRef? }`):
    optionally with a note that is passed to the next block.
 7. A turn that ends without `finish` gets one reminder turn. If it still does
    not finish, the block is marked blocked and the flow card needs the user
-   (retry the block, skip it, or stop the run).
-8. Cycles are allowed; `maxSteps` (default 20) bounds the run.
+   (retry the block, skip it, or stop the run). A turn that failed, was
+   stopped or was cut off blocks at once, without a reminder, even when it
+   reported a result earlier in that turn. Retry runs the block again with
+   new tasks and counts no step; skip goes on without the block's result (past
+   a control block the user picks the way on).
+8. Cycles are allowed; `maxSteps` (default 20) bounds the run: entering a block
+   counts a step, and the block that would pass the limit blocks the run;
+   retry then allows `maxSteps` more.
 9. A **race** block gives the same job to 2–3 contenders at once. Each
    contender is a hidden task with its own worktree, branched from the tip of
    the flow's branch. When every contender has called `finish` or failed, the
    judge picks one: `judge: "user"` pauses the run like a gate and shows the
    summaries and diffs side by side; a judge agent reads them without write
-   access and names the winner in `finish.next`. The winner's branch is
-   fast-forwarded into the flow's branch (a run executes one block at a time,
-   so the flow's branch has not moved). The other worktrees and branches stay
-   until the run ends, then are removed. The block and the run dialog say
+   access and names the winner in `finish.next` (by the letter its results
+   are shown under, A–C). The letters and the contenders behind them are
+   stored on the run when the judge task is created, and only a letter from
+   that list counts; any other answer blocks the run. The winner's branch is fast-forwarded into the
+   flow's branch (a run executes one block at a time, so the flow's branch has
+   not moved); a winner with uncommitted files cannot win. A contender that
+   fails drops out; only a race where all fail blocks. Every contender's
+   worktree and branch (the winner's too: its commits are on the flow's branch)
+   stays until the run ends, then is removed. Deleting a contender that holds
+   unsaved work (commits on no other branch, uncommitted files) answers 409 like
+   any task; deleting the flow card adds up the unsaved work of every
+   contender in one 409; `?force=true` deletes all. The block and the run dialog say
    "runs N agents on the same job" before anything starts.
 10. A **debate** block pairs an author (write) with a critic (read), normally
     on different engines. The author works and calls `finish`. The critic gets
     the author's summary and the diff since the block started and calls
     `finish` with `verdict: "approve" | "object"`. On `object` its notes go
-    back to the author as a new turn. The block ends on `approve`; after
-    `maxRounds` objections the flow card needs the user (accept as is, send
-    back once more, or stop) and shows the open objections.
+    back to the author as a new turn (the same task; the critic's next review
+    is a new turn of the same critic task). The block ends on `approve` and
+    hands on the author's result; after `maxRounds` objections the flow card
+    needs the user (skip accepts the work as is, retry sends it back once
+    more, stop) and shows the open objections.
 11. Control blocks start no agent and spend no tokens. They are adapted from
     agetor's pipeline runner.
     - A **condition** block evaluates `when` and follows "yes" or "no".
@@ -903,11 +928,20 @@ Running a flow (`{ flowId, projectId, goal, baseRef? }`):
     - A **command** block runs one command line in the flow's workspace through
       `platform/shell.ts` with a time limit and follows "ok" (exit 0) or
       "failed"; the exit code and the output tail are handed on.
-      A `Predicate` compares values of the block before it: `outcome`, a field of
+      A `Predicate` compares values of the block the run arrived from (gates
+      and control blocks pass it through): `outcome`, a field of
       its `finish` `data` (flat JSON, at most 16 KB), or a command's `exitCode`,
       with `==`, `!=`, `<`, `>`, `contains`, combined with `all` or `any`. A
-      predicate that cannot be decided — a missing field, a wrong type — never
-      guesses: the flow card needs the user, who picks the branch.
+      predicate that cannot be decided — a missing field, a wrong type, several
+      results (a team) or none, as after a skipped block, which hands on
+      nothing — never guesses: the flow card needs the user, who picks the
+      branch. A gate's note is not a result a predicate reads.
+    - Control edges carry their block's labels; a label without an edge ends
+      the path there. Team, race, debate and gate blocks have at most one way
+      out. A cycle made of control blocks only is refused, as it would spend
+      steps without doing anything.
+    - A command that runs out of time is "failed" with no exit code. A loop's
+      round count starts again once it follows "done".
 
 **Templates.** `src/shared/flow-templates.ts` holds ready graphs — "Plan,
 build, review", "Build, check, approve", "Race two models", "Research in
@@ -918,6 +952,53 @@ Every runner decision is appended to `flow_events` in the same transaction as
 the state change; the run view's timeline reads from it. All changes to one
 run's state go through one queue so two blocks finishing together cannot
 corrupt it.
+
+**As built** (`src/core/flows/`). `graph.ts` checks a graph beyond its zod
+schema (start block, edge ends, labels where a block branches, one writer per
+team, contender and round limits, control-only cycles); `store.ts` saves flows
+and exports `createFlow(graph, name)`; `runner.ts` runs them; `routes.ts` holds
+the routes of section 12 and registers `finish` as a crew tool listed only in
+block tasks' sessions. Text handed from one block to the next — summaries,
+objections, diffs, command output — is fenced between
+`--- BEGIN handed over <nonce> ---` and `--- END handed over <nonce> ---` with
+a nonce per prompt, and lines that look like those markers are replaced, by the
+same helper the room digest uses (`neutralizeFencedText` in `rooms/wake.ts`).
+The flow card mirrors the run: working while a block runs (needs you when a
+block task asks permission or a question), needs you at a gate, a pick or a
+blocked block, review when the run completes or stops. A race contender is a
+block task with its own worktree (`tasks.own_worktree`, migration 040); other
+block tasks share the flow card's workspace. The project's setup command runs
+once per worktree, before the first agent, team, debate or command block that
+works in the card's folder (race contenders run it in their own worktrees, as
+tasks do). It never holds the run's queue: the block shows as preparing
+(`active.preparing`), the command runs through the same code a task's first
+prompt uses, and its end comes back as an event, like a command block's. Success
+starts the block; failure blocks the run with the setup report as the reason
+and posts the same notice on the flow card's chat (a session that only holds
+notices; it never starts an engine). Stop, delete and archive stop the setup
+command's process tree at once. The replay shows each setup run as one `setup`
+event with its outcome (`done`, `failed`, `stopped`). A graph has at most
+50 blocks and 200 edges (`limits.ts`, enforced by its zod schema); block names
+and edge labels refuse control and format characters (`\p{Cc}`, `\p{Cf}`,
+`hasControlOrFormatChars` in `src/shared/contracts.ts`).
+
+A run never waits on something that cannot happen. A job started by an event
+(a turn settling, a timer, a restart) that is refused — the critic archived,
+the judge's agent deleted — blocks the run with the refusal's message, so
+retry, skip and stop work; a job started by the user's request answers it with
+the error instead. Every agent and engine a block needs is checked before it
+creates any task, and if a creation still fails the tasks that attempt made are
+removed. Deleting a block task settles its run: a result it already stored
+counts, otherwise the run blocks with "Its task was deleted." After a core
+restart a block whose turn was cut off blocks the run (a command block too); the
+user retries or skips it. Archiving the flow card stops its run; deleting it
+deletes its room too.
+
+Vataha never stops a process it cannot prove it started, so a command block's
+process (or a setup command's) is not reaped at boot: when the core was killed
+rather than stopped, the command may still be running. The block's "Vataha
+stopped while the command ran" (or "the setup command") message says so, and
+that Retry runs it again even so.
 
 ## 11. Setup chat
 
@@ -1289,9 +1370,13 @@ Everything the floor shows or edits is also reachable from the board, the
 flow canvas and the keyboard; the floor is never the only way to do something.
 Motion respects `prefers-reduced-motion`.
 
-**Replay.** `GET /api/flow-runs/:id/replay` returns one time-ordered list for
-a finished or running run: its `flow_events`, the `task_events` of its hidden
-tasks, and its room messages as `{ at, senderTaskId, mentions }` (no text).
+**Replay.** `GET /api/flow-runs/:id/replay?limit=&before=` returns one
+time-ordered list for a finished or running run: its `flow_events`, the
+`task_events` of its hidden tasks, and its room messages as
+`{ at, senderTaskId, mentions }` (no text). It is read in pages from the newest
+moment back: `{ entries, before }` holds at most `limit` entries (default 500,
+at most 2,000, `limits.ts`) in time order, and `before` is the cursor for the
+page before them, or `null` at the start of the run.
 The run view plays it on the canvas or the floor with a scrubber and 1×/4×/16×
 speed; clicking a moment opens the task chat at that time.
 

@@ -21,6 +21,12 @@ export const engineIdSchema = z
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "Use lowercase letters, digits and dashes");
 
 export const nameInput = z.string().trim().min(1, "Required").max(L.NAME_MAX);
+
+/**
+ * Whether text holds a control or format character (`\p{Cc}`, `\p{Cf}`): refused where a
+ * name or label goes unfenced into a prompt. The one shared check for that.
+ */
+export const hasControlOrFormatChars = (text: string): boolean => /[\p{Cc}\p{Cf}]/u.test(text);
 const titleInput = z.string().trim().min(1, "Required").max(L.TITLE_MAX);
 const promptInput = z.string().trim().min(1, "Required").max(L.PROMPT_MAX);
 /** One line on every platform: `cmd /c` runs only the first line of a longer one. */
@@ -362,6 +368,43 @@ const blockBase = {
 export const blockAccessSchema = z.enum(["write", "read"]);
 export type BlockAccess = z.infer<typeof blockAccessSchema>;
 
+/** A value a predicate compares with: what `finish.data` may hold. */
+export const flatValueSchema = z.union([
+  z.string().max(L.FINISH_DATA_MAX_BYTES),
+  z.number().finite(),
+  z.boolean(),
+  z.null(),
+]);
+export type FlatValue = z.infer<typeof flatValueSchema>;
+
+export const predicateOpSchema = z.enum(["==", "!=", "<", ">", "contains"]);
+export type PredicateOp = z.infer<typeof predicateOpSchema>;
+
+/**
+ * Section 10: compares a value of the block before — its `outcome`, a field of its `finish`
+ * data ("data.<key>"), or a command's `exitCode` — combined with `all` or `any`.
+ */
+export type Predicate =
+  | { all: Predicate[] }
+  | { any: Predicate[] }
+  | { field: string; op: PredicateOp; value: FlatValue };
+export const predicateSchema: z.ZodType<Predicate> = z.lazy(() =>
+  z.union([
+    z.object({ all: z.array(predicateSchema).min(1).max(L.PREDICATE_MAX_ITEMS) }),
+    z.object({ any: z.array(predicateSchema).min(1).max(L.PREDICATE_MAX_ITEMS) }),
+    z.object({
+      field: z
+        .string()
+        .regex(
+          /^(?:outcome|exitCode|data\.[^\r\n]{1,64})$/,
+          'Use "outcome", "exitCode" or "data.<key>"',
+        ),
+      op: predicateOpSchema,
+      value: flatValueSchema,
+    }),
+  ]),
+);
+
 export const blockSchema = z.discriminatedUnion("type", [
   z.object({
     ...blockBase,
@@ -378,8 +421,42 @@ export const blockSchema = z.discriminatedUnion("type", [
     members: z.array(z.object({ agentId: refOrId, role: z.string(), access: blockAccessSchema })),
   }),
   z.object({ ...blockBase, type: z.literal("gate"), prompt: z.string() }),
+  /** The same job for 2–3 contenders, each in its own worktree; the judge picks one. */
+  z.object({
+    ...blockBase,
+    type: z.literal("race"),
+    instructions: z.string(),
+    contenders: z.array(z.object({ agentId: refOrId })),
+    judge: z.union([z.literal("user"), z.object({ agentId: refOrId })]),
+  }),
+  /** An author (write) works; a critic (read) approves or objects, at most `maxRounds` times. */
+  z.object({
+    ...blockBase,
+    type: z.literal("debate"),
+    instructions: z.string(),
+    authorAgentId: refOrId,
+    criticAgentId: refOrId,
+    maxRounds: z.number().int().default(L.DEBATE_DEFAULT_ROUNDS),
+  }),
+  /** Follows the edge labelled "yes" or "no". */
+  z.object({ ...blockBase, type: z.literal("condition"), when: predicateSchema }),
+  /** Follows "again" until `until` holds or `maxRounds` is reached, then "done". */
+  z.object({
+    ...blockBase,
+    type: z.literal("loop"),
+    until: predicateSchema,
+    maxRounds: z.number().int(),
+  }),
+  /** Runs one command line in the flow's workspace; follows "ok" (exit 0) or "failed". */
+  z.object({
+    ...blockBase,
+    type: z.literal("command"),
+    command: z.string(),
+    timeoutMs: z.number().int().default(L.FLOW_COMMAND_DEFAULT_TIMEOUT_MS),
+  }),
 ]);
 export type Block = z.infer<typeof blockSchema>;
+export type BlockType = Block["type"];
 
 export const flowGraphSchema = z.object({
   blocks: z.array(blockSchema),
@@ -395,9 +472,9 @@ export type FlowEdge = z.infer<typeof flowEdgeSchema>;
 export const flowGraphInputSchema = z
   .object({
     blocks: z.array(blockSchema).max(L.FLOW_MAX_BLOCKS),
-    edges: z.array(
-      flowEdgeSchema.extend({ label: z.string().trim().max(L.EDGE_LABEL_MAX).optional() }),
-    ),
+    edges: z
+      .array(flowEdgeSchema.extend({ label: z.string().trim().max(L.EDGE_LABEL_MAX).optional() }))
+      .max(L.FLOW_MAX_EDGES),
     startBlockId: z.string(),
     maxSteps: z.number().int().min(1).max(L.FLOW_MAX_STEPS_LIMIT).default(L.FLOW_DEFAULT_MAX_STEPS),
   })
@@ -658,6 +735,23 @@ export const flowRunStatusSchema = z.enum([
 ]);
 export type FlowRunStatus = z.infer<typeof flowRunStatusSchema>;
 
+export const verdictSchema = z.enum(["approve", "object"]);
+export type Verdict = z.infer<typeof verdictSchema>;
+
+/** A flat JSON object: what `finish.data` holds and predicates read. */
+export const flatDataSchema = z.record(z.string(), flatValueSchema);
+export type FlatData = z.infer<typeof flatDataSchema>;
+
+/** What a block task reported with `finish` (the tool or the `<finish>` text block). */
+export const finishResultSchema = z.object({
+  summary: z.string(),
+  outcome: z.string().nullable(),
+  next: z.string().nullable(),
+  verdict: verdictSchema.nullable(),
+  data: flatDataSchema.nullable(),
+});
+export type FinishResult = z.infer<typeof finishResultSchema>;
+
 /** What one finished block handed to the next ones. A gate's note has no task. */
 export const flowHandoffSchema = z.object({
   blockId: z.string(),
@@ -666,27 +760,105 @@ export const flowHandoffSchema = z.object({
   outcome: z.string().nullable(),
   next: z.string().nullable(),
   at: timestampSchema,
+  /** Who produced it; predicates read the newest handoffs that are not gate notes. */
+  source: z.enum(["agent", "command", "gate"]).optional(),
+  /** The step that produced it; the handoffs of one step are read together. */
+  step: count.optional(),
+  verdict: verdictSchema.nullable().optional(),
+  data: flatDataSchema.nullable().optional(),
+  /** A command block's exit code; null when it timed out or could not run. */
+  exitCode: z.number().int().nullable().optional(),
 });
 export type FlowHandoff = z.infer<typeof flowHandoffSchema>;
+
+/** A block in progress. A run executes one block at a time. */
+export const flowActiveSchema = z.object({
+  blockId: z.string(),
+  taskIds: z.array(idSchema),
+  startedAt: timestampSchema,
+  /** Tasks that got their one reminder turn since their last prompt. */
+  reminded: z.array(idSchema).optional(),
+  /** Results reported so far, one per task. */
+  results: z.array(z.object({ taskId: idSchema, result: finishResultSchema })).optional(),
+  /** Race contenders that ended without a result; the judge picks among the others. */
+  failed: z.array(idSchema).optional(),
+  /**
+   * Race: its contenders, the judge agent's task once judging started, and the results the
+   * judge was shown under each letter; its answer is read against that list only.
+   */
+  race: z
+    .object({
+      contenders: z.array(idSchema),
+      judgeTaskId: idSchema.nullable(),
+      shown: z.array(z.object({ letter: z.string(), taskId: idSchema })).optional(),
+    })
+    .optional(),
+  /** Debate: whose turn it is, the round, and the objections so far. */
+  debate: z
+    .object({
+      authorTaskId: idSchema,
+      criticTaskId: idSchema.nullable(),
+      phase: z.enum(["author", "critic"]),
+      round: z.number().int().positive(),
+      /** HEAD of the flow's workspace when the block started; the critic sees the diff since. */
+      baseSha: z.string().nullable(),
+      objections: z.array(z.string()),
+    })
+    .optional(),
+  /** A command block: the command line while it runs. */
+  command: z.string().optional(),
+  /** The project's setup command runs in the flow's workspace; the block starts after it. */
+  preparing: z.boolean().optional(),
+});
+export type FlowActive = z.infer<typeof flowActiveSchema>;
 
 export const flowRunStateSchema = z.object({
   goal: z.string(),
   projectId: idSchema,
-  /** Blocks executed so far; bounded by the snapshot's maxSteps. */
+  /** Blocks executed so far; bounded by `stepLimit` (the snapshot's maxSteps unless raised). */
   steps: count,
-  active: z.array(
-    z.object({ blockId: z.string(), taskIds: z.array(idSchema), startedAt: timestampSchema }),
-  ),
+  active: z.array(flowActiveSchema),
   handoffs: z.array(flowHandoffSchema),
-  waiting: z.object({ blockId: z.string(), since: timestampSchema }).nullable(),
+  /**
+   * The user decides: approve a gate (`gate`), pick a race's winner (`pick`, options are
+   * contender task ids), or choose the way on (`branch`, options are edge labels or block
+   * names) when a predicate cannot be decided or an agent's `next` matches no edge.
+   */
+  waiting: z
+    .object({
+      blockId: z.string(),
+      since: timestampSchema,
+      kind: z.enum(["gate", "pick", "branch"]).optional(),
+      reason: z.string().optional(),
+      options: z.array(z.string()).optional(),
+    })
+    .nullable(),
+  /**
+   * The run cannot go on by itself; the user retries, skips or stops. `kind` says what retry
+   * does: run the block again (`failed`), send the debate back once more (`debate`, with
+   * its `objections`), or allow `maxSteps` more steps (`max_steps`).
+   */
   blocked: z
     .object({
       blockId: z.string(),
       taskId: idSchema.nullable(),
       reason: z.string(),
       since: timestampSchema,
+      kind: z.enum(["failed", "debate", "max_steps"]).optional(),
+      objections: z.array(z.string()).optional(),
     })
     .nullable(),
+  /** The step limit; starts at the snapshot's maxSteps and grows when the user retries past it. */
+  stepLimit: count.optional(),
+  /** Rounds a loop block has taken since it last went "done", by block id. */
+  loops: z.record(z.string(), count).optional(),
+  /** Race contenders whose worktrees and branches are removed when the run ends. */
+  contenders: z.array(idSchema).optional(),
+  /**
+   * The block a condition or loop reads: the last block that did work (or was skipped, then
+   * it handed on nothing), at the step it ran. Gates and control blocks pass it through.
+   */
+  inputsFrom: z.object({ blockId: z.string(), step: count }).nullable().optional(),
 });
 export type FlowRunState = z.infer<typeof flowRunStateSchema>;
 
@@ -718,12 +890,41 @@ export const flowEventSchema = z.discriminatedUnion("kind", [
   }),
   flowEventBase.extend({
     kind: z.literal("block_finished"),
+    /** One per result; a command block has no task. */
     data: z.object({
       blockId: z.string(),
-      taskId: idSchema,
+      taskId: idSchema.nullable(),
       summary: z.string(),
       next: z.string().nullable(),
     }),
+  }),
+  /** The project's setup command ran in the flow's workspace before a block. */
+  flowEventBase.extend({
+    kind: z.literal("setup"),
+    data: z.object({ blockId: z.string(), outcome: z.enum(["done", "failed", "stopped"]) }),
+  }),
+  /** A control block decided (or an agent's `next` chose) the way on. */
+  flowEventBase.extend({
+    kind: z.literal("decided"),
+    data: z.object({ blockId: z.string(), label: z.string(), detail: z.string() }),
+  }),
+  /** The user must pick a race's winner or the way on. */
+  flowEventBase.extend({
+    kind: z.literal("waiting"),
+    data: z.object({
+      blockId: z.string(),
+      kind: z.enum(["pick", "branch"]),
+      reason: z.string(),
+    }),
+  }),
+  flowEventBase.extend({
+    kind: z.literal("picked"),
+    data: z.object({ blockId: z.string(), choice: z.string(), by: z.enum(["user", "judge"]) }),
+  }),
+  /** A debate's critic objected in this round. */
+  flowEventBase.extend({
+    kind: z.literal("objected"),
+    data: z.object({ blockId: z.string(), taskId: idSchema, round: z.number().int().positive() }),
   }),
   flowEventBase.extend({
     kind: z.literal("reminded"),
@@ -1128,6 +1329,69 @@ export type ApproveGate = z.infer<typeof approveGateSchema>;
 
 export const flowRunViewSchema = z.object({ run: flowRunSchema, events: z.array(flowEventSchema) });
 export type FlowRunView = z.infer<typeof flowRunViewSchema>;
+
+/** A race's winner (a contender task id), or the way on (an edge label or block name). */
+export const pickFlowSchema = z
+  .object({
+    taskId: idSchema.optional(),
+    branch: z.string().trim().min(1).max(L.NAME_MAX).optional(),
+  })
+  .refine((p) => (p.taskId === undefined) !== (p.branch === undefined), "Give taskId or branch");
+export type PickFlow = z.infer<typeof pickFlowSchema>;
+
+/**
+ * Input of the `finish` tool, and of the `<finish>{json}</finish>` block an engine without
+ * MCP ends its final message with (section 10).
+ */
+export const finishInputSchema = z.object({
+  summary: z.string().trim().min(1).max(L.SUMMARY_MAX),
+  outcome: z.string().trim().min(1).max(L.OUTCOME_MAX).optional(),
+  next: z.string().trim().min(1).max(L.NAME_MAX).optional(),
+  verdict: verdictSchema.optional(),
+  data: flatDataSchema
+    .refine(
+      (d) => new TextEncoder().encode(JSON.stringify(d)).length <= L.FINISH_DATA_MAX_BYTES,
+      `data must be at most ${L.FINISH_DATA_MAX_BYTES} bytes as JSON`,
+    )
+    .optional(),
+});
+export type FinishInput = z.infer<typeof finishInputSchema>;
+
+/**
+ * One moment of a run for the replay (section 17): a runner decision, a status change of
+ * one of its hidden tasks, or a room message (who to whom, never its text).
+ */
+export const flowReplayEntrySchema = z.discriminatedUnion("source", [
+  z.object({ source: z.literal("flow"), at: timestampSchema, event: flowEventSchema }),
+  z.object({ source: z.literal("task"), at: timestampSchema, event: taskEventSchema }),
+  z.object({
+    source: z.literal("room"),
+    at: timestampSchema,
+    messageId: z.number().int().positive(),
+    senderTaskId: idSchema.nullable(),
+    mentions: z.array(idSchema),
+  }),
+]);
+export type FlowReplayEntry = z.infer<typeof flowReplayEntrySchema>;
+
+/** `before` is the cursor of the previous page; pages go backwards from the newest entry. */
+export const flowReplayQuerySchema = z.object({
+  before: z.string().max(100).optional(),
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(L.FLOW_REPLAY_PAGE_MAX)
+    .default(L.FLOW_REPLAY_PAGE_DEFAULT),
+});
+export type FlowReplayQuery = z.infer<typeof flowReplayQuerySchema>;
+
+/** One page, oldest first; `before` fetches the page before it, null on the first page. */
+export const flowReplayPageSchema = z.object({
+  entries: z.array(flowReplayEntrySchema),
+  before: z.string().nullable(),
+});
+export type FlowReplayPage = z.infer<typeof flowReplayPageSchema>;
 
 // ─── API: setup chat ─────────────────────────────────────────────────────────────────────
 
@@ -1571,6 +1835,7 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("turn.updated"), turn: turnSchema }),
   z.object({ t: z.literal("room.updated"), room: roomWithMembersSchema }),
   z.object({ t: z.literal("room.message"), message: roomMessageSchema }),
+  z.object({ t: z.literal("room.removed"), roomId: idSchema }),
   z.object({ t: z.literal("flow.updated"), flow: flowSchema }),
   z.object({ t: z.literal("flow.removed"), flowId: idSchema }),
   z.object({ t: z.literal("flow_run.updated"), run: flowRunSchema }),

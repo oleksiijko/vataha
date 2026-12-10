@@ -69,7 +69,7 @@ import {
   oneLine,
   withProjectInstructions,
 } from "./text";
-import type { CreateTaskInput, TaskRuntime, WakeDigest } from "./types";
+import type { CreateTaskInput, SetupRun, TaskRuntime, WakeDigest } from "./types";
 
 export interface TaskServiceDeps {
   db: Db;
@@ -95,6 +95,8 @@ interface Live {
   run: AbortController | null;
   /** The running check command. */
   check: AbortController | null;
+  /** A flow card's setup command, run for its flow outside the flow's queue. */
+  setup: AbortController | null;
   /** Fix rounds sent since the last turn that was not a check turn. */
   checkRounds: number;
   /** Start steps and check runs still in flight; halting waits for them to finish. */
@@ -329,12 +331,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       .all(taskId)
       .map((r) => r.id);
 
+  const ownsWorktree = (taskId: string): boolean =>
+    db
+      .query<{ own_worktree: number }, [string]>("SELECT own_worktree FROM tasks WHERE id = ?1")
+      .get(taskId)?.own_worktree === 1;
+
+  /** The task whose row holds the worktree: the task, or the flow card of a block task. */
+  const ownerIdOf = (task: Task): string =>
+    task.parentTaskId !== null && !ownsWorktree(task.id) ? task.parentTaskId : task.id;
+
   function liveOf(taskId: string): Live {
     let live = lives.get(taskId);
     if (!live) {
       live = {
         run: null,
         check: null,
+        setup: null,
         checkRounds: 0,
         work: new Set(),
         pending: new Map(),
@@ -388,13 +400,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const path = getProject(db, task.projectId)?.path;
       return `dir:${path === undefined ? "" : pathKey(path)}`;
     }
-    return `tree:${task.parentTaskId ?? task.id}`;
+    return `tree:${ownerIdOf(task)}`;
   }
 
   /** The folder a task writes in: its project folder without isolation, else its worktree. */
   function writeFolder(task: Task): string {
     if (task.isolation === "none") return resolve(getProject(db, task.projectId)?.path ?? "");
-    return join(worktreesDir, task.parentTaskId ?? task.id);
+    return join(worktreesDir, ownerIdOf(task));
   }
 
   const sameOrNested = (a: string, b: string) => isSameOrInside(a, b) || isInside(b, a);
@@ -458,7 +470,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return { cwd: project.path, ownerId: task.id, setupNeeded: false, copied: null };
     const repo = await repoOf(project.path);
     if (!repo) throw new Error(`${project.path} is no longer a git repository.`);
-    const owner = task.parentTaskId ? mustTask(task.parentTaskId) : task;
+    const ownerId = ownerIdOf(task);
+    const owner = ownerId === task.id ? task : mustTask(ownerId);
     if (!owner.baseSha) throw new Error("The task has no base commit to start from.");
     const path = owner.worktreePath ?? join(worktreesDir, owner.id);
     const branch = owner.branch ?? branchName(owner.title, owner.id, settings.branchTemplate);
@@ -491,14 +504,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     return join(task.worktreePath, (await repoOf(project.path))?.prefix ?? "");
   }
 
-  /** Returns false when the user stopped it; throws when it failed. */
+  /** Runs the setup command and posts its report as a notice on the session. */
   async function runSetup(
     taskId: string,
     sessionId: string,
     command: string,
     workspace: Workspace,
     signal: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<SetupRun> {
     write(taskId, { activity: "Running setup" });
     const outcome = await runShellCommand(command, {
       cwd: workspace.cwd,
@@ -509,23 +522,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
       signal,
     });
-    if (outcome.aborted) return false;
+    if (outcome.aborted) return { status: "stopped" };
     const ok = outcome.exitCode === 0;
-    notice(
-      sessionId,
-      ok ? "info" : "error",
-      commandNotice("setup", command, outcome, setupTimeoutMs),
-    );
+    const report = commandNotice("setup", command, outcome, setupTimeoutMs);
+    notice(sessionId, ok ? "info" : "error", report);
     if (!ok) {
-      throw new Error(
-        outcome.timedOut
-          ? "The setup command ran out of time."
-          : `The setup command failed with exit code ${outcome.exitCode ?? "unknown"}.`,
-      );
+      const reason = outcome.timedOut
+        ? "The setup command ran out of time."
+        : `The setup command failed with exit code ${outcome.exitCode ?? "unknown"}.`;
+      return { status: "failed", reason, report };
     }
     setSetupDone(workspace.ownerId, true);
     write(taskId, { activity: null });
-    return true;
+    return { status: "done" };
   }
 
   function preambleFor(task: Task, instructions: string): string {
@@ -594,8 +603,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         notice(session.id, "info", lines.join("\n"));
       }
       if (workspace.setupNeeded && settings.setupCommand !== null) {
-        const ran = await runSetup(taskId, session.id, settings.setupCommand, workspace, signal);
-        if (!ran) return null;
+        const setup = await runSetup(taskId, session.id, settings.setupCommand, workspace, signal);
+        if (setup.status === "stopped") return null;
+        if (setup.status === "failed") throw new Error(setup.reason);
       }
       return session.id;
     });
@@ -1118,6 +1128,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     abortStart(taskId, live);
     live.check?.abort();
     live.check = null;
+    live.setup?.abort();
     // Aborted work ends within a command's kill grace; a step stuck past that (an engine
     // that never answers a prompt) must not hold delete or archive forever.
     await Promise.race([Promise.all(live.work), Bun.sleep(haltWaitMs)]);
@@ -1142,12 +1153,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   /**
    * What removing the task's worktree and branch would destroy: commits only its branch or
-   * its worktree's HEAD holds, and files not committed. A block task shares its flow card's
-   * worktree and a task with isolation "none" has none, so neither loses anything.
+   * its worktree's HEAD holds, and files not committed. A block task that shares its flow
+   * card's worktree and a task with isolation "none" have none, so neither loses anything; a
+   * race contender owns its worktree and is checked like any task.
    */
   async function unsavedWork(task: Task, family: Set<string>): Promise<Omit<UnsavedWork, "error">> {
     const none = { unmergedCommits: [], uncommittedFiles: [] };
-    if (task.parentTaskId !== null || task.worktreePath === null) return none;
+    if ((task.parentTaskId !== null && !ownsWorktree(task.id)) || task.worktreePath === null) {
+      return none;
+    }
     const project = getProject(db, task.projectId);
     const repo = project ? ((await repoOf(project.path))?.root ?? null) : null;
     if (repo === null) return none;
@@ -1198,6 +1212,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (parent && parent.projectId !== project.id) {
         throw badRequest("A block task must use its flow card's project.");
       }
+      if (parent) refuseIfRemoving(parent.id);
+      if (input.ownWorktreeFrom !== undefined && parent?.isolation !== "worktree") {
+        throw badRequest("Only a block task of a flow card with a worktree can have its own.");
+      }
       if (input.roomId && !getRoom(db, input.roomId)) throw notFound("No such room.");
       let agentId: string | null;
       if (kind === "flow") {
@@ -1214,7 +1232,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         }
         if (input.baseRef !== undefined)
           throw badRequest("A block task uses its flow card's base.");
-        workspace = parent;
+        workspace =
+          input.ownWorktreeFrom !== undefined
+            ? { isolation: "worktree", baseRef: parent.branch, baseSha: input.ownWorktreeFrom }
+            : parent;
       } else {
         workspace = await resolveIsolation(project, input);
       }
@@ -1252,7 +1273,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         archivedAt: null,
       };
       transaction(db, () => {
-        insertRow(db, "tasks", { ...taskToRow(task), access: input.access ?? "write" });
+        insertRow(db, "tasks", {
+          ...taskToRow(task),
+          access: input.access ?? "write",
+          own_worktree: input.ownWorktreeFrom !== undefined ? 1 : 0,
+        });
         appendEvent(task.id, now, statusEvent(null, task));
       });
       const saved = mustTask(task.id);
@@ -1373,9 +1398,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       // Marked first, so no start, message or wake slips in while the delete runs.
       for (const id of family) removing.add(id);
       try {
-        // Checked before anything stops, so a refusal changes nothing.
+        // Checked before anything stops, so a refusal changes nothing. A flow card's total
+        // includes the contenders that own their worktrees.
         if (!options.force) {
-          const unsaved = await unsavedWork(task, new Set(family));
+          const unsaved: Omit<UnsavedWork, "error"> = { unmergedCommits: [], uncommittedFiles: [] };
+          for (const id of family) {
+            const member = id === taskId ? task : getTask(db, id);
+            if (!member || (id !== taskId && !ownsWorktree(id))) continue;
+            const work = await unsavedWork(member, new Set(family));
+            unsaved.unmergedCommits.push(...work.unmergedCommits);
+            unsaved.uncommittedFiles.push(...work.uncommittedFiles);
+          }
           if (unsaved.unmergedCommits.length > 0 || unsaved.uncommittedFiles.length > 0) {
             throw new HttpError(
               409,
@@ -1386,14 +1419,25 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         }
         for (const id of family) await halt(id);
         // A block task works in its flow card's worktree; only the owner removes it. Read
-        // again: a start that was in flight may have just created the worktree.
-        if (task.parentTaskId === null) await removeWorkspace(mustTask(taskId), new Set(family));
+        // again: a start that was in flight may have just created the worktree. Race
+        // contenders own theirs, which go with the family.
+        for (const id of family.slice(1)) {
+          const child = getTask(db, id);
+          if (child && ownsWorktree(id)) await removeWorkspace(child, new Set(family));
+        }
+        if (task.parentTaskId === null || ownsWorktree(taskId)) {
+          await removeWorkspace(mustTask(taskId), new Set(family));
+        }
         db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
+        // A flow card's room is its run's; it goes with the card.
+        const room = task.kind === "flow" ? task.roomId : null;
+        if (room !== null) db.query("DELETE FROM rooms WHERE id = ?1").run(room);
         for (const id of family) {
           lives.delete(id);
           bus.emit("task.removed", { taskId: id });
         }
         scheduleRelease(task.projectId);
+        if (room !== null) bus.emit("room.removed", { roomId: room });
       } finally {
         for (const id of family) removing.delete(id);
       }
@@ -1419,12 +1463,87 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
     },
 
+    sendFromFlow: (taskId, text, origin) => deliver(taskId, { text, origin }),
+
+    async ensureWorkspace(taskId) {
+      refuseIfRemoving(taskId);
+      const task = mustTask(taskId);
+      const project = mustProject(task);
+      const settings = settingsFor(project);
+      const workspace = await withWorkspaceLock(workspaceKey(task), () =>
+        prepareWorkspace(task, project, settings),
+      );
+      return {
+        cwd: workspace.cwd,
+        setupNeeded: workspace.setupNeeded && settings.setupCommand !== null,
+      };
+    },
+
+    async setUpWorkspace(taskId, signal) {
+      refuseIfRemoving(taskId);
+      const task = mustTask(taskId);
+      if (task.kind !== "flow") throw badRequest("Only a flow card's setup runs for its flow.");
+      const project = mustProject(task);
+      // The setup command in force: the approved project file's, else the project's.
+      const settings = settingsFor(project);
+      const { setupCommand } = settings;
+      const live = liveOf(taskId);
+      const own = new AbortController();
+      live.setup = own;
+      const stop = AbortSignal.any([signal, own.signal]);
+      // The same setup a task's first prompt runs, once per worktree, holding the same lock.
+      const work = withWorkspaceLock(workspaceKey(task), async (): Promise<SetupRun> => {
+        const workspace = await prepareWorkspace(task, project, settings);
+        if (!workspace.setupNeeded || setupCommand === null) return { status: "done" };
+        if (stop.aborted) return { status: "stopped" };
+        // A flow card never prompts an engine: its session only holds notices like this one.
+        const session =
+          getTaskSession(db, taskId) ??
+          sessions.create({
+            kind: "task",
+            taskId,
+            engineId: "",
+            cwd: workspace.cwd,
+            model: null,
+            engineMode: null,
+            autonomy: "ask",
+            role: "crew",
+            preamble: null,
+            agentId: null,
+          });
+        return runSetup(taskId, session.id, setupCommand, workspace, stop);
+      });
+      track(live, work);
+      try {
+        return await work;
+      } finally {
+        if (live.setup === own) live.setup = null;
+      }
+    },
+
+    setFlowCard(taskId, change) {
+      const task = mustTask(taskId);
+      if (task.kind !== "flow") throw badRequest("Only a flow card's status is set by its flow.");
+      return write(taskId, change);
+    },
+
+    async releaseWorkspace(taskId) {
+      const task = mustTask(taskId);
+      if (task.parentTaskId === null || !ownsWorktree(taskId)) {
+        throw badRequest("Only a block task with its own worktree releases it.");
+      }
+      await halt(taskId);
+      await removeWorkspace(mustTask(taskId), new Set([taskId]));
+      write(taskId, { worktreePath: null, branch: null, activity: null });
+    },
+
     async dispose() {
       disposed = true;
       for (const off of unsubscribe) off();
       for (const live of lives.values()) {
         live.run?.abort();
         live.check?.abort();
+        live.setup?.abort();
       }
       // A killed command still runs in its folder until it exits, and Windows refuses to
       // remove a folder in use; as in `halt`, a step stuck past the wait does not hold the stop.

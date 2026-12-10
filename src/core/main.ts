@@ -13,6 +13,9 @@ import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
 import { listItems } from "./db/rows";
 import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
+import { flowRoutes, registerFlowTools } from "./flows/routes";
+import { createFlowRunner, type FlowRunner } from "./flows/runner";
+import { createFlowStore, type FlowStore } from "./flows/store";
 import { loadOrCreateToken } from "./http/auth";
 import { metaRoutes } from "./http/meta";
 import { startServer } from "./http/server";
@@ -78,6 +81,10 @@ export interface CoreRuntime {
   rooms: Rooms;
   /** Add MCP tools here before the first engine session opens. */
   mcpTools: McpToolRegistry;
+  /** Saved flows; `createFlow(graph, name)` is how the setup chat makes one. */
+  flows: FlowStore;
+  /** Running flows (section 10). */
+  flowRuns: FlowRunner;
 }
 
 export interface ServiceContext {
@@ -128,6 +135,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let tasks: TaskRuntime | null = null;
   let rooms: Rooms | null = null;
   let advisor: Advisor | null = null;
+  let flowRuns: FlowRunner | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
     const bus = createBus();
@@ -192,6 +200,18 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const mcpTools = createMcpToolRegistry();
     registerCrewTools(mcpTools, { db, rooms: roomService, tasks: taskRuntime, sessions });
     registerNoteTools(mcpTools, { notes });
+    const flows = createFlowStore({ db, bus });
+    const flowRunner = createFlowRunner({
+      db,
+      bus,
+      tasks: taskRuntime,
+      rooms: roomService,
+      sessions,
+      engines,
+      store: flows,
+    });
+    flowRuns = flowRunner;
+    registerFlowTools(mcpTools, flowRunner);
     const advisorService = createAdvisor({
       db,
       bus,
@@ -215,6 +235,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
       ...roomRoutes({ rooms: roomService }),
+      ...flowRoutes({ store: flows, runner: flowRunner }),
       ...connectionRoutes({ connections }),
       ...noteRoutes({ db, notes }),
       ...mcpRoutes({ db, registry: mcpTools }),
@@ -254,9 +275,17 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       db,
       bus,
       uiUrl: `${config.devUiOrigin ?? url}/#token=${token}`,
-      services: { sessions, tasks: taskRuntime, rooms: roomService, mcpTools },
+      services: {
+        sessions,
+        tasks: taskRuntime,
+        rooms: roomService,
+        mcpTools,
+        flows,
+        flowRuns: flowRunner,
+      },
       async stop() {
         try {
+          flowRunner.dispose();
           advisorService.dispose();
           roomService.dispose();
           await taskRuntime.dispose();
@@ -269,6 +298,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       },
     };
   } catch (error) {
+    flowRuns?.dispose();
     advisor?.dispose();
     rooms?.dispose();
     await tasks?.dispose();

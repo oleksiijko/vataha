@@ -20,6 +20,7 @@ import {
   type Agent,
   agentColorSchema,
   autonomySchema,
+  type Block,
   engineIdSchema,
   type Flow,
   type FlowGraph,
@@ -32,6 +33,7 @@ import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { agentToRow, flowToRow, insertRow, listAgents, listFlows } from "../db/rows";
+import { blockAgentIds, graphProblems } from "../flows/graph";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type { AgentLaunchStore } from "./agent-launch";
 
@@ -68,28 +70,78 @@ const slug = (name: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 40) || "agent";
 
-/** Every block's agent reference replaced with `map(id)`. */
+/**
+ * Every block's agent reference replaced with `map(id)`. Exhaustive, so a new block type
+ * with an agent cannot export a raw id or import a dangling key.
+ */
 function mapAgents(graph: FlowGraph, map: (agentId: string) => string): FlowGraph {
   return {
     ...graph,
-    blocks: graph.blocks.map((block) => {
-      if (block.type === "agent") return { ...block, agentId: map(block.agentId) };
-      if (block.type === "team") {
-        return { ...block, members: block.members.map((m) => ({ ...m, agentId: map(m.agentId) })) };
+    blocks: graph.blocks.map((block): Block => {
+      switch (block.type) {
+        case "agent":
+          return { ...block, agentId: map(block.agentId) };
+        case "team":
+          return {
+            ...block,
+            members: block.members.map((m) => ({ ...m, agentId: map(m.agentId) })),
+          };
+        case "race":
+          return {
+            ...block,
+            contenders: block.contenders.map((c) => ({ ...c, agentId: map(c.agentId) })),
+            judge: block.judge === "user" ? "user" : { agentId: map(block.judge.agentId) },
+          };
+        case "debate":
+          return {
+            ...block,
+            authorAgentId: map(block.authorAgentId),
+            criticAgentId: map(block.criticAgentId),
+          };
+        case "gate":
+        case "condition":
+        case "loop":
+        case "command":
+          return block;
+        default: {
+          const unknown: never = block;
+          return unknown;
+        }
       }
-      return block;
     }),
   };
 }
 
-const agentRefs = (graph: FlowGraph): string[] =>
-  graph.blocks.flatMap((block) =>
-    block.type === "agent"
-      ? [block.agentId]
-      : block.type === "team"
-        ? block.members.map((m) => m.agentId)
-        : [],
-  );
+const agentRefs = (graph: FlowGraph): string[] => graph.blocks.flatMap(blockAgentIds);
+
+/**
+ * The text of a block that reaches an agent's prompt or a shell, and whether it may span
+ * lines. Exhaustive for the same reason as `mapAgents`.
+ */
+function blockTexts(block: Block): [text: string, multiline: boolean][] {
+  switch (block.type) {
+    case "agent":
+    case "race":
+    case "debate":
+      return [[block.instructions, true]];
+    case "team":
+      return [
+        [block.instructions, true],
+        ...block.members.map((m): [string, boolean] => [m.role, false]),
+      ];
+    case "gate":
+      return [[block.prompt, true]];
+    case "command":
+      return [[block.command, false]];
+    case "condition":
+    case "loop":
+      return [];
+    default: {
+      const unknown: never = block;
+      return unknown;
+    }
+  }
+}
 
 export function exportDocument(deps: {
   db: Db;
@@ -331,15 +383,20 @@ function prepare(
       ...graph.edges.map((e) => hiddenCharacter(e.label ?? "", false)),
       ...graph.blocks.flatMap((b) => [
         hiddenCharacter(b.name, false),
-        // Block instructions and gate prompts reach agents' prompts: no hidden text there.
-        hiddenCharacter(b.type === "gate" ? b.prompt : b.instructions, true),
-        ...(b.type === "team" ? b.members.map((m) => hiddenCharacter(m.role, false)) : []),
+        // Instructions, prompts, roles and commands reach agents or a shell: no hidden text.
+        ...blockTexts(b).map(([text, multiline]) => hiddenCharacter(text, multiline)),
       ]),
     ].find((h) => h !== null);
     if (hidden) {
       problems.push(
         `${label} ("${name}") was left out: it contains the hidden character ${hidden}.`,
       );
+      continue;
+    }
+    // The checks the flows service runs on a saved graph (ids, names, edges, ports, caps).
+    const graphProblem = graphProblems(graph)[0];
+    if (graphProblem) {
+      problems.push(`${label} ("${name}") was left out: ${graphProblem}`);
       continue;
     }
     const missing = agentRefs(graph).find((key) => !prepared.agentIds.has(key));
