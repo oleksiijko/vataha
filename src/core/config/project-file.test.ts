@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ConfigReview, ProjectConfigView } from "@shared/config";
+import { type ConfigReview, DELETED_FILE_HASH, type ProjectConfigView } from "@shared/config";
 import type { Agent, Item, Project, Task } from "@shared/contracts";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { makeRepo } from "../workspaces/test-repo";
@@ -284,5 +284,70 @@ describe("copyMatchingFiles", () => {
     const result = copyMatchingFiles(from, to, [".env"]);
     expect(result.copied).toEqual([]);
     expect(readFileSync(join(to, ".env"), "utf8")).toBe("old");
+  });
+});
+
+describe("a deleted approved file (review item 7)", () => {
+  let core: TestCore;
+  let api: Api;
+  beforeAll(async () => {
+    core = await startTestCore();
+    api = apiOf(core);
+  });
+  afterAll(() => core.dispose());
+
+  test("stays in force until the user confirms the deletion", async () => {
+    const folder = makeTempDir("vataha-deleted-");
+    dirs.push(folder);
+    const project = await api.post<Project>("/api/projects", { path: folder }, 201);
+    const file = join(folder, ".vataha", "project.json");
+    const content = JSON.stringify({
+      limits: { taskTokenBudget: 1000 },
+      rules: [{ scope: {}, match: { command: ["rm"] }, decision: "deny" }],
+    });
+    mkdirSync(join(folder, ".vataha"));
+    writeFileSync(file, content);
+    const view = () => api.get<ProjectConfigView>(`/api/projects/${project.id}/config`);
+    const decide = (hash: string, decision: "approve" | "dismiss") =>
+      api.post<ProjectConfigView>(`/api/projects/${project.id}/config/approve`, {
+        hash,
+        decision,
+      });
+    await decide((await view()).file.hash ?? "", "approve");
+
+    rmSync(file);
+    const deleted = await view();
+    expect(deleted).toMatchObject({ source: "file", file: { state: "deleted" } });
+    expect(deleted.effective.limits.taskTokenBudget).toBe(1000);
+    expect(deleted.effective.rules).toHaveLength(1);
+    expect(deleted.review).toMatchObject({ deleted: true, hash: DELETED_FILE_HASH, problem: null });
+    expect(deleted.review?.changes).toEqual([
+      { field: "Token budget per task", was: "1,000 tokens", willBe: "off" },
+      { field: "Rule", was: "Refuse the command `rm` for every agent", willBe: null },
+    ]);
+    expect((await api.get<ConfigReview[]>("/api/config/reviews")).map((r) => r.deleted)).toEqual([
+      true,
+    ]);
+    expect(await api.refused("PUT", `/api/projects/${project.id}/config`, {}, 409)).toContain(
+      "was deleted",
+    );
+
+    // Dismissed: the approved version stays; the same file back and deleted again asks again.
+    const kept = await decide(DELETED_FILE_HASH, "dismiss");
+    expect(kept).toMatchObject({ source: "file", file: { state: "deleted" }, review: null });
+    expect(kept.effective.rules).toHaveLength(1);
+    writeFileSync(file, content);
+    expect((await view()).file.state).toBe("approved");
+    rmSync(file);
+    expect((await view()).review?.deleted).toBe(true);
+
+    const confirmed = await decide(DELETED_FILE_HASH, "approve");
+    expect(confirmed).toMatchObject({
+      source: "database",
+      file: { state: "missing" },
+      review: null,
+    });
+    expect(confirmed.effective.rules).toEqual([]);
+    expect(confirmed.effective.limits.taskTokenBudget).toBeNull();
   });
 });

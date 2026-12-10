@@ -8,6 +8,7 @@ import {
   type ConfigDecision,
   type ConfigReview,
   type ConfigSource,
+  DELETED_FILE_HASH,
   type Limits,
   type PermissionRule,
   type ProjectConfigInput,
@@ -85,8 +86,15 @@ interface State {
   source: ConfigSource;
   stored: ProjectFile;
   effective: ProjectSettings;
-  /** The file version waiting for a decision. */
-  pending: { hash: string; file: ProjectFile | null; problem: string | null } | null;
+  /** The file version waiting for a decision; `deleted` when the approved file is gone. */
+  pending: {
+    hash: string;
+    file: ProjectFile | null;
+    problem: string | null;
+    deleted: boolean;
+  } | null;
+  /** The database configuration, which takes over once a deletion is confirmed. */
+  database: ProjectFile;
 }
 
 const conflict = (message: string) => new HttpError(409, message);
@@ -180,6 +188,10 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
         fileState = "approved";
         source = "file";
         stored = disk.file;
+        // The file is back: a later deletion is asked about again.
+        if (row.dismissedHash === DELETED_FILE_HASH) {
+          writeRow(project.id, { ...row, dismissedHash: null });
+        }
       } else {
         const dismissed = disk.hash === row.dismissedHash;
         fileState = dismissed ? "dismissed" : disk.file ? "pending" : "invalid";
@@ -188,7 +200,18 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
           source = "file";
           stored = row.approvedFile;
         }
-        if (!dismissed) pending = { hash: disk.hash, file: disk.file, problem: disk.problem };
+        if (!dismissed) {
+          pending = { hash: disk.hash, file: disk.file, problem: disk.problem, deleted: false };
+        }
+      }
+    } else if (row.approvedFile) {
+      // A deleted approved file is a change like any other: its version stays in force
+      // until the user confirms the deletion.
+      fileState = "deleted";
+      source = "file";
+      stored = row.approvedFile;
+      if (row.dismissedHash !== DELETED_FILE_HASH) {
+        pending = { hash: DELETED_FILE_HASH, file: null, problem: null, deleted: true };
       }
     }
     if (pending && pending.hash !== row.seenHash) {
@@ -205,6 +228,7 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
       stored,
       effective: settingsOf(stored),
       pending,
+      database,
     };
   }
 
@@ -216,7 +240,12 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
       projectName: project.name,
       path: projectFilePath(project),
       hash: pending.hash,
-      changes: pending.file ? reviewChanges(state.effective, settingsOf(pending.file)) : [],
+      deleted: pending.deleted,
+      changes: pending.deleted
+        ? reviewChanges(state.effective, settingsOf(state.database))
+        : pending.file
+          ? reviewChanges(state.effective, settingsOf(pending.file))
+          : [],
       problem: pending.problem,
     };
   }
@@ -249,6 +278,11 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
         writeRow(project.id, { ...row, settings: withoutCommands(next) });
       });
     } else {
+      if (state.fileState === "deleted") {
+        throw conflict(
+          "The project file was deleted. Confirm the deletion in the Inbox, or save the configuration to the repository again.",
+        );
+      }
       if (state.fileState !== "approved") {
         throw conflict(
           "The project file on disk is not the version you approved. Review it, or edit the file itself.",
@@ -325,6 +359,22 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
 
     decide(projectId, { hash, decision }) {
       const state = stateOf(mustProject(projectId));
+      if (state.fileState === "deleted" && hash === DELETED_FILE_HASH) {
+        writeRow(
+          projectId,
+          decision === "approve"
+            ? {
+                ...state.row,
+                approvedHash: null,
+                approvedFile: null,
+                dismissedHash: null,
+                seenHash: null,
+              }
+            : { ...state.row, dismissedHash: hash, seenHash: hash },
+        );
+        changed(projectId);
+        return service.view(projectId);
+      }
       if (state.disk.state !== "present" || state.disk.hash !== hash) {
         throw conflict("The project file changed since this review. Look at the new version.");
       }

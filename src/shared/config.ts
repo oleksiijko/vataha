@@ -192,7 +192,9 @@ export type ConfigSource = z.infer<typeof configSourceSchema>;
 
 /**
  * The file on disk: missing; approved (in use); pending (new or changed, waiting for review);
- * dismissed (this version was rejected); invalid (cannot be read; it can only be dismissed).
+ * dismissed (this version was rejected); invalid (cannot be read; it can only be dismissed);
+ * deleted (the approved file is gone; its version stays in force until the user confirms
+ * the deletion).
  */
 export const projectFileStateSchema = z.enum([
   "missing",
@@ -200,6 +202,7 @@ export const projectFileStateSchema = z.enum([
   "pending",
   "dismissed",
   "invalid",
+  "deleted",
 ]);
 export type ProjectFileState = z.infer<typeof projectFileStateSchema>;
 
@@ -218,8 +221,16 @@ export const configReviewSchema = z.object({
   projectName: z.string(),
   /** Absolute path of the file. */
   path: z.string(),
-  /** sha256 of the file; approving names it, so a file changed meanwhile is not approved. */
+  /**
+   * sha256 of the file; approving names it, so a file changed meanwhile is not approved. For
+   * a deletion, `DELETED_FILE_HASH`.
+   */
   hash: z.string(),
+  /**
+   * The approved file was deleted: approving confirms the deletion and the database
+   * configuration takes over (`changes` says how); dismissing keeps the approved version.
+   */
+  deleted: z.boolean(),
   changes: z.array(configChangeSchema),
   /** Set when the file cannot be used; it can then only be dismissed. */
   problem: z.string().nullable(),
@@ -242,6 +253,9 @@ export const projectConfigViewSchema = z.object({
   review: configReviewSchema.nullable(),
 });
 export type ProjectConfigView = z.infer<typeof projectConfigViewSchema>;
+
+/** The hash a review of a deleted file carries: sha256 of nothing. */
+export const DELETED_FILE_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /** Body of `POST /api/projects/:id/config/approve`. */
 export const configDecisionSchema = z.object({
