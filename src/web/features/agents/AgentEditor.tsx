@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { ApiError, api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
 import { Button } from "@/ui/button";
+import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { Hint } from "@/ui/help";
 import { AgentAvatar, EngineGlyph } from "@/ui/identity";
 import { Input } from "@/ui/input";
@@ -58,27 +59,56 @@ type AgentEditorProps = {
   onDelete: (agent: Agent) => void;
 };
 
-/** The right sheet for a new or existing agent. */
+/**
+ * The right sheet for a new or existing agent. Escape, the backdrop and the close button ask
+ * before they discard unsaved changes; Cancel discards them.
+ */
 export function AgentEditor({ open, agent, agents, engines, onClose, onDelete }: AgentEditorProps) {
+  const dirty = useRef(false);
+  const [asking, setAsking] = useState(false);
   return (
-    <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
-      <SheetContent className="gap-0 p-0">
-        {open && (
-          <EditorForm
-            key={agent?.id ?? "new"}
-            agent={agent}
-            agents={agents}
-            engines={engines}
-            onClose={onClose}
-            onDelete={onDelete}
-          />
-        )}
-      </SheetContent>
-    </Sheet>
+    <>
+      <Sheet
+        open={open}
+        onOpenChange={(next) => !next && (dirty.current ? setAsking(true) : onClose())}
+      >
+        <SheetContent className="gap-0 p-0">
+          {open && (
+            <EditorForm
+              key={agent?.id ?? "new"}
+              agent={agent}
+              agents={agents}
+              engines={engines}
+              onClose={onClose}
+              onDelete={onDelete}
+              onDirtyChange={(next) => {
+                dirty.current = next;
+              }}
+            />
+          )}
+        </SheetContent>
+      </Sheet>
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        title="Discard changes?"
+        confirmLabel="Discard changes"
+        onConfirm={async () => onClose()}
+      >
+        <p>Your changes to {agent ? agent.name : "the new agent"} are not saved.</p>
+      </ConfirmDialog>
+    </>
   );
 }
 
-function EditorForm({ agent, agents, engines, onClose, onDelete }: Omit<AgentEditorProps, "open">) {
+function EditorForm({
+  agent,
+  agents,
+  engines,
+  onClose,
+  onDelete,
+  onDirtyChange,
+}: Omit<AgentEditorProps, "open"> & { onDirtyChange: (dirty: boolean) => void }) {
   const formId = useId();
   // Where the draft started: the patch carries only what the user changed since then.
   const [start, setStart] = useState(() => ({
@@ -104,6 +134,8 @@ function EditorForm({ agent, agents, engines, onClose, onDelete }: Omit<AgentEdi
 
   const engine = engines.find((e) => e.id === draft.engineId);
   const changedElsewhere = agent !== null && agent.updatedAt !== start.updatedAt;
+  const dirty = toPatch(start.draft, draft) !== null;
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
   const reload = () => {
     if (!agent) return;
     setDraft(rebaseDraft(start.draft, draft, agent));

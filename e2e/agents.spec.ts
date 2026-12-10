@@ -62,7 +62,49 @@ test.describe("agents, injected states", () => {
     await shoot(page, "agent-editor-not-installed");
 
     await page.keyboard.press("Escape");
+    await page
+      .getByRole("dialog", { name: "Discard changes?" })
+      .getByRole("button", {
+        name: "Discard changes",
+      })
+      .click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/agents$/);
+  });
+
+  test("closing the editor with unsaved changes asks first", async ({ page }) => {
+    await openCrew(page, "/agents", { state: crewState() });
+    const open = () => card(page, "Ada").getByRole("button", { name: /^Ada/ }).click();
+    const sheet = page.getByRole("dialog", { name: /^Ada/ });
+    const ask = page.getByRole("dialog", { name: "Discard changes?" });
+
+    // Nothing changed: Escape just closes.
+    await open();
+    await expect(sheet.getByLabel("Name", { exact: true })).toHaveValue("Ada");
+    await page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
+    await expect(ask).toHaveCount(0);
+
+    await open();
+    await sheet.getByLabel("Instructions").fill("Ten minutes of careful instructions.");
+    await page.keyboard.press("Escape");
+    await expect(ask).toBeVisible();
+    await expect(ask).toContainText("Your changes to Ada are not saved.");
+    await shoot(page, "agent-discard");
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    await expect(ask).toBeHidden();
+    await expect(sheet.getByLabel("Instructions")).toHaveValue(
+      "Ten minutes of careful instructions.",
+    );
+
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await expect(ask).toBeVisible();
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    await expect(ask).toBeHidden();
+    await page.mouse.click(200, 450);
+    await expect(ask).toBeVisible();
+    await ask.getByRole("button", { name: "Discard changes" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page).toHaveURL(/\/agents$/);
   });
 
