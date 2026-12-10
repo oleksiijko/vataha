@@ -477,7 +477,11 @@ Within one workspace only one task may have write access at a time: start,
 continue, send and wake are refused (409) while another writer in the same
 workspace is working (`tasks.access`, migration 020, holds a block's access).
 Tasks with `isolation: "none"` in one project folder share
-that folder as their workspace. A read-access block skips the check gate. The
+that folder as their workspace. Workspaces are compared by resolved folder,
+equal or one inside the other, so two projects in nested folders count as one.
+Every turn that can write is checked, the check gate's fix turn included: when
+another writer is working there, the check result is not sent and the task
+needs the user instead. A read-access block skips the check gate. The
 setup command runs once per worktree (`setup_done` on the worktree's owner), so
 a flow card's blocks run it once between them.
 

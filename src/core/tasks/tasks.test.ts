@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Agent, Project, Room, Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
@@ -802,6 +802,62 @@ describe("one writer per workspace", () => {
     h.sessions.finish(h.sessionOf(first.id), "completed");
     await h.start(second.id);
     expect(h.task(second.id).status).toBe("working");
+  });
+
+  test("projects in nested folders without isolation are one workspace", async () => {
+    const h = await harness({ git: false });
+    const sub = join(h.project.path, "sub");
+    mkdirSync(sub);
+    const inner: Project = { ...h.project, id: newId(), name: "sub", path: realpathSync(sub) };
+    insertRow(h.db, "projects", projectToRow(inner));
+    const outerTask = await h.create();
+    const innerTask = await h.tasks.create({ projectId: inner.id, prompt: "Edit sub" });
+    await h.start(outerTask.id);
+    expect(await expectHttp(() => h.tasks.begin(innerTask.id), 409)).toContain("Fix the login bug");
+  });
+
+  test("a check's fix turn is not sent while another task writes in the workspace", async () => {
+    const h = await harness({
+      git: false,
+      checkCommand: bunLine("Bun.sleepSync(800); process.exit(1)"),
+    });
+    const room: Room = {
+      id: newId(),
+      name: "R",
+      paused: false,
+      pauseReason: null,
+      createdAt: Date.now(),
+    };
+    insertRow(h.db, "rooms", roomToRow(room));
+    const checked = await h.create({ roomId: room.id });
+    insertRow(
+      h.db,
+      "room_members",
+      roomMemberToRow({
+        roomId: room.id,
+        taskId: checked.id,
+        handle: "@checked",
+        joinedAt: Date.now(),
+        lastReadMessageId: 0,
+      }),
+    );
+    const other = await h.create();
+    await h.start(checked.id);
+    h.sessions.finish(h.sessionOf(checked.id), "completed");
+    await waitFor(() => h.task(checked.id).activity === "Running checks", "check running");
+    // A pause takes the checked task out of "working", so the other one may start.
+    h.db.query("UPDATE rooms SET paused = 1, pause_reason = 'p' WHERE id = ?1").run(room.id);
+    const paused = getRoomWithMembers(h.db, room.id);
+    if (paused) h.bus.emit("room.updated", { room: paused });
+    await h.start(other.id);
+    await waitFor(() => h.task(checked.id).checks?.status === "failed", "check failed");
+    expect(h.sessions.prompts.filter((p) => p.input.origin === "check")).toEqual([]);
+    expect(h.task(checked.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "failed" },
+      checks: { rounds: 0 },
+    });
+    expect(h.task(checked.id).attention?.detail).toContain("Fix the login bug");
   });
 
   test("block tasks share their flow card's worktree, one writer at a time", async () => {

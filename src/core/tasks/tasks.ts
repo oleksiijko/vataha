@@ -2,7 +2,7 @@
 // the setup command, the check gate, and the one place task status is derived.
 
 import { existsSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type {
   Agent,
   Attention,
@@ -273,18 +273,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     return `tree:${task.parentTaskId ?? task.id}`;
   }
 
-  /** Section 7: one task with write access active per workspace. */
+  /** The folder a task writes in: its project folder without isolation, else its worktree. */
+  function writeFolder(task: Task): string {
+    if (task.isolation === "none") return resolve(getProject(db, task.projectId)?.path ?? "");
+    return join(worktreesDir, task.parentTaskId ?? task.id);
+  }
+
+  const inside = (child: string, parent: string) =>
+    child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+  const sameOrNested = (a: string, b: string) => a === b || inside(a, b) || inside(b, a);
+
+  /**
+   * Section 7: one task with write access active per workspace. Workspaces are compared by
+   * folder, equal or one inside the other, so projects in nested folders count as one.
+   */
   function assertWriterFree(task: Task) {
     if (accessOf(task.id) !== "write") return;
-    const key = workspaceKey(task);
+    const folder = writeFolder(task);
     const writers = db
-      .query<{ id: string }, [string, string]>(
-        "SELECT id FROM tasks WHERE project_id = ?1 AND id != ?2 AND kind = 'single' AND access = 'write' AND archived_at IS NULL",
+      .query<{ id: string }, [string]>(
+        "SELECT id FROM tasks WHERE id != ?1 AND kind = 'single' AND access = 'write' AND archived_at IS NULL",
       )
-      .all(task.projectId, task.id);
+      .all(task.id);
     for (const { id } of writers) {
       const other = getTask(db, id);
-      if (!other || workspaceKey(other) !== key) continue;
+      if (!other || !sameOrNested(folder, writeFolder(other))) continue;
       if (other.status === "working" || turnBusy(id)) {
         throw conflict(
           `"${other.title}" is already changing files in this workspace. Wait for it or stop it first.`,
@@ -581,6 +594,30 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (rounds >= L.CHECK_MAX_ROUNDS) {
       notice(sessionId, "error", summary);
       finalize(taskId, { checks: { status: "failed", summary, rounds } }, { check });
+      return;
+    }
+    // The fix turn writes like any other turn, so it waits for the workspace like one.
+    try {
+      assertWriterFree(mustTask(taskId));
+    } catch (error) {
+      notice(sessionId, "error", summary);
+      write(
+        taskId,
+        {
+          status: "needs_you",
+          attention: {
+            kind: "failed",
+            detail:
+              oneLine(
+                `The check failed and was not sent to the agent: ${messageOf(error)}`,
+                DETAIL_MAX,
+              ) ?? "The check failed and was not sent to the agent.",
+          },
+          checks: { status: "failed", summary, rounds },
+          activity: null,
+        },
+        { check },
+      );
       return;
     }
     live.checkRounds = rounds + 1;
