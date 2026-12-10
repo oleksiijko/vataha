@@ -323,6 +323,38 @@ describe("ask_user and set_status", () => {
     expect(await pending).toEqual({ text: "The user answered: dev, please", isError: false });
   }, 20_000);
 
+  test("a call that waits sends progress, which keeps an engine that gives up on silence waiting", async () => {
+    const quick = serve(kit.bus, mcpRoutes({ db: kit.db, registry, progressEveryMs: 50 }));
+    try {
+      const solo = kit.task("Solo");
+      const client = new Client({ name: "test-engine", version: "1.0.0" });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`${quick.url}/mcp/${keyOf(solo.id)}`)),
+      );
+      clients.push(client);
+      const progress: number[] = [];
+      const pending = client.callTool(
+        { name: "ask_user", arguments: { question: "Ok?" } },
+        undefined,
+        {
+          onprogress: (p) => progress.push(p.progress),
+        },
+      );
+      while (progress.length < 3) await Bun.sleep(10);
+      sessions.questions[0]?.answer("yes");
+      await pending;
+      expect(progress.slice(0, 3)).toEqual([1, 2, 3]);
+      // Without a progress token (the client asked for none), the call stays quiet.
+      const quiet = await connect(keyOf(solo.id));
+      const answered = call(quiet, "ask_user", { question: "Again?" });
+      while (sessions.questions.length < 2) await Bun.sleep(5);
+      sessions.questions[1]?.answer("no");
+      expect((await answered).text).toBe("The user answered: no");
+    } finally {
+      await quick.stop();
+    }
+  });
+
   test("ask_user reports a withdrawn question and bad input", async () => {
     const solo = kit.task("Solo");
     const client = await connect(keyOf(solo.id));
@@ -330,7 +362,7 @@ describe("ask_user and set_status", () => {
     while (sessions.questions.length === 0) await Bun.sleep(5);
     sessions.questions[0]?.cancel("the turn was stopped");
     expect(await pending).toEqual({
-      text: "The question was withdrawn before the user answered: the turn was stopped",
+      text: "The user did not answer during this call: the turn was stopped",
       isError: true,
     });
     const tooMany = await call(client, "ask_user", {

@@ -189,6 +189,7 @@ test.describe("task page: requests", () => {
         options: ["ISO 8601", "The user's locale"],
         status: "pending",
         answer: null,
+        agentWaiting: true,
       }),
     ];
     const answers: unknown[] = [];
@@ -501,6 +502,7 @@ test.describe("task page: long words", () => {
         options: [word("f"), "Blue"],
         status: "pending",
         answer: null,
+        agentWaiting: true,
       }),
     ];
   };

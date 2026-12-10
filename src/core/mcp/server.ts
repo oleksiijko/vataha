@@ -9,6 +9,7 @@ import {
   CancelledNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Session, Task } from "@shared/contracts";
+import { MCP_PROGRESS_INTERVAL_MS } from "@shared/limits";
 import type { z } from "zod";
 import type { Connections } from "../connections/connections";
 import type { Db } from "../db/db";
@@ -107,7 +108,13 @@ const bearerKey = (req: Request) =>
  * POST /mcp/:mcpKey and POST /mcp (key as a Bearer token), plus 405 for GET and DELETE (no
  * sessions, no server-sent stream).
  */
-export function mcpRoutes(deps: { db: Db; registry: McpToolRegistry }): RouteModule {
+export function mcpRoutes(deps: {
+  db: Db;
+  registry: McpToolRegistry;
+  /** How often a running call sends progress; MCP_PROGRESS_INTERVAL_MS unless a test says. */
+  progressEveryMs?: number;
+}): RouteModule {
+  const progressEveryMs = deps.progressEveryMs ?? MCP_PROGRESS_INTERVAL_MS;
   // Each request gets its own server, so a client's notifications/cancelled arrives at a
   // server that never saw the call. Calls in flight are kept here, per session, by their
   // JSON-RPC id, so the cancellation can reach them.
@@ -143,9 +150,29 @@ export function mcpRoutes(deps: { db: Db; registry: McpToolRegistry }): RouteMod
           const key = callKey(session.id, extra.requestId);
           inFlight.set(key, own);
           const signal = AbortSignal.any([own.signal, extra.signal, req.signal]);
+          // Progress keeps a long call (ask_user) alive in an engine that gives up on a
+          // silent one: Claude Code does after 5 minutes on HTTP. Only a client that asked
+          // for progress gets it.
+          const progressToken = extra._meta?.progressToken;
+          let progress = 0;
+          const beat =
+            progressToken === undefined
+              ? null
+              : setInterval(() => {
+                  progress += 1;
+                  extra
+                    .sendNotification({
+                      method: "notifications/progress",
+                      params: { progressToken, progress },
+                    })
+                    .catch((error: unknown) =>
+                      console.warn(`[mcp] progress for ${tool.name} was not sent:`, error),
+                    );
+                }, progressEveryMs);
           try {
             return await runTool(tool, args, { session, task, signal });
           } finally {
+            if (beat) clearInterval(beat);
             if (inFlight.get(key) === own) inFlight.delete(key);
           }
         },

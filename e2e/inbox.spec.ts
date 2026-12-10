@@ -152,6 +152,7 @@ test.describe("inbox", () => {
       options: ["ISO 8601", "Locale"],
       status: "pending",
       answer: null,
+      agentWaiting: true,
     };
     await serveItems(page, task, [question]);
     const answers: unknown[] = [];
@@ -190,6 +191,7 @@ test.describe("inbox", () => {
       options: ["Yes", "No"],
       status: "pending",
       answer: null,
+      agentWaiting: true,
     };
     await serveItems(page, task, [question]);
     await page.route("**/api/questions/req-2/answer", (route) =>
@@ -227,6 +229,7 @@ test.describe("inbox", () => {
       options: ["Yes", "No"],
       status: "pending",
       answer: null,
+      agentWaiting: true,
     };
     let answered = false;
     await page.route(`**/api/tasks/${task.id}/items**`, (route) =>

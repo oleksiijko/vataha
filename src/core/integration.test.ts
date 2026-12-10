@@ -492,6 +492,63 @@ describe("the integrated core", () => {
       expect(await agentText(task.id)).toMatch(/mcp:ask_user -> .*blue/);
     });
 
+    /** Starts a task whose engine gives up on ask_user after a second, and waits for its turn to end. */
+    const questionLeftBehind = async () => {
+      const task = await newTask(
+        await newProject(),
+        await newAgent("free"),
+        `mcp-timeout: 1000\nmcp:ask_user ${JSON.stringify({ question: "Which colour?" })}`,
+      );
+      await run(task, "needs_you");
+      const question = await eventually(async () => {
+        const found = (await items(task.id)).find((i) => i.kind === "question");
+        const ended = turnsOf(task.id)[0]?.status === "completed";
+        return found?.kind === "question" && !found.agentWaiting && ended ? found : undefined;
+      });
+      return { task, question };
+    };
+
+    test("(f) a question outlives the engine's patience, and its answer comes as a message", async () => {
+      const { task, question } = await questionLeftBehind();
+      expect(question.status).toBe("pending");
+      expect(await agentText(task.id)).toContain("mcp:ask_user error ->");
+      const waiting = watcher.frames
+        .flatMap((f) => (f.t === "task.updated" && f.task.id === task.id ? [f.task] : []))
+        .at(-1);
+      expect(waiting?.status).toBe("needs_you");
+      expect(waiting?.attention).toEqual({ kind: "question", detail: "Which colour?" });
+
+      const mark = watcher.mark();
+      await api.post(`/api/questions/${question.requestId}/answer`, { answer: "blue" });
+      await watcher.status(task.id, "review", mark);
+      const after = await items(task.id);
+      expect(after.find((i) => i.kind === "question")).toMatchObject({
+        status: "answered",
+        answer: "blue",
+      });
+      const messages = after.flatMap((i) => (i.kind === "user_message" ? [i.text] : []));
+      expect(messages.at(-1)).toBe('Answer to your question "Which colour?": blue');
+      expect(turnsOf(task.id).map((t) => [t.origin, t.status])).toEqual([
+        ["user", "completed"],
+        ["user", "completed"],
+      ]);
+      expectOneEventPerStatusChange(task.id);
+    });
+
+    test("(f) Stop withdraws a question the engine stopped waiting for", async () => {
+      const { task, question } = await questionLeftBehind();
+      const mark = watcher.mark();
+      await api.post(`/api/tasks/${task.id}/stop`);
+      await watcher.status(task.id, "review", mark);
+      expect((await items(task.id)).find((i) => i.kind === "question")).toMatchObject({
+        status: "cancelled",
+        answer: null,
+      });
+      await api.post(`/api/questions/${question.requestId}/answer`, { answer: "blue" }, 409);
+      expect(turnsOf(task.id)).toHaveLength(1);
+      expectOneEventPerStatusChange(task.id);
+    });
+
     test("(f) another task's key reaches only its own room", async () => {
       const outsider = await newTask(
         await newProject(),
@@ -538,6 +595,166 @@ describe("the integrated core", () => {
 });
 
 describe("(g) a core restart", () => {
+  test("keeps a question pending; its answer reaches the agent as its next message", async () => {
+    const dataDir = makeTempDir();
+    const projectDir = makeTempDir("vataha-project-");
+    try {
+      const first = await startTestCore({ dataDir });
+      const api = client(first);
+      const project = await api.post<Project>("/api/projects", { path: projectDir }, 201);
+      const agent = await api.post<Agent>(
+        "/api/agents",
+        { name: "Asker", engineId: "fake", autonomy: "free" },
+        201,
+      );
+      const task = await api.post<Task>(
+        "/api/tasks",
+        {
+          prompt: `mcp:ask_user ${JSON.stringify({ question: "Which colour?" })}`,
+          projectId: project.id,
+          agentId: agent.id,
+          isolation: "none",
+        },
+        201,
+      );
+      await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+      const itemsOf = async (core: TestCore) =>
+        (await client(core).get<ItemsPage>(`/api/tasks/${task.id}/items?limit=200`)).items;
+      const question = await eventually(async () => {
+        const found = (await itemsOf(first)).find((i) => i.kind === "question");
+        return found?.kind === "question" ? found : undefined;
+      });
+      await first.stop();
+
+      const second = await startTestCore({ dataDir });
+      try {
+        const api2 = client(second);
+        const taskOf = async () =>
+          (await api2.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
+        const waiting = await taskOf();
+        expect(waiting?.status).toBe("needs_you");
+        expect(waiting?.attention).toEqual({ kind: "question", detail: "Which colour?" });
+        expect((await itemsOf(second)).find((i) => i.kind === "question")).toMatchObject({
+          status: "pending",
+          agentWaiting: false,
+        });
+
+        // The second line makes the fake engine echo the message it got.
+        await api2.post(`/api/questions/${question.requestId}/answer`, {
+          answer: "blue\necho-prompt",
+        });
+        const done = await eventually(async () => {
+          const current = await taskOf();
+          return current?.status === "review" ? current : undefined;
+        });
+        expect(done.attention).toBeNull();
+        const after = await itemsOf(second);
+        expect(after.find((i) => i.kind === "question")).toMatchObject({ status: "answered" });
+        const echoed = after.flatMap((i) => (i.kind === "agent_message" ? [i.text] : [])).at(-1);
+        expect(echoed).toContain('Answer to your question "Which colour?": blue');
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  test("cancels a pending permission; the task stops and continues on request", async () => {
+    const dataDir = makeTempDir();
+    const projectDir = makeTempDir("vataha-project-");
+    try {
+      const first = await startTestCore({ dataDir });
+      const api = client(first);
+      const project = await api.post<Project>("/api/projects", { path: projectDir }, 201);
+      const agent = await api.post<Agent>(
+        "/api/agents",
+        { name: "Asker", engineId: "fake", autonomy: "ask" },
+        201,
+      );
+      const task = await api.post<Task>(
+        "/api/tasks",
+        {
+          prompt: "permission: Edit notes.md",
+          projectId: project.id,
+          agentId: agent.id,
+          isolation: "none",
+        },
+        201,
+      );
+      await api.post(`/api/tasks/${task.id}/start`, undefined, 202);
+      const itemsOf = async (core: TestCore) =>
+        (await client(core).get<ItemsPage>(`/api/tasks/${task.id}/items?limit=200`)).items;
+      const request = await eventually(async () => {
+        const found = (await itemsOf(first)).find((i) => i.kind === "permission");
+        return found?.kind === "permission" ? found : undefined;
+      });
+      const waiting = await eventually(async () => {
+        const current = (await api.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
+        return current?.status === "needs_you" ? current : undefined;
+      });
+      const session = getTaskSession(first.db, task.id);
+      if (!session) throw new Error("no session");
+      const turn = listTurns(first.db, session.id).find((t) => t.status === "running");
+      if (!turn) throw new Error("no running turn");
+      await first.stop();
+
+      // A crash leaves the rows as they were while the request waited; a clean stop does
+      // not, so put them back the way a crash would have left them.
+      const db = new Database(join(dataDir, "vataha.sqlite"), { strict: true });
+      db.query("UPDATE turns SET status = 'running', ended_at = NULL WHERE id = ?1").run(turn.id);
+      db.query("UPDATE tasks SET status = 'needs_you', attention = ?1 WHERE id = ?2").run(
+        JSON.stringify(waiting.attention),
+        task.id,
+      );
+      db.query(
+        "UPDATE items SET data = json_set(data, '$.status', 'pending', '$.selectedOptionId', NULL) WHERE id = ?1",
+      ).run(request.id);
+      db.close();
+
+      const second = await startTestCore({ dataDir });
+      try {
+        const api2 = client(second);
+        const tasks = await api2.get<Task[]>("/api/tasks");
+        const stopped = tasks.find((t) => t.id === task.id);
+        expect(stopped?.status).toBe("review");
+        expect(stopped?.attention).toBeNull();
+        // The Inbox lists the tasks that need the user.
+        expect(tasks.filter((t) => t.status === "needs_you")).toEqual([]);
+        const after = await itemsOf(second);
+        expect(after.find((i) => i.kind === "permission")).toMatchObject({
+          status: "cancelled",
+          selectedOptionId: null,
+        });
+        const notices = after.filter(
+          (i) =>
+            i.kind === "notice" &&
+            i.text ===
+              "Vataha restarted while this permission was waiting, so it was cancelled. Continue the task and the agent will ask again.",
+        );
+        expect(notices).toHaveLength(1);
+        expect(listTurns(second.db, session.id).map((t) => t.status)).toEqual(["interrupted"]);
+
+        await api2.post(`/api/tasks/${task.id}/continue`, undefined, 202);
+        await eventually(async () => {
+          const turns = listTurns(second.db, session.id).map((t) => t.status);
+          return turns.join() === "interrupted,completed" ? turns : undefined;
+        });
+        const done = await eventually(async () => {
+          const current = (await api2.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
+          return current?.status === "review" ? current : undefined;
+        });
+        expect(done.attention).toBeNull();
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   test("marks a running turn interrupted, and its task needs the user", async () => {
     const dataDir = makeTempDir();
     const projectDir = makeTempDir("vataha-project-");

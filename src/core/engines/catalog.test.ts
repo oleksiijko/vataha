@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { MCP_TOOL_TIMEOUT_MS } from "@shared/limits";
+import { BUILTIN_SERVER_NAME } from "../mcp/builtin";
 import { makeTempDir } from "../testing";
 import {
   cliModel,
@@ -152,6 +154,16 @@ describe("Gemini MCP settings", () => {
     });
     expect(written).not.toContain("s3cr3t");
     expect(mcp.env.VATAHA_MCP_TOKEN_0_0).toBe("Bearer s3cr3t-key");
+  });
+
+  test("Vataha's server waits a day for a call such as ask_user; a connection keeps Gemini's 10 min", () => {
+    const dir = tempDir();
+    const own = { name: BUILTIN_SERVER_NAME, transport: "http" as const, url: spec.url };
+    const mcp = geminiMcp([own, spec], dir, {}, "linux");
+    const servers = JSON.parse(readFileSync(mcp.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "", "utf8"))
+      .mcpServers as Record<string, { timeout?: number }>;
+    expect(servers[BUILTIN_SERVER_NAME]?.timeout).toBe(MCP_TOOL_TIMEOUT_MS);
+    expect(servers.vataha?.timeout).toBeUndefined();
   });
 
   test("system settings that cannot be read are left alone, with a problem", () => {

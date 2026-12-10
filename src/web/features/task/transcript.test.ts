@@ -309,6 +309,7 @@ describe("requests and plan", () => {
       options: [],
       status: "answered",
       answer: "A",
+      agentWaiting: true,
     });
     const pending = item("question", {
       requestId: "q2",
@@ -316,6 +317,7 @@ describe("requests and plan", () => {
       options: ["A"],
       status: "pending",
       answer: null,
+      agentWaiting: true,
     });
     const first = item("plan", { entries: [{ content: "a", status: "completed" }] });
     const second = item("plan", { entries: [{ content: "b", status: "pending" }] });

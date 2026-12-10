@@ -291,6 +291,7 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
         kind: "question",
         options: [],
         answer: fields.status === "answered" ? "yes" : null,
+        agentWaiting: true,
         ...fields,
       };
       bus.emit("item.upsert", { item });

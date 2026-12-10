@@ -175,6 +175,21 @@ describe.each(ADAPTERS)("the %s command line's arguments", (adapter) => {
   }, 20_000);
 });
 
+describe.each(["codex", "gemini"] as const)("%s: a long final answer", (adapter) => {
+  test("arrives whole, though the CLI exits as soon as it printed it", async () => {
+    const h = setup(adapter);
+    const session = h.create();
+    const bytes = 1_000_000;
+    const expected = "0123456789".repeat(bytes / 10);
+    for (let run = 0; run < 3; run++) {
+      expect((await h.turn(session.id, `reply-bytes: ${bytes}`)).status).toBe("completed");
+      const answer = answers(h.items(session.id)).at(-1) ?? "";
+      expect(answer.length).toBe(bytes);
+      expect(answer === expected).toBe(true);
+    }
+  }, 60_000);
+});
+
 describe.each(["codex", "gemini"] as const)("%s: a connection's variables", (adapter) => {
   test("never reach the CLI under their real names; Codex keeps the hidden ones from commands", async () => {
     // Names and values no machine has (CI runners set PGPASSWORD, for one).
@@ -194,7 +209,10 @@ describe.each(["codex", "gemini"] as const)("%s: a connection's variables", (ada
     });
     const session = h.create();
     expect((await h.turn(session.id, "echo-env")).status).toBe("completed");
-    const seen = JSON.parse(answers(h.items(session.id)).at(-1) ?? "{}") as Record<string, string>;
+    const dump = answers(h.items(session.id)).at(-1) ?? "";
+    // A cut answer shows here as itself, rather than as a JSON syntax error.
+    expect(dump.slice(-40)).toEndWith("}");
+    const seen = JSON.parse(dump) as Record<string, string>;
     expect(seen[name]).toBeUndefined();
     // Only a hidden name may carry a connection's value, and Codex keeps even those out.
     const leaked = Object.entries(seen).filter(

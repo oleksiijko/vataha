@@ -35,6 +35,8 @@
  *   mcp:<tool> <json>    calls <tool> with <json> arguments on the session's first MCP
  *                        server, shows it as a tool call and replies "mcp:<tool> -> <result>"
  *                        ("mcp:<tool> error -> <message>" when the call fails)
+ *   mcp-timeout: <ms>    later mcp: calls give up after <ms>, as an engine's MCP client does
+ *                        (the client's own default is 60 s)
  *
  * `--version` prints a version and exits (engine detection). It offers the models
  * fake-small and fake-large and the modes default and plan. Environment:
@@ -154,6 +156,7 @@ async function callMcpTool(
   server: acp.McpServer | undefined,
   tool: string,
   args: unknown,
+  timeoutMs: number | null,
 ): Promise<string> {
   if (!server) throw new Error("the session has no MCP server");
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
@@ -182,10 +185,11 @@ async function callMcpTool(
   const client = new Client({ name: "vataha-fake-engine", version: "1.0.0" });
   try {
     await client.connect(transport);
-    const result = await client.callTool({
-      name: tool,
-      arguments: args as Record<string, unknown>,
-    });
+    const result = await client.callTool(
+      { name: tool, arguments: args as Record<string, unknown> },
+      undefined,
+      timeoutMs === null ? undefined : { timeout: timeoutMs },
+    );
     const content = Array.isArray(result.content) ? result.content : [];
     const text = content
       .map((c: unknown) =>
@@ -246,6 +250,7 @@ async function runPrompt(
   let usage: acp.Usage | null = null;
   let stopReason: acp.StopReason = "end_turn";
   let acted = false;
+  let mcpTimeoutMs: number | null = null;
 
   try {
     for (const line of lines) {
@@ -266,7 +271,7 @@ async function runPrompt(
         let reply: string;
         let status: acp.ToolCallStatus = "completed";
         try {
-          reply = `mcp:${name} -> ${await callMcpTool(session.mcpServers[0], name, json ? JSON.parse(json) : {})}`;
+          reply = `mcp:${name} -> ${await callMcpTool(session.mcpServers[0], name, json ? JSON.parse(json) : {}, mcpTimeoutMs)}`;
         } catch (error) {
           status = "failed";
           reply = `mcp:${name} error -> ${error instanceof Error ? error.message : String(error)}`;
@@ -348,6 +353,9 @@ async function runPrompt(
           break;
         case "think":
           await stream("agent_thought_chunk", arg);
+          break;
+        case "mcp-timeout":
+          mcpTimeoutMs = Number(arg);
           break;
         case "tool":
           await tool(arg, "completed", `done: ${arg}`, "read");

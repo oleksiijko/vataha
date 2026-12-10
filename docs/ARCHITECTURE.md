@@ -161,13 +161,13 @@ recorded in `_migrations`; an applied migration is never edited.
 
 `todo → working → review → done`, with `needs_you` reachable from `working`.
 
-| Status      | Meaning                                             | Set when                                                                                                            |
-| ----------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `todo`      | Not started                                         | created, or a start is stopped before the prompt reached the agent                                                  |
-| `working`   | A turn is running or queued                         | a turn starts                                                                                                       |
-| `needs_you` | Blocked on the user                                 | a permission request or question is pending, a turn failed or was interrupted, a room was paused, a gate is waiting |
-| `review`    | The agent stopped and there is something to look at | a turn completes with nothing queued and the check gate has run, or a turn ends `cancelled`                         |
-| `done`      | Accepted by the user                                | the user marks it done                                                                                              |
+| Status      | Meaning                                             | Set when                                                                                                                            |
+| ----------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `todo`      | Not started                                         | created, or a start is stopped before the prompt reached the agent                                                                  |
+| `working`   | A turn is running or queued                         | a turn starts                                                                                                                       |
+| `needs_you` | Blocked on the user                                 | a permission request or question is pending, a turn failed or was interrupted, a room was paused, a gate is waiting                 |
+| `review`    | The agent stopped and there is something to look at | a turn completes with nothing queued and the check gate has run, a turn ends `cancelled`, or a restart cancels a pending permission |
+| `done`      | Accepted by the user                                | the user marks it done                                                                                                              |
 
 **Stop** (`POST /api/tasks/:id/stop`) means stop: it ends the running turn
 through the session manager's `stop`, which holds the queue. Held messages stay
@@ -219,6 +219,7 @@ type Item = { id; sessionId; turnId; seq; createdAt; updatedAt } & (
       options: string[];
       status: "pending" | "answered" | "cancelled";
       answer: string | null;
+      agentWaiting: boolean; // false once the agent's ask_user call gave up (section 8)
     }
   | { kind: "room_digest"; roomId; messageIds: number[] }
   | { kind: "notice"; level: "info" | "warning" | "error"; text }
@@ -599,7 +600,9 @@ Rules that keep the system predictable:
   answer `{ ok: true }`.
 - **Status is derived from session events in one place** (`tasks.ts`): turn
   started → `working`; permission or question pending → `needs_you`; turn
-  failed → `needs_you`; turn completed with an empty queue → `review`.
+  failed → `needs_you`; turn completed with an empty queue → `review`. A turn
+  that ends while a question it asked still waits leaves the task `needs_you`
+  with the question; Stop on such a task withdraws it and the task is `review`.
 - **Bus events**: `task.updated`, `task.removed`, `item.upsert`, `item.delta`,
   `turn.updated`, `room.updated`, `room.message`, `flow.updated`, `flow.removed`,
   `flow_run.updated`, `engine.updated`, `engine.removed`, `project.updated`,
@@ -712,7 +715,7 @@ when the task belongs to a room:
 | `room_post({ text, to? })`                                               | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
 | `room_read()`                                                            | Unread room messages for this agent.                                                    |
 | `room_members()`                                                         | Who is in the room, what each is working on, their status.                              |
-| `ask_user({ question, options? })`                                       | Ask the user. The call returns when they answer; the card shows "needs you".            |
+| `ask_user({ question, options? })`                                       | Ask the user. The call returns when they answer, or the answer comes as a message.      |
 | `set_status({ text })`                                                   | One short line shown live on the card.                                                  |
 | `note_add({ kind, title, body, refs })`, `note_list({ paths?, query? })` | Record and read project notes (section 20).                                             |
 | `finish({ summary, outcome?, next?, verdict?, data? })`                  | Flow blocks only: hand the result to the flow (section 10).                             |
@@ -745,9 +748,39 @@ Implementation notes (`src/core/mcp`, `src/core/connections`):
 - The route never times out (`Route.waits`): `ask_user` waits as long as the
   user takes. A tool's `signal` aborts when the engine cancels the call
   (`notifications/cancelled`, matched by session and JSON-RPC id across
-  requests) or drops the connection; `ask_user` then withdraws its question
-  (the item shows `cancelled` and the task stops waiting). Each request's
-  server and transport are closed when its answer is sent or the client goes.
+  requests) or drops the connection. Each request's server and transport are
+  closed when its answer is sent or the client goes.
+- **A question never depends on the engine's patience.** When the engine gives
+  up on an `ask_user` call (its client timed out, cancelled or dropped the
+  connection) or the turn that asked it ends, the call returns an error to the
+  agent but the question stays pending, in the Inbox and on the task page, with
+  `agentWaiting: false` and the note "The agent stopped waiting; your answer
+  will be sent to it as a message." (`QUESTION_NOT_WAITING_NOTE`). Its answer
+  goes to the session as an ordinary user message, `Answer to your question
+  "<question>": <answer>`: it starts a turn, or is queued while one runs. While
+  it waits the task stays `needs_you` and `isBusy` stays true (a room wake
+  waits too), but the idle engine is stopped as usual. Only Stop, delete or
+  archive (`SessionManager.stop`) withdraws a question: the item shows
+  `cancelled`. A question survives a core restart (shutdown or crash): at start
+  every pending question is marked `agentWaiting: false`, its task stays
+  `needs_you` with it, and its answer goes to the session as above, resuming it
+  or starting a fresh one as any message would. A permission request cannot
+  outlive its engine call, since nobody would act on the answer: at start every
+  pending one is cancelled, with one warning notice "Vataha restarted while this
+  permission was waiting, so it was cancelled. Continue the task and the agent
+  will ask again." (`PERMISSION_RESTART_NOTE`), and its task leaves `needs_you`
+  as after Stop (`review`, or `room_paused`). Continue accepts such a task: its
+  last turn is `interrupted`.
+- Where an engine lets Vataha say, its tool timeout for the built-in server is
+  `MCP_TOOL_TIMEOUT_MS` (24 h), for that server only: Codex's
+  `mcp_servers.crew.tool_timeout_sec` (default 60 s) and the `timeout` of the
+  `crew` entry in the settings file passed to Gemini CLI (default 10 min).
+  Neither reaches their ACP drivers, whose servers come through `session/new`,
+  so there the defaults hold. Claude Code needs none: its own limit is
+  1e8 ms (about 28 h), but it gives up on a call to an HTTP server that sends
+  nothing for 5 minutes, so a running call sends `notifications/progress` every
+  `MCP_PROGRESS_INTERVAL_MS` (1 min) when the client asked for progress.
+  Cursor and Antigravity get no MCP servers at all.
 - Tools are added through a registry by role
   (`registry.add("crew" | "setup", defineTool({...}))`); a tool throws
   `ToolError` for a message the agent should see, anything else is logged and
@@ -998,7 +1031,7 @@ prompt uses, and its end comes back as an event, like a command block's. Success
 starts the block; failure blocks the run with the setup report as the reason
 and posts the same notice on the flow card's chat (a session with engine id
 `""` that only holds notices: the session manager refuses any prompt to it, so
-no send, wake or continue starts an engine; it has no turns, so the Advisor,
+no send, wake, continue or answer to a question starts an engine; it has no turns, so the Advisor,
 usage and the restart sweep never count it). Stop, delete and archive stop the setup
 command's process tree at once. The replay shows each setup run as one `setup`
 event with its outcome (`done`, `failed`, `stopped`). A graph has at most

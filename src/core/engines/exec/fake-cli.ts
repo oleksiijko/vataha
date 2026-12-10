@@ -8,6 +8,7 @@
  * what arrived.
  *
  *   reply: <text>     the answer (Gemini and Antigravity stream it in fragments)
+ *   reply-bytes: <n>  an answer of <n> characters: "0123456789" repeated
  *   think: <text>     a thought (Codex only)
  *   tool: <name>      a tool call that succeeds; tool-fail: <name> one that fails
  *   plan: <a>; <b>    a to-do list (Codex only)
@@ -35,8 +36,34 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 const format = process.env.VATAHA_FAKE_CLI ?? "codex";
 const argv = process.argv.slice(2);
 
+// What the fake prints goes out with Bun.write, and it exits only once that is written:
+// `process.stdout.write` keeps what a full pipe did not take, and `process.exit` drops it, so
+// the end of a long answer went missing.
+let queued = "";
+let written: Promise<unknown> = Promise.resolve();
+
+/** Writes what `print` queued, after what went before it; resolves once all of it is written. */
+function flushOutput(): Promise<unknown> {
+  if (queued !== "") {
+    const chunk = queued;
+    queued = "";
+    written = written.then(() => Bun.write(Bun.stdout, chunk));
+  }
+  return written;
+}
+
+function print(text: string): void {
+  if (queued === "") queueMicrotask(() => void flushOutput());
+  queued += text;
+}
+
 function out(value: object): void {
-  process.stdout.write(`${JSON.stringify(value)}\n`);
+  print(`${JSON.stringify(value)}\n`);
+}
+
+async function exit(code: number): Promise<never> {
+  await flushOutput();
+  process.exit(code);
 }
 
 function flagValue(...names: string[]): string | null {
@@ -111,6 +138,9 @@ interface Dialect {
 
 const fragments = (text: string) => text.match(/.{1,3}/gs) ?? [];
 
+/** `n` characters of "0123456789" repeated, so a cut or a reordering shows. */
+const longText = (n: number) => "0123456789".repeat(Math.ceil(n / 10)).slice(0, n);
+
 const DIALECTS: Record<string, Dialect> = {
   codex: {
     start: (id) => {
@@ -150,7 +180,7 @@ const DIALECTS: Record<string, Dialect> = {
   },
   gemini: {
     start: (id) => {
-      process.stdout.write("Loaded cached credentials.\n");
+      print("Loaded cached credentials.\n");
       out({ type: "init", session_id: id, model: "fake" });
     },
     text: (text) => {
@@ -264,6 +294,7 @@ const DIALECTS: Record<string, Dialect> = {
 
 const MARKERS = new Set([
   "reply",
+  "reply-bytes",
   "think",
   "tool",
   "tool-fail",
@@ -351,6 +382,9 @@ async function main(): Promise<void> {
       case "reply":
         replies.push(rest);
         break;
+      case "reply-bytes":
+        replies.push(longText(Number(rest)));
+        break;
       case "think":
         dialect.thought(rest);
         break;
@@ -366,11 +400,11 @@ async function main(): Promise<void> {
         break;
       case "fail":
         dialect.fail(sessionId, rest);
-        process.exit(1);
+        await exit(1);
         break;
       case "crash":
         console.error("fake cli: crashing on request");
-        process.exit(3);
+        await exit(3);
         break;
       case "echo-session":
         replies.push(`session ${sessionId} resumed=${resumed}`);
@@ -421,7 +455,7 @@ async function main(): Promise<void> {
   dialect.finish(sessionId, reply);
   for (const text of afterDone) dialect.text(text);
   // A helper left behind must not keep the fake itself alive.
-  process.exit(0);
+  await exit(0);
 }
 
 main().catch((error: unknown) => {

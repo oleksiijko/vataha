@@ -198,7 +198,7 @@ export function crewTools(deps: CrewToolDeps): McpTool[] {
           );
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
-          throw new ToolError(`The question was withdrawn before the user answered: ${reason}`);
+          throw new ToolError(`The user did not answer during this call: ${reason}`);
         }
         return `The user answered: ${answer}`;
       },

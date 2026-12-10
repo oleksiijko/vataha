@@ -81,6 +81,7 @@ async function serveRequests(page: Page, state: State) {
       options: ["ISO 8601", "Locale"],
       status: "pending",
       answer: null,
+      agentWaiting: true,
     },
   ];
   if (permissionTask) {

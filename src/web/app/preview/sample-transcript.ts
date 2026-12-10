@@ -154,6 +154,7 @@ export function sampleTranscript(now: number): Item[] {
       options: ["50", "100"],
       status: "answered",
       answer: "50",
+      agentWaiting: true,
     }),
     item("room_digest", { roomId: "rom000000001", messageIds: [1, 2, 3] }),
     item("agent_message", { text: ANSWER }),

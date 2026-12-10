@@ -99,7 +99,8 @@ export interface PromptInput {
  * - a turn starts → `turn.updated` with status `running`;
  * - a permission request or question waits → `item.upsert` with status `pending`;
  * - a turn ends → `turn.updated` with its final status. At that moment `isBusy` already
- *   says whether a queued prompt follows, so "completed and not busy" means the agent stopped.
+ *   says whether a queued prompt follows or a question still waits for the user, so
+ *   "completed and not busy" means the agent stopped.
  *
  * The session row is written by `create`; the engine child starts on the first prompt and
  * stops after SESSION_IDLE_STOP_MS without a turn.
@@ -112,13 +113,19 @@ export interface SessionManager {
   cancel(sessionId: string): Promise<void>;
   /** Answers a pending permission item; null rejects. Throws when the request is unknown or answered. */
   answerPermission(requestId: string, optionId: string | null): void;
-  /** Answers a pending question item. Throws when the request is unknown or answered. */
+  /**
+   * Answers a pending question item. Throws when the request is unknown or answered. The
+   * answer to a question the engine stopped waiting for goes to the session as a message,
+   * `Answer to your question "<question>": <answer>`: it starts a turn, or is queued while
+   * one runs.
+   */
   answerQuestion(requestId: string, answer: string): void;
   /**
    * Adds a pending `question` item to the session and resolves with the user's answer
-   * (the `ask_user` MCP tool). Rejects when the session stops or the question is cancelled.
-   * When `signal` aborts (the engine gave up on the call) the question is withdrawn: its item
-   * shows it was cancelled and it no longer waits for the user.
+   * (the `ask_user` MCP tool). When `signal` aborts (the engine gave up on the call) or the
+   * turn ends, the call rejects but the question stays pending with `agentWaiting: false`,
+   * and its answer goes to the session as a message. Only `stop` (Stop, delete, archive)
+   * withdraws a question.
    */
   askUser(
     sessionId: string,
@@ -127,12 +134,14 @@ export interface SessionManager {
   ): Promise<string>;
   /**
    * True while a turn runs, prompts are queued (prompts held by `stop` do not count) or a
-   * permission request or question waits for the user.
+   * permission request or question waits for the user, also a question the engine stopped
+   * waiting for.
    */
   isBusy(sessionId: string): boolean;
   /**
-   * Stops the engine child and cancels pending requests; history stays. A running turn ends
-   * `cancelled`; queued prompts are held and sent first when the next prompt arrives.
+   * Stops the engine child and cancels pending requests, questions included; history stays.
+   * A running turn ends `cancelled`; queued prompts are held and sent first when the next
+   * prompt arrives.
    */
   stop(sessionId: string): Promise<void>;
   /**
@@ -140,7 +149,7 @@ export interface SessionManager {
    * held. (Section 19: a task past its token budget continues this way.)
    */
   release(sessionId: string): boolean;
-  /** Stops every child; called once when the core shuts down. */
+  /** Stops every child and keeps pending questions for the next start; called once at shutdown. */
   stopAll(): Promise<void>;
   /** The texts of the prompts the session still holds or queues, oldest first. */
   queuedTexts(sessionId: string): string[];

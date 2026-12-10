@@ -35,10 +35,12 @@ import {
   getTaskSession,
   insertRow,
   listAgents,
+  listPendingRequests,
   listProjects,
   listRoomMembers,
   listTasks,
   listTurns,
+  listTurnsByStatus,
   taskEventToRow,
   taskToRow,
 } from "../db/rows";
@@ -118,6 +120,11 @@ const notFound = (message: string) => new HttpError(404, message);
 const badRequest = (message: string) => new HttpError(400, message);
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const DETAIL_MAX = 300;
+
+const questionAttention = (text: string): Attention => ({
+  kind: "question",
+  detail: oneLine(text, DETAIL_MAX) ?? "The agent has a question.",
+});
 
 type CheckResult = Extract<TaskEvent, { kind: "check" }>["data"];
 
@@ -760,18 +767,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (mode === "start" && task.status !== "todo") {
       throw conflict("The task has already started. Send it a message or continue it instead.");
     }
+    const session = getTaskSession(db, taskId);
     const resumable =
-      task.status === "needs_you" &&
-      (task.attention?.kind === "failed" ||
-        task.attention?.kind === "interrupted" ||
-        task.attention?.kind === "budget");
+      (task.status === "needs_you" &&
+        (task.attention?.kind === "failed" ||
+          task.attention?.kind === "interrupted" ||
+          task.attention?.kind === "budget")) ||
+      // Stopped by a restart that cancelled the permission its turn waited on.
+      (task.status === "review" &&
+        session !== null &&
+        listTurns(db, session.id).at(-1)?.status === "interrupted");
     if (mode === "resume" && !resumable) {
       throw conflict("Only a failed or interrupted task, or one past its budget, can continue.");
     }
     // Section 19: past the budget, only a raised budget or an explicit override continues.
     const overBudget = mode === "resume" ? budgetReached(task) : null;
     if (overBudget && !options.overrideBudget) throw budgetRefusal(overBudget);
-    const session = getTaskSession(db, taskId);
     const reached = session !== null && prompted(session.id);
     if (!reached && !(task.agentId && getAgent(db, task.agentId))) {
       throw conflict("The task has no agent. Choose one first.");
@@ -1009,7 +1020,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (live.endedTurnId === turn.id) return;
     live.endedTurnId = turn.id;
     live.turnId = null;
-    live.pending.clear();
+    // A question outlives its turn: its answer goes to the agent as a message.
+    for (const [requestId, attention] of live.pending) {
+      if (attention.kind !== "question") live.pending.delete(requestId);
+    }
     live.toolTitles.clear();
     // Section 19: the turn that reached the budget was allowed to finish; nothing queued
     // starts and the checks wait until the user raises the budget or overrides it.
@@ -1029,7 +1043,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
     // Forced writes: the turn's usage changed the task payload even when its status did not.
     if (sessions.isBusy(turn.sessionId)) {
-      write(taskId, { status: "working", attention: null, activity: null }, { force: true });
+      const waiting = firstPending(live);
+      write(
+        taskId,
+        waiting
+          ? { status: "needs_you", attention: waiting, activity: null }
+          : { status: "working", attention: null, activity: null },
+        { force: true },
+      );
       return;
     }
     switch (turn.status) {
@@ -1084,10 +1105,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (item.status === "pending") {
       let attention: Attention;
       if (item.kind === "question") {
-        attention = {
-          kind: "question",
-          detail: oneLine(item.text, DETAIL_MAX) ?? "The agent has a question.",
-        };
+        attention = questionAttention(item.text);
       } else {
         const tool = oneLine(live.toolTitles.get(item.toolCallId) ?? "", DETAIL_MAX);
         attention = { kind: "permission", detail: tool ? `Allow: ${tool}` : "Allow a tool call?" };
@@ -1100,6 +1118,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const next = firstPending(live);
     if (next) write(taskId, { status: "needs_you", attention: next });
     else if (sessions.isBusy(item.sessionId)) write(taskId, { status: "working", attention: null });
+    // Nothing runs: Stop withdrew a question the agent had stopped waiting for.
+    else if (item.status === "cancelled") finalize(taskId);
   }
 
   function onRoom(room: Room & { members: { taskId: string }[] }) {
@@ -1126,11 +1146,32 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   // ─── Boot ──────────────────────────────────────────────────────────────────────────────
 
+  // A question survives a restart; its answer goes to the agent as a message.
+  const questions = listPendingRequests(db, "question");
+  const runningTurns = listTurnsByStatus(db, "running");
   // No engine child survives a restart: work that was running, or waiting on an answer, ended.
   for (const task of listTasks(db, { includeArchived: true })) {
     if (task.kind === "flow") continue;
-    const waiting = task.attention?.kind === "permission" || task.attention?.kind === "question";
-    if (task.status === "working" || (task.status === "needs_you" && waiting)) {
+    const sessionId = getTaskSession(db, task.id)?.id;
+    const asked = questions.filter((q) => q.sessionId === sessionId);
+    if (asked.length > 0) {
+      const live = liveOf(task.id);
+      for (const q of asked) live.pending.set(q.requestId, questionAttention(q.text));
+      write(task.id, { status: "needs_you", attention: firstPending(live), activity: null });
+      continue;
+    }
+    if (task.status === "needs_you" && task.attention?.kind === "permission") {
+      // The session manager cancelled the request and left a notice: the task stops as after
+      // Stop, and the boot announcement of the turn the restart interrupted changes nothing.
+      const turn = runningTurns.find((t) => t.sessionId === sessionId);
+      if (turn) liveOf(task.id).endedTurnId = turn.id;
+      finalize(task.id);
+      continue;
+    }
+    if (
+      task.status === "working" ||
+      (task.status === "needs_you" && task.attention?.kind === "question")
+    ) {
       write(task.id, {
         status: "needs_you",
         attention: { kind: "interrupted", detail: "Vataha stopped while this task was running." },

@@ -353,6 +353,10 @@ export const permissionOptionKindSchema = z.enum([
 ]);
 export const requestStatusSchema = z.enum(["pending", "answered", "cancelled"]);
 
+/** Shown with a pending question whose `agentWaiting` is false. */
+export const QUESTION_NOT_WAITING_NOTE =
+  "The agent stopped waiting; your answer will be sent to it as a message.";
+
 // ─── Setup proposals (the propose_setup tool, section 8) ─────────────────────────────────
 
 /** A local name an operation gives its result, so later operations can point at it. */
@@ -784,6 +788,12 @@ export const itemSchema = z.discriminatedUnion("kind", [
     options: z.array(z.string()),
     status: requestStatusSchema,
     answer: z.string().nullable(),
+    /**
+     * False once the agent's ask_user call gave up (its engine timed out or cancelled it). A
+     * pending question stays pending, and its answer goes to the agent as a message; show
+     * QUESTION_NOT_WAITING_NOTE with it.
+     */
+    agentWaiting: z.boolean().default(true),
   }),
   itemBase.extend({
     kind: z.literal("room_digest"),

@@ -99,6 +99,12 @@ export const NOTE_LIST_MAX_BYTES = 16 * 1024;
 export const SESSION_IDLE_STOP_MS = 15 * MINUTE;
 export const ENGINE_DETECT_CACHE_MS = MINUTE;
 
+// The built-in MCP server (section 8)
+/** How long an engine waits for one call to Vataha's own server, where it lets us say. */
+export const MCP_TOOL_TIMEOUT_MS = 24 * 60 * MINUTE;
+/** A call that runs this long sends progress, for engines that give up on a silent call. */
+export const MCP_PROGRESS_INTERVAL_MS = MINUTE;
+
 // Input caps (characters unless noted)
 export const NAME_MAX = 80;
 export const HANDLE_MAX = 40;
