@@ -410,6 +410,42 @@ test.describe("rooms, the real core with the fake engine", () => {
     await expect(field).toHaveValue("and a second one");
   });
 
+  test("two windows on one room: a post from the other window does not move your reading", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const tag = api.unique();
+    const made = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+      name: `Busy ${tag}`,
+      taskIds: [],
+    });
+    for (let n = 1; n <= 48; n++) {
+      await api.call("POST", `/api/rooms/${made.id}/messages`, { text: `Line ${n} of the log` });
+    }
+    await openApp(page, `/rooms/${made.id}`, { sample: false });
+    const messages = page.getByRole("region", { name: `Messages in Busy ${tag}` });
+    await expect(messages.getByText("Line 48 of the log")).toBeVisible();
+    await messages.evaluate((el) => el.scrollTo({ top: 0 }));
+    const reading = await messages.evaluate((el) => el.scrollTop);
+
+    const other = await page.context().newPage();
+    await openApp(other, `/rooms/${made.id}`, { sample: false });
+    await composer(other).fill("sent from the other window");
+    await other.keyboard.press("Enter");
+    await expect(composer(other)).toHaveValue("");
+    await api.call("POST", `/api/rooms/${made.id}/messages`, { text: "posted through the API" });
+
+    await page.bringToFront();
+    await expect(page.getByRole("button", { name: /2 new · Jump to latest/ })).toBeVisible();
+    expect(await messages.evaluate((el) => el.scrollTop)).toBe(reading);
+
+    // This window's own post still takes it to the bottom.
+    await composer(page).fill("sent from here");
+    await page.keyboard.press("Enter");
+    await expect(messages.getByText("sent from here")).toBeInViewport();
+  });
+
   test("a member whose task is done is not woken, and the room says so", async ({
     page,
     request,

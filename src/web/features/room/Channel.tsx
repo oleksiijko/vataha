@@ -23,6 +23,8 @@ type ChannelProps = {
   room: RoomWithMembers;
   directory: Directory;
   feed: ReturnType<typeof useRoomMessages>;
+  /** The message this window last posted; posting takes the reader to the bottom. */
+  sentId: number | null;
 };
 
 const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -35,7 +37,7 @@ const clock = (at: number) =>
  * messages wait behind a "Jump to latest" pill. Scrolling near the top loads older pages
  * and keeps the view where it was. New messages are read out politely.
  */
-export function Channel({ room, directory, feed }: ChannelProps) {
+export function Channel({ room, directory, feed, sentId }: ChannelProps) {
   const now = useNow(60_000);
   const scroller = useRef<HTMLElement>(null);
   const atBottom = useRef(true);
@@ -93,11 +95,22 @@ export function Channel({ room, directory, feed }: ChannelProps) {
         const who = latest.sender === "system" ? "" : `${senderName(latest, directory)}: `;
         setAnnouncement(`${who}${latest.text.slice(0, 200)}`);
       }
-      if (atBottom.current || arrived.some((m) => m.sender === "user")) scrollToBottom();
+      // Only this window's own post moves the reader (below); anything else waits.
+      if (atBottom.current) scrollToBottom();
       else setUnseen((count) => count + arrived.length);
     }
     fromBottom.current = el.scrollHeight - el.scrollTop;
   });
+
+  // After the list effect above, so a post that arrived as a frame first is not left unseen.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per post
+  useLayoutEffect(() => {
+    if (sentId === null) return;
+    atBottom.current = true;
+    setPinned(true);
+    setUnseen(0);
+    scrollToBottom();
+  }, [sentId]);
 
   // A panel opening beside the channel changes its width; stay at the bottom when there.
   const hasScroller = !feed.isLoading && !(feed.error && messages.length === 0);

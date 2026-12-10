@@ -31,7 +31,16 @@ const MAX_HEIGHT_PX = 184;
  * handle, and naming a member wakes its agent (the core decides; a paused room wakes nobody).
  * Enter sends, Shift+Enter makes a new line.
  */
-export function Composer({ room, directory }: { room: RoomWithMembers; directory: Directory }) {
+export function Composer({
+  room,
+  directory,
+  onSent,
+}: {
+  room: RoomWithMembers;
+  directory: Directory;
+  /** Called with the posted message's id once it is on screen. */
+  onSent: (messageId: number) => void;
+}) {
   const queryClient = useQueryClient();
   const listId = useId();
   const errorId = useId();
@@ -100,6 +109,7 @@ export function Composer({ room, directory }: { room: RoomWithMembers; directory
     try {
       const message = await api.rooms.post(room.id, { text: sent.trim() });
       rememberMessage(queryClient, message);
+      onSent(message.id);
       // Remove only what was sent: anything typed meanwhile stays.
       const rest = latest.current.startsWith(sent)
         ? latest.current.slice(sent.length).trimStart()

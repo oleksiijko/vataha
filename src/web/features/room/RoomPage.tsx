@@ -111,6 +111,7 @@ function RoomView({ room }: { room: RoomWithMembers }) {
   const [membersOpen, toggleMembers] = useMembersPanel();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [sentId, setSentId] = useState<number | null>(null);
 
   const setPaused = async (paused: boolean) => {
     setBusy(true);
@@ -173,8 +174,8 @@ function RoomView({ room }: { room: RoomWithMembers }) {
             </IconButton>
           </div>
         )}
-        <Channel room={room} directory={directory} feed={feed} />
-        <Composer key={room.id} room={room} directory={directory} />
+        <Channel room={room} directory={directory} feed={feed} sentId={sentId} />
+        <Composer key={room.id} room={room} directory={directory} onSent={setSentId} />
       </section>
       {membersOpen && <MembersPanel room={room} directory={directory} />}
     </>
