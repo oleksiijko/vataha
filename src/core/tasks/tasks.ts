@@ -32,10 +32,11 @@ import {
   getTaskSession,
   insertRow,
   listAgents,
-  listPendingQuestions,
+  listPendingRequests,
   listRoomMembers,
   listTasks,
   listTurns,
+  listTurnsByStatus,
   taskEventToRow,
   taskToRow,
 } from "../db/rows";
@@ -488,13 +489,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (mode === "start" && task.status !== "todo") {
       throw conflict("The task has already started. Send it a message or continue it instead.");
     }
+    const session = getTaskSession(db, taskId);
     const resumable =
-      task.status === "needs_you" &&
-      (task.attention?.kind === "failed" || task.attention?.kind === "interrupted");
+      (task.status === "needs_you" &&
+        (task.attention?.kind === "failed" || task.attention?.kind === "interrupted")) ||
+      // Stopped by a restart that cancelled the permission its turn waited on.
+      (task.status === "review" &&
+        session !== null &&
+        listTurns(db, session.id).at(-1)?.status === "interrupted");
     if (mode === "resume" && !resumable) {
       throw conflict("Only a failed or interrupted task can continue.");
     }
-    const session = getTaskSession(db, taskId);
     const reached = session !== null && prompted(session.id);
     if (!reached && !(task.agentId && getAgent(db, task.agentId))) {
       throw conflict("The task has no agent. Choose one first.");
@@ -817,7 +822,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   // ─── Boot ──────────────────────────────────────────────────────────────────────────────
 
   // A question survives a restart; its answer goes to the agent as a message.
-  const questions = listPendingQuestions(db);
+  const questions = listPendingRequests(db, "question");
+  const runningTurns = listTurnsByStatus(db, "running");
   // No engine child survives a restart: work that was running, or waiting on an answer, ended.
   for (const task of listTasks(db, { includeArchived: true })) {
     if (task.kind === "flow") continue;
@@ -829,8 +835,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       write(task.id, { status: "needs_you", attention: firstPending(live), activity: null });
       continue;
     }
-    const waiting = task.attention?.kind === "permission" || task.attention?.kind === "question";
-    if (task.status === "working" || (task.status === "needs_you" && waiting)) {
+    if (task.status === "needs_you" && task.attention?.kind === "permission") {
+      // The session manager cancelled the request and left a notice: the task stops as after
+      // Stop, and the boot announcement of the turn the restart interrupted changes nothing.
+      const turn = runningTurns.find((t) => t.sessionId === sessionId);
+      if (turn) liveOf(task.id).endedTurnId = turn.id;
+      finalize(task.id);
+      continue;
+    }
+    if (
+      task.status === "working" ||
+      (task.status === "needs_you" && task.attention?.kind === "question")
+    ) {
       write(task.id, {
         status: "needs_you",
         attention: { kind: "interrupted", detail: "Vataha stopped while this task was running." },

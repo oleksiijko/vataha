@@ -18,6 +18,7 @@ import { makeTempDir } from "../testing";
 import {
   createSessionManager,
   markInterruptedTurns,
+  PERMISSION_RESTART_NOTE,
   type SessionManagerDeps,
   type SessionManagerService,
   sessionRoutes,
@@ -485,6 +486,33 @@ describe("SessionManager", () => {
     await h.sessions.stop(session.id);
     expect(ofKind(h.items(session.id), "question")[1]?.status).toBe("cancelled");
     expect(h.sessions.isBusy(session.id)).toBe(false);
+  }, 20_000);
+
+  test("a permission left pending by a crash is cancelled at start-up, with one notice", async () => {
+    const h = setup();
+    const session = h.create();
+    await h.sessions.prompt(session.id, { text: "permission: Edit x", origin: "user" });
+    const asked = await until(() => ofKind(h.items(session.id), "permission")[0]);
+    await h.restart();
+
+    // A crash leaves the request pending; a clean stop does not, so put it back.
+    const row = h.db.query<{ data: string }, [string]>("SELECT data FROM items WHERE id = ?1");
+    const data = { ...JSON.parse(row.get(asked.id)?.data ?? "{}"), status: "pending" };
+    h.db.query("UPDATE items SET data = ?1 WHERE id = ?2").run(JSON.stringify(data), asked.id);
+    await h.restart();
+    expect(ofKind(h.items(session.id), "permission")[0]).toMatchObject({
+      status: "cancelled",
+      selectedOptionId: null,
+    });
+    const notices = () =>
+      ofKind(h.items(session.id), "notice").filter((n) => n.text === PERMISSION_RESTART_NOTE);
+    expect(notices()).toHaveLength(1);
+    expect(h.sessions.isBusy(session.id)).toBe(false);
+    expect(() => h.sessions.answerPermission(asked.requestId, "allow-once")).toThrow();
+
+    // A later start finds nothing pending and adds nothing.
+    await h.restart();
+    expect(notices()).toHaveLength(1);
   }, 20_000);
 
   test("reports failed turns", async () => {

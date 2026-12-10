@@ -160,13 +160,13 @@ recorded in `_migrations`; an applied migration is never edited.
 
 `todo → working → review → done`, with `needs_you` reachable from `working`.
 
-| Status      | Meaning                                             | Set when                                                                                                            |
-| ----------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `todo`      | Not started                                         | created, or a start is stopped before the prompt reached the agent                                                  |
-| `working`   | A turn is running or queued                         | a turn starts                                                                                                       |
-| `needs_you` | Blocked on the user                                 | a permission request or question is pending, a turn failed or was interrupted, a room was paused, a gate is waiting |
-| `review`    | The agent stopped and there is something to look at | a turn completes with nothing queued and the check gate has run, or a turn ends `cancelled`                         |
-| `done`      | Accepted by the user                                | the user marks it done                                                                                              |
+| Status      | Meaning                                             | Set when                                                                                                                            |
+| ----------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `todo`      | Not started                                         | created, or a start is stopped before the prompt reached the agent                                                                  |
+| `working`   | A turn is running or queued                         | a turn starts                                                                                                                       |
+| `needs_you` | Blocked on the user                                 | a permission request or question is pending, a turn failed or was interrupted, a room was paused, a gate is waiting                 |
+| `review`    | The agent stopped and there is something to look at | a turn completes with nothing queued and the check gate has run, a turn ends `cancelled`, or a restart cancels a pending permission |
+| `done`      | Accepted by the user                                | the user marks it done                                                                                                              |
 
 **Stop** (`POST /api/tasks/:id/stop`) means stop: it ends the running turn
 through the session manager's `stop`, which holds the queue. Held messages stay
@@ -742,7 +742,13 @@ Implementation notes (`src/core/mcp`, `src/core/connections`):
   `cancelled`. A question survives a core restart (shutdown or crash): at start
   every pending question is marked `agentWaiting: false`, its task stays
   `needs_you` with it, and its answer goes to the session as above, resuming it
-  or starting a fresh one as any message would.
+  or starting a fresh one as any message would. A permission request cannot
+  outlive its engine call, since nobody would act on the answer: at start every
+  pending one is cancelled, with one warning notice "Vataha restarted while this
+  permission was waiting, so it was cancelled. Continue the task and the agent
+  will ask again." (`PERMISSION_RESTART_NOTE`), and its task leaves `needs_you`
+  as after Stop (`review`, or `room_paused`). Continue accepts such a task: its
+  last turn is `interrupted`.
 - Where an engine lets Vataha say, its tool timeout for the built-in server is
   `MCP_TOOL_TIMEOUT_MS` (24 h), for that server only: Codex's
   `mcp_servers.crew.tool_timeout_sec` (default 60 s) and the `timeout` of the

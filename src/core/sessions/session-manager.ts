@@ -28,7 +28,7 @@ import {
   itemFromRow,
   itemToRow,
   listItems,
-  listPendingQuestions,
+  listPendingRequests,
   listTurnsByStatus,
   sessionToRow,
   turnToRow,
@@ -166,6 +166,10 @@ const STOP_NOTICES: Partial<Record<StopReason, string>> = {
   max_turn_requests: "The engine stopped because it reached its limit of requests for one turn.",
   refusal: "The engine refused to continue.",
 };
+
+/** Left in a session whose permission request a restart cancelled. */
+export const PERMISSION_RESTART_NOTE =
+  "Vataha restarted while this permission was waiting, so it was cancelled. Continue the task and the agent will ask again.";
 
 /** The message that brings the agent the answer to a question it stopped waiting for. */
 const answerMessage = (question: string, answer: string) =>
@@ -941,9 +945,18 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       return { ...result, items: result.items.map((item) => (item.id === open.id ? open : item)) };
     },
   };
-  // The engine calls of questions left pending died with the previous core: their answers go
-  // to the session as a message.
-  for (const question of listPendingQuestions(db)) {
+  // The engine calls of requests left pending died with the previous core. Nobody would act
+  // on a permission answer, so the request is cancelled; a question's answer goes to the
+  // session as a message.
+  for (const permission of listPendingRequests(db, "permission")) {
+    saveItem({ ...permission, status: "cancelled", selectedOptionId: null });
+    addItem(permission.sessionId, null, {
+      kind: "notice",
+      level: "warning",
+      text: PERMISSION_RESTART_NOTE,
+    });
+  }
+  for (const question of listPendingRequests(db, "question")) {
     trackQuestion(
       question.agentWaiting ? saveItem({ ...question, agentWaiting: false }) : question,
       null,

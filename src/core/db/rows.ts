@@ -558,15 +558,18 @@ export function getItem(db: Db, id: string): Item | null {
   return row ? itemFromRow(row) : null;
 }
 
-/** Every question still waiting for the user, oldest first. */
-export function listPendingQuestions(db: Db): ItemOfKind<"question">[] {
+/** Every request of a kind still waiting for the user, oldest first. */
+export function listPendingRequests<K extends "question" | "permission">(
+  db: Db,
+  kind: K,
+): ItemOfKind<K>[] {
   return db
-    .query<ItemRow, []>(
-      "SELECT * FROM items WHERE kind = 'question' AND json_extract(data, '$.status') = 'pending' ORDER BY created_at, seq",
+    .query<ItemRow, [string]>(
+      "SELECT * FROM items WHERE kind = ?1 AND json_extract(data, '$.status') = 'pending' ORDER BY created_at, seq",
     )
-    .all()
+    .all(kind)
     .map(itemFromRow)
-    .filter((item): item is ItemOfKind<"question"> => item.kind === "question");
+    .filter((item): item is ItemOfKind<K> => item.kind === kind);
 }
 
 /** A page of items in ascending seq order, ending just before `before` (or at the newest). */
