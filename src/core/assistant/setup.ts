@@ -18,6 +18,7 @@ import {
   type ProposeSetupInput,
   proposalStatusSchema,
   type Session,
+  type SetupOperation,
   type SetupView,
   setupResultSchema,
 } from "@shared/contracts";
@@ -116,6 +117,24 @@ const noEngine = (engines: Engine[]) => {
       : "No engine here can run the setup chat with its own tools turned off.",
   );
 };
+
+/**
+ * The plan card without the user info, query and fragment of a connection URL: a secret
+ * typed there must not stay readable in the chat once the connection holds it.
+ */
+function withoutUrlSecrets(item: ProposalItem): ProposalItem {
+  const items = item.items.map((op): SetupOperation => {
+    if (op.op !== "add_connection" || op.connection.transport !== "http") return op;
+    if (!URL.canParse(op.connection.url)) return op;
+    const url = new URL(op.connection.url);
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return { ...op, connection: { ...op.connection, url: url.toString() } };
+  });
+  return { ...item, items };
+}
 
 /** Where setup folders go: each chat gets a fresh, empty one only its owner can open. */
 const SETUP_FOLDER_PREFIX = join(tmpdir(), "vataha-setup-");
@@ -223,7 +242,11 @@ export function createSetupService(deps: SetupDeps): SetupService {
     const session = getSetupSession(db);
     return {
       session,
-      items: session ? deps.pageItems(session.id, { limit: PAGE_MAX }).items : [],
+      items: session
+        ? deps
+            .pageItems(session.id, { limit: PAGE_MAX })
+            .items.map((item) => (item.kind === "proposal" ? withoutUrlSecrets(item) : item))
+        : [],
     };
   }
 
@@ -332,7 +355,11 @@ export function createSetupService(deps: SetupDeps): SetupService {
       status,
       JSON.stringify(applied.results),
     );
-    const saved = sessions.updateProposal(item.id, { status, results: applied.results });
+    const saved = sessions.updateProposal(item.id, {
+      status,
+      results: applied.results,
+      items: withoutUrlSecrets({ ...item, items: plan.items }).items,
+    });
     if (typeof archive === "object" && archive !== null && row.session_id) {
       sessions.addNotice(row.session_id, {
         level: "warning",
@@ -351,7 +378,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
         archive,
       }),
     );
-    return saved;
+    return withoutUrlSecrets(saved);
   }
 
   /** Ends the chat for good (its items go, its MCP key stops working) and starts a new one. */
@@ -468,7 +495,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
       if (answer.decision === "apply") return apply(row, item, answer);
 
       if (!claim(row.id, "dismissed")) throw alreadyAnswered(row.id);
-      const saved = sessions.updateProposal(item.id, { status: "dismissed" });
+      const saved = withoutUrlSecrets(sessions.updateProposal(item.id, { status: "dismissed" }));
       await deliver(
         row,
         item.summary,

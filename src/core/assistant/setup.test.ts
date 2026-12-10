@@ -435,6 +435,44 @@ describe("the setup chat", () => {
     });
   });
 
+  test("a secret typed into a connection URL stays in the connection, not in the chat", async () => {
+    await say(
+      propose({
+        summary: "Search.",
+        items: [
+          {
+            op: "add_connection",
+            ref: "s",
+            name: "Secret search",
+            connection: { transport: "http", url: "https://search.example.com/mcp" },
+          },
+        ],
+      }),
+    );
+    const card = await pendingProposal();
+    const first = card.items[0];
+    if (first?.op !== "add_connection") throw new Error("Not the proposed item");
+    const url = "https://user:S3CRET@search.example.com/mcp?api_key=TOPSECRET";
+    const outcome = await answer(card, {
+      decision: "apply",
+      items: [{ ...first, connection: { transport: "http", url, headerNames: [] } }],
+    });
+    expect(outcome.proposal.items[0]).toMatchObject({
+      connection: { url: "https://search.example.com/mcp" },
+    });
+    const shown = JSON.stringify(await view());
+    for (const secret of ["S3CRET", "TOPSECRET"]) {
+      expect(shown).not.toContain(secret);
+      expect(JSON.stringify(outcome)).not.toContain(secret);
+      const stored = core.db
+        .query<{ n: number }, [string]>(
+          "SELECT COUNT(*) AS n FROM items WHERE kind = 'proposal' AND data LIKE ?1",
+        )
+        .get(`%${secret}%`);
+      expect(stored?.n).toBe(0);
+    }
+  });
+
   test("dismiss creates nothing and tells the agent", async () => {
     const before = await snapshot();
     await say(
