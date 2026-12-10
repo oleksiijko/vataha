@@ -792,6 +792,46 @@ describe("the setup chat", () => {
     expect(texts).toEqual(["reply: after"]);
   });
 
+  test("a tool call already on its way when the chat is reset is refused", async () => {
+    await say("reply: hi");
+    await agentSaid((t) => t === "hi");
+    const old = (await view()).session;
+    const oldKey = old ? getSessionMcpKey(core.db, old.id) : null;
+    if (!oldKey) throw new Error("No MCP key");
+    // The request reaches the core (and finds the session by its key) before the reset;
+    // its body, the call itself, arrives after it.
+    let send = (_text: string) => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        send = (text) => {
+          controller.enqueue(new TextEncoder().encode(text));
+          controller.close();
+        };
+      },
+    });
+    const pending = fetch(`${core.url}/mcp/${oldKey}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body,
+    });
+    await Bun.sleep(200);
+    await call("POST", "/api/setup/reset");
+    send(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: { name: "list_projects", arguments: {} },
+      }),
+    );
+    const text = await (await pending).text();
+    expect(text).toContain("The chat was reset.");
+    expect(text).not.toContain(project.id);
+  });
+
   test("a setup key cannot call crew tools, and a task key cannot call setup tools", async () => {
     await say("reply: ready");
     await agentSaid((t) => t === "ready");

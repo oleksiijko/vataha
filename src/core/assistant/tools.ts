@@ -5,9 +5,22 @@ import { type Engine, proposeSetupInputSchema } from "@shared/contracts";
 import { z } from "zod";
 import type { Connections } from "../connections/connections";
 import type { Db } from "../db/db";
-import { listAgents, listFlows, listProjects, listRoomsWithMembers, listTasks } from "../db/rows";
+import {
+  getSession,
+  listAgents,
+  listFlows,
+  listProjects,
+  listRoomsWithMembers,
+  listTasks,
+} from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
-import { BUILTIN_SERVER_NAME, defineTool, type McpToolRegistry } from "../mcp/server";
+import {
+  BUILTIN_SERVER_NAME,
+  defineTool,
+  type McpTool,
+  type McpToolRegistry,
+  ToolError,
+} from "../mcp/server";
 import type { PermissionPolicy } from "../sessions/types";
 import type { SetupFlows } from "./plan";
 import type { SetupService } from "./setup";
@@ -215,7 +228,18 @@ export function registerSetupTools(registry: McpToolRegistry, deps: SetupToolDep
       run: (input, ctx) => deps.setup.propose(ctx.session, input, ctx.signal),
     }),
   ];
-  for (const tool of tools) registry.add("setup", tool);
+  for (const tool of tools) registry.add("setup", forLiveChat(db, tool));
+}
+
+/** A request that reached the core just before a reset still holds the ended chat: refused. */
+function forLiveChat(db: Db, tool: McpTool): McpTool {
+  return {
+    ...tool,
+    run(input, ctx) {
+      if (!getSession(db, ctx.session.id)) throw new ToolError("The chat was reset.");
+      return tool.run(input, ctx);
+    },
+  };
 }
 
 /**
