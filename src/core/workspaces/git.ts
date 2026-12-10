@@ -32,12 +32,17 @@ export interface GitResult {
 
 export class GitError extends Error {}
 
-function gitEnv(extra: Record<string, string>): Record<string, string> {
+/** The core's environment without the variables that point git at another repository. */
+export function withoutRepoVariables(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && !REPO_VARIABLES.includes(key)) env[key] = value;
   }
-  return { ...env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...extra };
+  return env;
+}
+
+function gitEnv(extra: Record<string, string>): Record<string, string> {
+  return { ...withoutRepoVariables(), GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...extra };
 }
 
 /** Runs git in `dir`. Resolves with the exit code; rejects only when git cannot run at all. */

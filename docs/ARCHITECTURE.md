@@ -449,7 +449,9 @@ For a task with `isolation: "worktree"` in a git repository:
   or `~/…`; the core then applies `path.isAbsolute` of its own platform.
 - A project may define a `setup_command` (for example `bun install && cp ../.env .`).
   Setup and check commands are one line on every platform (`cmd /c` runs only
-  the first line); validation rejects line breaks.
+  the first line); validation rejects line breaks. They run without the git
+  variables that point at another repository (`GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_INDEX_FILE` and the rest that `workspaces/git.ts` removes).
   It runs once in a freshly created worktree before the first prompt, with a
   10-minute limit; its output is kept as a `notice` item. If it fails, the task
   becomes `needs_you` and nothing is sent to the engine.

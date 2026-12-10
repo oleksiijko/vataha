@@ -51,6 +51,7 @@ import {
   repoOf,
   resolveCommit,
   uncommittedFiles,
+  withoutRepoVariables,
   workspaceChanges,
 } from "../workspaces/git";
 import {
@@ -372,6 +373,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     write(taskId, { activity: "Running setup" });
     const outcome = await runShellCommand(command, {
       cwd: workspace.cwd,
+      // The command must work on the task's folder, never a repository the core's
+      // environment points git at.
+      env: withoutRepoVariables(),
       timeoutMs: setupTimeoutMs,
       tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
       signal,
@@ -571,6 +575,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (controller.signal.aborted) return;
       outcome = await runShellCommand(command, {
         cwd,
+        env: withoutRepoVariables(),
         timeoutMs: checkTimeoutMs,
         tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
         signal: controller.signal,

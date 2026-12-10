@@ -789,6 +789,30 @@ describe("check gate", () => {
 
 // ─── Workspaces ──────────────────────────────────────────────────────────────────────────
 
+describe("command environment", () => {
+  test("setup and check commands do not inherit git's repository variables", async () => {
+    const saved = process.env.GIT_DIR;
+    const other = makeTempDir("vataha-other-");
+    // As if the core had been started from a git hook of another repository.
+    process.env.GIT_DIR = join(other, ".git");
+    try {
+      const h = await harness({
+        setupCommand: bunLine("process.exit(process.env.GIT_DIR ? 7 : 0)"),
+        checkCommand: bunLine("process.exit(process.env.GIT_DIR ? 7 : 0)"),
+      });
+      const task = await h.create();
+      await h.start(task.id);
+      h.sessions.finish(h.sessionOf(task.id), "completed");
+      await waitFor(() => h.task(task.id).status !== "working", "check settled");
+      expect(h.task(task.id)).toMatchObject({ status: "review", checks: { status: "passed" } });
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("a check that could not run", () => {
   test("needs the user, spends no fix round and sends nothing to the agent", async () => {
     const h = await harness({ checkCommand: bunLine("process.exit(0)") });
