@@ -23,14 +23,24 @@ export const engineIdSchema = z
 const nameInput = z.string().trim().min(1, "Required").max(L.NAME_MAX);
 const titleInput = z.string().trim().min(1, "Required").max(L.TITLE_MAX);
 const promptInput = z.string().trim().min(1, "Required").max(L.PROMPT_MAX);
-const commandInput = z.string().trim().min(1).max(L.COMMAND_MAX);
-/** Absolute, or under the home folder ("~/…"); the projects service expands "~". */
+/** One line on every platform: `cmd /c` runs only the first line of a longer one. */
+const commandInput = z
+  .string()
+  .trim()
+  .min(1)
+  .max(L.COMMAND_MAX)
+  .refine((c) => !/[\r\n\u0085\u2028\u2029]/.test(c), "Use one line");
+/**
+ * Absolute on macOS, Linux or Windows ("/…", "C:\…", "\\server\…"), or under the home folder
+ * ("~/…"). The projects service expands "~" and then applies `path.isAbsolute` of the
+ * platform the core runs on.
+ */
 const pathInput = z
   .string()
   .trim()
   .min(1)
   .max(L.PATH_MAX)
-  .refine((p) => p.startsWith("/") || p.startsWith("~/"), "Use an absolute path");
+  .refine((p) => /^(?:[\\/]|[A-Za-z]:[\\/]|~[\\/])/.test(p), "Use an absolute path");
 /** A git ref; a leading "-" would be read by git as an option. */
 const gitRefInput = z
   .string()

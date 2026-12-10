@@ -149,7 +149,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...metaRoutes({ db, engines: () => engines.list() }),
       ...engineRoutes({ engines }),
       ...sessionRoutes({ sessions }),
-      ...projectRoutes({ db, bus }),
+      ...projectRoutes({ db, bus, dataDir: config.dataDir }),
       ...agentRoutes({ db, bus }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),

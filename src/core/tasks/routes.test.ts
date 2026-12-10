@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Agent, Project, Task } from "@shared/contracts";
+import { type Agent, newProjectSchema, type Project, type Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { makeRepo } from "../workspaces/test-repo";
@@ -72,6 +72,37 @@ describe("projects", () => {
     });
     expect((await call("DELETE", `/api/projects/${created.body.id}`)).status).toBe(204);
     expect((await call<Project[]>("GET", "/api/projects")).body).toEqual([]);
+  });
+
+  test("a path is checked by the core's platform, so Windows paths reach it", () => {
+    for (const path of ["C:\\Users\\me\\app", "C:/Users/me/app", "\\\\server\\share\\app"]) {
+      expect(newProjectSchema.safeParse({ path }).success).toBe(true);
+    }
+    expect(newProjectSchema.safeParse({ path: "relative/dir" }).success).toBe(false);
+  });
+
+  test("setup and check commands are one line", async () => {
+    const twoLines = "bun install\nbun run build";
+    expect(
+      (await call("POST", "/api/projects", { path: plain, setupCommand: twoLines })).status,
+    ).toBe(400);
+    const created = await call<Project>("POST", "/api/projects", { path: plain });
+    expect(created.status).toBe(201);
+    const patch = (body: unknown) => call("PATCH", `/api/projects/${created.body.id}`, body);
+    expect((await patch({ checkCommand: "bun test\r\nrm -rf x" })).status).toBe(400);
+    expect((await patch({ checkCommand: "bun test\u2028more" })).status).toBe(400);
+    expect((await patch({ checkCommand: "bun test" })).status).toBe(200);
+    expect((await call("DELETE", `/api/projects/${created.body.id}`)).status).toBe(204);
+  });
+
+  test("a folder inside the data folder is not a project", async () => {
+    const inside = join(core.config.dataDir, "worktrees", "someone-else");
+    mkdirSync(inside, { recursive: true });
+    const refused = await call<{ error: string }>("POST", "/api/projects", { path: inside });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toContain("data folder");
+    const root = await call("POST", "/api/projects", { path: core.config.dataDir });
+    expect(root.status).toBe(400);
   });
 
   test("refuses paths that are not folders, duplicates, and bad bodies", async () => {

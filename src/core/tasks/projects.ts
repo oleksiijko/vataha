@@ -2,7 +2,7 @@
 
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, sep } from "node:path";
 import {
   type Branches,
   newProjectSchema,
@@ -17,9 +17,13 @@ import { getProject, insertRow, listProjects, projectToRow } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import { listBranches, repoOf } from "../workspaces/git";
 
-/** An existing directory, with "~/" expanded and symlinks resolved, so one folder is one project. */
-function projectFolder(path: string): string {
-  const expanded = path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+/**
+ * An existing directory, with "~/" expanded and symlinks resolved, so one folder is one
+ * project. Never Vataha's own data folder or anything in it (another task's worktree).
+ */
+function projectFolder(path: string, dataDir: string): string {
+  const expanded = /^~[\\/]/.test(path) ? join(homedir(), path.slice(2)) : path;
+  if (!isAbsolute(expanded)) throw new HttpError(400, `${expanded} is not an absolute path.`);
   let real: string;
   try {
     real = realpathSync(expanded);
@@ -28,11 +32,18 @@ function projectFolder(path: string): string {
   }
   if (!statSync(real).isDirectory())
     throw new HttpError(400, `${expanded} is a file, not a folder.`);
+  const data = realpathSync(dataDir);
+  if (real === data || real.startsWith(data.endsWith(sep) ? data : data + sep)) {
+    throw new HttpError(
+      400,
+      `${expanded} is inside Vataha's data folder, so it cannot be a project.`,
+    );
+  }
   return real;
 }
 
-export function projectRoutes(deps: { db: Db; bus: Bus }): RouteModule {
-  const { db, bus } = deps;
+export function projectRoutes(deps: { db: Db; bus: Bus; dataDir: string }): RouteModule {
+  const { db, bus, dataDir } = deps;
   const mustProject = (id: string | undefined): Project => {
     const project = id ? getProject(db, id) : null;
     if (!project) throw new HttpError(404, "No such project.");
@@ -46,7 +57,7 @@ export function projectRoutes(deps: { db: Db; bus: Bus }): RouteModule {
       path: "/api/projects",
       handler: async ({ req }) => {
         const body = await readBody(req, newProjectSchema);
-        const path = projectFolder(body.path);
+        const path = projectFolder(body.path, dataDir);
         const taken = db
           .query<{ name: string }, [string]>("SELECT name FROM projects WHERE path = ?1")
           .get(path);

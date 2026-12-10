@@ -443,7 +443,13 @@ For a task with `isolation: "worktree"` in a git repository:
 - Changes: `GET /tasks/:id/changes` returns the file list with added/removed
   counts and a unified diff against `baseSha`, untracked files included.
 
+- A project's folder must exist, is stored with symlinks resolved, and may not be
+  Vataha's data folder or anything inside it (another task's worktree, for
+  example). The request accepts an absolute path in macOS, Linux or Windows form
+  or `~/…`; the core then applies `path.isAbsolute` of its own platform.
 - A project may define a `setup_command` (for example `bun install && cp ../.env .`).
+  Setup and check commands are one line on every platform (`cmd /c` runs only
+  the first line); validation rejects line breaks.
   It runs once in a freshly created worktree before the first prompt, with a
   10-minute limit; its output is kept as a `notice` item. If it fails, the task
   becomes `needs_you` and nothing is sent to the engine.
