@@ -4,6 +4,7 @@ import {
   CircleCheck,
   Ellipsis,
   ExternalLink,
+  Mail,
   Play,
   RotateCcw,
   Square,
@@ -12,7 +13,11 @@ import {
 import type * as React from "react";
 import { memo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { api } from "@/lib/api";
+import { applyLocally } from "@/lib/data";
 import { gitStatusLine } from "@/lib/git";
+import { useGuardedAction } from "@/lib/guarded-action";
+import { hasUnread } from "@/lib/task-read";
 import { relativeTime, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
@@ -24,12 +29,14 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/ui/context-menu";
+import { toastFailure } from "@/ui/failure";
 import { GitChip } from "@/ui/git";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
 import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar } from "@/ui/identity";
 import { Truncated } from "@/ui/layout";
 import { LiveLine, needsYouEdge, StatusGlyph, statusLabel } from "@/ui/status";
+import { UnreadMarker } from "@/ui/unread";
 import { taskActions } from "./board-model";
 import { runTaskCommand } from "./task-actions";
 
@@ -67,6 +74,7 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
   const [menuOpen, setMenuOpen] = useState(false);
   const navigate = useNavigate();
   const actions = taskActions(task);
+  const readAction = useGuardedAction();
   const needsYou = task.status === "needs_you";
   const runReason = actions.run?.disabledReason;
   const doneReason = actions.markDone?.disabledReason;
@@ -127,6 +135,7 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
                   <span className="line-clamp-2 min-w-0 font-medium text-ui break-words">
                     {task.title}
                   </span>
+                  <UnreadMarker unread={hasUnread(task)} />
                 </span>
                 <CardMeta task={task} agent={agent} />
                 {needsYou && task.attention?.detail && (
@@ -205,6 +214,23 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
             </>
           )}
           <ContextMenuSeparator />
+          {task.readState.outputSeq > 0 && !hasUnread(task) && (
+            <ContextMenuItem
+              disabled={readAction.busy}
+              onSelect={() =>
+                void readAction.run(
+                  async () => {
+                    const readState = await api.tasks.unread(task.id, task.readState.revision);
+                    applyLocally({ t: "task.read", taskId: task.id, readState });
+                  },
+                  (error) => toastFailure("Could not mark the task unread", error),
+                )
+              }
+            >
+              <Mail />
+              Mark as unread
+            </ContextMenuItem>
+          )}
           <ContextMenuItem onSelect={() => void runTaskCommand(task, "archive")}>
             <Archive />
             Archive
@@ -273,6 +299,12 @@ function TaskHoverCard({ task, project }: { task: Task; project: Project | null 
   const gitLine = gitStatusLine(task);
   return (
     <HoverCardContent side="right" align="start" className="grid w-72 gap-2 text-ui">
+      {hasUnread(task) && (
+        <p className="flex items-center gap-2 text-meta">
+          <UnreadMarker unread />
+          <span aria-hidden>New messages</span>
+        </p>
+      )}
       <p className="line-clamp-4 whitespace-pre-line break-words">
         {shown}
         {lines.length > PROMPT_LINES && "…"}

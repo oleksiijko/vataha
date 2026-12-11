@@ -1,3 +1,4 @@
+import { type NewTaskDraft, newTaskDraftSchema } from "@shared/contracts";
 import { useSyncExternalStore } from "react";
 
 /**
@@ -31,17 +32,21 @@ export const openNewTask = (projectId?: string) =>
 export const openAddProject = () => setDialogs({ addProject: true });
 
 /** What was typed and chosen in "New task", kept from close to reopen until the task exists. */
-export type NewTaskDraft = {
-  prompt: string;
-  projectId: string;
-  agentId: string;
-  isolate: boolean;
-  startNow: boolean;
-};
-
 let newTaskDraft: NewTaskDraft | null = null;
 
-export const getNewTaskDraft = () => newTaskDraft;
+const DRAFT_KEY = "vataha.new-task-draft";
+let draftLoaded = false;
+
+export function getNewTaskDraft(): NewTaskDraft | null {
+  if (draftLoaded) return newTaskDraft;
+  const stored = localStorage.getItem(DRAFT_KEY);
+  newTaskDraft = stored === null ? null : newTaskDraftSchema.parse(JSON.parse(stored));
+  draftLoaded = true;
+  return newTaskDraft;
+}
 export const saveNewTaskDraft = (draft: NewTaskDraft | null) => {
   newTaskDraft = draft;
+  draftLoaded = true;
+  if (draft === null) localStorage.removeItem(DRAFT_KEY);
+  else localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
 };

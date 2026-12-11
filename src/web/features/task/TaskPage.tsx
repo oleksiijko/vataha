@@ -24,7 +24,9 @@ import { insideLayer, isTyping } from "@/app/shortcuts";
 import { api } from "@/lib/api";
 import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useFindShortcut } from "@/lib/find-shortcut";
 import { useSessionItems } from "@/lib/items";
+import { useMarkTaskSeen } from "@/lib/task-read";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
 import { InlineCode } from "@/ui/inline-code";
@@ -36,6 +38,7 @@ import { useTaskActions } from "./actions";
 import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Conversation, type ConversationHandle } from "./Conversation";
+import { HistorySearch } from "./HistorySearch";
 import { Inspector, type InspectorTab, useMediaQuery } from "./Inspector";
 import { PullRequestDialog } from "./PullRequestDialog";
 import { ConversationSkeleton, TaskSkeleton } from "./skeletons";
@@ -96,6 +99,15 @@ export function TaskPage() {
 
 function TaskView({ task }: { task: Task }) {
   const [params] = useSearchParams();
+  const scope = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  }, []);
+  useFindShortcut(scope, openSearch);
   const openChanges = params.get("view") === "changes";
   const agent = useAgent(task.agentId).data ?? null;
   const project = useProjects().data?.find((p) => p.id === task.projectId) ?? null;
@@ -114,6 +126,10 @@ function TaskView({ task }: { task: Task }) {
     refetchWhileNoSession: task.updatedAt,
   });
   const items = session.items;
+  useMarkTaskSeen(
+    task,
+    !searchOpen && session.hasLoaded && !session.isPlaceholder && !session.error,
+  );
   // A turn may start in a session the chat does not watch yet (a new agent took over the
   // task): fetch the newest page again when the task starts working.
   const working = task.status === "working";
@@ -369,7 +385,7 @@ function TaskView({ task }: { task: Task }) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={scope} className="flex min-h-0 flex-1 flex-col">
       <TaskHeader
         task={task}
         agent={agent}
@@ -378,10 +394,28 @@ function TaskView({ task }: { task: Task }) {
         actions={actions}
         inspectorOpen={inspectorOpen}
         onToggleInspector={toggleInspector}
+        onSearch={openSearch}
       />
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          {body}
+          {searchOpen ? (
+            <HistorySearch
+              task={task}
+              inputRef={searchInput}
+              onClose={() => {
+                setSearchOpen(false);
+                if (task.archivedAt === null) composer.current?.focus();
+                else
+                  scope.current
+                    ?.querySelector<HTMLElement>('button[aria-label="More actions"]')
+                    ?.focus();
+              }}
+            >
+              {body}
+            </HistorySearch>
+          ) : (
+            body
+          )}
           {session.error && items.length > 0 && (
             <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
               <p role="alert" className="flex items-center gap-2 text-meta text-danger-foreground">

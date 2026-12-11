@@ -103,6 +103,8 @@ export function useSessionItems({
       return mergeNewestPage(queryClient.getQueryData<ItemsView>(queryKey), page);
     },
     placeholderData: (previous) => previous,
+    // Returning to a task must refresh even a cached empty conversation.
+    refetchOnMount: "always",
   });
 
   const view = query.isPlaceholderData ? undefined : query.data;
@@ -182,6 +184,8 @@ export function useSessionItems({
     isPlaceholder: query.isPlaceholderData,
     /** True only on a first load with nothing to show. */
     isLoading: query.isLoading,
+    /** The current mount has successfully fetched its tail, including changes made away. */
+    hasLoaded: query.isFetchedAfterMount && !query.isFetching,
     error: query.error,
     loadOlder,
     loadingOlder,

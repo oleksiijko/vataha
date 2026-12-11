@@ -140,26 +140,26 @@ SQLite at `$VATAHA_DATA_DIR/vataha.sqlite` (default `~/.vataha`; `bun run dev`
 defaults to `~/.vataha-dev`), WAL, foreign keys on. Migrations are numbered `.sql` files applied in order and
 recorded in `_migrations`; an applied migration is never edited.
 
-| Table             | Columns (keys first)                                                                                                                                                                                                                                                                                                                                             |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `projects`        | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                      |
-| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `created_at`, `updated_at`                                                                                                                                                                                                    |
-| `tasks`           | `id`, `kind` (`single`\|`flow`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at` |
-| `sessions`        | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                      |
-| `turns`           | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`\|`outcome`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                            |
-| `items`           | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
-| `task_events`     | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
-| `notes`           | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked, CRLF read as LF                                                 |
-| `rooms`           | `id`, `name`, `paused`, `pause_reason`, `pause_kind` (`user`, `wake-limit` or `other`; the UI reads it, never the reason's words), `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                          |
-| `room_members`    | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
-| `room_messages`   | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
-| `room_wakes`      | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                               |
-| `flows`           | `id`, `name` (unique), `graph` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                |
-| `flow_runs`       | `id`, `flow_id`, `task_id` (the flow card), `snapshot` (JSON graph frozen at start), `state` (JSON), `status`, `created_at`, `updated_at`                                                                                                                                                                                                                        |
-| `flow_events`     | `id`, `flow_run_id`, `kind`, `data` (JSON), `created_at`                                                                                                                                                                                                                                                                                                         |
-| `connections`     | `id`, `name`, `transport` (`stdio`\|`http`), `config` (JSON), `enabled`, `created_at`                                                                                                                                                                                                                                                                            |
-| `setup_proposals` | `id`, `session_id` (null once the chat is reset), `item_id`, `source_task_id` (the task a break down splits), `status` (`pending`\|`applying`\|`applied`\|`failed`\|`dismissed`\|`cancelled`\|`interrupted`), `results` (JSON, written item by item), `created_at`, `answered_at` — section 11                                                                   |
-| `settings`        | `key`, `value`                                                                                                                                                                                                                                                                                                                                                   |
+| Table             | Columns (keys first)                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `projects`        | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                                                                                                                                          |
+| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                        |
+| `tasks`           | `id`, `kind` (`single`\|`flow`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at`, `revision`, `last_output_seq`, `last_seen_seq`, `read_revision`, `last_output_item_seq`, `last_output_fingerprint` |
+| `sessions`        | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                                                                                                                                          |
+| `turns`           | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`\|`outcome`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                                                                                                                                |
+| `items`           | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                                                                              |
+| `task_events`     | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                                                                                                                                             |
+| `notes`           | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked, CRLF read as LF                                                                                                                                                                     |
+| `rooms`           | `id`, `name`, `paused`, `pause_reason`, `pause_kind` (`user`, `wake-limit` or `other`; the UI reads it, never the reason's words), `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                                                                                                                                              |
+| `room_members`    | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `room_messages`   | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                                                                                                                                              |
+| `room_wakes`      | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                                                                                                                                                   |
+| `flows`           | `id`, `name` (unique), `graph` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `flow_runs`       | `id`, `flow_id`, `task_id` (the flow card), `snapshot` (JSON graph frozen at start), `state` (JSON), `status`, `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                            |
+| `flow_events`     | `id`, `flow_run_id`, `kind`, `data` (JSON), `created_at`                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `connections`     | `id`, `name`, `transport` (`stdio`\|`http`), `config` (JSON), `enabled`, `created_at`                                                                                                                                                                                                                                                                                                                                                                                                |
+| `setup_proposals` | `id`, `session_id` (null once the chat is reset), `item_id`, `source_task_id` (the task a break down splits), `status` (`pending`\|`applying`\|`applied`\|`failed`\|`dismissed`\|`cancelled`\|`interrupted`), `results` (JSON, written item by item), `created_at`, `answered_at` — section 11                                                                                                                                                                                       |
+| `settings`        | `key`, `value`                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 `tasks` also holds `git` and `pull_request` (JSON or null): the branch's git
 status and the pull request opened from the task (section 21).
@@ -612,12 +612,46 @@ Rules that keep the system predictable:
   next turn opens a fresh one for the new agent.
   `POST /api/permissions/:id/answer` and `POST /api/questions/:id/answer`
   answer `{ ok: true }`.
+- **Unread output (095).** Task `readState` contains `outputSeq`, `seenSeq` and
+  its own `revision`. These are logical watermarks, independent of item seq and
+  task metadata. Nonempty agent messages advance output on first receipt and
+  when completed text changes; a saved sequence/fingerprint suppresses duplicate
+  upserts. Token deltas, tools, status, title and Git updates do not advance it.
+  Existing conversations migrate as seen. `task.read` changes only this state;
+  it never changes `updatedAt` or sends a full task snapshot. The UI merges read
+  and task revisions separately and ignores stale or duplicate receipts.
+  `POST /api/tasks/:id/seen` takes `{ throughSeq }`, clamps to known output and
+  never moves seen backwards. Opening a visible, focused, loaded chat records
+  that watermark; a history search does not acknowledge new live output.
+  `POST /api/tasks/:id/unread` takes `{ expectedRevision }` for the **read**
+  revision. It refuses empty output and stale intent, then moves seen behind
+  the latest output. This local app has one user's read state, shared across tabs.
+- **History search.** `GET /api/tasks/:id/search?query=&before=&limit=` searches
+  readable content across all sessions, including text still streaming, tool
+  output, plans, questions and referenced room messages. It does not search
+  binary attachments or protocol ids. Literal case-insensitive matches return
+  one result per item (`itemId`, `seq`, a short snippet), newest first, plus
+  `nextBefore`. The query is limited to 256 characters and pages to 50 results
+  (20 by default). The core scans 200 rows at a time, yielding and checking
+  request cancellation between batches. `GET /api/tasks/:id/items/:itemId/context`
+  validates ownership and returns at most 51 items around a match, with
+  `hasMore` and `hasLater`. The UI keeps that window separate from the live
+  tail cache so it cannot introduce gaps in normal history pagination.
+- **Failure triage (097).** On a failed turn, the task service reads that turn's
+  error notice and saves a safe attention summary. `failureSummary` reuses
+  known engine failure explanations and maps recognized errors to fixed
+  sentences (account, quota, rate limit, timeout, connection, command, file or
+  process). Unknown errors use a fixed fallback. The summary is one line,
+  capped at 180 characters, with no copied credentials, URLs, commands or
+  arbitrary engine text. Legacy failed attention is replaced on migration;
+  detailed notices remain in the conversation. Stop-limit explanations stay
+  specific. Board, Inbox and notifications consume the same saved detail.
 - **Status is derived from session events in one place** (`tasks.ts`): turn
   started → `working`; permission or question pending → `needs_you`; turn
   failed → `needs_you`; turn completed with an empty queue → `review`. A turn
   that ends while a question it asked still waits leaves the task `needs_you`
   with the question; Stop on such a task withdraws it and the task is `review`.
-- **Bus events**: `task.updated`, `task.removed`, `item.upsert`, `item.delta`,
+- **Bus events**: `task.updated`, `task.read` (`{ taskId, readState }`), `task.removed`, `item.upsert`, `item.delta`,
   `turn.updated`, `room.updated`, `room.message`, `flow.updated`, `flow.removed`,
   `flow_run.updated`, `engine.updated`, `engine.removed`, `project.updated`,
   `project.removed`, `notes.updated` (`{ projectId }`), `agent.updated`,
@@ -639,6 +673,21 @@ For a task with `isolation: "worktree"` in a git repository:
   branch (or the worktree's HEAD) has commits no other local branch, remote
   branch or tag contains, or the worktree has uncommitted files. Nothing is
   stopped before the check. Archiving never deletes a worktree or a branch.
+- **Archive browse and restore (096).** `/api/state` includes archived tasks;
+  the ordinary `/api/tasks` list, Board, Inbox and sidebar exclude them.
+  `POST /api/tasks/:id/restore` requires the task's metadata `expectedRevision`.
+  Task revisions advance on every metadata write, including other services'
+  writes; read receipts have a separate clock. Restore claims the task family,
+  refuses competing lifecycle actions, and uses the existing workspace lock.
+  It validates the project, owned worktree path, repository and retained branch.
+  An existing checkout keeps its edits; a missing folder is reattached from
+  the retained branch and has setup reset for the next turn. A missing branch,
+  foreign checkout, other checkout of that branch or missing project is a plain
+  refusal. It never invents a replacement branch. Parent and child revisions
+  are checked again before clearing archive state together in one transaction;
+  frames are emitted after commit. Child conversations restore with their
+  parent. No engine starts as a side effect of restore.
+
   A task being deleted is marked first: start, continue, send and room wakes
   are refused (409) until the delete ends, and a worktree that a start in
   flight creates after the row is gone is removed by that start.
@@ -1202,7 +1251,7 @@ the engine list; `PUT /api/settings/:key` answers all settings.
 The server keeps Bun's idle timeout (10 seconds). A route that may
 legitimately take longer is marked `waits` and is never timed out: `POST /mcp[/:mcpKey]`,
 `POST /api/engines/refresh`, `DELETE /api/tasks/:id`, the task stop and
-archive actions, `POST /api/tasks/:id/{push,pull-request,git/refresh}` and
+archive and restore actions, `POST /api/tasks/:id/{push,pull-request,git/refresh}` and
 `GET /api/tasks/:id/pull-request/draft`.
 
 `startCore(config, services)` in `src/core/main.ts` builds the whole core: the
@@ -1213,23 +1262,24 @@ and registers its MCP tools on the registry next to `registerCrewTools`.
 core on a free port with a fresh data folder and only the fake engine;
 `services` swaps in fakes (for example the session manager).
 
-| Area        | Routes                                                                                                                                                                                               |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, rooms, flows, engines in one call)                                                                              |
-| Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                         |
-| Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                                  |
-| Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                               |
-| Tasks       | `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id`, `POST /api/tasks/:id/{start,stop,send,done,archive,continue}`, `GET /api/tasks/:id/items?before=&limit=`, `GET /api/tasks/:id/changes`         |
-| Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                         |
-| Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                           |
-| Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay` |
-| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                                            |
-| Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                     |
-| Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
-| Git         | `POST /api/tasks/:id/{commit,push,pull-request,git/refresh}`, `GET /api/tasks/:id/pull-request/draft`, `GET /api/github`, `PUT/DELETE /api/github/token`                                             |
-| Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                         |
-| Notes       | `GET/POST /api/projects/:id/notes`, `PATCH/DELETE /api/notes/:id`                                                                                                                                    |
-| MCP         | `POST /mcp[/:mcpKey]`                                                                                                                                                                                |
+| Area        | Routes                                                                                                                                                                                                           |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, rooms, flows, engines in one call)                                                                                          |
+| Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                                     |
+| Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                                              |
+| Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                                           |
+| Tasks       | `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id`, `POST /api/tasks/:id/{start,stop,send,done,archive,restore,continue,seen,unread}`, `GET /api/tasks/:id/items?before=&limit=`, `GET /api/tasks/:id/changes` |
+| History     | `GET /api/tasks/:id/search?query=&before=&limit=`, `GET /api/tasks/:id/items/:itemId/context`                                                                                                                    |
+| Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                                     |
+| Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                                       |
+| Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay`             |
+| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                                                        |
+| Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                                 |
+| Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                                    |
+| Git         | `POST /api/tasks/:id/{commit,push,pull-request,git/refresh}`, `GET /api/tasks/:id/pull-request/draft`, `GET /api/github`, `PUT/DELETE /api/github/token`                                                         |
+| Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                                     |
+| Notes       | `GET/POST /api/projects/:id/notes`, `PATCH/DELETE /api/notes/:id`                                                                                                                                                |
+| MCP         | `POST /mcp[/:mcpKey]`                                                                                                                                                                                            |
 
 WebSocket frames are the bus events (section 6) as `{ t: "<event>", … }`.
 Global frames go to every client. Item frames go only to clients that sent
@@ -2215,3 +2265,18 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   inspector's switch to a sheet) shows its two steps, pushing only when origin
   lacks commits. Board cards carry a git chip; Settings → GitHub shows the
   token's source and takes a write-only token (DESIGN.md).
+
+## History UI implementation map
+
+- `web/lib/task-read.ts`: unread predicate and visible-chat read receipts;
+  `ui/unread.tsx`: neutral marker reused by cards, sidebar and hover facts.
+- `web/features/board/ArchivedPage.tsx`: current-project archive search,
+  50-row pages and guarded restore with explicit reload after a conflict.
+- `core/tasks/history.ts`: complete-history search and bounded context windows;
+  `web/features/task/HistorySearch.tsx`: paged results, context loading and retries.
+- `web/lib/find-shortcut.ts`: platform Find routing, including task sheets and
+  modal exclusion. `Conversation` scrolls only its own log and opens matching
+  collapsed content; closing search returns to the live conversation.
+- `app/dialog-store.ts`: the existing new-task draft persists in localStorage,
+  parsed with shared `newTaskDraftSchema`. Creation clears it; failed storage
+  warns while retaining the in-memory draft. No new draft service.

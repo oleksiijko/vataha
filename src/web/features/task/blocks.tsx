@@ -117,6 +117,8 @@ function sameBlock(previous: { block: Block }, next: { block: Block }): boolean 
 
 /** True for an archived task: its history shows, nothing in it can be acted on. */
 export const ReadOnlyChat = createContext(false);
+/** Opens only the work surrounding a history search result. */
+export const SearchTarget = createContext<string | null>(null);
 /** What the task offers now, for the next step under an error notice. */
 export const ChatOffers = createContext<NoticeOffers>({ continue: false, send: false });
 
@@ -189,7 +191,9 @@ function AgentText({ item, streaming }: { item: ItemOfKind<"agent_message">; str
 
 /** A burst of thoughts and tool calls as one line that opens to its rows. */
 function WorkGroup({ entries }: { entries: WorkEntry[] }) {
-  const [open, setOpen] = useState(false);
+  const [expanded, setOpen] = useState(false);
+  const searchTarget = use(SearchTarget);
+  const open = expanded || searchTarget !== null;
   const running = runningEntry(entries);
   const now = useNow(running ? 1_000 : 60_000);
   const failed = failedCount(entries);
@@ -224,7 +228,13 @@ function WorkGroup({ entries }: { entries: WorkEntry[] }) {
       {open && (
         <ul id={listId} className="mt-1 flex flex-col gap-0.5 border-l border-border pl-3">
           {entries.map((entry) => (
-            <li key={entry.item.id}>
+            <li
+              key={entry.item.id}
+              data-search-match={
+                entry.item.id === searchTarget ||
+                (entry.kind === "tool" && entry.permission?.id === searchTarget)
+              }
+            >
               {entry.kind === "thought" ? (
                 <ThoughtRow thought={entry.item} streaming={entry.streaming} />
               ) : (
@@ -276,7 +286,8 @@ function ThoughtRow({
   thought: ItemOfKind<"agent_thought">;
   streaming: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [expanded, setOpen] = useState(false);
+  const open = expanded || use(SearchTarget) === thought.id;
   const now = useNow(streaming ? 1_000 : 60_000);
   const id = useId();
   return (
@@ -321,7 +332,9 @@ function ToolRow({ tool, permission }: { tool: ToolCall; permission: Permission 
     [tool.content],
   );
   // An edit shows its diff without a second click: the change is the point of the row.
-  const [open, setOpen] = useState(diffs.length > 0);
+  const [expanded, setOpen] = useState(diffs.length > 0);
+  const searchTarget = use(SearchTarget);
+  const open = expanded || searchTarget === tool.id || searchTarget === permission?.id;
   const id = useId();
   const Icon = TOOL_ICON[tool.toolKind];
   const counts = diffs.reduce(
@@ -480,7 +493,8 @@ function OutputBox({ label, children }: { label: string; children: string }) {
 // ─── Plan, requests, room ────────────────────────────────────────────────────────────────
 
 function PlanLine({ item }: { item: ItemOfKind<"plan"> }) {
-  const [open, setOpen] = useState(false);
+  const [expanded, setOpen] = useState(false);
+  const open = expanded || use(SearchTarget) !== null;
   const id = useId();
   const { done, total } = planProgress(item);
   return (
@@ -583,7 +597,8 @@ function QuestionBlock({ item }: { item: ItemOfKind<"question"> }) {
 }
 
 function DigestChip({ item }: { item: ItemOfKind<"room_digest"> }) {
-  const [open, setOpen] = useState(false);
+  const [expanded, setOpen] = useState(false);
+  const open = expanded || use(SearchTarget) !== null;
   const room = useRoom(item.roomId).data;
   const id = useId();
   const count = item.messageIds.length;
@@ -620,8 +635,13 @@ function DigestMessages({
 }) {
   const now = useNow();
   const query = useQuery({
-    queryKey: ["room-messages", item.roomId, "latest"],
-    queryFn: ({ signal }) => api.rooms.messages(item.roomId, { limit: 100 }, signal),
+    queryKey: ["room-messages", item.roomId, "digest", item.id],
+    queryFn: ({ signal }) =>
+      api.rooms.messages(
+        item.roomId,
+        { limit: 100, before: item.messageIds.reduce((max, id) => Math.max(max, id), 0) + 1 },
+        signal,
+      ),
   });
   const wanted = new Set(item.messageIds);
   const messages = query.data?.messages.filter((m) => wanted.has(m.id)) ?? [];
@@ -715,7 +735,8 @@ function ExpandableLine({
   body: string;
   footer?: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [expanded, setOpen] = useState(false);
+  const open = expanded || use(SearchTarget) !== null;
   const id = useId();
   const Icon = icon;
   if (body === "" && !footer)
