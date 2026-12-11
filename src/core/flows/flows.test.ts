@@ -863,6 +863,7 @@ describe("the flow runner", () => {
     // decide before both commits and this busy state, regardless of machine speed.
     await api.post(`/api/tasks/${one}/send`, {
       text: 'mcp:ask_user {"question":"Keep the contender busy"}',
+      expectedRevision: f.task(one).revision,
     });
     await f.until(run.id, () => f.task(one).attention?.kind === "question");
     const judgeId = judging.run.state.active[0]?.race?.judgeTaskId ?? "";

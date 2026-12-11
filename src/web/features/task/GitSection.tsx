@@ -1,6 +1,6 @@
 import type { PullRequest, Task } from "@shared/contracts";
 import { ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
@@ -50,8 +50,10 @@ export function GitSection({
   task,
   actions,
   onOpenPullRequest,
+  changesFingerprint,
 }: {
   task: Task;
+  changesFingerprint?: string;
   actions: TaskActions;
   /** Opens the page's pull request dialog; `from` gets focus back while it is there. */
   onOpenPullRequest: (from: HTMLElement) => void;
@@ -107,6 +109,12 @@ export function GitSection({
     }
   };
 
+  // Read once on entry; task frames from this read must not trigger another read.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh reads the current task; only entry triggers this read
+  useEffect(() => {
+    void refresh();
+  }, [task.id, changesFingerprint]);
+
   const line = gitStatusLine(task);
   const git = task.git;
   const available = gitActions(task);
@@ -152,6 +160,17 @@ export function GitSection({
             <RefreshCwIcon className={cn(busy === "refresh" && "motion-safe:animate-spin")} />
           </IconButton>
         </div>
+        <p className="text-meta text-muted-foreground break-words" data-testid="git-counts">
+          <span className="font-mono">{task.branch}</span>
+          {git && (
+            <>
+              {" "}
+              · {git.ahead ?? "…"} ahead{!git.pushed ? " of base" : ""} · {git.behind} behind ·{" "}
+              {git.untracked === undefined ? "…" : git.uncommitted - git.untracked} uncommitted ·{" "}
+              {git.untracked ?? "…"} untracked
+            </>
+          )}
+        </p>
         <p
           data-testid="git-status"
           className={cn(

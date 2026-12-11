@@ -72,6 +72,7 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
     case "room.message":
     case "flow_run.updated":
     case "notes.updated":
+    case "saved.messages.updated":
     case "item.upsert":
     case "item.delta":
     case "turn.updated":

@@ -66,7 +66,7 @@ export interface TaskService {
   /** Prepares the workspace, runs the setup command once, creates the session and sends the prompt. */
   start(taskId: string): Promise<void>;
   /** A follow-up from the user; queued while a turn runs. */
-  send(taskId: string, text: string): Promise<void>;
+  send(taskId: string, text: string, expectedRevision?: number): Promise<void>;
   /** Delivers a room digest: a new turn when idle, otherwise queued (section 9). */
   wake(taskId: string, digest: WakeDigest): Promise<void>;
   /**

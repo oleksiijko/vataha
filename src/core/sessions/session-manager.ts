@@ -41,6 +41,7 @@ import { SessionLostError, TurnFailedError } from "../engines/turn-failure";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import { bunChildArgs } from "../platform/bun-child";
+import { expandReferences } from "../workspaces/references";
 import type {
   CreateSessionInput,
   ItemPager,
@@ -712,6 +713,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     let failure: unknown = null;
     try {
       const engine = await ensureEngine(live);
+      const sentText =
+        live.session.taskId === null ? text : expandReferences(live.session.cwd, text);
       const preamble =
         live.sendPreamble && !running.cancelRequested
           ? await preambleOf(live, running, text)
@@ -720,7 +723,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         try {
           try {
             deps.engines.validateAccount(live.session.engineId);
-            result = await engine.prompt(preamble ? [preamble, text] : [text]);
+            result = await engine.prompt(preamble ? [preamble, sentText] : [sentText]);
           } catch (error) {
             if (!(error instanceof SessionLostError) || running.cancelRequested) throw error;
             // Once per turn: the engine already started over, so a second failure is its own.
@@ -732,7 +735,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
             });
             const again = live.launch.preamble;
             deps.engines.validateAccount(live.session.engineId);
-            result = await engine.prompt(again ? [again, text] : [text]);
+            result = await engine.prompt(again ? [again, sentText] : [sentText]);
           }
         } finally {
           // Until the engine names its session (an exec engine does during its first turn)

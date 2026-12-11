@@ -1,3 +1,4 @@
+import { getTask } from "../db/rows";
 // Project notes through the HTTP API and the fake engine: what agents and the user can do,
 // and what a task's first prompt shows.
 
@@ -511,11 +512,17 @@ describe("project notes over HTTP", () => {
     const { taskId } = await runTaskItems(project, "echo-prompt", fresh);
     // The engine dies; the next prompt starts a new engine session that cannot load the old one.
     let done = settled(taskId);
-    await call("POST", `/api/tasks/${taskId}/send`, { text: "crash" });
+    await call("POST", `/api/tasks/${taskId}/send`, {
+      text: "crash",
+      expectedRevision: getTask(core.db, taskId)?.revision,
+    });
     await done;
     writeFiles(project.path, { "a.ts": "two\n" });
     done = settled(taskId);
-    await call("POST", `/api/tasks/${taskId}/send`, { text: "echo-prompt" });
+    await call("POST", `/api/tasks/${taskId}/send`, {
+      text: "echo-prompt",
+      expectedRevision: getTask(core.db, taskId)?.revision,
+    });
     await done;
     const sections = (await itemsOf(taskId)).flatMap((i) =>
       i.kind === "agent_message" && i.text.includes("project notes") ? [section(i.text)] : [],

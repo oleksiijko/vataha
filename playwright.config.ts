@@ -32,7 +32,7 @@ const CORE_GROUPS: {
 }[] = [
   // Serial files on one core: run again, a file waits for its previous run to finish.
   { name: "board", file: /board\.core\.spec\.ts$/, workers: 1 },
-  { name: "task", file: /task\.core\.spec\.ts$/, workers: 1 },
+  { name: "task", file: /(?:task|composer)\.core\.spec\.ts$/, workers: 1 },
   { name: "rooms", file: /rooms\.spec\.ts$/, tagged: true },
   { name: "agents", file: /agents\.spec\.ts$/, tagged: true },
   // Its tests share the fake engine's driver setting and restore it, one at a time.

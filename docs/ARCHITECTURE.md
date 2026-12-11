@@ -2659,3 +2659,52 @@ Performance measurements and the unmet 25 ms target are in `docs/HARDENING.md`.
   reads or writes shared drafts; the legacy localStorage copy is discarded.
   Clearing updates memory and tab storage; creation clears it. Failed storage
   warns while retaining the in-memory draft. No new draft service.
+
+## Task composer implementation map
+
+- `shared/composer.ts`: saved-message collection/action schemas and task send
+  revision input. Migration **115** adds `saved_messages(task_id, revision,
+  messages)` with task deletion cascading. Up to 100 messages use the existing
+  message text validation and size limit.
+- `core/tasks/saved-messages.ts`: GET/POST `/api/tasks/:id/saved-messages`.
+  POST takes `action` (`add`, `edit`, `delete`, `reorder`, `send`) and
+  `expectedRevision`, plus `text`, `id`, or the exact `order` for that action.
+  Every change checks and increments the collection revision in one transaction
+  through `requireRevision`. Archived tasks refuse all actions. Sending locks
+  collection edits until the normal task send path accepts the raw message;
+  refusal leaves it saved. A successful action emits `saved.messages.updated`
+  with task id and collection revision. This is separate from queued messages.
+- POST `/api/tasks/:id/send` now requires `expectedRevision` of the displayed
+  task. Pending permission/question items refuse follow-ups in the core, including
+  requests belonging to an earlier task session. The question/permission answer
+  endpoints remain their own consent path.
+- `shared/at-refs.ts`: shared whitespace/start trigger, bare punctuation stripping,
+  quoted-space grammar, active query, formatting and expansion. Tokens over 4096
+  characters are ignored. `core/workspaces/references.ts` lists task files through
+  GET `/api/tasks/:id/reference-files` and verifies token paths through POST
+  `/api/tasks/:id/reference-check` (`paths`, at most 100).
+- A task with a worktree lists that tree; before creation it lists its pinned base
+  commit, not a moving branch tip. Tasks without isolation list the project folder.
+  Git listings include live tracked/untracked non-ignored files and exclude deleted
+  files; non-git folders use directory enumeration. Listings cap at 20,000 files
+  and report truncation. Symlink escapes, absolute/drive/UNC paths, parent traversal,
+  control characters and unrepresentable quote names are excluded.
+- `sessions/session-manager.ts:runTurn` expands references immediately before
+  engine dispatch for task sessions only. Existing regular files and directories
+  must resolve inside the real session folder; directories retain a separator and
+  whitespace paths are quoted. Unresolved tokens stay verbatim. Stored task prompts,
+  saved messages, queue entries and transcript text retain their original tokens.
+  Ignored files may resolve even though the picker does not list them.
+- `web/features/task/ReferenceField.tsx`, `SavedMessages.tsx`, `saved-messages.ts`:
+  shared combobox/highlight field, durable list, revision-ordered query updates and
+  conflict recovery through `reloadAfterConflict`. No new dependencies.
+- `DiffReview.tsx` reuses `DiffView` in inline and wide layouts. Selection is a
+  snapshot of visible selectable rows; changed diff text invalidates sending until
+  reselection. `diff-selection.ts` groups contiguous rows and fences filenames and
+  content with a fence longer than any embedded backticks.
+- Git snapshots additionally carry `ahead` and `untracked` (optional only for old
+  persisted snapshots). `uncommitted` retains its existing total, including new
+  files, for existing Git actions. The UI subtracts `untracked` for its separate
+  tracked count. `ahead` compares against origin's branch, or the pinned base when
+  the branch has not been pushed. The Git service also refreshes on `turn.updated`
+  completion, even when the task remains Working for a queued turn.

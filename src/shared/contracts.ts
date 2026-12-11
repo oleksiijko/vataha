@@ -242,6 +242,9 @@ export const taskGitSchema = z.object({
   state: taskGitStateSchema,
   /** Changed or new (not ignored) files in the worktree. */
   uncommitted: count,
+  /** Absent on git snapshots written before migration 115. */
+  untracked: count.optional(),
+  ahead: count.optional(),
   /** Commits on the branch that origin lacks, as far as this clone knows (no fetch). */
   unpushed: count,
   /** Commits origin's copy of the branch has that the branch lacks (`diverged` when > 0). */
@@ -2336,6 +2339,7 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("task.updated"), task: taskSchema }),
   z.object({ t: z.literal("task.read"), taskId: idSchema, readState: taskReadStateSchema }),
   z.object({ t: z.literal("task.removed"), taskId: idSchema }),
+  z.object({ t: z.literal("saved.messages.updated"), taskId: idSchema, revision: revisionSchema }),
   z.object({ t: z.literal("item.upsert"), item: itemSchema }),
   z.object({
     t: z.literal("item.delta"),

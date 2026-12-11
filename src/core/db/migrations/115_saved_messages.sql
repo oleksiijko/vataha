@@ -1,0 +1,5 @@
+CREATE TABLE saved_messages (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL DEFAULT 0,
+  messages TEXT NOT NULL DEFAULT '[]'
+);

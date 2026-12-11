@@ -446,10 +446,6 @@ December 2026):
   round (command, result, output tail) and has its own "Checks could not run"
   state; Room shows the latest messages and links to the room. Both were asked
   for after this section was written.
-- **No line comments in Changes.** Selecting diff lines and "Send N comments"
-  is not built: the core has no comment route, and a message composed in the
-  inspector would duplicate the composer. Changes shows the file list and a
-  diff per file.
 - **No "Add to room" in the `⋯` menu.** There is no route that adds a running
   task to a room; the menu has Stop the agent, Copy branch name, Archive and
   Delete.
@@ -473,13 +469,6 @@ December 2026):
 - **A queued message cannot be removed.** The core has no route for it. A
   queued message says "Queued"; after a Stop it says "Held" and the composer
   says it goes out first with the next message.
-- **A message sent while the agent starts goes out when the first turn
-  begins.** The core refuses a message until the first prompt has reached the
-  agent, so Enter arms it instead: the composer says "Sends when the task
-  starts" with a Cancel, the text stays editable, and it is sent as it is then.
-  A failed send puts it back with the reason; a start that ends without a turn
-  leaves it unsent in the box. Meanwhile the task's prompt shows as the first
-  message, marked "Waiting for the task to start".
 - **Below 1280 px the inspector is a sheet**, not an overlay on the chat: the
   shared sheet already handles focus, Escape and narrow screens.
 - **The inspector shortcut is D**, not I: G then I already opens the Inbox.
@@ -1084,3 +1073,31 @@ the raw message available under "Details".
 
 History views are exercised in both themes at 1440 × 900, 1024 × 700 and
 390 × 844. No additional primary action or new color token was introduced.
+
+## As built — composer
+
+- Saved for later is a compact disclosure under the task composer. Each message
+  can be edited, deleted, moved up/down or sent now. Enter saves before the first
+  run and during a pending permission or question; it never arms an automatic
+  send. A question has its own answer field so composing a follow-up stays possible.
+  Archived tasks show the saved text without mutation controls.
+- Every saved-message action carries the collection revision. Conflicts reload
+  the current collection and retain the edit; accepting the latest revision is an
+  explicit action. An edit deleted elsewhere can be saved as a new message.
+- The shared reference field is used for messages, saved-message edits and diff
+  feedback. Its combobox supports arrows, Enter, Escape and Tab to descend into
+  folders, including quoted names with spaces. Verified references are highlighted;
+  unresolved references have a quiet advisory and remain sendable as typed.
+- Changes offers Expand diff. It uses the available width on both desktop and
+  phone; each diff scrolls horizontally inside its own bounds. Click or keyboard
+  activate a line to select it; Shift-click extends across files. The inline
+  composer sends or saves labelled, fenced snippets. Separate ranges keep their
+  own old/new line numbers. A changed diff requires selecting again, keeping the
+  typed message, so newly changed code is never silently substituted.
+- This replaces the previously deferred line-comment system with an ordinary
+  message containing selected lines: one send/save path, without a second comment
+  backend. File disclosures still offer the narrow review path.
+- Git beside Changes shows the branch, ahead/behind counts and separate tracked
+  uncommitted/untracked counts in words. Without a remote branch, ahead is labelled
+  "of base". Counts refresh on entry, when the displayed diff changes, and after
+  every completed turn, including turns followed immediately by queued work.

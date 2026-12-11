@@ -17,7 +17,7 @@ import * as L from "@shared/limits";
 import { codeSpan, forcePushCommand, pullRequestDraft } from "@shared/pull-request";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
-import { getAgent, getProject, getSetting, getTask, listTasks } from "../db/rows";
+import { getAgent, getProject, getSession, getSetting, getTask, listTasks } from "../db/rows";
 import { messageOf } from "../engines/detect";
 import { HttpError } from "../http/server";
 import { resolveExecutable } from "../platform/process";
@@ -363,6 +363,11 @@ export function createGitService(deps: GitServiceDeps): GitService {
   }
 
   const unsubscribe = [
+    bus.on("turn.updated", ({ turn }) => {
+      if (turn.status === "running") return;
+      const session = getSession(db, turn.sessionId);
+      if (session?.taskId) schedule(session.taskId);
+    }),
     // A turn that ended may have committed: read the branch again.
     bus.on("task.updated", ({ task }) => {
       const before = statuses.get(task.id);
