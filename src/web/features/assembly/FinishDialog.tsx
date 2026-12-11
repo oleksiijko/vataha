@@ -5,11 +5,11 @@ import {
   finishAssemblySchema,
 } from "@shared/contracts";
 import { ASSEMBLY_PULL_REQUEST_BODY_MAX, TITLE_MAX } from "@shared/limits";
-import { keepPreviousData, useIsMutating, useMutation, useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Callout } from "@/features/settings/parts";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { applyLocally, queryClient, STATE_KEY } from "@/lib/data";
 import { describeFailure, type Failure } from "@/lib/failure";
 import { Button } from "@/ui/button";
@@ -32,19 +32,46 @@ export function FinishDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const saving = useIsMutating({ mutationKey: ["finish-assembly", assembly.taskId] }) > 0;
-  const preview = useQuery({
-    queryKey: ["assembly-finish", assembly.taskId, assembly.updatedAt],
-    queryFn: ({ signal }) => api.assemblies.previewFinish(assembly.taskId, signal),
-    enabled: open,
-    staleTime: 0,
-    placeholderData: keepPreviousData,
+  const busy = useRef(false);
+  const [confirming, setConfirming] = useState(false);
+  const [reviewed, setReviewed] = useState<{
+    preview: FinishPreview;
+    expectedTip: string;
+    revision: number;
+  } | null>(null);
+  const mutation = useMutation({
+    mutationKey: ["finish-assembly", assembly.taskId],
+    mutationFn: (body: FinishAssembly) => api.assemblies.finish(assembly.taskId, body),
+    onSuccess: (result) => {
+      if ("taskId" in result) applyLocally({ t: "assembly.updated", assembly: result });
+      else applyLocally({ t: "task.updated", task: result });
+      void queryClient.invalidateQueries({ queryKey: STATE_KEY });
+      toast("Integration finished");
+      setConfirming(false);
+      onOpenChange(false);
+    },
+    onSettled: () => {
+      busy.current = false;
+    },
   });
+  const preview = useQuery({
+    queryKey: ["assembly-finish", assembly.taskId, assembly.revision],
+    queryFn: async ({ signal }) => ({
+      preview: await api.assemblies.previewFinish(assembly.taskId, signal),
+      expectedTip: assembly.verifiedTip,
+      revision: assembly.revision,
+    }),
+    enabled: open && !mutation.isPending,
+    staleTime: 0,
+  });
+  if (preview.data && preview.data !== reviewed && !mutation.isPending) setReviewed(preview.data);
+  const refreshing =
+    preview.isFetching || Boolean(preview.error) || reviewed?.revision !== assembly.revision;
   return (
     <Dialog
       open={open}
       onOpenChange={(value) => {
-        if (!saving) onOpenChange(value);
+        if (!busy.current) onOpenChange(value);
       }}
     >
       <DialogContent
@@ -59,8 +86,8 @@ export function FinishDialog({
           <DialogTitle>Finish integration</DialogTitle>
           <DialogDescription>Choose where the combined work goes.</DialogDescription>
         </DialogHeader>
-        {preview.isPending && <ListSkeleton rows={4} />}
-        {preview.isFetching && preview.data && (
+        {!reviewed && preview.isPending && <ListSkeleton rows={4} />}
+        {preview.isFetching && reviewed && (
           <p role="status" className="text-meta text-muted-foreground">
             Reading the finish preview…
           </p>
@@ -68,20 +95,68 @@ export function FinishDialog({
         {preview.error && (
           <div role="alert" className="grid gap-3 text-ui">
             <FailureMessage failure={describeFailure(preview.error)} />
-            <Button variant="outline" className="w-fit" onClick={() => void preview.refetch()}>
+            <Button
+              variant="outline"
+              className="w-fit"
+              disabled={mutation.isPending}
+              onClick={() => void preview.refetch()}
+            >
               Read the preview again
             </Button>
           </div>
         )}
-        {preview.data && !preview.error && (
+        {reviewed && (
           <FinishOptions
             assembly={assembly}
-            preview={preview.data}
-            refreshing={preview.isFetching}
-            onFinished={() => onOpenChange(false)}
+            preview={reviewed.preview}
+            refreshing={refreshing}
+            saving={mutation.isPending}
+            expectedTip={reviewed.expectedTip}
+            onMerge={() => setConfirming(true)}
+            onSubmit={(body) => {
+              if (busy.current || refreshing) return;
+              busy.current = true;
+              mutation.mutate(body);
+            }}
           />
         )}
+        {mutation.error && !confirming && (
+          <div role="alert" className="text-ui text-danger-foreground">
+            <FailureMessage failure={describeFailure(mutation.error)} />
+          </div>
+        )}
       </DialogContent>
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title={`Merge into ${assembly.baseBranch}?`}
+        confirmLabel="Merge locally"
+        disabled={refreshing || Boolean(reviewed?.preview.merge.blocked) || mutation.isPending}
+        onConfirm={async () => {
+          if (busy.current) return;
+          if (!reviewed || refreshing)
+            throw new ApiError(409, "The integration changed. Read the finish preview again.");
+          if (reviewed.preview.merge.blocked)
+            throw new ApiError(409, reviewed.preview.merge.blocked);
+          busy.current = true;
+          await mutation.mutateAsync({ way: "merge", expectedTip: reviewed.expectedTip });
+        }}
+      >
+        <p>
+          Merge {reviewed?.preview.commits} {reviewed?.preview.commits === 1 ? "commit" : "commits"}{" "}
+          from <code className="font-mono break-all">{assembly.integrationBranch}</code> into{" "}
+          <code className="font-mono break-all">{assembly.baseBranch}</code> in the project's
+          folder.
+        </p>
+        {reviewed?.preview.merge.blocked && (
+          <Callout tone="warning">
+            <InlineCode text={reviewed.preview.merge.blocked} copy />
+          </Callout>
+        )}
+        {refreshing && !reviewed?.preview.merge.blocked && (
+          <p>Read the finish preview before confirming.</p>
+        )}
+      </ConfirmDialog>
     </Dialog>
   );
 }
@@ -90,30 +165,23 @@ function FinishOptions({
   assembly,
   preview,
   refreshing,
-  onFinished,
+  saving,
+  expectedTip,
+  onMerge,
+  onSubmit,
 }: {
   assembly: Assembly;
   preview: FinishPreview;
   refreshing: boolean;
-  onFinished: () => void;
+  saving: boolean;
+  expectedTip: string;
+  onMerge: () => void;
+  onSubmit: (body: FinishAssembly) => void;
 }) {
   const id = useId();
-  const [confirming, setConfirming] = useState(false);
   const [title, setTitle] = useState(preview.pullRequest.title);
   const [body, setBody] = useState(preview.pullRequest.body);
   const [invalid, setInvalid] = useState<Failure | null>(null);
-  const mutation = useMutation({
-    mutationKey: ["finish-assembly", assembly.taskId],
-    mutationFn: (body: FinishAssembly) => api.assemblies.finish(assembly.taskId, body),
-    onSuccess: (result) => {
-      if ("taskId" in result) applyLocally({ t: "assembly.updated", assembly: result });
-      else applyLocally({ t: "task.updated", task: result });
-      // Merge answers only the assembly; the card's new status is in the next state/frame.
-      void queryClient.invalidateQueries({ queryKey: STATE_KEY });
-      toast("Integration finished");
-      onFinished();
-    },
-  });
   return (
     <>
       <p className="text-ui">
@@ -133,8 +201,8 @@ function FinishOptions({
           )}
           <Button
             className="w-fit max-w-full h-auto min-h-8 whitespace-normal break-all"
-            disabled={refreshing || preview.merge.blocked !== null || mutation.isPending}
-            onClick={() => setConfirming(true)}
+            disabled={refreshing || preview.merge.blocked !== null || saving}
+            onClick={onMerge}
           >
             Merge into {assembly.baseBranch} locally
           </Button>
@@ -144,8 +212,13 @@ function FinishOptions({
             className="grid gap-4"
             onSubmit={(event) => {
               event.preventDefault();
-              if (refreshing || mutation.isPending || preview.pullRequest.blocked) return;
-              const parsed = finishAssemblySchema.safeParse({ way: "pull_request", title, body });
+              if (refreshing || saving || preview.pullRequest.blocked) return;
+              const parsed = finishAssemblySchema.safeParse({
+                way: "pull_request",
+                expectedTip,
+                title,
+                body,
+              });
               if (!parsed.success) {
                 setInvalid({
                   message: parsed.error.issues[0]?.message ?? "Check the title and body.",
@@ -154,7 +227,7 @@ function FinishOptions({
                 return;
               }
               setInvalid(null);
-              mutation.mutate(parsed.data);
+              onSubmit(parsed.data);
             }}
           >
             {preview.pullRequest.blocked && (
@@ -168,7 +241,7 @@ function FinishOptions({
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 maxLength={TITLE_MAX}
-                disabled={mutation.isPending}
+                disabled={saving}
               />
             </Field>
             <Field id={`${id}-body`} label="Body">
@@ -178,7 +251,7 @@ function FinishOptions({
                 onChange={(event) => setBody(event.target.value)}
                 rows={7}
                 maxLength={ASSEMBLY_PULL_REQUEST_BODY_MAX}
-                disabled={mutation.isPending}
+                disabled={saving}
               />
             </Field>
             {invalid && (
@@ -189,36 +262,13 @@ function FinishOptions({
             <Button
               className="w-fit"
               type="submit"
-              disabled={refreshing || preview.pullRequest.blocked !== null || mutation.isPending}
+              disabled={refreshing || preview.pullRequest.blocked !== null || saving}
             >
-              {mutation.isPending ? "Opening…" : "Open pull request"}
+              {saving ? "Opening…" : "Open pull request"}
             </Button>
           </form>
         </TabsContent>
       </Tabs>
-      {mutation.error && !confirming && (
-        <div role="alert" className="text-ui text-danger-foreground">
-          <FailureMessage failure={describeFailure(mutation.error)} />
-        </div>
-      )}
-      <ConfirmDialog
-        open={confirming}
-        onOpenChange={setConfirming}
-        title={`Merge into ${assembly.baseBranch}?`}
-        confirmLabel="Merge locally"
-        onConfirm={async () => {
-          if (refreshing) throw new Error("The integration changed. Wait for the finish preview.");
-          if (preview.merge.blocked) throw new Error(preview.merge.blocked);
-          await mutation.mutateAsync({ way: "merge" });
-        }}
-      >
-        <p>
-          Merge {preview.commits} {preview.commits === 1 ? "commit" : "commits"} from{" "}
-          <code className="font-mono break-all">{assembly.integrationBranch}</code> into{" "}
-          <code className="font-mono break-all">{assembly.baseBranch}</code> in the project's
-          folder.
-        </p>
-      </ConfirmDialog>
     </>
   );
 }

@@ -31,7 +31,17 @@ export const STATE_KEY = ["state"] as const;
 /** Every frame and action answer goes through here: a deleted task never comes back. */
 const applyLive = applyFrameRemembering(new Set());
 const loader = new StateLoader(applyLive);
-const loadState = ({ signal }: { signal: AbortSignal }) => loader.load(() => api.state(signal));
+const loadState = async ({ signal }: { signal: AbortSignal }) => {
+  const state = await loader.load(() => api.state(signal));
+  const cached = queryClient.getQueryData<State>(STATE_KEY);
+  // Refresh membership is authoritative; matching assemblies keep the newest revision.
+  const ids = new Set(state.assemblies.map((assembly) => assembly.taskId));
+  return (cached?.assemblies ?? []).reduce(
+    (next, assembly) =>
+      ids.has(assembly.taskId) ? applyLive(next, { t: "assembly.updated", assembly }) : next,
+    state,
+  );
+};
 
 /**
  * Reads the matching queries again. A refetch asked for while a first load is in flight is

@@ -2,6 +2,7 @@ import {
   type AddRoomMember,
   type AdvisorDays,
   type AgentPatch,
+  type ApproveAssemblyPart,
   type ApproveGate,
   type AssemblyPartPatch,
   type AssemblyPatch,
@@ -224,12 +225,19 @@ export const api = {
     partAction: (
       assemblyId: string,
       partId: string,
-      action: "land" | "exclude" | "approve" | "reland" | "adopt-branch" | "start-anyway",
+      action: "land" | "exclude" | "reland" | "adopt-branch" | "start-anyway",
     ) =>
       request(
         "POST",
         `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/${action}`,
         assemblySchema,
+      ),
+    approvePart: (assemblyId: string, partId: string, body: ApproveAssemblyPart) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/approve`,
+        assemblySchema,
+        { body },
       ),
     updatePart: (assemblyId: string, partId: string, body: AssemblyPartPatch) =>
       request("PATCH", `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}`, assemblySchema, {

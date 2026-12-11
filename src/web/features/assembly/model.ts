@@ -70,10 +70,7 @@ export const LANDING_STATUS: Record<
 };
 
 export function readyToFinish(assembly: Pick<Assembly, "parts">): boolean {
-  return (
-    assembly.parts.length > 0 &&
-    assembly.parts.every((part) => part.state === "landed" || part.state === "excluded")
-  );
+  return assembly.parts.every((part) => part.state === "landed" || part.state === "excluded");
 }
 
 export function landedCount(parts: readonly AssemblyPart[]): string {

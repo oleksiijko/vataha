@@ -10,7 +10,7 @@ import {
   SquareIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { MOD } from "@/app/nav";
@@ -55,6 +55,7 @@ type TaskHeaderProps = {
   onToggleInspector: () => void;
   primaryAction?: ReactNode;
   menuItems?: ReactNode;
+  menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   showInspector?: boolean;
 };
 
@@ -69,12 +70,14 @@ export function TaskHeader({
   onToggleInspector,
   primaryAction,
   menuItems,
+  menuTriggerRef,
   showInspector = true,
 }: TaskHeaderProps) {
   const navigate = useNavigate();
   const archived = task.archivedAt !== null;
   const [splitting, setSplitting] = useState(false);
-  const moreButton = useRef<HTMLButtonElement>(null);
+  const ownMenuTrigger = useRef<HTMLButtonElement>(null);
+  const moreButton = menuTriggerRef ?? ownMenuTrigger;
   const canStop = task.status === "needs_you" && !archived && hasRunningTurn(task);
 
   return (

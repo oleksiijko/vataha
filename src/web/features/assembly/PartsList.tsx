@@ -1,14 +1,13 @@
 import type { Assembly, AssemblyPart, Task } from "@shared/contracts";
-import { useMutation } from "@tanstack/react-query";
 import { EllipsisIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link } from "react-router";
 import { Callout } from "@/features/settings/parts";
-import { api } from "@/lib/api";
-import { applyLocally, useAllTasks } from "@/lib/data";
+import { useAllTasks } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useKeepFocus } from "@/lib/keep-focus";
 import { Button } from "@/ui/button";
+import { Checkbox } from "@/ui/checkbox";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import {
   DropdownMenu,
@@ -24,9 +23,17 @@ import { DroppedCode } from "./LandingLog";
 import { landedCount } from "./model";
 import { PartStatus } from "./PartStatus";
 
-type PartAction = Parameters<typeof api.assemblies.partAction>[2];
+import type { PartAction, PartActions } from "./part-actions";
 
-export function PartsList({ assembly, readOnly }: { assembly: Assembly; readOnly: boolean }) {
+export function PartsList({
+  assembly,
+  readOnly,
+  actions,
+}: {
+  assembly: Assembly;
+  readOnly: boolean;
+  actions: PartActions;
+}) {
   const tasks = useAllTasks().data ?? [];
   const list = useRef<HTMLUListElement>(null);
   const restoreFocus = useKeepFocus(list);
@@ -46,7 +53,7 @@ export function PartsList({ assembly, readOnly }: { assembly: Assembly; readOnly
           <PartRow
             key={part.taskId}
             part={part}
-            assemblyId={assembly.taskId}
+            actions={actions}
             tasks={tasks}
             readOnly={readOnly}
             restoreFocus={restoreFocus}
@@ -59,13 +66,13 @@ export function PartsList({ assembly, readOnly }: { assembly: Assembly; readOnly
 
 function PartRow({
   part,
-  assemblyId,
+  actions,
   tasks,
   readOnly,
   restoreFocus,
 }: {
   part: AssemblyPart;
-  assemblyId: string;
+  actions: PartActions;
   tasks: Task[];
   readOnly: boolean;
   restoreFocus: () => boolean;
@@ -74,17 +81,15 @@ function PartRow({
   const title = task?.title ?? part.lastLanding?.partTitle ?? "Removed part";
   const name = (id: string) => tasks.find((entry) => entry.id === id)?.title ?? "Removed part";
   const [excluding, setExcluding] = useState(false);
-  const mutation = useMutation({
-    mutationFn: (action: PartAction | { dependsOn: string[] }) =>
-      typeof action === "string"
-        ? api.assemblies.partAction(assemblyId, part.taskId, action)
-        : api.assemblies.updatePart(assemblyId, part.taskId, action),
-    onSuccess: (assembly) => applyLocally({ t: "assembly.updated", assembly }),
-  });
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const [acknowledged, setAcknowledged] = useState<string | null>(null);
+  const consentKey = `${part.lastLanding?.id}:${part.lastLanding?.revision}:${part.lastLanding?.partHead}`;
+  const perform = (action: PartAction) => actions.perform(part.taskId, action);
+  const actionState = actions.states[part.taskId];
   const unavailable = readOnly || part.excluded || task?.archivedAt !== null;
-  const busy = mutation.isPending;
+  const busy = actionState?.busy ?? false;
   const resolution = part.state === "held" && part.lastLanding?.status === "held_resolution";
-  const refused = part.lastLanding?.status === "refused";
+  const refusalReason = part.lastLanding?.refusalReason;
   const detail =
     task?.attention?.kind === "landing" ? task.attention.detail : part.lastLanding?.detail;
   return (
@@ -111,31 +116,41 @@ function PartRow({
           </div>
         </div>
         {!unavailable && (
-          <DropdownMenu>
+          <DropdownMenu
+            onOpenChange={(open) => {
+              // Pointer opening skips trigger focus; remember its row before entering the portal.
+              if (open) menuTrigger.current?.focus();
+            }}
+          >
             <DropdownMenuTrigger asChild>
-              <IconButton label={`Actions for ${title}`} size="icon-sm">
+              <IconButton ref={menuTrigger} label={`Actions for ${title}`} size="icon-sm">
                 <EllipsisIcon />
               </IconButton>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent
+              align="end"
+              onCloseAutoFocus={(event) => {
+                if (!menuTrigger.current?.isConnected) {
+                  event.preventDefault();
+                  restoreFocus();
+                }
+              }}
+            >
               <DropdownMenuItem
                 disabled={busy || part.state === "landing" || part.state === "queued"}
-                onSelect={() => mutation.mutate("land")}
+                onSelect={() => void perform("land")}
               >
                 Land now
               </DropdownMenuItem>
-              {(refused || (part.state === "held" && !resolution)) && (
-                <>
-                  <DropdownMenuItem disabled={busy} onSelect={() => mutation.mutate("reland")}>
-                    Re-land
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    disabled={busy}
-                    onSelect={() => mutation.mutate("adopt-branch")}
-                  >
-                    Adopt branch
-                  </DropdownMenuItem>
-                </>
+              {refusalReason === "rewritten_history" && (
+                <DropdownMenuItem disabled={busy} onSelect={() => void perform("reland")}>
+                  Re-land
+                </DropdownMenuItem>
+              )}
+              {refusalReason === "branch_drift" && (
+                <DropdownMenuItem disabled={busy} onSelect={() => void perform("adopt-branch")}>
+                  Adopt branch
+                </DropdownMenuItem>
               )}
               <DropdownMenuItem disabled={busy} onSelect={() => setExcluding(true)}>
                 Exclude part…
@@ -162,7 +177,7 @@ function PartRow({
                   variant="ghost"
                   disabled={busy}
                   onClick={() =>
-                    mutation.mutate({
+                    void perform({
                       dependsOn: part.dependsOn.filter((id) => id !== dependency.taskId),
                     })
                   }
@@ -178,7 +193,7 @@ function PartRow({
               size="sm"
               variant="outline"
               disabled={busy}
-              onClick={() => mutation.mutate("start-anyway")}
+              onClick={() => void perform("start-anyway")}
             >
               Start anyway
             </Button>
@@ -200,22 +215,47 @@ function PartRow({
               Git could not identify the dropped lines. Review the part's changes before approving.
             </p>
           )}
+          {part.lastLanding?.droppedLinesTruncated && (
+            <div className="mt-2 grid gap-2">
+              <p>{part.lastLanding.droppedLinesOmitted} dropped lines are not shown.</p>
+              <label htmlFor={`dropped-${part.taskId}`} className="flex items-start gap-2 text-ui">
+                <Checkbox
+                  id={`dropped-${part.taskId}`}
+                  checked={acknowledged === consentKey}
+                  onCheckedChange={(checked) =>
+                    setAcknowledged(checked === true ? consentKey : null)
+                  }
+                />
+                <span>
+                  I have seen that {part.lastLanding.droppedLinesOmitted} lines are not shown
+                </span>
+              </label>
+            </div>
+          )}
           {!unavailable && (
             <Button
               className="mt-2 w-fit"
               variant="outline"
               size="sm"
-              disabled={busy}
-              onClick={() => mutation.mutate("approve")}
+              disabled={
+                busy ||
+                !part.lastLanding?.partHead ||
+                (part.lastLanding.droppedLinesTruncated && acknowledged !== consentKey)
+              }
+              onClick={() => {
+                const held = part.lastLanding;
+                if (held?.partHead)
+                  void perform({ approve: { landingId: held.id, partHead: held.partHead } });
+              }}
             >
               {busy ? "Approving…" : "Approve resolution"}
             </Button>
           )}
         </Callout>
       )}
-      {mutation.error && !excluding && (
+      {Boolean(actionState?.error) && !excluding && (
         <div role="alert" className="text-ui text-danger-foreground">
-          <FailureMessage failure={describeFailure(mutation.error)} />
+          <FailureMessage failure={describeFailure(actionState?.error)} />
         </div>
       )}
       <ConfirmDialog
@@ -223,9 +263,16 @@ function PartRow({
         onOpenChange={setExcluding}
         title={`Exclude ${title}?`}
         confirmLabel="Exclude part"
-        onFocusLost={restoreFocus}
+        onFocusLost={() => {
+          if (menuTrigger.current?.isConnected) {
+            menuTrigger.current.focus();
+            return true;
+          }
+          return restoreFocus();
+        }}
         onConfirm={async () => {
-          await mutation.mutateAsync("exclude");
+          const result = await perform("exclude");
+          if (!result.ok) throw result.error;
         }}
       >
         <p>This part stops landing; what it already landed stays.</p>

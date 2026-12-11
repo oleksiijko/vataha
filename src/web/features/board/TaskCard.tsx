@@ -144,6 +144,7 @@ export const TaskCard = memo(function TaskCard({
                 {assembly ? (
                   <span className="flex items-center gap-2 text-meta text-muted-foreground">
                     {landedCount(assembly.parts)}
+                    <GitChip task={task} />
                     {assembly.parts.some(
                       (entry) => entry.state === "conflict" || entry.state === "held",
                     ) && (

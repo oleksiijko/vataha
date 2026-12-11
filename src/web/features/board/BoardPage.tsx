@@ -399,7 +399,11 @@ function moveBetweenCards(event: React.KeyboardEvent<HTMLElement>) {
   if (!(card instanceof HTMLElement) || !card.dataset.taskCard) return;
   if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
   const columns = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-board-column]")]
-    .map((column) => [...column.querySelectorAll<HTMLElement>("[data-task-card]")])
+    .map((column) =>
+      [...column.querySelectorAll<HTMLElement>("[data-task-card]")].filter(
+        (card) => !card.closest("details:not([open])") && card.getClientRects().length > 0,
+      ),
+    )
     .filter((cards) => cards.length > 0);
   const col = columns.findIndex((cards) => cards.includes(card));
   const row = columns[col]?.indexOf(card) ?? -1;

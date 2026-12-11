@@ -1,7 +1,7 @@
-import { type Assembly, assemblyPatchSchema } from "@shared/contracts";
+import { type Assembly, type AssemblyPatch, assemblyPatchSchema } from "@shared/contracts";
 import { CONTRACT_MAX } from "@shared/limits";
 import { useMutation } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Callout } from "@/features/settings/parts";
 import { api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
@@ -13,11 +13,15 @@ import { Textarea } from "@/ui/textarea";
 
 export function ContractEditor({ assembly, readOnly }: { assembly: Assembly; readOnly: boolean }) {
   const id = useId();
+  const busy = useRef(false);
   const [start, setStart] = useState(assembly.contract);
   const [draft, setDraft] = useState(assembly.contract);
   const [invalid, setInvalid] = useState<string>();
   const mutation = useMutation({
-    mutationFn: (contract: string) => api.assemblies.update(assembly.taskId, { contract }),
+    mutationFn: (patch: AssemblyPatch) => api.assemblies.update(assembly.taskId, patch),
+    onSettled: () => {
+      busy.current = false;
+    },
     onSuccess: (updated) => {
       applyLocally({ t: "assembly.updated", assembly: updated });
       setStart(updated.contract);
@@ -35,14 +39,18 @@ export function ContractEditor({ assembly, readOnly }: { assembly: Assembly; rea
       className="grid gap-3"
       onSubmit={(event) => {
         event.preventDefault();
-        if (readOnly || mutation.isPending || changedElsewhere) return;
-        const parsed = assemblyPatchSchema.safeParse({ contract: draft });
+        if (readOnly || busy.current || changedElsewhere) return;
+        const parsed = assemblyPatchSchema.safeParse({
+          contract: draft,
+          expectedRevision: assembly.revision,
+        });
         if (!parsed.success) {
           setInvalid(parsed.error.issues[0]?.message);
           return;
         }
         setInvalid(undefined);
-        mutation.mutate(parsed.data.contract ?? "");
+        busy.current = true;
+        mutation.mutate(parsed.data);
       }}
     >
       <Field id={id} label="Contract" hint={hint} error={invalid}>

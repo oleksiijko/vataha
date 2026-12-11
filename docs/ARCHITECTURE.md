@@ -134,6 +134,16 @@ only through `src/web/lib/api.ts` and `src/web/lib/live.ts`. Core services talk
 to each other through the interfaces in section 6 and the bus, not by reaching
 into each other's tables.
 
+The Integration UI is in `web/features/assembly/`. `lib/assemblies.ts` reads its
+detail and landing pages; `lib/assembly-store.ts` keeps newer landing revisions,
+and the state store orders assembly snapshots by revision. `split-drafts.ts`
+keeps creation drafts by source task, while the page's `part-actions.ts` keeps
+pending actions and refusals above the tabs. Shared assembly schemas describe
+approval, finish and PATCH preconditions. Migration 076 and `core/db/rows.ts`
+persist the revision, typed refusal and dropped-line review metadata. The
+parallel assembly core stream supplies the landing engine, routes and atomic
+precondition checks; browser tests here use parsed mocks and injected frames.
+
 ## 4. Data model
 
 SQLite at `$VATAHA_DATA_DIR/vataha.sqlite` (default `~/.vataha`; `bun run dev`

@@ -1,5 +1,17 @@
 import { expect, type Page, test } from "@playwright/test";
-import { newAssemblySchema } from "../src/shared/contracts";
+import {
+  approveAssemblyPartSchema,
+  assemblyPartPatchSchema,
+  assemblyPatchSchema,
+  assemblySchema,
+  changesSchema,
+  errorBodySchema,
+  finishAssemblySchema,
+  finishPreviewSchema,
+  landingsPageSchema,
+  newAssemblySchema,
+  taskSchema,
+} from "../src/shared/contracts";
 import { ASSEMBLY_PARTS_MAX, CONTRACT_MAX } from "../src/shared/limits";
 import {
   ASSEMBLY_ID,
@@ -86,6 +98,7 @@ for (const action of [
       if (["reland", "adopt-branch"].includes(action))
         part.lastLanding = landing(40, {
           status: "refused",
+          refusalReason: action === "reland" ? "rewritten_history" : "branch_drift",
           detail:
             "Your work is on `feat/feed`, not your task branch; switch back or ask me to adopt it.",
         });
@@ -93,14 +106,38 @@ for (const action of [
       const reason = `Cannot ${action}: run \`git status\` in the part's folder first.`;
       await page.route(`**/parts/${part.taskId}/${action}`, async (route) => {
         expect(route.request().method()).toBe("POST");
-        if (refused) return route.fulfill({ status: 409, json: { error: reason } });
+        if (action === "approve")
+          expect(approveAssemblyPartSchema.parse(route.request().postDataJSON())).toEqual({
+            landingId: part.lastLanding?.id,
+            partHead: part.lastLanding?.partHead,
+          });
+        if (refused)
+          return route.fulfill({ status: 409, json: errorBodySchema.parse({ error: reason }) });
         const returned = harness.update({
           parts: [
             {
               ...part,
-              state: action === "exclude" ? "excluded" : "landed",
+              state:
+                action === "exclude"
+                  ? "excluded"
+                  : action === "start-anyway"
+                    ? "working"
+                    : action === "adopt-branch"
+                      ? "unlanded"
+                      : "queued",
+              lastLanding: ["land", "approve", "reland"].includes(action)
+                ? landing(200, {
+                    status: "queued",
+                    startedAt: null,
+                    endedAt: null,
+                    tipAfter: null,
+                    partHead: null,
+                  })
+                : null,
+              removedDependencies: [],
+              waitingFor: [],
               excluded: action === "exclude",
-              pendingCommits: 0,
+              pendingCommits: action === "start-anyway" ? 0 : part.pendingCommits,
             },
           ],
         });
@@ -136,9 +173,17 @@ for (const action of [
         await expect(alert.getByRole("button", { name: "Copy “git status”" })).toBeVisible();
       } else {
         await expect(page.getByTestId(`part-${part.taskId}`)).toContainText(
-          action === "exclude" ? "Excluded" : "Landed",
+          action === "exclude"
+            ? "Excluded"
+            : action === "start-anyway"
+              ? "Working"
+              : action === "adopt-branch"
+                ? "Not landed"
+                : "Queued",
         );
-        await expect(page.getByRole("button", { name: "Finish", exact: true })).toBeEnabled();
+        await expect(page.getByRole("button", { name: "Finish", exact: true })).toBeEnabled({
+          enabled: action === "exclude",
+        });
       }
     });
   }
@@ -150,20 +195,27 @@ for (const refused of [false, true])
   }) => {
     const harness = await serveAssembly(page, assemblyFixture(["blocked", "todo"]));
     await page.route(`**/parts/${partId(0)}`, (route) => {
-      expect(route.request().postDataJSON()).toEqual({ dependsOn: [partId(1)] });
+      expect(assemblyPartPatchSchema.parse(route.request().postDataJSON())).toEqual({
+        dependsOn: [partId(1)],
+      });
       if (refused)
         return route.fulfill({
           status: 409,
-          json: { error: "This part already started; stop it first." },
+          json: errorBodySchema.parse({ error: "This part already started; stop it first." }),
         });
       return route.fulfill({
         json: harness.update({
-          parts: harness.fixture.assembly.parts.map((part) => ({
-            ...part,
-            state: "waiting",
-            removedDependencies: [],
-            dependsOn: [partId(1)],
-          })),
+          parts: harness.fixture.assembly.parts.map((part) =>
+            part.taskId === partId(0)
+              ? {
+                  ...part,
+                  state: "waiting",
+                  removedDependencies: [],
+                  dependsOn: [partId(1)],
+                  waitingFor: [partId(1)],
+                }
+              : part,
+          ),
         }),
       });
     });
@@ -184,16 +236,11 @@ test("Pause, refusal, Resume and base update outcome", async ({ page }) => {
     if (reject)
       return route.fulfill({
         status: 409,
-        json: { error: "The integration is finishing; wait for it." },
+        json: errorBodySchema.parse({ error: "The integration is finishing; wait for it." }),
       });
-    const patch: unknown = route.request().postDataJSON();
-    if (
-      typeof patch !== "object" ||
-      patch === null ||
-      !("paused" in patch) ||
-      typeof patch.paused !== "boolean"
-    )
-      throw new Error("wrong patch");
+    const patch = assemblyPatchSchema.parse(route.request().postDataJSON());
+    expect(patch.expectedRevision).toBe(harness.fixture.assembly.revision);
+    if (patch.paused === undefined) throw new Error("wrong patch");
     return route.fulfill({ json: harness.update({ paused: patch.paused }) });
   });
   await harness.open();
@@ -207,17 +254,27 @@ test("Pause, refusal, Resume and base update outcome", async ({ page }) => {
   await page.route(`**/assemblies/${ASSEMBLY_ID}/update-base`, (route) =>
     route.fulfill({
       status: 409,
-      json: { error: "The project folder is dirty; commit your changes first." },
+      json: errorBodySchema.parse({
+        error: "The project folder is dirty; commit your changes first.",
+      }),
     }),
   );
   await more(page, "Update from main");
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Update from main", exact: true })
+    .click();
   await expect(
     page.getByText("The project folder is dirty; commit your changes first."),
   ).toBeVisible();
   await page.route(`**/assemblies/${ASSEMBLY_ID}/update-base`, (route) =>
     route.fulfill({ json: harness.update() }),
   );
-  await more(page, "Update from main");
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Update from main", exact: true })
+    .click();
+  await expect(page.getByRole("alertdialog")).toBeHidden();
   harness.send({
     t: "landing.updated",
     landing: landing(500, {
@@ -241,17 +298,14 @@ test("contract cap, PATCH, refusal and concurrent edit warning", async ({ page }
     if (refused)
       return route.fulfill({
         status: 409,
-        json: { error: "The contract is locked while finishing." },
+        json: errorBodySchema.parse({ error: "The contract is locked while finishing." }),
       });
-    const body: unknown = route.request().postDataJSON();
-    if (
-      typeof body !== "object" ||
-      body === null ||
-      !("contract" in body) ||
-      typeof body.contract !== "string"
-    )
-      throw new Error("wrong contract");
-    expect(Object.keys(body)).toEqual(["contract"]);
+    const body = assemblyPatchSchema.parse(route.request().postDataJSON());
+    if (body.contract === undefined) throw new Error("wrong contract");
+    expect(body).toEqual({
+      contract: body.contract,
+      expectedRevision: harness.fixture.assembly.revision,
+    });
     return route.fulfill({ json: harness.update({ contract: body.contract }) });
   });
   await harness.open();
@@ -319,7 +373,10 @@ test("landing pagination, failed older page, output cap, stale frames and remova
   await newest.getByText("Conflict files · 1").click();
   await expect(newest.getByText("src/conflict.ts")).toBeVisible();
   await page.route("**/landings?before=71&limit=30", (route) =>
-    route.fulfill({ status: 409, json: { error: "The log is being recovered. Try again." } }),
+    route.fulfill({
+      status: 409,
+      json: errorBodySchema.parse({ error: "The log is being recovered. Try again." }),
+    }),
   );
   await page.getByRole("button", { name: "Load earlier landings" }).click();
   await expect(page.getByRole("alert")).toContainText("The log is being recovered. Try again.");
@@ -370,11 +427,14 @@ for (const refused of [false, true])
     const harness = await serveAssembly(page, assemblyFixture(["landed"]));
     await page.route(`**/assemblies/${ASSEMBLY_ID}/finish`, (route) => {
       if (route.request().method() === "GET") return route.fallback();
-      expect(route.request().postDataJSON()).toEqual({ way: "merge" });
+      expect(finishAssemblySchema.parse(route.request().postDataJSON())).toEqual({
+        way: "merge",
+        expectedTip: harness.fixture.assembly.verifiedTip,
+      });
       if (refused)
         return route.fulfill({
           status: 409,
-          json: { error: "The base moved. Update from base first." },
+          json: errorBodySchema.parse({ error: "The base moved. Update from base first." }),
         });
       harness.fixture.card.status = "done";
       return route.fulfill({ json: harness.update() });
@@ -398,14 +458,15 @@ test("pull request edits and the core's temporary refusal", async ({ page }) => 
   const harness = await serveAssembly(page, assemblyFixture(["landed"]));
   await page.route(`**/assemblies/${ASSEMBLY_ID}/finish`, (route) => {
     if (route.request().method() === "GET") return route.fallback();
-    expect(route.request().postDataJSON()).toEqual({
+    expect(finishAssemblySchema.parse(route.request().postDataJSON())).toEqual({
       way: "pull_request",
+      expectedTip: harness.fixture.assembly.verifiedTip,
       title: "Activity feed",
       body: "Reviewed contract and landings.",
     });
     return route.fulfill({
       status: 409,
-      json: { error: "Pull requests come with the git stream" },
+      json: errorBodySchema.parse({ error: "Pull requests come with the git stream" }),
     });
   });
   await harness.open();
@@ -532,7 +593,7 @@ test("split validates prompts, cycles, self-dependency choices and the cap; subm
     expect(body.parts[1]?.agentId).toBe(chosen.id);
     expect(body.parts[1]?.dependsOn).toEqual(["part-1"]);
     expect(body.start).toBe(false);
-    return route.fulfill({ status: 201, json: harness.fixture.assembly });
+    return route.fulfill({ status: 201, json: assemblySchema.parse(harness.fixture.assembly) });
   });
   await dialog.getByRole("button", { name: "Create integration" }).click();
   await expect(page).toHaveURL(new RegExp(`/tasks/${ASSEMBLY_ID}$`));
@@ -544,7 +605,9 @@ test("split keeps the draft and shows a refused base in the core's words", async
   await page.route("**/api/assemblies", (route) =>
     route.fulfill({
       status: 409,
-      json: { error: "Choose a local branch; `origin/main` is a remote branch." },
+      json: errorBodySchema.parse({
+        error: "Choose a local branch; `origin/main` is a remote branch.",
+      }),
     }),
   );
   await harness.open(`/tasks/${SOURCE_ID}`);
@@ -573,7 +636,10 @@ test("empty and failed landing log recover; Combined changes reuses the card's d
   const fixture = assemblyFixture([]);
   const harness = await serveAssembly(page, fixture);
   await page.route("**/landings?limit=30", (route) =>
-    route.fulfill({ status: 409, json: { error: "The landing log is unavailable. Try again." } }),
+    route.fulfill({
+      status: 409,
+      json: errorBodySchema.parse({ error: "The landing log is unavailable. Try again." }),
+    }),
   );
   await harness.open();
   await expect(page.getByText("No parts remain in this integration.")).toBeVisible();
@@ -638,12 +704,12 @@ test("frames received during detail and log reads survive older HTTP answers", a
   await page.route(`**/api/assemblies/${ASSEMBLY_ID}`, async (route) => {
     requests++;
     await held;
-    await route.fulfill({ json: oldAssembly });
+    await route.fulfill({ json: assemblySchema.parse(oldAssembly) });
   });
   await page.route("**/landings?limit=30", async (route) => {
     requests++;
     await held;
-    await route.fulfill({ json: { landings: [queued], hasMore: false } });
+    await route.fulfill({ json: landingsPageSchema.parse({ landings: [queued], hasMore: false }) });
   });
   await harness.open();
   await expect.poll(() => requests).toBe(2);
@@ -652,7 +718,9 @@ test("frames received during detail and log reads survive older HTTP answers", a
     t: "landing.updated",
     landing: {
       ...queued,
+      revision: queued.revision + 1,
       status: "landed",
+      tipAfter: "b".repeat(40),
       startedAt: queued.createdAt + 1,
       endedAt: queued.createdAt + 2,
     },
@@ -672,14 +740,19 @@ test("Finish preview failure recovers; a live refusal stops an already open conf
   await page.route(`**/assemblies/${ASSEMBLY_ID}/finish`, (route) => {
     if (route.request().method() === "POST") {
       posts++;
-      return route.fulfill({ status: 409, json: { error: "Unexpected merge" } });
+      return route.fulfill({
+        status: 409,
+        json: errorBodySchema.parse({ error: "Unexpected merge" }),
+      });
     }
     return unavailable
       ? route.fulfill({
           status: 409,
-          json: { error: "The base branch is unavailable. Restore it and try again." },
+          json: errorBodySchema.parse({
+            error: "The base branch is unavailable. Restore it and try again.",
+          }),
         })
-      : route.fulfill({ json: harness.fixture.preview });
+      : route.fulfill({ json: finishPreviewSchema.parse(harness.fixture.preview) });
   });
   await harness.open();
   await page.getByRole("button", { name: "Finish", exact: true }).click();
@@ -693,8 +766,10 @@ test("Finish preview failure recovers; a live refusal stops an already open conf
   harness.fixture.preview.merge.blocked = "The base moved. Update from base first.";
   harness.send({ t: "assembly.updated", assembly: harness.update() });
   await expect(confirm).toContainText("Merge 8 commits");
-  await confirm.getByRole("button", { name: "Merge locally" }).click();
-  await expect(confirm.getByRole("alert")).toContainText("The base moved. Update from base first.");
+  await expect(
+    confirm.getByText("The base moved. Update from base first.", { exact: true }),
+  ).toBeVisible();
+  await expect(confirm.getByRole("button", { name: "Merge locally" })).toBeDisabled();
   expect(posts).toBe(0);
 });
 
@@ -708,16 +783,11 @@ test("combined checks can be refused, disabled and restored", async ({ page }) =
     if (refused)
       return route.fulfill({
         status: 409,
-        json: { error: "A landing is running. Try again when it ends." },
+        json: errorBodySchema.parse({ error: "A landing is running. Try again when it ends." }),
       });
-    const body: unknown = route.request().postDataJSON();
-    if (
-      typeof body !== "object" ||
-      body === null ||
-      !("checksMode" in body) ||
-      (body.checksMode !== "combined" && body.checksMode !== "none")
-    )
-      throw new Error("wrong check mode");
+    const body = assemblyPatchSchema.parse(route.request().postDataJSON());
+    expect(body.expectedRevision).toBe(harness.fixture.assembly.revision);
+    if (!body.checksMode) throw new Error("wrong check mode");
     return route.fulfill({ json: harness.update({ checksMode: body.checksMode }) });
   });
   await harness.open();
@@ -734,23 +804,48 @@ test("combined checks can be refused, disabled and restored", async ({ page }) =
   ).toHaveCount(0);
 });
 
-test("Finish accepts the future pull request Task answer", async ({ page }) => {
+test("Finish keeps the open pull request metadata from the Task answer", async ({ page }) => {
   const harness = await serveAssembly(page, assemblyFixture(["landed"]));
   await page.route(`**/assemblies/${ASSEMBLY_ID}/finish`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();
-    expect(route.request().postDataJSON().way).toBe("pull_request");
-    const done = { ...harness.fixture.card, status: "done" as const, updatedAt: Date.now() };
+    expect(finishAssemblySchema.parse(route.request().postDataJSON()).way).toBe("pull_request");
+    const taskWithPr = taskSchema.parse({
+      ...harness.fixture.card,
+      status: "review",
+      updatedAt: Date.now(),
+      git: {
+        state: "pr_open",
+        uncommitted: 0,
+        unpushed: 0,
+        behind: 0,
+        pushed: true,
+        remote: { host: "github.com", provider: "github" },
+      },
+      pullRequest: {
+        provider: "github",
+        number: 42,
+        url: "https://github.com/acme/vataha/pull/42",
+        repo: "acme/vataha",
+        base: "main",
+        title: "Ship the activity feed",
+        state: "open",
+      },
+    });
     harness.fixture.state.tasks = harness.fixture.state.tasks.map((task) =>
-      task.id === done.id ? done : task,
+      task.id === taskWithPr.id ? taskWithPr : task,
     );
-    return route.fulfill({ json: done });
+    return route.fulfill({ json: taskWithPr });
   });
   await harness.open();
   await page.getByRole("button", { name: "Finish", exact: true }).click();
   await page.getByRole("tab", { name: "Pull request", exact: true }).click();
   await page.getByRole("button", { name: "Open pull request" }).click();
   await expect(page.getByText("Integration finished", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Finish", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Finish integration" })).toBeHidden();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  const card = page.getByTestId("task-card").filter({ hasText: "Ship the activity feed" });
+  await expect(card).toContainText("PR #42");
+  await expect(card.getByText("Review", { exact: true })).toBeVisible();
 });
 
 test("Finish stays open while submitting and keeps a delayed refusal visible", async ({ page }) => {
@@ -762,7 +857,10 @@ test("Finish stays open while submitting and keeps a delayed refusal visible", a
   await page.route(`**/assemblies/${ASSEMBLY_ID}/finish`, async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     await held;
-    await route.fulfill({ status: 409, json: { error: "Pull requests come with the git stream" } });
+    await route.fulfill({
+      status: 409,
+      json: errorBodySchema.parse({ error: "Pull requests come with the git stream" }),
+    });
   });
   await harness.open();
   await page.getByRole("button", { name: "Finish", exact: true }).click();
@@ -782,7 +880,9 @@ test("an action answer refreshes Combined changes even before the live frame arr
   const harness = await serveAssembly(page, assemblyFixture(["unlanded"]));
   let landed = false;
   await page.route("**/api/tasks/*/changes", (route) =>
-    route.fulfill({ json: landed ? { ...CHANGES, files: [], diff: "" } : CHANGES }),
+    route.fulfill({
+      json: changesSchema.parse(landed ? { ...CHANGES, files: [], diff: "" } : CHANGES),
+    }),
   );
   await page.route(`**/parts/${partId(0)}/land`, (route) => {
     landed = true;

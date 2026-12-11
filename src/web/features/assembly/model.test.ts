@@ -17,8 +17,8 @@ const part = (state: PartState): AssemblyPart => ({
   lastLanding: null,
 });
 
-test("only landed or excluded parts are ready to finish; an empty assembly is not", () => {
-  expect(readyToFinish({ parts: [] })).toBe(false);
+test("only landed or excluded parts are ready to finish; an empty family can reach the preview", () => {
+  expect(readyToFinish({ parts: [] })).toBe(true);
   for (const state of Object.keys(PART_STATE) as PartState[]) {
     expect(readyToFinish({ parts: [part("landed"), part(state)] })).toBe(
       state === "landed" || state === "excluded",

@@ -2,7 +2,7 @@ import { type NewAssemblyPart, newAssemblySchema, type Task } from "@shared/cont
 import { ASSEMBLY_PARTS_MAX, CONTRACT_MAX, PROMPT_MAX, TITLE_MAX } from "@shared/limits";
 import { useMutation } from "@tanstack/react-query";
 import { PlusIcon, Trash2Icon } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "@/lib/api";
 import { applyLocally, queryClient, STATE_KEY, useAgents, useSettings } from "@/lib/data";
@@ -27,6 +27,8 @@ import { ListSkeleton } from "@/ui/states";
 import { Switch } from "@/ui/switch";
 import { Textarea } from "@/ui/textarea";
 
+import { getSplitDraft, saveSplitDraft } from "./split-drafts";
+
 interface CreateAssemblyDialogProps {
   sourceTask: Task;
   open: boolean;
@@ -37,7 +39,7 @@ interface CreateAssemblyDialogProps {
   initialContract?: string;
 }
 
-/** The source stays unchanged. Closing keeps this mounted dialog's draft until creation. */
+/** The source stays unchanged. Its draft survives closing and page unmounts until creation. */
 export function CreateAssemblyDialog({
   sourceTask,
   open,
@@ -50,17 +52,23 @@ export function CreateAssemblyDialog({
   const agents = useAgents();
   const settings = useSettings();
   const navigate = useNavigate();
+  const saved = getSplitDraft(sourceTask.id);
+  const submitting = useRef(false);
   const [parts, setParts] = useState<NewAssemblyPart[]>(
     () =>
+      saved?.parts ??
       initialParts ?? [
         { ref: "part-1", title: "", prompt: "", dependsOn: [] },
         { ref: "part-2", title: "", prompt: "", dependsOn: [] },
       ],
   );
   const nextRef = useRef(parts.length + 1);
-  const [contract, setContract] = useState(initialContract);
-  const [baseBranch, setBaseBranch] = useState("");
-  const [start, setStart] = useState(false);
+  const [contract, setContract] = useState(saved?.contract ?? initialContract);
+  const [baseBranch, setBaseBranch] = useState(saved?.baseBranch ?? "");
+  const [start, setStart] = useState(saved?.start ?? false);
+  useEffect(() => {
+    saveSplitDraft(sourceTask.id, { parts, contract, baseBranch, start });
+  }, [sourceTask.id, parts, contract, baseBranch, start]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [form, setForm] = useState<HTMLFormElement | null>(null);
   const restoreFocus = useKeepFocus(form);
@@ -72,7 +80,11 @@ export function CreateAssemblyDialog({
     onError: () => {
       requestAnimationFrame(() => form?.querySelector<HTMLElement>("[data-create-error]")?.focus());
     },
+    onSettled: () => {
+      submitting.current = false;
+    },
     onSuccess: async (assembly) => {
+      saveSplitDraft(sourceTask.id, null);
       applyLocally({ t: "assembly.updated", assembly });
       // Creation answers the assembly only; read its new card and part tasks before navigating.
       await queryClient.invalidateQueries({ queryKey: STATE_KEY });
@@ -86,7 +98,7 @@ export function CreateAssemblyDialog({
     <Dialog
       open={open}
       onOpenChange={(value) => {
-        if (!mutation.isPending) onOpenChange(value);
+        if (!submitting.current) onOpenChange(value);
       }}
     >
       <DialogContent
@@ -99,7 +111,7 @@ export function CreateAssemblyDialog({
           noValidate
           onSubmit={(event) => {
             event.preventDefault();
-            if (mutation.isPending) return;
+            if (submitting.current) return;
             const input = {
               sourceTaskId: sourceTask.id,
               contract,
@@ -126,6 +138,7 @@ export function CreateAssemblyDialog({
               );
               return;
             }
+            submitting.current = true;
             mutation.mutate(parsed.data);
           }}
         >

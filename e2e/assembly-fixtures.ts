@@ -1,11 +1,21 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import {
   type Assembly,
+  assemblySchema,
   type BusEventFrame,
+  changesSchema,
   clientFrameSchema,
   type FinishPreview,
+  finishPreviewSchema,
+  itemsPageSchema,
   type Landing,
+  landingSchema,
+  landingsPageSchema,
   type PartState,
+  serverFrameSchema,
+  settingsSchema,
+  setupViewSchema,
+  stateSchema,
 } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
 import { openApp } from "./support";
@@ -45,16 +55,21 @@ export const partId = (index: number) => `tsk${String(1001 + index).padStart(9, 
 const NOW = 1_797_000_000_000;
 
 export function landing(id: number, patch: Partial<Landing> = {}): Landing {
-  return {
+  const status = patch.status ?? "landed";
+  return landingSchema.parse({
     id,
+    revision: 1,
+    refusalReason: null,
+    droppedLinesTruncated: false,
+    droppedLinesOmitted: 0,
     assemblyId: ASSEMBLY_ID,
     kind: "part",
     partId: partId(0),
     partTitle: "API contracts",
-    status: "landed",
+    status,
     counted: false,
     tipBefore: "a".repeat(40),
-    tipAfter: "b".repeat(40),
+    tipAfter: status === "landed" ? "b".repeat(40) : null,
     partHead: "c".repeat(40),
     files: ["src/shared/contracts.ts"],
     conflictFiles: [],
@@ -62,10 +77,10 @@ export function landing(id: number, patch: Partial<Landing> = {}): Landing {
     checkTail: null,
     detail: null,
     createdAt: NOW + id,
-    startedAt: NOW + id + 1,
-    endedAt: NOW + id + 2,
+    startedAt: status === "queued" ? null : NOW + id + 1,
+    endedAt: status === "queued" || status === "running" ? null : NOW + id + 2,
     ...patch,
-  };
+  });
 }
 
 export function assemblyFixture(states: PartState[] = STATES) {
@@ -114,6 +129,7 @@ export function assemblyFixture(states: PartState[] = STATES) {
     }),
   );
   const assembly: Assembly = {
+    revision: 1,
     taskId: ASSEMBLY_ID,
     integrationBranch: "vataha/feed-integration",
     baseBranch: "main",
@@ -209,20 +225,24 @@ export async function serveAssembly(page: Page, fixture = assemblyFixture()) {
       if (frame.t === "auth") socket.send(JSON.stringify({ t: "ready" }));
     });
   });
-  await page.route("**/api/state", (route) => route.fulfill({ json: fixture.state }));
+  await page.route("**/api/state", (route) =>
+    route.fulfill({ json: stateSchema.parse(fixture.state) }),
+  );
   await page.route("**/api/settings", (route) =>
-    route.fulfill({ json: { defaultAgentId: fixture.source.agentId } }),
+    route.fulfill({ json: settingsSchema.parse({ defaultAgentId: fixture.source.agentId }) }),
   );
   await page.route("**/api/setup", (route) =>
-    route.fulfill({ json: { session: null, items: [] } }),
+    route.fulfill({ json: setupViewSchema.parse({ session: null, items: [] }) }),
   );
   await page.route("**/api/tasks/*/items**", (route) =>
-    route.fulfill({ json: { items: [], hasMore: false } }),
+    route.fulfill({ json: itemsPageSchema.parse({ items: [], hasMore: false }) }),
   );
-  await page.route("**/api/tasks/*/changes", (route) => route.fulfill({ json: CHANGES }));
+  await page.route("**/api/tasks/*/changes", (route) =>
+    route.fulfill({ json: changesSchema.parse(CHANGES) }),
+  );
   await page.route(`**/api/assemblies/${ASSEMBLY_ID}`, (route) =>
     route.request().method() === "GET"
-      ? route.fulfill({ json: fixture.assembly })
+      ? route.fulfill({ json: assemblySchema.parse(fixture.assembly) })
       : route.fallback(),
   );
   await page.route(`**/api/assemblies/${ASSEMBLY_ID}/landings**`, (route) => {
@@ -231,12 +251,15 @@ export async function serveAssembly(page: Page, fixture = assemblyFixture()) {
     const limit = Number(url.searchParams.get("limit") ?? 30);
     const entries = fixture.log.filter((entry) => entry.id < before);
     return route.fulfill({
-      json: { landings: entries.slice(0, limit), hasMore: entries.length > limit },
+      json: landingsPageSchema.parse({
+        landings: entries.slice(0, limit),
+        hasMore: entries.length > limit,
+      }),
     });
   });
   await page.route(`**/api/assemblies/${ASSEMBLY_ID}/finish`, (route) =>
     route.request().method() === "GET"
-      ? route.fulfill({ json: fixture.preview })
+      ? route.fulfill({ json: finishPreviewSchema.parse(fixture.preview) })
       : route.fallback(),
   );
   return {
@@ -244,14 +267,16 @@ export async function serveAssembly(page: Page, fixture = assemblyFixture()) {
     open: (path = `/tasks/${ASSEMBLY_ID}`, theme: "light" | "dark" = "light") =>
       openApp(page, path, { sample: false, theme }),
     send: (frame: BusEventFrame) => {
-      for (const socket of sockets) socket.send(JSON.stringify(frame));
+      for (const socket of sockets) socket.send(JSON.stringify(serverFrameSchema.parse(frame)));
     },
+    disconnect: () => sockets.at(-1)?.close(),
     update: (patch: Partial<Assembly> = {}) => {
-      fixture.assembly = {
+      fixture.assembly = assemblySchema.parse({
         ...fixture.assembly,
         ...patch,
         updatedAt: fixture.assembly.updatedAt + 1,
-      };
+        revision: fixture.assembly.revision + 1,
+      });
       fixture.state.assemblies = [fixture.assembly];
       return fixture.assembly;
     },

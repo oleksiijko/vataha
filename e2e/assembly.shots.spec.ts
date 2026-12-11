@@ -1,9 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { errorBodySchema, taskSchema } from "../src/shared/contracts";
 import {
   ASSEMBLY_ID,
   assemblyFixture,
+  landing,
   partId,
   SOURCE_ID,
   serveAssembly,
@@ -52,8 +54,37 @@ for (const theme of ["light", "dark"] as const) {
       await page
         .getByRole("tabpanel")
         .screenshot({ path: join(out, `integration-full-${theme}-${width}.png`) });
+      await page.getByRole("button", { name: "More actions", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Update from main", exact: true }).click();
+      await expect(page.getByRole("alertdialog", { name: "Update from main?" })).toBeVisible();
+      await shot("update-base-confirm");
+      await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+      await page.getByRole("tab", { name: "Integration", exact: true }).focus();
+      await expect(page.getByRole("tooltip")).toBeHidden();
       await page.getByTestId(`part-${partId(6)}`).scrollIntoViewIfNeeded();
       await shot("held-resolution");
+      harness.send({
+        t: "assembly.updated",
+        assembly: harness.update({
+          parts: harness.fixture.assembly.parts.map((part) => ({
+            ...part,
+            lastLanding:
+              part.state === "held" && part.lastLanding
+                ? {
+                    ...part.lastLanding,
+                    revision: part.lastLanding.revision + 1,
+                    droppedLinesTruncated: true,
+                    droppedLinesOmitted: 37,
+                  }
+                : part.lastLanding,
+          })),
+        }),
+      });
+      await expect(
+        page.getByRole("checkbox", { name: "I have seen that 37 lines are not shown" }),
+      ).toBeVisible();
+      await page.getByTestId(`part-${partId(6)}`).scrollIntoViewIfNeeded();
+      await shot("held-resolution-truncated");
       await page.getByRole("heading", { name: "Landing log" }).scrollIntoViewIfNeeded();
       await shot("landing-log");
       await page.getByTestId("landing-105").getByText("Check output", { exact: true }).click();
@@ -67,14 +98,30 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByRole("button", { name: /Modified:.*paginate.ts/ }).click();
       await shot("combined-changes");
       await page.getByRole("tab", { name: "Integration", exact: true }).click();
+      harness.fixture.state.tasks = harness.fixture.state.tasks.map((task) => {
+        if (task.parentTaskId !== ASSEMBLY_ID) return task;
+        const reviewed = taskSchema.parse({
+          ...task,
+          status: "review",
+          attention: null,
+          updatedAt: task.updatedAt + 1,
+        });
+        harness.send({ t: "task.updated", task: reviewed });
+        return reviewed;
+      });
       harness.send({
         t: "assembly.updated",
         assembly: harness.update({
-          parts: harness.fixture.assembly.parts.map((part) => ({
+          parts: harness.fixture.assembly.parts.map((part, index) => ({
             ...part,
             state: "landed",
             pendingCommits: 0,
             excluded: false,
+            landedSha: "c".repeat(40),
+            dependsOn: [],
+            waitingFor: [],
+            removedDependencies: [],
+            lastLanding: landing(200 + index, { partId: part.taskId }),
           })),
         }),
       });
@@ -88,6 +135,20 @@ for (const theme of ["light", "dark"] as const) {
         .getByRole("button", { name: "Merge locally" })
         .click({ trial: true });
       await shot("finish-confirm");
+      harness.fixture.preview.merge.blocked = "The base moved. Update from base first.";
+      harness.send({ t: "assembly.updated", assembly: harness.update() });
+      await expect(
+        page.getByRole("alertdialog").getByText("The base moved. Update from base first."),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("alertdialog").getByRole("button", { name: "Merge locally" }),
+      ).toBeDisabled();
+      await shot("finish-preview-refused");
+      harness.fixture.preview.merge.blocked = null;
+      harness.send({ t: "assembly.updated", assembly: harness.update() });
+      await expect(
+        page.getByRole("alertdialog").getByRole("button", { name: "Merge locally" }),
+      ).toBeEnabled();
       await page.keyboard.press("Escape");
       await expect(page.getByRole("alertdialog")).toBeHidden();
       await page.getByRole("tab", { name: "Pull request", exact: true }).click();
@@ -97,7 +158,7 @@ for (const theme of ["light", "dark"] as const) {
         route.request().method() === "POST"
           ? route.fulfill({
               status: 409,
-              json: { error: "Pull requests come with the git stream" },
+              json: errorBodySchema.parse({ error: "Pull requests come with the git stream" }),
             })
           : route.fallback(),
       );
@@ -105,6 +166,36 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByText("Pull requests come with the git stream")).toBeVisible();
       await shot("finish-refused");
       await page.keyboard.press("Escape");
+      harness.fixture.state.tasks = harness.fixture.state.tasks.map((task) =>
+        task.id === ASSEMBLY_ID
+          ? taskSchema.parse({
+              ...task,
+              status: "review",
+              updatedAt: task.updatedAt + 1,
+              git: {
+                state: "pr_open",
+                uncommitted: 0,
+                unpushed: 0,
+                behind: 0,
+                pushed: true,
+                remote: { host: "github.com", provider: "github" },
+              },
+              pullRequest: {
+                provider: "github",
+                number: 42,
+                url: "https://github.com/acme/vataha/pull/42",
+                repo: "acme/vataha",
+                base: "main",
+                title: "Ship the activity feed",
+                state: "open",
+              },
+            })
+          : task,
+      );
+      await harness.open("/board", theme);
+      await expect(card).toContainText("PR #42");
+      await card.scrollIntoViewIfNeeded();
+      await shot("board-pull-request");
       await harness.open(`/tasks/${SOURCE_ID}`, theme);
       await page.getByRole("button", { name: "More actions", exact: true }).click();
       await page.getByRole("menuitem", { name: "Split into parts…" }).click();
@@ -161,7 +252,7 @@ for (const theme of ["light", "dark"] as const) {
         await held;
         await route.fulfill({
           status: 409,
-          json: { error: "Integration is recovering. Try again." },
+          json: errorBodySchema.parse({ error: "Integration is recovering. Try again." }),
         });
       });
       await page.goto("about:blank");

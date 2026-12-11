@@ -1,6 +1,6 @@
 import type { Assembly, AssemblyPatch, Task } from "@shared/contracts";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Callout, SettingGroup, SettingRow } from "@/features/settings/parts";
 import { useTaskActions } from "@/features/task/actions";
@@ -12,6 +12,7 @@ import { applyLocally, useProjects, useStateQuery } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
+import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { CopyButton } from "@/ui/copy-button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/ui/dropdown-menu";
 import { FailureMessage, toastFailure } from "@/ui/failure";
@@ -26,10 +27,15 @@ import { FinishDialog } from "./FinishDialog";
 import { CheckTail, LandingLog } from "./LandingLog";
 import { LANDING_STATUS, readyToFinish } from "./model";
 import { PartsList } from "./PartsList";
+import { type PartActions, usePartActions } from "./part-actions";
 
 export function AssemblyPage({ task }: { task: Task }) {
   const query = useAssembly(task.id);
   const assembly = query.data;
+  const partActions = usePartActions(task.id);
+  const submitting = useRef(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const [updatingBase, setUpdatingBase] = useState(false);
   const actions = useTaskActions(task);
   const project = useProjects().data?.find((entry) => entry.id === task.projectId) ?? null;
   const [params, setParams] = useSearchParams();
@@ -52,8 +58,18 @@ export function AssemblyPage({ task }: { task: Task }) {
         ? api.assemblies.updateBase(task.id)
         : api.assemblies.update(task.id, change),
     onSuccess: (updated) => applyLocally({ t: "assembly.updated", assembly: updated }),
-    onError: (error) => toastFailure("Could not update integration", error),
+    onSettled: () => {
+      submitting.current = false;
+    },
   });
+  const update = (patch: Omit<AssemblyPatch, "expectedRevision">) => {
+    if (!assembly || submitting.current) return;
+    submitting.current = true;
+    mutation.mutate(
+      { ...patch, expectedRevision: assembly.revision },
+      { onError: (error) => toastFailure("Could not update integration", error) },
+    );
+  };
   const ready = assembly && readyToFinish(assembly);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -66,6 +82,7 @@ export function AssemblyPage({ task }: { task: Task }) {
         inspectorOpen={false}
         onToggleInspector={() => setTab("changes")}
         showInspector={false}
+        menuTriggerRef={menuTrigger}
         primaryAction={
           assembly && !readOnly ? (
             <Tooltip>
@@ -90,20 +107,20 @@ export function AssemblyPage({ task }: { task: Task }) {
             <>
               <DropdownMenuItem
                 disabled={mutation.isPending}
-                onSelect={() => mutation.mutate({ paused: !assembly.paused })}
+                onSelect={() => update({ paused: !assembly.paused })}
               >
                 {assembly.paused ? "Resume integration" : "Pause integration"}
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={mutation.isPending}
-                onSelect={() => mutation.mutate("update-base")}
+                onSelect={() => setUpdatingBase(true)}
               >
                 Update from {assembly.baseBranch}
               </DropdownMenuItem>
               {assembly.checksMode === "combined" && assembly.tipCheck.status === "failed" && (
                 <DropdownMenuItem
                   disabled={mutation.isPending}
-                  onSelect={() => mutation.mutate({ checksMode: "none" })}
+                  onSelect={() => update({ checksMode: "none" })}
                 >
                   Start without combined checks
                 </DropdownMenuItem>
@@ -111,7 +128,7 @@ export function AssemblyPage({ task }: { task: Task }) {
               {assembly.checksMode === "none" && (
                 <DropdownMenuItem
                   disabled={mutation.isPending}
-                  onSelect={() => mutation.mutate({ checksMode: "combined" })}
+                  onSelect={() => update({ checksMode: "combined" })}
                 >
                   Use combined checks
                 </DropdownMenuItem>
@@ -144,7 +161,7 @@ export function AssemblyPage({ task }: { task: Task }) {
           </TabsList>
           <div className="min-h-0 flex-1 overflow-y-auto">
             <TabsContent value="integration" className="mx-auto max-w-5xl p-4 md:p-6">
-              <Integration assembly={assembly} readOnly={readOnly} />
+              <Integration assembly={assembly} readOnly={readOnly} partActions={partActions} />
             </TabsContent>
             <TabsContent value="changes" className="mx-auto max-w-5xl p-4 md:p-6">
               <ChangesTab task={task} />
@@ -160,6 +177,32 @@ export function AssemblyPage({ task }: { task: Task }) {
           </div>
         </Tabs>
       )}
+      {assembly && (
+        <ConfirmDialog
+          open={updatingBase}
+          onOpenChange={setUpdatingBase}
+          title={`Update from ${assembly.baseBranch}?`}
+          confirmLabel={`Update from ${assembly.baseBranch}`}
+          disabled={readOnly || mutation.isPending}
+          onFocusLost={() => {
+            if (!menuTrigger.current?.isConnected) return false;
+            menuTrigger.current.focus();
+            return true;
+          }}
+          onConfirm={async () => {
+            if (submitting.current) return;
+            submitting.current = true;
+            await mutation.mutateAsync("update-base");
+          }}
+        >
+          <p>
+            Merge <code className="font-mono break-all">{assembly.baseBranch}</code> into{" "}
+            <code className="font-mono break-all">{assembly.integrationBranch}</code> and run the
+            checks.
+          </p>
+          <p>A paused integration queues this update until resumed.</p>
+        </ConfirmDialog>
+      )}
       {assembly && !readOnly && (
         <FinishDialog assembly={assembly} open={finishOpen} onOpenChange={setFinishOpen} />
       )}
@@ -167,7 +210,15 @@ export function AssemblyPage({ task }: { task: Task }) {
   );
 }
 
-function Integration({ assembly, readOnly }: { assembly: Assembly; readOnly: boolean }) {
+function Integration({
+  assembly,
+  readOnly,
+  partActions,
+}: {
+  assembly: Assembly;
+  readOnly: boolean;
+  partActions: PartActions;
+}) {
   const state = useStateQuery().data;
   const log = useLandings(assembly.taskId);
   const roomId = state?.tasks.find((task) => task.id === assembly.taskId)?.roomId;
@@ -267,7 +318,7 @@ function Integration({ assembly, readOnly }: { assembly: Assembly; readOnly: boo
           </div>
         )}
       </section>
-      <PartsList assembly={assembly} readOnly={readOnly} />
+      <PartsList assembly={assembly} readOnly={readOnly} actions={partActions} />
       {assembly.overlaps.length > 0 && (
         <Callout tone="warning">
           {assembly.overlaps.map((overlap) => (

@@ -97,10 +97,15 @@ function LandingEntry({ landing, baseBranch }: { landing: Landing; baseBranch: s
       {landing.conflictFiles.length > 0 && (
         <FileList title="Conflict files" files={landing.conflictFiles} />
       )}
-      {landing.droppedLines.length > 0 && (
+      {(landing.droppedLines.length > 0 || landing.droppedLinesTruncated) && (
         <details>
           <summary className="w-fit cursor-pointer text-meta">Dropped lines</summary>
           <DroppedCode entries={landing.droppedLines} />
+          {landing.droppedLinesTruncated && (
+            <p className="text-meta text-muted-foreground">
+              {landing.droppedLinesOmitted} dropped lines are not shown.
+            </p>
+          )}
         </details>
       )}
       {landing.checkTail && (
