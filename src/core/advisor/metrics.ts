@@ -433,6 +433,12 @@ function readChanges(workspace: Workspace): Read {
   return read;
 }
 
+/** Runs `stop` after `ms`; returns what cancels it. */
+const afterTimeout = (stop: () => void, ms: number) => {
+  const timer = setTimeout(stop, ms);
+  return () => clearTimeout(timer);
+};
+
 const byAge = (x: Workspace["owner"], y: Workspace["owner"]) =>
   x.createdAt - y.createdAt || x.taskId.localeCompare(y.taskId);
 
@@ -447,9 +453,18 @@ const byAge = (x: Workspace["owner"], y: Workspace["owner"]) =>
 export async function overlapMetric(
   db: Db,
   projectId: string,
-  options: { maxTasks?: number; timeoutMs?: number } = {},
+  options: {
+    maxTasks?: number;
+    timeoutMs?: number;
+    /** Schedules the deadline (a timer by default); tests fire it themselves. */
+    atDeadline?: (stop: () => void, ms: number) => () => void;
+  } = {},
 ): Promise<OverlapMetric> {
-  const { maxTasks = L.OVERLAP_MAX_TASKS, timeoutMs = L.OVERLAP_TIMEOUT_MS } = options;
+  const {
+    maxTasks = L.OVERLAP_MAX_TASKS,
+    timeoutMs = L.OVERLAP_TIMEOUT_MS,
+    atDeadline = afterTimeout,
+  } = options;
   const project = getProject(db, projectId);
   if (!project) return { pairs: [], compared: 0, unread: 0 };
   const rowsRead = rows(
@@ -488,7 +503,7 @@ export async function overlapMetric(
   if (timeoutMs <= 0) return { pairs: [], compared: 0, unread: workspaces.length };
   const chosen = workspaces.slice(0, maxTasks).map((w) => ({ workspace: w, read: readChanges(w) }));
 
-  const timer = setTimeout(() => {
+  const cancelDeadline = atDeadline(() => {
     for (const { read } of chosen) read.controller.abort();
   }, timeoutMs);
   const read = await Promise.all(
@@ -502,7 +517,7 @@ export async function overlapMetric(
         return null;
       }
     }),
-  ).finally(() => clearTimeout(timer));
+  ).finally(cancelDeadline);
   const done = read.flatMap((r) => (r ? [r] : []));
 
   // Names that differ only by case are one file where the repository's volume ignores case.

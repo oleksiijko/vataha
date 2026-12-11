@@ -1,6 +1,6 @@
 import type { SQLQueryBindings } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { Project, Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
@@ -555,41 +555,65 @@ describe("files changed by more than one active task", () => {
     expect(metric.pairs).toHaveLength(ignoresCase(repo) ? 1 : 0);
   });
 
-  // The slow git is a shell script; the reads it stands in for run the same on Windows.
-  test.skipIf(process.platform === "win32")(
-    "stops git at the deadline, and calls that overlap share one read per worktree",
-    async () => {
-      const realGit = Bun.which("git");
-      if (!realGit) throw new Error("git is not installed");
-      const bin = makeTempDir("vataha-slowgit-");
-      dirs.push(bin);
-      const log = join(bin, "pids.txt");
-      writeFileSync(log, "");
-      writeFileSync(
-        join(bin, "git"),
-        `#!/bin/sh\necho "$$" >> "${log}"\nsleep 30\nexec "${realGit}" "$@"\n`,
-      );
-      chmodSync(join(bin, "git"), 0o755);
-      const PATH = process.env.PATH;
-      process.env.PATH = `${bin}${delimiter}${PATH ?? ""}`;
-      try {
-        const started = performance.now();
-        const both = await Promise.all([
-          overlapMetric(db, project.id, { timeoutMs: 300 }),
-          overlapMetric(db, project.id, { timeoutMs: 300 }),
-        ]);
-        expect(performance.now() - started).toBeLessThan(5_000);
-        expect(both.map((m) => m.unread)).toEqual([2, 2]);
-        const pids = readFileSync(log, "utf8").trim().split("\n").map(Number);
-        // Two worktrees, two git commands each, shared by both calls.
-        expect(pids).toHaveLength(4);
-        expect(pids.filter(isProcessRunning)).toEqual([]);
-      } finally {
-        process.env.PATH = PATH;
-      }
-    },
-    15_000,
-  );
+  test("stops git at the deadline, and calls that overlap share one read per worktree", async () => {
+    // A stand-in git that logs its pid and never ends on its own; compiled, so it runs as
+    // git.exe on Windows too.
+    const bin = makeTempDir("vataha-slowgit-");
+    dirs.push(bin);
+    const log = join(bin, "pids.txt");
+    writeFileSync(log, "");
+    const source = join(bin, "slow-git.ts");
+    writeFileSync(
+      source,
+      `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log)}, process.pid + "\\n");
+setTimeout(() => {}, 60_000);
+`,
+    );
+    const exe = join(bin, process.platform === "win32" ? "git.exe" : "git");
+    const built = Bun.spawnSync([process.execPath, "build", "--compile", source, "--outfile", exe]);
+    if (built.exitCode !== 0) throw new Error(built.stderr.toString());
+    const logged = () =>
+      readFileSync(log, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map(Number);
+
+    // The deadline is fired by hand, once every git has started, not by the wall clock.
+    const deadlines: (() => void)[] = [];
+    let cancelled = 0;
+    const atDeadline = (stop: () => void, ms: number) => {
+      expect(ms).toBe(300);
+      deadlines.push(stop);
+      return () => {
+        cancelled += 1;
+      };
+    };
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}${delimiter}${PATH ?? ""}`;
+    try {
+      let settled = false;
+      const both = Promise.all([
+        overlapMetric(db, project.id, { timeoutMs: 300, atDeadline }),
+        overlapMetric(db, project.id, { timeoutMs: 300, atDeadline }),
+      ]).finally(() => {
+        settled = true;
+      });
+      // Two worktrees, two git commands each: four, shared by both calls.
+      while (logged().length < 4) await Bun.sleep(20);
+      expect(settled).toBe(false);
+      expect(deadlines).toHaveLength(2);
+      // Only the first call's deadline: the second call ends with it, since it shares the reads.
+      deadlines[0]?.();
+      expect((await both).map((m) => m.unread)).toEqual([2, 2]);
+      expect(cancelled).toBe(2);
+      const pids = logged();
+      expect(pids).toHaveLength(4);
+      expect(pids.filter(isProcessRunning)).toEqual([]);
+    } finally {
+      process.env.PATH = PATH;
+    }
+  }, 30_000);
 });
 
 describe("query plans", () => {
