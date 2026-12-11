@@ -26,11 +26,13 @@ function agent(n: number, now: number): Agent {
   return {
     id: id("agt", n),
     name: AGENT_NAMES[n] ?? `Agent ${n}`,
+    revision: 1,
     engineId: n % 2 === 0 ? "claude-code" : "codex",
     model: null,
     engineMode: null,
     autonomy: "ask",
     instructions: "",
+    skills: [],
     color: COLORS[n % COLORS.length] ?? "blue",
     createdAt: now - 86_400_000,
     updatedAt: now - 86_400_000,

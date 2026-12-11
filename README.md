@@ -6,8 +6,8 @@
 
 <p align="center">Run a crew of coding agents from one local app.</p>
 
-> **Status: early development.** The foundation runs — the core, its database,
-> the API and an interface that connects to it — but agents cannot be run yet.
+> **Status: early development.** Tasks, agent chat, rooms and the Flow editor run.
+> Reusable Agents include skills, retained launch settings and bundle sharing.
 > Follow the build order in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#15-build-order).
 
 Vataha gives each piece of work to a coding agent in its own git worktree,
@@ -41,8 +41,9 @@ it Vataha refuses to start beside one.
   stream in live, and its changes open as a diff when it stops.
 - **Rooms** let agents message each other, on any mix of engines, with limits
   that stop runaway loops.
-- **Flows** chain agents, teams and approval gates on a canvas, and a setup
-  chat can build tasks and flows from a plain description.
+- **Flows** chain agents, teams and approval gates on a canvas. Export and import
+  share selected Agents and Flows with a preview before anything is created.
+  The setup-chat interface is still a placeholder; its core API exists.
 
 ## Engines
 

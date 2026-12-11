@@ -1,4 +1,5 @@
 import type { ContentBlock, ItemOfKind, RoomWithMembers } from "@shared/contracts";
+import { splitLaunchPrompt } from "@shared/launch-prompt";
 import { useQuery } from "@tanstack/react-query";
 import {
   BrainIcon,
@@ -121,10 +122,17 @@ export const ReadOnlyChat = createContext(false);
 export const ChatOffers = createContext<NoticeOffers>({ continue: false, send: false });
 
 function Bubble({ text }: { text: string }) {
+  const parts = splitLaunchPrompt(text);
   return (
     <div className="max-w-full rounded-xl rounded-br-sm bg-surface-2 px-3.5 py-2 text-body whitespace-pre-wrap break-words">
       <span className="sr-only">You said: </span>
-      {text}
+      {parts.instructions !== null && (
+        <details className="mb-2 border-b border-border pb-2 text-ui">
+          <summary className="cursor-pointer font-medium">Agent instructions</summary>
+          <div className="mt-2 whitespace-pre-wrap">{parts.instructions}</div>
+        </details>
+      )}
+      {parts.prompt}
     </div>
   );
 }

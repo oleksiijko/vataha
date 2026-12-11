@@ -17,6 +17,7 @@ import {
   type Usage,
 } from "@shared/contracts";
 import { newId, randomHex } from "@shared/ids";
+import { composeLaunchPrompt } from "@shared/launch-prompt";
 import { SESSION_IDLE_STOP_MS } from "@shared/limits";
 import { z } from "zod";
 import type { Bus } from "../bus";
@@ -676,6 +677,25 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return turn;
   }
 
+  /** Restore frozen Agent instructions if the engine starts over after an earlier turn. */
+  function retainedPreamble(live: Live, turnId: string): string | null {
+    const launch = live.session.launch;
+    if (!launch?.agentRevision) return live.launch.preamble;
+    const earlier = db
+      .query("SELECT 1 FROM turns WHERE session_id = ?1 AND id != ?2 LIMIT 1")
+      .get(live.session.id, turnId);
+    if (!earlier) return live.launch.preamble;
+    return (
+      composeLaunchPrompt(
+        {
+          instructions: launch.instructions ?? "",
+          skills: launch.skillsSupported ? (launch.skills ?? []) : [],
+        },
+        live.launch.preamble ?? "",
+      ) || null
+    );
+  }
+
   /** The stored preamble with the context composed now; never stored itself. */
   async function preambleOf(live: Live, running: RunningTurn, prompt: string) {
     let context: string | null = null;
@@ -689,7 +709,9 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         text: messageOf(error),
       });
     }
-    const parts = [live.launch.preamble, context].filter((part) => part !== null && part !== "");
+    const parts = [retainedPreamble(live, running.turn.id), context].filter(
+      (part) => part !== null && part !== "",
+    );
     return parts.length > 0 ? parts.join("\n\n") : null;
   }
 
@@ -715,7 +737,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
               level: "warning",
               text: SESSION_LOST_NOTICE,
             });
-            const again = live.launch.preamble;
+            const again = retainedPreamble(live, running.turn.id);
             result = await engine.prompt(again ? [again, text] : [text]);
           }
         } finally {
@@ -936,14 +958,16 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   const service: SessionManagerService = {
     create(input: CreateSessionInput): Session {
+      const id = newId();
       const session: Session = {
-        id: newId(),
+        id,
         kind: input.kind,
         taskId: input.taskId,
         engineId: input.engineId,
         engineSessionId: null,
         cwd: input.cwd,
         createdAt: Date.now(),
+        launch: input.launch ? { ...input.launch, sessionId: id } : null,
       };
       insertRow(db, "sessions", {
         ...sessionToRow(session, randomHex()),

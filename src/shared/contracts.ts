@@ -117,8 +117,35 @@ export const agentColorSchema = z.enum([
 ]);
 export type AgentColor = z.infer<typeof agentColorSchema>;
 
+export const skillNameInput = z
+  .string()
+  .transform((value) =>
+    value
+      .replace(/^[\s/]+/, "")
+      .trim()
+      .replace(/\s+/g, " "),
+  )
+  .pipe(z.string().min(1).max(L.SKILL_NAME_MAX).superRefine(visibleAs("command")));
+export const agentSkillsInput = z
+  .array(skillNameInput)
+  .max(L.AGENT_SKILLS_MAX)
+  .transform((skills) => [...new Set(skills)]);
+export const discoveredSkillsSchema = z.object({
+  supported: z.boolean(),
+  skills: z.array(
+    z.object({
+      name: z.string(),
+      description: z.string(),
+      source: z.enum(["user", "project", "builtin"]),
+    }),
+  ),
+  warnings: z.array(z.string()),
+});
+export type DiscoveredSkills = z.infer<typeof discoveredSkillsSchema>;
+
 export const agentSchema = z.object({
   id: idSchema,
+  revision: revisionSchema,
   name: z.string(),
   engineId: z.string(),
   /** null when the engine reports no models; the picker is hidden then. */
@@ -126,11 +153,32 @@ export const agentSchema = z.object({
   engineMode: z.string().nullable(),
   autonomy: autonomySchema,
   instructions: z.string(),
+  skills: z.array(z.string()).default([]),
   color: agentColorSchema,
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
 });
 export type Agent = z.infer<typeof agentSchema>;
+
+/** Public launch facts, retained with the session even after its Agent is edited or deleted. */
+export const launchSnapshotSchema = z.object({
+  sessionId: idSchema,
+  agentId: idSchema.nullable(),
+  agentRevision: revisionSchema.nullable().default(null),
+  skillsSupported: z.boolean().nullable().default(null),
+  name: z.string().nullable(),
+  color: agentColorSchema.nullable(),
+  engineId: z.string(),
+  engineLabel: z.string().nullable(),
+  driver: z.enum(["acp", "exec"]).nullable(),
+  model: z.string().nullable(),
+  engineMode: z.string().nullable(),
+  autonomy: autonomySchema,
+  /** null means this field was not recorded by an earlier version. */
+  instructions: z.string().nullable(),
+  skills: z.array(z.string()).nullable(),
+});
+export type LaunchSnapshot = z.infer<typeof launchSnapshotSchema>;
 
 // ─── Usage ───────────────────────────────────────────────────────────────────────────────
 
@@ -299,6 +347,10 @@ export const taskSchema = z.object({
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
   archivedAt: timestampSchema.nullable(),
+  /** Latest session that actually began a turn; absent only on older cached payloads. */
+  launch: launchSnapshotSchema.nullable().optional(),
+  /** An explicit request to start a fresh session using the live Agent on the next turn. */
+  refreshLaunch: z.boolean().optional(),
 });
 export type Task = z.infer<typeof taskSchema>;
 
@@ -316,6 +368,7 @@ export const sessionSchema = z.object({
   engineSessionId: z.string().nullable(),
   cwd: z.string(),
   createdAt: timestampSchema,
+  launch: launchSnapshotSchema.nullable().optional(),
 });
 export type Session = z.infer<typeof sessionSchema>;
 
@@ -445,6 +498,7 @@ export const agentFields = {
   engineMode: z.string().trim().min(1).max(200).superRefine(visibleAs("command")).nullable(),
   autonomy: autonomySchema,
   instructions: z.string().trim().max(L.INSTRUCTIONS_MAX).superRefine(visibleAs("text")),
+  skills: agentSkillsInput,
   color: agentColorSchema,
 };
 
@@ -1444,6 +1498,7 @@ export const newAgentSchema = z.object({
   engineMode: agentFields.engineMode.default(null),
   autonomy: agentFields.autonomy.default("ask"),
   instructions: agentFields.instructions.default(""),
+  skills: agentSkillsInput.default([]),
   /** Picked by the core when omitted. */
   color: agentFields.color.optional(),
 });
@@ -1452,7 +1507,8 @@ export type NewAgent = z.infer<typeof newAgentSchema>;
 export const agentPatchSchema = z
   .object(agentFields)
   .partial()
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+  .extend({ expectedRevision: revisionSchema })
+  .refine(({ expectedRevision: _revision, ...fields }) => hasAnyField(fields), NOTHING_TO_UPDATE);
 export type AgentPatch = z.infer<typeof agentPatchSchema>;
 
 // ─── API: tasks ──────────────────────────────────────────────────────────────────────────
@@ -1480,6 +1536,15 @@ export const taskPatchSchema = z
   })
   .refine(hasAnyField, NOTHING_TO_UPDATE);
 export type TaskPatch = z.infer<typeof taskPatchSchema>;
+
+export const refreshTaskLaunchSchema = z
+  .object({
+    expectedSessionId: idSchema,
+    agentId: idSchema,
+    expectedRevision: revisionSchema,
+  })
+  .strict();
+export type RefreshTaskLaunch = z.infer<typeof refreshTaskLaunchSchema>;
 
 /** Query of `DELETE /api/tasks/:id`: `force=true` deletes even work that would be lost. */
 export const deleteTaskQuerySchema = z.object({
@@ -2183,7 +2248,7 @@ export const applyTipResultSchema = z.object({
   undo: z.object({
     method: z.literal("PATCH"),
     path: z.string(),
-    body: z.object({ autonomy: autonomySchema }),
+    body: z.object({ autonomy: autonomySchema, expectedRevision: revisionSchema }),
   }),
 });
 export type ApplyTipResult = z.infer<typeof applyTipResultSchema>;

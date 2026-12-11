@@ -1,12 +1,17 @@
 import { type Agent, agentColorSchema, type Engine } from "@shared/contracts";
 import { INSTRUCTIONS_MAX } from "@shared/limits";
+import { REVISION_CONFLICT } from "@shared/revision";
+import { useQueryClient } from "@tanstack/react-query";
 import { TriangleAlert } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
 import { AgentRecordSection } from "@/features/advisor/AgentRecordSection";
+import { autonomyHelp, driverChoices } from "@/features/settings/engine-status";
 import { ApiError, api } from "@/lib/api";
-import { applyLocally } from "@/lib/data";
+import { useCurrentProject } from "@/lib/current-project";
+import { applyLocally, reloadAfterConflict, STATE_KEY } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { type GuardedAction, useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { Hint } from "@/ui/help";
@@ -43,6 +48,7 @@ import {
   withEngine,
   withModel,
 } from "./agent-form";
+import { SkillsPicker } from "./SkillsPicker";
 
 /** The Select value standing for "no choice: the engine's default". */
 const DEFAULT = "__engine-default__";
@@ -63,21 +69,37 @@ type AgentEditorProps = {
   agents: readonly Agent[];
   engines: readonly Engine[];
   onClose: () => void;
-  onDelete: (agent: Agent) => void;
+  onDelete?: (agent: Agent) => void;
+  onCreated?: (agent: Agent) => void;
+  initialDraft?: AgentDraft;
+  projectId?: string;
 };
 
 /**
  * The right sheet for a new or existing agent. Escape, the backdrop and the close button ask
  * before they discard unsaved changes; Cancel discards them.
  */
-export function AgentEditor({ open, agent, agents, engines, onClose, onDelete }: AgentEditorProps) {
+export function AgentEditor({
+  open,
+  agent,
+  agents,
+  engines,
+  onClose,
+  onDelete,
+  onCreated,
+  initialDraft,
+  projectId,
+}: AgentEditorProps) {
   const dirty = useRef(false);
   const [asking, setAsking] = useState(false);
+  const actionGuard = useGuardedAction();
   return (
     <>
       <Sheet
         open={open}
-        onOpenChange={(next) => !next && (dirty.current ? setAsking(true) : onClose())}
+        onOpenChange={(next) =>
+          !next && !actionGuard.isRunning() && (dirty.current ? setAsking(true) : onClose())
+        }
       >
         <SheetContent className="gap-0 p-0">
           {open && (
@@ -88,6 +110,10 @@ export function AgentEditor({ open, agent, agents, engines, onClose, onDelete }:
               engines={engines}
               onClose={onClose}
               onDelete={onDelete}
+              onCreated={onCreated}
+              initialDraft={initialDraft}
+              projectId={projectId}
+              actionGuard={actionGuard}
               onDirtyChange={(next) => {
                 dirty.current = next;
               }}
@@ -114,20 +140,29 @@ function EditorForm({
   engines,
   onClose,
   onDelete,
+  onCreated,
+  initialDraft,
+  projectId,
+  actionGuard,
   onDirtyChange,
-}: Omit<AgentEditorProps, "open"> & { onDirtyChange: (dirty: boolean) => void }) {
+}: Omit<AgentEditorProps, "open"> & {
+  onDirtyChange: (dirty: boolean) => void;
+  actionGuard: GuardedAction;
+}) {
   const formId = useId();
+  const currentProject = useCurrentProject();
+  const queryClient = useQueryClient();
   // Where the draft started: the patch carries only what the user changed since then.
   const [start, setStart] = useState(() => ({
-    updatedAt: agent?.updatedAt ?? null,
-    draft: agent ? draftFrom(agent) : newDraft(engines, agents),
+    revision: agent?.revision ?? null,
+    draft: agent ? draftFrom(agent) : (initialDraft ?? newDraft(engines, agents)),
   }));
   const [draft, setDraft] = useState<AgentDraft>(start.draft);
   const [touched, setTouched] = useState<ReadonlySet<DraftField>>(new Set());
   const [submitted, setSubmitted] = useState(false);
   const [serverErrors, setServerErrors] = useState<DraftErrors>({});
   const [failure, setFailure] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const saving = actionGuard.busy;
   const fields = useRef<Partial<Record<DraftField, HTMLElement | null>>>({});
 
   // A new agent picks an engine as soon as the engine list arrives.
@@ -140,13 +175,14 @@ function EditorForm({
   }, [agent, agents, draft.engineId, engines]);
 
   const engine = engines.find((e) => e.id === draft.engineId);
-  const changedElsewhere = agent !== null && agent.updatedAt !== start.updatedAt;
+  const changedElsewhere = agent !== null && agent.revision !== start.revision;
   const dirty = toPatch(start.draft, draft) !== null;
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
   const reload = () => {
     if (!agent) return;
     setDraft(rebaseDraft(start.draft, draft, agent));
-    setStart({ updatedAt: agent.updatedAt, draft: draftFrom(agent) });
+    setStart({ revision: agent.revision, draft: draftFrom(agent) });
+    setFailure(null);
   };
   const all = validateDraft(draft, { engines });
   const shown = (field: DraftField) =>
@@ -160,33 +196,47 @@ function EditorForm({
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    event.stopPropagation();
     setSubmitted(true);
     const firstInvalid = (["name", "engineId", "instructions"] as const).find((f) => all[f]);
     if (firstInvalid) {
       fields.current[firstInvalid]?.focus();
       return;
     }
-    setSaving(true);
     setFailure(null);
-    try {
-      if (agent) {
-        const patch = toPatch(start.draft, draft);
-        if (patch)
-          applyLocally({ t: "agent.updated", agent: await api.agents.update(agent.id, patch) });
-      } else {
-        applyLocally({ t: "agent.updated", agent: await api.agents.create(toNewAgent(draft)) });
-      }
-      onClose();
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        setServerErrors({ name: describeFailure(error).message });
-        fields.current.name?.focus();
-      } else {
-        setFailure(describeFailure(error).message);
-      }
-    } finally {
-      setSaving(false);
-    }
+    await actionGuard.run(
+      async () => {
+        if (agent) {
+          const patch = toPatch(start.draft, draft);
+          if (patch && start.revision !== null)
+            applyLocally({
+              t: "agent.updated",
+              agent: await api.agents.update(agent.id, {
+                ...patch,
+                expectedRevision: start.revision,
+              }),
+            });
+        } else {
+          const created = await api.agents.create(toNewAgent(draft));
+          applyLocally({ t: "agent.updated", agent: created });
+          onCreated?.(created);
+        }
+        onClose();
+      },
+      async (error) => {
+        await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+        if (
+          error instanceof ApiError &&
+          error.status === 409 &&
+          error.message !== REVISION_CONFLICT
+        ) {
+          setServerErrors({ name: describeFailure(error).message });
+          fields.current.name?.focus();
+        } else {
+          setFailure(describeFailure(error).message);
+        }
+      },
+    );
   };
 
   const nameError = shown("name");
@@ -203,7 +253,9 @@ function EditorForm({
     >
       <SheetHeader className="border-b border-border px-5 pt-5 pb-4">
         <SheetTitle id={`${formId}-title`} className="flex items-center gap-2.5">
-          <AgentAvatar name={draft.name || "?"} color={draft.color} size="lg" />
+          <span aria-hidden="true">
+            <AgentAvatar name={draft.name || "?"} color={draft.color} size="lg" />
+          </span>
           <Truncated>{agent ? agent.name : "New agent"}</Truncated>
         </SheetTitle>
         <SheetDescription className="sr-only">
@@ -211,7 +263,10 @@ function EditorForm({
         </SheetDescription>
       </SheetHeader>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
+      <fieldset
+        disabled={saving}
+        className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4"
+      >
         <Field id={`${formId}-name`} label="Name" error={nameError}>
           <Input
             id={`${formId}-name`}
@@ -272,6 +327,9 @@ function EditorForm({
         {engine && (
           <ModelField id={`${formId}-model`} draft={draft} engine={engine} onChange={change} />
         )}
+        {engine && modeChoices(engine, draft.model).length > 0 && (
+          <ModeField id={`${formId}-mode`} draft={draft} engine={engine} onChange={change} />
+        )}
 
         <div className="grid gap-1.5">
           <div className="flex items-center gap-1.5">
@@ -279,8 +337,11 @@ function EditorForm({
               Autonomy
             </span>
             <Hint label="About autonomy">
-              Engines ask before they edit files or run commands. Autonomy decides who answers: you,
-              or the agent itself. Your project's rules are checked first either way.
+              {engine
+                ? driverChoices(engine).find((choice) => choice.driver === engine.driver)?.sentence
+                : "Choose an engine first."}
+              {engine?.followsRules &&
+                " Project rules apply to requests the engine sends; an engine working freely may not ask."}
             </Hint>
           </div>
           <Segmented
@@ -293,7 +354,7 @@ function EditorForm({
             ]}
             className="w-fit"
           />
-          <p className="text-meta text-muted-foreground">{AUTONOMY[draft.autonomy].sentence}</p>
+          <p className="text-meta text-muted-foreground">{autonomyHelp(engine, draft.autonomy)}</p>
         </div>
 
         <Field
@@ -325,18 +386,14 @@ function EditorForm({
           />
         </Field>
 
-        {engine && modeChoices(engine, draft.model).length > 0 && (
-          <details className="group rounded-lg border border-border">
-            <summary className="flex h-9 cursor-pointer items-center px-3 font-medium text-ui select-none">
-              Advanced
-            </summary>
-            <div className="border-t border-border p-3">
-              <ModeField id={`${formId}-mode`} draft={draft} engine={engine} onChange={change} />
-            </div>
-          </details>
-        )}
+        <SkillsPicker
+          engine={engine}
+          projectId={projectId ?? currentProject?.id}
+          value={draft.skills}
+          onChange={(skills) => change({ skills })}
+        />
         {agent && <AgentRecordSection agentId={agent.id} name={agent.name} />}
-      </div>
+      </fieldset>
 
       {changedElsewhere && (
         <div
@@ -344,10 +401,9 @@ function EditorForm({
           className="flex items-center gap-3 border-t border-border bg-warning-tint px-5 py-2 text-ui"
         >
           <p className="min-w-0 flex-1">
-            This agent was changed in another window. Saving here changes only the fields you
-            changed.
+            This agent changed. Reload the latest settings before saving; your edited fields stay.
           </p>
-          <Button variant="outline" size="sm" onClick={reload}>
+          <Button variant="outline" size="sm" onClick={reload} disabled={saving}>
             Reload
           </Button>
         </div>
@@ -361,17 +417,18 @@ function EditorForm({
         </p>
       )}
       <SheetFooter className="mt-0 items-center border-t border-border px-5 py-3">
-        {agent && (
+        {agent && onDelete && (
           <Button
             variant="ghost"
             size="lg"
             className="mr-auto text-danger-foreground"
             onClick={() => onDelete(agent)}
+            disabled={saving}
           >
             Delete
           </Button>
         )}
-        <Button variant="ghost" size="lg" onClick={onClose}>
+        <Button variant="ghost" size="lg" onClick={onClose} disabled={saving}>
           Cancel
         </Button>
         <Button type="submit" size="lg" disabled={saving}>

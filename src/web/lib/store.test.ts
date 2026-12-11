@@ -71,6 +71,15 @@ describe("applyFrame", () => {
     expect(loaded.tasks.some((t) => t.id === task.id || t.id === other.id)).toBe(false);
   });
 
+  test("Agent revisions win over timestamps in late frames", () => {
+    const state = base();
+    const original = state.agents[0] ?? never();
+    const latest = { ...original, revision: 3, name: "Current", updatedAt: NOW };
+    const stale = { ...original, revision: 2, name: "Stale", updatedAt: NOW + 1000 };
+    const updated = applyFrame(state, { t: "agent.updated", agent: latest });
+    expect(applyFrame(updated, { t: "agent.updated", agent: stale }).agents[0]).toEqual(latest);
+  });
+
   test("every global frame lands in its list", () => {
     let state = base();
     const agent = { ...(state.agents[0] ?? never()), name: "Renamed", updatedAt: NOW + 5 };

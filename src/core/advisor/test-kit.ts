@@ -74,11 +74,13 @@ export function seeder(db: Db) {
       const agent: Agent = {
         id: newId(),
         name: `Agent ${newId()}`,
+        revision: 1,
         engineId: "fake",
         model: null,
         engineMode: null,
         autonomy: "ask",
         instructions: "",
+        skills: [],
         color: "teal",
         createdAt: NOW - 90 * DAY,
         updatedAt: NOW - 90 * DAY,

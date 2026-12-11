@@ -186,3 +186,64 @@ test("write routes require a revision instead of accepting an unguarded replacem
     { body: "Original", revision: 1 },
   ]);
 });
+
+test("Agent edits, launch extras and deletion share one revision", async () => {
+  const agent = await api.post<import("@shared/contracts").Agent>(
+    "/api/agents",
+    { name: "Revision reviewer", engineId: "fake" },
+    201,
+  );
+  const edited = await api.patch<import("@shared/contracts").Agent>(`/api/agents/${agent.id}`, {
+    instructions: "Keep this",
+    skills: ["/review"],
+    expectedRevision: agent.revision,
+  });
+  expect(edited.revision).toBe(agent.revision + 1);
+  expect(edited.skills).toEqual(["review"]);
+  expect(
+    await api.refused(
+      "PATCH",
+      `/api/agents/${agent.id}`,
+      { instructions: "Lost update", expectedRevision: agent.revision },
+      409,
+    ),
+  ).toBe(conflict);
+  expect(
+    await api.refused(
+      "DELETE",
+      `/api/agents/${agent.id}`,
+      { expectedRevision: agent.revision },
+      409,
+    ),
+  ).toBe(conflict);
+  expect(
+    await api.refused(
+      "PATCH",
+      `/api/agents/${agent.id}/launch`,
+      { args: ["--wrong"], expectedRevision: agent.revision },
+      409,
+    ),
+  ).toBe(conflict);
+  expect(
+    (
+      await core.api(`/api/agents/${agent.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Missing revision" }),
+      })
+    ).status,
+  ).toBe(400);
+  const launch = await api.patch<import("@shared/config").AgentLaunch>(
+    `/api/agents/${agent.id}/launch`,
+    { args: ["--verbose"], expectedRevision: edited.revision },
+  );
+  expect(launch.revision).toBe(edited.revision + 1);
+  expect(
+    await api.refused(
+      "PATCH",
+      `/api/agents/${agent.id}`,
+      { instructions: "Overwrite", expectedRevision: edited.revision },
+      409,
+    ),
+  ).toBe(conflict);
+});

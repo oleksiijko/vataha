@@ -355,13 +355,16 @@ export function createAdvisor(deps: {
       if (!record || !current || current.action.type !== "set_agent_autonomy") {
         throw new HttpError(409, "This tip no longer holds; the agent's record has changed.");
       }
-      const agent = updateAgent({ db, bus }, record.agent, { autonomy: "free" });
+      const agent = updateAgent({ db, bus }, record.agent, {
+        autonomy: "free",
+        expectedRevision: record.agent.revision,
+      });
       return {
         agent,
         undo: {
           method: "PATCH",
           path: `/api/agents/${agent.id}`,
-          body: { autonomy: record.agent.autonomy },
+          body: { autonomy: record.agent.autonomy, expectedRevision: agent.revision },
         },
       };
     },

@@ -667,6 +667,43 @@ describe("SessionManager", () => {
     expect(texts(h.items(custom.id)).at(-1)).toBe("Remember this. | echo-prompt");
   }, 30_000);
 
+  test("an engine that starts over retains frozen instructions and skills", async () => {
+    const h = setup();
+    h.engines.addCustom({
+      id: "fake-no-load",
+      label: "Fake without load",
+      command: process.execPath,
+      args: [FAKE_AGENT_PATH],
+      env: { VATAHA_FAKE_NO_LOAD: "1" },
+    });
+    const session = h.create({
+      engineId: "fake-no-load",
+      preamble: "Workspace rules.",
+      launch: {
+        agentId: null,
+        agentRevision: 1,
+        skillsSupported: true,
+        name: "Original agent",
+        color: "teal",
+        engineId: "fake-no-load",
+        engineLabel: "Fake without load",
+        driver: "acp",
+        model: null,
+        engineMode: null,
+        autonomy: "ask",
+        instructions: "Keep the original launch instructions.",
+        skills: ["review"],
+      },
+    });
+    await promptTurn(h, session.id, "reply: first");
+    await h.restart();
+    await promptTurn(h, session.id, "echo-prompt");
+    const answer = texts(h.items(session.id)).at(-1);
+    expect(answer).toContain("Keep the original launch instructions.");
+    expect(answer).toContain("/review");
+    expect(answer).toContain("Workspace rules.");
+  }, 20_000);
+
   test("stop holds the queue until the next prompt, also across a restart", async () => {
     const h = setup();
     const session = h.create();

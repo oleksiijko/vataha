@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:f
 import { join } from "node:path";
 import type { Agent, Project, Room, Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
+import { composeLaunchPrompt } from "@shared/launch-prompt";
 import { CHECK_MAX_ROUNDS } from "@shared/limits";
 import { type Bus, createBus } from "../bus";
 import { type Db, openDatabase } from "../db/db";
@@ -49,6 +50,102 @@ afterEach(async () => {
   for (const dispose of disposers.splice(0)) await dispose();
 });
 
+describe("retained launch settings", () => {
+  test("follows the Agent until first run, then survives edits, restart and deletion", async () => {
+    const h = await harness({ git: false });
+    const task = await h.create();
+    expect(h.task(task.id).launch).toBeNull();
+    h.db
+      .query(
+        "UPDATE agents SET model = 'first-model', engine_mode = 'plan', instructions = 'First instructions', revision = revision + 1 WHERE id = ?1",
+      )
+      .run(h.agent.id);
+    await h.start(task.id);
+    const launch = h.task(task.id).launch;
+    expect(launch).toMatchObject({
+      name: "Builder",
+      model: "first-model",
+      engineMode: "plan",
+      instructions: "First instructions",
+      autonomy: "free",
+    });
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    h.db
+      .query(
+        "UPDATE agents SET model = 'later-model', instructions = 'Later instructions', revision = revision + 1 WHERE id = ?1",
+      )
+      .run(h.agent.id);
+    await h.restart();
+    expect(h.task(task.id).launch).toEqual(launch);
+    await h.tasks.send(task.id, "Continue the work");
+    expect(h.sessions.created).toHaveLength(1);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    h.db.query("DELETE FROM agents WHERE id = ?1").run(h.agent.id);
+    expect(h.task(task.id).launch).toEqual(launch);
+  });
+
+  test("adopts current settings only after consent and preserves the earlier session", async () => {
+    const h = await harness({ git: false });
+    const task = await h.create();
+    await h.start(task.id);
+    const previous = h.sessionOf(task.id);
+    const input = {
+      expectedSessionId: previous,
+      agentId: h.agent.id,
+      expectedRevision: h.agent.revision,
+    };
+    expect(() => h.tasks.refreshLaunch(task.id, input)).toThrow("while a turn");
+    h.sessions.finish(previous, "completed");
+    h.db
+      .query("UPDATE agents SET model = 'later-model', revision = revision + 1 WHERE id = ?1")
+      .run(h.agent.id);
+    expect(() => h.tasks.refreshLaunch(task.id, input)).toThrow("changed since");
+    input.expectedRevision += 1;
+    h.tasks.refreshLaunch(task.id, input);
+    expect(h.task(task.id).launch?.model).toBeNull();
+    expect(h.task(task.id).refreshLaunch).toBe(true);
+    await h.tasks.send(task.id, "Continue with the new settings");
+    expect(h.task(task.id).launch?.model).toBe("later-model");
+    expect(h.task(task.id).refreshLaunch).toBe(false);
+    expect(h.sessions.created).toHaveLength(2);
+    expect(h.sessions.stopped).toContain(previous);
+    expect(
+      h.db
+        .query<{ launch_snapshot: string }, [string]>(
+          "SELECT launch_snapshot FROM sessions WHERE id = ?1",
+        )
+        .get(previous)?.launch_snapshot,
+    ).toContain('"model":null');
+  });
+  test("a handover follows an Agent edit while the previous engine stops", async () => {
+    const h = await harness({ git: false });
+    const task = await h.create();
+    await h.start(task.id);
+    const previous = h.sessionOf(task.id);
+    h.sessions.finish(previous, "completed");
+    h.tasks.refreshLaunch(task.id, {
+      expectedSessionId: previous,
+      agentId: h.agent.id,
+      expectedRevision: h.agent.revision,
+    });
+    const stop = h.sessions.stop;
+    h.sessions.stop = async (sessionId) => {
+      h.db
+        .query(
+          "UPDATE agents SET instructions = 'Latest before launch', revision = revision + 1 WHERE id = ?1",
+        )
+        .run(h.agent.id);
+      await stop(sessionId);
+    };
+    await h.tasks.send(task.id, "Continue");
+    expect(h.task(task.id).launch).toMatchObject({
+      agentRevision: 2,
+      instructions: "Latest before launch",
+    });
+    expect(h.sessions.prompts.at(-1)?.input.text).toContain("Latest before launch");
+  });
+});
+
 interface HarnessOptions {
   git?: boolean;
   setupCommand?: string | null;
@@ -76,11 +173,13 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
   const agent: Agent = {
     id: newId(),
     name: "Builder",
+    revision: 1,
     engineId: "fake",
     model: null,
     engineMode: null,
     autonomy: "free",
     instructions: "Be brief.",
+    skills: [],
     color: "blue",
     createdAt: now,
     updatedAt: now,
@@ -309,9 +408,9 @@ describe("status", () => {
       autonomy: "free",
     });
     expect(h.sessions.created[0]?.preamble).toContain("ask_user");
-    expect(h.sessions.created[0]?.preamble).toContain("Be brief.");
+    expect(h.sessions.created[0]?.launch?.instructions).toBe("Be brief.");
     expect(h.sessions.prompts.map((p) => p.input)).toEqual([
-      { text: "Fix the login bug", origin: "user" },
+      { text: composeLaunchPrompt(h.agent, "Fix the login bug"), origin: "user" },
     ]);
 
     h.sessions.finish(h.sessionOf(task.id), "completed");
@@ -670,6 +769,7 @@ describe("a task whose agent was deleted", () => {
       ...h.agent,
       id: newId(),
       name: "Other",
+      revision: 1,
       engineId: "other-engine",
       instructions: "Write tests first.",
       createdAt: now,
@@ -692,14 +792,17 @@ describe("a task whose agent was deleted", () => {
     expect(second).not.toBe(first);
     const created = h.sessions.created.at(-1);
     expect(created).toMatchObject({ engineId: "other-engine", agentId: other.id, taskId: task.id });
-    expect(created?.preamble).toContain("Write tests first.");
+    expect(created?.launch?.instructions).toBe("Write tests first.");
     expect(h.sessions.prompts.at(-1)).toMatchObject({
       sessionId: second,
       input: {
         origin: "user",
-        text: `Fix the login bug\n\n${HANDOVER_LINE}\n\nAdd the missing test.`,
+        text: composeLaunchPrompt(
+          other,
+          `Fix the login bug\n\n${HANDOVER_LINE}\n\nAdd the missing test.`,
+        ),
         // The chat shows the user's message once; one line says what else was sent.
-        shown: "Add the missing test.",
+        shown: composeLaunchPrompt(other, "Add the missing test."),
       },
     });
     expect(h.sessions.notices.at(-1)).toEqual({
@@ -732,8 +835,11 @@ describe("a task whose agent was deleted", () => {
     expect(h.sessions.prompts.at(-1)).toMatchObject({
       sessionId: second,
       input: {
-        text: `Fix the login bug\n\n${HANDOVER_LINE}\n\nnow go on\n\nalso update the docs\n\nand the changelog`,
-        shown: "now go on",
+        text: composeLaunchPrompt(
+          other,
+          `Fix the login bug\n\n${HANDOVER_LINE}\n\nnow go on\n\nalso update the docs\n\nand the changelog`,
+        ),
+        shown: composeLaunchPrompt(other, "now go on"),
       },
     });
     expect(h.sessions.notices.at(-1)?.text).toBe(
@@ -756,7 +862,10 @@ describe("a task whose agent was deleted", () => {
     expect(second).not.toBe(first);
     expect(h.sessions.prompts.at(-1)).toMatchObject({
       sessionId: second,
-      input: { text: `Fix the login bug\n\n${HANDOVER_LINE}`, shown: null },
+      input: {
+        text: composeLaunchPrompt(other, `Fix the login bug\n\n${HANDOVER_LINE}`),
+        shown: composeLaunchPrompt(other, "") || null,
+      },
     });
     expect(h.sessions.notices.at(-1)?.text).toBe(
       "Sent to Other with the task's prompt; Other was told another agent worked here before.",
@@ -794,7 +903,7 @@ describe("a session that never got its prompt", () => {
     const used = h.sessions.created.at(-1);
     expect(h.sessions.created).toHaveLength(2);
     expect(used).toMatchObject({ autonomy: "ask", model: "careful-model", agentId: careful.id });
-    expect(used?.preamble).toContain("Ask before anything");
+    expect(used?.launch?.instructions).toBe("Ask before anything");
   }, 20_000);
 
   test("is discarded when its agent was edited since", async () => {
@@ -806,7 +915,9 @@ describe("a session that never got its prompt", () => {
     await begun.done;
 
     h.db
-      .query("UPDATE agents SET autonomy = 'ask', updated_at = ?2 WHERE id = ?1")
+      .query(
+        "UPDATE agents SET autonomy = 'ask', revision = revision + 1, updated_at = ?2 WHERE id = ?1",
+      )
       .run(h.agent.id, Date.now() + 1);
     h.db.query("UPDATE projects SET setup_command = NULL").run();
     await h.start(task.id);
@@ -849,7 +960,9 @@ describe("setup command", () => {
 
     writeFiles(h.task(task.id).worktreePath ?? "", { "ready.txt": "yes" });
     await h.tasks.resume(task.id);
-    expect(h.sessions.prompts.map((p) => p.input.text)).toEqual(["Fix the login bug"]);
+    expect(h.sessions.prompts.map((p) => p.input.text)).toEqual([
+      composeLaunchPrompt(h.agent, "Fix the login bug"),
+    ]);
     expect(h.sessions.created).toHaveLength(1);
   });
 });

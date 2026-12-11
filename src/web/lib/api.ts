@@ -1,6 +1,10 @@
 import {
   type ConfigDecision,
   configReviewSchema,
+  type ExportSelection,
+  exportDocumentSchema,
+  type ImportRequest,
+  importResultSchema,
   type ProjectConfigInput,
   type ProjectConfigView,
   projectConfigViewSchema,
@@ -20,6 +24,7 @@ import {
   type ConnectionPatch,
   type CustomEngineInput,
   changesSchema,
+  discoveredSkillsSchema,
   dismissTipResultSchema,
   type EngineDriverInput,
   engineSchema,
@@ -59,6 +64,7 @@ import {
   publicConnectionSchema,
   pullRequestDraftSchema,
   type QuestionAnswer,
+  type RefreshTaskLaunch,
   type RunFlow,
   roomMessageSchema,
   roomMessagesPageSchema,
@@ -197,6 +203,12 @@ const ignore = async (promise: Promise<unknown>): Promise<void> => {
 const done = z.unknown();
 
 export const api = {
+  sharing: {
+    export: (body: ExportSelection, signal?: AbortSignal) =>
+      request("POST", "/api/export", exportDocumentSchema, { body, signal }),
+    import: (body: ImportRequest, signal?: AbortSignal) =>
+      request("POST", "/api/import", importResultSchema, { body, signal }),
+  },
   health: (signal?: AbortSignal) => request("GET", "/api/health", healthSchema, { signal }),
   state: (signal?: AbortSignal) => request("GET", "/api/state", stateSchema, { signal }),
 
@@ -264,6 +276,13 @@ export const api = {
   },
 
   engines: {
+    skills: (engineId: string, projectId?: string, signal?: AbortSignal) =>
+      request(
+        "GET",
+        `/api/engines/${id(engineId)}/skills${projectId ? `?projectId=${id(projectId)}` : ""}`,
+        discoveredSkillsSchema,
+        { signal },
+      ),
     list: (signal?: AbortSignal) =>
       request("GET", "/api/engines", z.array(engineSchema), { signal }),
     /** Runs detection again, for one engine or all; answers the whole engine list. */
@@ -287,7 +306,10 @@ export const api = {
     create: (body: NewAgent) => request("POST", "/api/agents", agentSchema, { body }),
     update: (agentId: string, body: AgentPatch) =>
       request("PATCH", `/api/agents/${id(agentId)}`, agentSchema, { body }),
-    remove: (agentId: string) => request("DELETE", `/api/agents/${id(agentId)}`, noContentSchema),
+    remove: (agentId: string, expectedRevision: number) =>
+      request("DELETE", `/api/agents/${id(agentId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
   },
 
   tasks: {
@@ -295,6 +317,7 @@ export const api = {
     create: (body: NewTask) => request("POST", "/api/tasks", taskSchema, { body }),
     update: (taskId: string, body: TaskPatch) =>
       request("PATCH", `/api/tasks/${id(taskId)}`, taskSchema, { body }),
+    refreshLaunch: (taskId: string, body: RefreshTaskLaunch) => taskAction(taskId, "launch", body),
     /**
      * Without `force` the core refuses (409) to delete work that is not saved anywhere else;
      * `unsavedWorkOf(error)` says what it is.

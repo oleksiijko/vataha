@@ -1,7 +1,7 @@
 // Helpers for the section 19 tests that drive a real core over HTTP.
 
-import type { ProjectConfigView } from "@shared/config";
-import type { ItemsPage, Task } from "@shared/contracts";
+import type { ImportResult, ProjectConfigView } from "@shared/config";
+import type { Agent, ItemsPage, Task } from "@shared/contracts";
 import type { TestCore } from "../testing";
 
 const WAIT_MS = 15_000;
@@ -31,6 +31,23 @@ export function apiOf(core: TestCore) {
           `/api/projects/${target[1]}/config`,
         );
         body = { ...fields, expectedRevision: current.revision };
+      }
+    }
+    const agentTarget = /^\/api\/agents\/([^/]+)(?:\/launch)?$/.exec(path);
+    if (agentTarget && (method === "PATCH" || method === "DELETE")) {
+      const fields = (body ?? {}) as Record<string, unknown>;
+      if (!("expectedRevision" in fields)) {
+        const current = (await request<Agent[]>("GET", "/api/agents")).find(
+          (agent) => agent.id === agentTarget[1],
+        );
+        body = { ...fields, expectedRevision: current?.revision ?? 0 };
+      }
+    }
+    if (path === "/api/import" && method === "POST" && status === 201) {
+      const fields = (body ?? {}) as Record<string, unknown>;
+      if (!("fingerprint" in fields)) {
+        const preview = await request<ImportResult>("POST", path, { ...fields, dryRun: true });
+        body = { ...fields, fingerprint: preview.fingerprint };
       }
     }
     const res = await core.api(path, {

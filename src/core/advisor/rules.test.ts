@@ -27,11 +27,13 @@ import { DAY, HOUR, MINUTE, NOW } from "./test-kit";
 const agent = (fields: Partial<Agent> = {}): Agent => ({
   id: newId(),
   name: "Mira",
+  revision: 1,
   engineId: "fake",
   model: null,
   engineMode: null,
   autonomy: "ask",
   instructions: "",
+  skills: [],
   color: "teal",
   createdAt: NOW,
   updatedAt: NOW,

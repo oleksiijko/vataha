@@ -4,6 +4,7 @@ import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { AgentPicker } from "@/features/agents/AgentPicker";
 import { Button } from "@/ui/button";
 import { CommandField, Field } from "@/ui/field";
 import { IconButton } from "@/ui/icon-button";
@@ -12,7 +13,6 @@ import { Textarea } from "@/ui/textarea";
 import { BLOCK_ICONS } from "./canvas/FlowCanvas";
 import { BLOCK_NAMES } from "./canvas/model";
 import { PredicateBuilder } from "./PredicateBuilder";
-import { AgentPicker } from "./parts";
 
 export function BlockPalette({
   onAdd,

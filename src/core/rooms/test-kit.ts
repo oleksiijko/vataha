@@ -151,11 +151,13 @@ export function openKit(): Kit {
           agentToRow({
             id: agentId,
             name: agentName,
+            revision: 1,
             engineId: "fake",
             model: null,
             engineMode: null,
             autonomy: "free",
             instructions: "",
+            skills: [],
             color: "blue",
             createdAt: now,
             updatedAt: now,

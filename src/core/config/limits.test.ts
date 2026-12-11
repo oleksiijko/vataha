@@ -55,11 +55,13 @@ async function harness(): Promise<Harness> {
   const agent: Agent = {
     id: newId(),
     name: "Builder",
+    revision: 1,
     engineId: "fake",
     model: null,
     engineMode: null,
     autonomy: "free",
     instructions: "",
+    skills: [],
     color: "blue",
     createdAt: now,
     updatedAt: now,

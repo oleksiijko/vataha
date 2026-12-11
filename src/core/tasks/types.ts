@@ -1,4 +1,12 @@
-import type { BlockAccess, Changes, NewTask, Task, TaskKind, TaskPatch } from "@shared/contracts";
+import type {
+  BlockAccess,
+  Changes,
+  NewTask,
+  RefreshTaskLaunch,
+  Task,
+  TaskKind,
+  TaskPatch,
+} from "@shared/contracts";
 
 /** What `TaskService.create` accepts: the API body plus fields only the core may set. */
 export interface CreateTaskInput extends NewTask {
@@ -53,6 +61,8 @@ export interface TaskService {
    */
   create(input: CreateTaskInput): Promise<Task>;
   update(taskId: string, patch: TaskPatch): Task;
+  /** Between turns, explicitly opt into the live Agent's settings for a fresh session. */
+  refreshLaunch(taskId: string, input: RefreshTaskLaunch): Task;
   /** Prepares the workspace, runs the setup command once, creates the session and sends the prompt. */
   start(taskId: string): Promise<void>;
   /** A follow-up from the user; queued while a turn runs. */

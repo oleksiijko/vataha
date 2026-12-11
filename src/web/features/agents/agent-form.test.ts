@@ -55,11 +55,13 @@ function agent(id: string, patch: Partial<Agent> = {}): Agent {
   return {
     id,
     name: `Agent ${id}`,
+    revision: 1,
     engineId: "fake",
     model: null,
     engineMode: null,
     autonomy: "ask",
     instructions: "",
+    skills: [],
     color: "red",
     createdAt: NOW,
     updatedAt: NOW,

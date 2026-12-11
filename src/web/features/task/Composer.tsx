@@ -8,7 +8,6 @@ import {
 } from "@shared/contracts";
 import { ArrowUpIcon, ChevronRightIcon, ListChecksIcon, SquareIcon } from "lucide-react";
 import {
-  type ReactNode,
   type RefObject,
   useEffect,
   useId,
@@ -18,21 +17,21 @@ import {
   useState,
 } from "react";
 import { insideLayer, isTyping } from "@/app/shortcuts";
+import { AgentPicker } from "@/features/agents/AgentPicker";
 import { api } from "@/lib/api";
-import { useAgents } from "@/lib/data";
+import { applyLocally, useAgents } from "@/lib/data";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 import { toastFailure } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
-import { AgentAvatar } from "@/ui/identity";
 import { Kbd } from "@/ui/kbd";
 import { Truncated } from "@/ui/layout";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import type { TaskActions } from "./actions";
 import { PlanList } from "./blocks";
 import { browserStorage, loadDraft, saveDraft } from "./draft";
 import { STOP_SHORTCUT } from "./TaskHeader";
+import { TaskLaunchButton } from "./TaskLaunchDetails";
 import {
   type PendingRequest,
   type Permission,
@@ -478,81 +477,40 @@ function MessageBox({
 function ComposerChoices({
   task,
   agent,
-  engine,
 }: {
   task: Task;
   agent: Agent | null;
   engine: Engine | null;
 }) {
   const agents = useAgents().data ?? [];
-  const model = engine?.models.find((m) => m.id === agent?.model) ?? null;
-  const mode = engine?.modes.find((m) => m.id === agent?.engineMode) ?? null;
+  const guard = useGuardedAction();
   // Before the start, or when the task's agent was deleted and no turn runs.
   const editable =
     task.kind === "single" &&
     (task.status === "todo" || (task.agentId === null && task.status !== "working"));
 
-  const changeAgent = async (agentId: string) => {
-    try {
-      await api.tasks.update(task.id, { agentId });
-    } catch (error) {
-      toastFailure("Could not change the agent", error);
-    }
-  };
+  const changeAgent = (agentId: string) =>
+    guard.run(
+      async () => {
+        const updated = await api.tasks.update(task.id, { agentId });
+        applyLocally({ t: "task.updated", task: updated });
+      },
+      (error) => toastFailure("Could not change the agent", error),
+    );
 
   return (
     <div className="flex min-w-0 items-center gap-1 text-meta text-muted-foreground">
-      {editable && agents.length > 0 ? (
-        <Select
-          value={task.agentId ?? undefined}
-          onValueChange={(value) => void changeAgent(value)}
-        >
-          <SelectTrigger
-            aria-label="Agent"
-            className="h-7 border-transparent bg-transparent text-meta hover:bg-accent"
-          >
-            <SelectValue placeholder="Choose an agent" />
-          </SelectTrigger>
-          <SelectContent>
-            {agents.map((a) => (
-              <SelectItem key={a.id} value={a.id}>
-                <span className="flex items-center gap-1.5">
-                  <AgentAvatar name={a.name} color={a.color} size="sm" />
-                  {a.name}
-                </span>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      ) : agent ? (
-        <Chip tip="The agent is fixed once the task has run.">
-          <AgentAvatar name={agent.name} color={agent.color} size="sm" />
-          {agent.name}
-        </Chip>
-      ) : null}
-      {model && (
-        <Chip tip={`Model, set on ${agent?.name ?? "the agent"} in Agents.`}>{model.name}</Chip>
-      )}
-      {mode && (
-        <Chip tip={`Mode, set on ${agent?.name ?? "the agent"} in Agents.`}>{mode.name}</Chip>
+      {editable ? (
+        <AgentPicker
+          id={`composer-agent-${task.id}`}
+          agents={agents}
+          value={task.agentId ?? ""}
+          projectId={task.projectId}
+          onChange={(value) => void changeAgent(value)}
+        />
+      ) : (
+        <TaskLaunchButton task={task} agent={agent} />
       )}
     </div>
-  );
-}
-
-function Chip({ tip, children }: { tip: string; children: ReactNode }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable so the tooltip can be read by keyboard
-          tabIndex={0}
-          className="flex h-7 min-w-0 items-center gap-1.5 truncate rounded-md px-2"
-        >
-          {children}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>{tip}</TooltipContent>
-    </Tooltip>
   );
 }

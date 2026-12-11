@@ -18,6 +18,7 @@ import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
 import { getProject, getTask, listItems } from "./db/rows";
 import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
+import { skillRoutes } from "./engines/skills";
 import { flowRoutes, registerFlowTools } from "./flows/routes";
 import { createFlowRunner, type FlowRunner } from "./flows/runner";
 import { createFlowStore, type FlowStore } from "./flows/store";
@@ -193,7 +194,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const connections = createConnections(db);
     // Section 19: project configuration, per-agent launch settings, connection access.
     const projectConfig = createProjectConfig({ db, bus });
-    const launch = createAgentLaunch(db);
+    const launch = createAgentLaunch(db, bus);
     const access = createConnectionAccess(db);
     // Known once the server listens; engines read it when their session opens, never before.
     let coreUrl = "";
@@ -312,6 +313,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const routes = [
       ...metaRoutes({ db, dataDir: config.dataDir, engines: () => engines.list() }),
       ...engineRoutes({ engines }),
+      ...skillRoutes({ db, engines }),
       ...sessionRoutes({ sessions }),
       ...projectRoutes({
         db,
@@ -335,6 +337,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...connectionAccessRoutes({ access }),
       ...bundleRoutes({
         db,
+        engines,
         bus,
         flows: services.flowBundleStore?.(ctx) ?? flows,
         launch,
@@ -403,8 +406,11 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
 }
 
 /** Starts the core and stops it cleanly when asked to (Ctrl+C, SIGTERM, Ctrl+Break…). */
-export async function serveUntilSignal(config: CoreConfig): Promise<Core> {
-  const core = await startCore(config);
+export async function serveUntilSignal(
+  config: CoreConfig,
+  services: CoreServices = {},
+): Promise<Core> {
+  const core = await startCore(config, services);
   let stopping = false;
   const shutdown = (signal: string) => {
     if (stopping) return;

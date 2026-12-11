@@ -116,27 +116,15 @@ export function BoardPage() {
     return frame(
       <>
         <PageHeader title="Board" action={<ProjectMenu projectId={project.id} />} />
-        {agents.length === 0 ? (
-          <EmptyState
-            headline="Create an agent first"
-            description="An agent does the work: an engine, a model and how it should behave."
-            actions={[
-              <Button key="agents" size="lg" asChild>
-                <Link to="/agents">Go to Agents</Link>
-              </Button>,
-            ]}
-          />
-        ) : (
-          <EmptyState
-            headline="No tasks yet"
-            description={`Describe the work for ${project.name} and an agent picks it up.`}
-            actions={[
-              <Button key="new" size="lg" onClick={() => openNewTask(project.id)}>
-                {NEW_TASK_LABEL}
-              </Button>,
-            ]}
-          />
-        )}
+        <EmptyState
+          headline="No tasks yet"
+          description={`Describe the work for ${project.name} and choose or create an agent.`}
+          actions={[
+            <Button key="new" size="lg" onClick={() => openNewTask(project.id)}>
+              {NEW_TASK_LABEL}
+            </Button>,
+          ]}
+        />
       </>,
     );
   }

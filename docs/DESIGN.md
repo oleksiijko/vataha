@@ -922,3 +922,38 @@ the raw message available under "Details".
   text.
 - The component preview (`/preview`, development builds only) is a parts
   shelf for contributors. It is not a screen of the product.
+
+### As built (crew)
+
+- Task Details, the header and composer use retained Session launch settings.
+  Before first run they follow the Agent. The launch dialog shows engine,
+  driver, model, mode/effort, effective autonomy, instructions and skills;
+  changed defaults are identified separately. Its explicit next-run action
+  previews the new settings, preserves history and starts a new Session.
+  Between turns the same dialog offers another Agent without requiring deletion.
+- The header puts the launch chip beside task status instead of repeating
+  project and branch metadata. Long chips truncate with the full value on hover;
+  the dialog and Details wrap complete values for review.
+- The empty Board offers New task even with no Agents, so a first Agent can
+  be created in place. One searchable Agent picker serves New task, the pre-start composer, Flow
+  template roles and block settings. Options show engine/model/autonomy/readiness.
+  Details opens the same summary; New agent opens the existing editor in place
+  and returns to the preserved draft with the created Agent selected.
+- Mode/Effort is adjacent to Model, replacing the generic Advanced disclosure.
+  Unsupported controls remain absent. Autonomy uses the Settings capability
+  wording, including read-only Ask first for command-line drivers.
+- Agent menus add Duplicate: an unused copy name, settings, instructions and
+  skills, with no task duplication. The editor includes discovered and manually
+  named skills and identifies unsupported engines. Agent instructions in chat
+  are a collapsed block, never the raw wrapper tags.
+- Agents and Flows add an outlined Share menu. Export selects Agents and Flows,
+  shows required dependencies and offers Copy or Download file. Import accepts
+  one file, drop or paste, shows full expandable text/graph details, engine
+  mapping, final names and warnings, and requires Confirm import. Cancel writes
+  nothing; a changed fingerprint requires Preview again. The footer stays
+  outside the scrolling review at 390 px. No third-party text is rendered as HTML.
+- Agent edits and deletes are revision checked. A stale save keeps the draft
+  and offers Reload; deletion reloads the shown Agent before another attempt.
+  These replace the earlier assumption that a partial patch alone protects
+  concurrent edits. New task drafts survive inline creation in memory; durable
+  draft storage is outside this crew change.

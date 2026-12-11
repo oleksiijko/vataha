@@ -158,16 +158,37 @@ describe("agents and settings", () => {
       instructions: "",
     });
     expect(other.body.color).toBe("orange");
-    expect((await call("PATCH", `/api/agents/${other.body.id}`, { name: "BUILDER" })).status).toBe(
-      409,
-    );
     expect(
-      (await call<Agent>("PATCH", `/api/agents/${other.body.id}`, { instructions: "Be kind." }))
-        .body.instructions,
+      (
+        await call("PATCH", `/api/agents/${other.body.id}`, {
+          name: "BUILDER",
+          expectedRevision: other.body.revision,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await call<Agent>("PATCH", `/api/agents/${other.body.id}`, {
+          instructions: "Be kind.",
+          expectedRevision: other.body.revision,
+        })
+      ).body.instructions,
     ).toBe("Be kind.");
     expect((await call("PATCH", `/api/agents/${newId()}`, { name: "x" })).status).toBe(404);
-    expect((await call("DELETE", `/api/agents/${other.body.id}`)).status).toBe(204);
-    expect((await call("DELETE", `/api/agents/${other.body.id}`)).status).toBe(404);
+    expect(
+      (
+        await call("DELETE", `/api/agents/${other.body.id}`, {
+          expectedRevision: other.body.revision + 1,
+        })
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await call("DELETE", `/api/agents/${other.body.id}`, {
+          expectedRevision: other.body.revision + 1,
+        })
+      ).status,
+    ).toBe(404);
   });
 
   test("only allow-listed settings, with valid values", async () => {
