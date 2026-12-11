@@ -1232,6 +1232,8 @@ export type DroppedLines = z.infer<typeof droppedLinesSchema>;
 export const landingSchema = z.object({
   /** Monotonic: the log's order and its page cursor. */
   id: z.number().int().positive(),
+  /** Strictly increases on every change, stamped by the core in the same transaction. */
+  revision: count,
   assemblyId: idSchema,
   kind: z.enum(["part", "base"]),
   /** null for a base update, and once the part is deleted (`partTitle` stays). */
@@ -1250,10 +1252,22 @@ export const landingSchema = z.object({
   files: z.array(z.string()),
   conflictFiles: z.array(z.string()),
   droppedLines: z.array(droppedLinesSchema),
+  droppedLinesTruncated: z.boolean(),
+  droppedLinesOmitted: count,
   /** The tail of the output of a failed check. */
   checkTail: z.string().nullable(),
   /** One sentence: why it was refused, held, skipped or interrupted. */
   detail: z.string().nullable(),
+  refusalReason: z
+    .enum([
+      "branch_drift",
+      "rewritten_history",
+      "dirty",
+      "operation_in_progress",
+      "conflict_markers",
+      "other",
+    ])
+    .nullable(),
   createdAt: timestampSchema,
   startedAt: timestampSchema.nullable(),
   endedAt: timestampSchema.nullable(),
@@ -1318,6 +1332,8 @@ export const partOverlapSchema = z.object({
 export type PartOverlap = z.infer<typeof partOverlapSchema>;
 
 export const assemblySchema = z.object({
+  /** Strictly increases on every change, stamped by the core in the same transaction. */
+  revision: count,
   /** The assembly card. */
   taskId: idSchema,
   /** `vataha/<short-id>-<slug>`; it only ever points at a verified commit. */
@@ -1336,7 +1352,7 @@ export const assemblySchema = z.object({
   /** In creation order. */
   parts: z.array(assemblyPartSchema),
   overlaps: z.array(partOverlapSchema),
-  /** Stamped by every change, so a replayed older copy never replaces a newer one. */
+  /** When it changed; ordering uses revision. */
   updatedAt: timestampSchema,
 });
 export type Assembly = z.infer<typeof assemblySchema>;
@@ -1977,14 +1993,23 @@ export type NewAssembly = z.infer<typeof newAssemblySchema>;
 /** `PATCH /api/assemblies/:id`. */
 export const assemblyPatchSchema = z
   .object({
+    /** Refused with 409 if the assembly changed since this revision was read. */
+    expectedRevision: count,
     contract: contractInput.optional(),
     /** Pause integration: landings wait and syncs stop; parts keep working. */
     paused: z.boolean().optional(),
     /** "none" is "Start without combined checks". */
     checksMode: checksModeSchema.optional(),
   })
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+  .refine(({ expectedRevision: _, ...patch }) => hasAnyField(patch), NOTHING_TO_UPDATE);
 export type AssemblyPatch = z.infer<typeof assemblyPatchSchema>;
+
+/** `POST /api/assemblies/:id/parts/:partId/approve`: 409 unless both still match. */
+export const approveAssemblyPartSchema = z.object({
+  landingId: z.number().int().positive(),
+  partHead: z.string().min(1),
+});
+export type ApproveAssemblyPart = z.infer<typeof approveAssemblyPartSchema>;
 
 /** `PATCH /api/assemblies/:id/parts/:partId`: "Remove dependency" sends the rest. */
 export const assemblyPartPatchSchema = z.object({
@@ -2018,9 +2043,10 @@ export type FinishPreview = z.infer<typeof finishPreviewSchema>;
 
 /** `POST /api/assemblies/:id/finish`. */
 export const finishAssemblySchema = z.discriminatedUnion("way", [
-  z.object({ way: z.literal("merge") }),
+  z.object({ way: z.literal("merge"), expectedTip: z.string().min(1) }),
   z.object({
     way: z.literal("pull_request"),
+    expectedTip: z.string().min(1),
     title: titleInput.optional(),
     body: z
       .string()

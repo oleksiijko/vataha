@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { dependencyCycle } from "./assembly";
-import { newAssemblySchema } from "./contracts";
+import {
+  approveAssemblyPartSchema,
+  assemblyPatchSchema,
+  finishAssemblySchema,
+  newAssemblySchema,
+} from "./contracts";
 
 const part = (id: string, ...dependsOn: string[]) => ({ id, dependsOn });
 
@@ -70,5 +75,28 @@ describe("newAssemblySchema", () => {
 
   test("needs at least one part", () => {
     expect(newAssemblySchema.safeParse(input([])).success).toBe(false);
+  });
+});
+
+test("consent requests require the reviewed revision and heads", () => {
+  expect(assemblyPatchSchema.safeParse({ contract: "new" }).success).toBe(false);
+  expect(assemblyPatchSchema.safeParse({ expectedRevision: 1 }).success).toBe(false);
+  expect(assemblyPatchSchema.parse({ expectedRevision: 1, contract: "new" })).toEqual({
+    expectedRevision: 1,
+    contract: "new",
+  });
+  expect(finishAssemblySchema.safeParse({ way: "merge" }).success).toBe(false);
+  expect(finishAssemblySchema.parse({ way: "merge", expectedTip: "abc" })).toEqual({
+    way: "merge",
+    expectedTip: "abc",
+  });
+});
+
+test("resolution approval binds consent to the held landing and part HEAD", () => {
+  expect(approveAssemblyPartSchema.safeParse({}).success).toBe(false);
+  expect(approveAssemblyPartSchema.safeParse({ landingId: 1 }).success).toBe(false);
+  expect(approveAssemblyPartSchema.parse({ landingId: 1, partHead: "abc" })).toEqual({
+    landingId: 1,
+    partHead: "abc",
   });
 });
