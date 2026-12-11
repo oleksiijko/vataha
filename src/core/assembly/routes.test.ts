@@ -538,6 +538,7 @@ test("the real prompt queue holds during landing and carries contract changes wi
     () =>
       getTask(h.core.db, partId)?.status === "review" && !h.core.services.tasks.isActive(partId),
   );
+  await h.core.services.assemblies.idle();
   const session = getTaskSession(h.core.db, partId);
   const part = getTask(h.core.db, partId);
   if (!session || !part?.worktreePath) throw new Error("The part did not start");
@@ -563,7 +564,10 @@ test("the real prompt queue holds during landing and carries contract changes wi
   });
   writeFiles(part.worktreePath, { "api.ts": "export const value = 1;\n" });
   const head = await commitAll(part.worktreePath, "API work");
-  await h.call("POST", `/api/assemblies/${assembly.taskId}/parts/${partId}/land`, {});
+  await h.call("POST", `/api/assemblies/${assembly.taskId}/parts/${partId}/land`, {
+    expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
+    expectedTip: h.core.services.assemblies.get(assembly.taskId).verifiedTip,
+  });
   await until(() => h.core.services.assemblies.get(assembly.taskId).parts[0]?.state === "landing");
   const before = answers().length;
   await h.call("PATCH", `/api/assemblies/${assembly.taskId}`, {
@@ -623,6 +627,7 @@ for (const action of ["delete", "archive", "refused delete"] as const) {
       () =>
         getTask(h.core.db, partId)?.status === "review" && !h.core.services.tasks.isActive(partId),
     );
+    await h.core.services.assemblies.idle();
     const task = getTask(h.core.db, partId);
     const session = getTaskSession(h.core.db, partId);
     if (!task?.worktreePath || !session) throw new Error("The part did not start");
@@ -642,7 +647,10 @@ for (const action of ["delete", "archive", "refused delete"] as const) {
     });
     writeFiles(task.worktreePath, { "new.ts": "new\n" });
     await commitAll(task.worktreePath, "New work");
-    await h.core.services.assemblies.land(assembly.taskId, partId);
+    await h.core.services.assemblies.land(assembly.taskId, partId, {
+      expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
+      expectedTip: h.core.services.assemblies.get(assembly.taskId).verifiedTip,
+    });
     await until(() => existsSync(entered));
     let newTurns = 0;
     const off = h.core.bus.on("turn.updated", ({ turn }) => {
@@ -670,4 +678,61 @@ for (const action of ["delete", "archive", "refused delete"] as const) {
       writeFileSync(flag, "pass");
     }
   }, 20_000);
+}
+
+for (const action of ["land", "reland", "adopt-branch", "start-anyway"] as const) {
+  test(`${action} rejects the stale snapshot without changing any state`, async () => {
+    const h = await harness();
+    const assembly = await h.create({
+      start: false,
+      parts: [
+        { ref: "a", prompt: "A" },
+        { ref: "b", prompt: "B" },
+        { ref: "c", prompt: "C", dependsOn: ["a", "b"] },
+      ],
+    });
+    const [a, b, c] = assembly.parts;
+    if (!a || !b || !c) throw new Error("Missing parts");
+    const root = `/api/assemblies/${assembly.taskId}`;
+    let partId = a.taskId;
+    if (action === "start-anyway") {
+      partId = c.taskId;
+      await h.core.services.assemblies.exclude(assembly.taskId, a.taskId, {
+        expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
+      });
+    } else {
+      await h.core.services.tasks.ensureWorkspace(partId);
+      const task = getTask(h.core.db, partId);
+      if (!task?.worktreePath) throw new Error("Missing workspace");
+      writeFiles(task.worktreePath, { "part.txt": "part\n" });
+      await commitAll(task.worktreePath, "Part work");
+      if (action === "adopt-branch")
+        await gitOk(task.worktreePath, ["switch", "-c", "reviewed-branch"]);
+    }
+    await h.core.services.assemblies.idle();
+    const reviewed = h.core.services.assemblies.get(assembly.taskId);
+    const task = getTask(h.core.db, partId);
+    const body = {
+      expectedRevision: reviewed.revision,
+      expectedTip: reviewed.verifiedTip,
+      ...(action === "adopt-branch"
+        ? { expectedBranch: "reviewed-branch", partHead: await headOf(task?.worktreePath ?? "") }
+        : {}),
+    };
+    if (action === "start-anyway")
+      await h.core.services.assemblies.exclude(assembly.taskId, b.taskId, {
+        expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
+      });
+    else
+      await h.core.services.assemblies.update(assembly.taskId, {
+        expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
+        contract: "Changed after review",
+      });
+    await h.core.services.assemblies.idle();
+    const before = h.core.db.serialize();
+    await h.call("POST", `${root}/parts/${partId}/${action}`, body, 409);
+    expect(h.core.db.serialize()).toEqual(before);
+    await h.call("POST", `${root}/parts/${partId}/${action}`, {}, 400);
+    expect(h.core.db.serialize()).toEqual(before);
+  });
 }

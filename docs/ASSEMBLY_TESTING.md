@@ -90,9 +90,8 @@ advanced unchecked bytes (part-only filter, repository-wide filter,
 assume-unchanged and skip-worktree). Combined checks now run in an owned landing
 folder, hashing every blob without filters before/after setup and after checks.
 Tests also cover raw CRLF/binary bytes, tracked edits by a check, ignored
-dependency reuse, missing dependencies, changed setup inputs and folder cleanup.
-The setup cache conservatively treats any candidate-tree change as changed
-inputs, and reruns after a restart. Check outputs remain visible and cannot
+output removal, setup on every attempt, changed setup inputs and folder cleanup.
+Every preparation removes ignored dependencies and reruns approved setup. Check outputs remain visible and cannot
 enter a later committed candidate.
 
 The independent modify/delete, binary and `-diff` resolution proofs failed
@@ -110,12 +109,13 @@ merges with zero or two parents descending from the tip remain held. Both
 parent regions also retain real-git CRLF, diff3 and marker-size coverage.
 
 `sessions/dispatch-recovery.test.ts` runs actual child-process crashes before
-launch, inside launch extras, after spawning the fake ACP engine, after receipt
-and after acknowledgment. Three checkpoints lost the first held input before
+launch, inside launch extras, after spawning the fake ACP engine, before the
+engine send, after receipt, before acknowledgment and after acknowledgment. Three checkpoints lost the first held input before
 the fix. Receipt logs from the fake engine now prove automatic unsent recovery
 is offered once, acknowledged input is not replayed, and an ambiguous send is
 held through repeated recovery and manager reopening. Resend explicitly repeats
-that input; Discard sends only the next queued input. Both retain original
+every persisted text block, including preamble and context; Discard sends only
+the next queued input. Both retain original
 hidden input and never send the decision itself to the agent. Migration 081
 adds the dispatch journal and backfills unique ids without releasing old queues;
 fresh/stepwise migration and foreign-key tests cover it.
@@ -128,7 +128,13 @@ one notification and dependency startup, then repeats recovery to prove no
 second landing or notification. The sweep exposed and now covers a dependent
 interrupted before its first turn. Separate real-git rename/rename and divergent
 submodule resolutions are held without changing the verified tip. The observed
-sweep covers 32 part checkpoints and 21 base checkpoints.
+sweep also covers SQL directive loss (17 checkpoints), driver sync (14), driver
+resolution (17), symlink representation (13), ignored output (20) and queued
+base consent (6), alongside 32 part and 21 base checkpoints: 140 in total.
+The negative paths must retain the protected verified tip after repeated recovery.
+A base operation interrupted before its consent is validated may be refused
+when recovery changes its revision; the sweep accepts that explicit refusal,
+not an advance using newly invented consent.
 
 Consent regressions reject missing revisions, stale dependency/exclusion/base
 requests, wrong base tips, and an Exclude whose revision changes while it waits.
@@ -235,3 +241,18 @@ The reader now counts both sides of each hunk. Automatic and mixed manual
 `merge=ours` proofs also failed first; neither sync nor remerge inspection may
 execute the driver or advance the verified tip. Explicit user review remains
 necessary for these paths.
+
+The symlink/includeIf, executable-mode, ignored JavaScript and nested-repository
+proofs failed first in `landing-workspace.test.ts`. Candidate verification now
+checks filesystem types as well as blobs. All untracked output is removed before
+each attempt, including ignored files and nested repositories; approved setup
+runs again, without a dependency cache.
+
+The ten-item correctness re-review adds failing-first proofs for hunk header
+lookalikes, driver sync/resolution, filesystem types, ignored output, shutdown
+with uncertain delivery, exact replay blocks, stale part-action consent, queued
+base consent, frozen Finish and delivery-only choices. Driver names `set`,
+`unset`, `unspecified` and `union` are also held. The replay gate regression
+ensures new contract/overlap context remains pending. Migration 083 preserves
+ordinary questions while marking dispatch-owned questions. Browser regressions
+cover Finish, Adopt and delivery reviews in both themes at 1440 and 390 px.

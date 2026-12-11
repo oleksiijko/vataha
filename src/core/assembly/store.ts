@@ -1,4 +1,9 @@
-import { assemblyWorkspaceSchema, type Landing, landingProgressSchema } from "@shared/contracts";
+import {
+  assemblyWorkspaceSchema,
+  type Landing,
+  landingProgressSchema,
+  queuedAssemblyConsentSchema,
+} from "@shared/contracts";
 import type { z } from "zod";
 import { type Db, transaction } from "../db/db";
 import { requireRevision } from "../db/revision";
@@ -39,6 +44,19 @@ export function assemblyStore(db: Db) {
     assembly,
     part,
     landing,
+    baseConsent(id: number) {
+      const row = db
+        .query<{ consent: string }, [number]>(
+          "SELECT consent FROM assembly_base_consents WHERE landing_id=?1",
+        )
+        .get(id);
+      return row ? queuedAssemblyConsentSchema.parse(JSON.parse(row.consent)) : null;
+    },
+    saveBaseConsent(id: number, consent: z.infer<typeof queuedAssemblyConsentSchema>) {
+      db.query(
+        "INSERT OR REPLACE INTO assembly_base_consents (landing_id,consent) VALUES (?1,?2)",
+      ).run(id, JSON.stringify(queuedAssemblyConsentSchema.parse(consent)));
+    },
     workspace(id: string) {
       const row = db
         .query<

@@ -362,7 +362,8 @@ test("9: refreshed finish refusal is visible and disables confirmation", async (
   h.fixture.preview.commits = 8;
   h.send({ t: "assembly.updated", assembly: h.update() });
   const dialog = page.getByRole("alertdialog");
-  await expect(dialog).toContainText("Merge 8 commits");
+  await expect(dialog).toContainText("Merge 7 commits");
+  await expect(dialog).toContainText("The integration changed");
   await expect(
     dialog.getByText("The base moved. Update from base first.", { exact: true }),
   ).toBeVisible();

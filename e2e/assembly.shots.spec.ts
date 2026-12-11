@@ -146,10 +146,17 @@ for (const theme of ["light", "dark"] as const) {
       await shot("finish-preview-refused");
       harness.fixture.preview.merge.blocked = null;
       harness.send({ t: "assembly.updated", assembly: harness.update() });
+      await expect(page.getByRole("alertdialog")).toContainText("The integration changed");
+      await expect(
+        page.getByRole("alertdialog").getByRole("button", { name: "Merge locally" }),
+      ).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("alertdialog")).toBeHidden();
+      await page.getByRole("button", { name: "Merge into main locally" }).click();
       await expect(
         page.getByRole("alertdialog").getByRole("button", { name: "Merge locally" }),
       ).toBeEnabled();
-      await page.keyboard.press("Escape");
+      await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
       await expect(page.getByRole("alertdialog")).toBeHidden();
       await page.getByRole("tab", { name: "Pull request", exact: true }).click();
       await expect(page.getByRole("textbox", { name: "Body", exact: true })).toBeVisible();

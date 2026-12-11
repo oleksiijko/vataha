@@ -1,8 +1,10 @@
 import type { Assembly, AssemblyPart, Task } from "@shared/contracts";
+import { useMutation } from "@tanstack/react-query";
 import { EllipsisIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link } from "react-router";
 import { Callout } from "@/features/settings/parts";
+import { ApiError, api } from "@/lib/api";
 import { useAllTasks } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useKeepFocus } from "@/lib/keep-focus";
@@ -53,7 +55,7 @@ export function PartsList({
           <PartRow
             key={part.taskId}
             part={part}
-            revision={assembly.revision}
+            assembly={assembly}
             actions={actions}
             tasks={tasks}
             readOnly={readOnly}
@@ -67,19 +69,20 @@ export function PartsList({
 
 function PartRow({
   part,
-  revision,
+  assembly,
   actions,
   tasks,
   readOnly,
   restoreFocus,
 }: {
   part: AssemblyPart;
-  revision: number;
+  assembly: Assembly;
   actions: PartActions;
   tasks: Task[];
   readOnly: boolean;
   restoreFocus: () => boolean;
 }) {
+  const revision = assembly.revision;
   const task = tasks.find((entry) => entry.id === part.taskId);
   const title = task?.title ?? part.lastLanding?.partTitle ?? "Removed part";
   const name = (id: string) => tasks.find((entry) => entry.id === id)?.title ?? "Removed part";
@@ -87,7 +90,21 @@ function PartRow({
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const [acknowledged, setAcknowledged] = useState<string | null>(null);
   const consentKey = `${part.lastLanding?.id}:${part.lastLanding?.revision}:${part.lastLanding?.partHead}`;
-  const perform = (action: PartAction) => actions.perform(part.taskId, action);
+  const perform = (action: PartAction | Parameters<typeof api.assemblies.partAction>[2]) =>
+    actions.perform(
+      part.taskId,
+      typeof action === "string"
+        ? { action, consent: { expectedRevision: revision, expectedTip: assembly.verifiedTip } }
+        : action,
+    );
+  const [adopting, setAdopting] = useState(false);
+  const branchPreview = useMutation({
+    mutationFn: () => api.assemblies.previewAdoptBranch(assembly.taskId, part.taskId),
+  });
+  const branchChanged =
+    branchPreview.data &&
+    (branchPreview.data.expectedRevision !== revision ||
+      branchPreview.data.expectedTip !== assembly.verifiedTip);
   const actionState = actions.states[part.taskId];
   const unavailable = readOnly || part.excluded || task?.archivedAt !== null;
   const busy = actionState?.busy ?? false;
@@ -151,7 +168,14 @@ function PartRow({
                 </DropdownMenuItem>
               )}
               {refusalReason === "branch_drift" && (
-                <DropdownMenuItem disabled={busy} onSelect={() => void perform("adopt-branch")}>
+                <DropdownMenuItem
+                  disabled={busy}
+                  onSelect={() => {
+                    setAdopting(true);
+                    branchPreview.reset();
+                    branchPreview.mutate();
+                  }}
+                >
                   Adopt branch
                 </DropdownMenuItem>
               )}
@@ -262,6 +286,38 @@ function PartRow({
           <FailureMessage failure={describeFailure(actionState?.error)} />
         </div>
       )}
+      <ConfirmDialog
+        open={adopting}
+        onOpenChange={setAdopting}
+        title="Adopt branch?"
+        confirmLabel="Adopt branch"
+        disabled={
+          !branchPreview.data ||
+          branchPreview.isPending ||
+          Boolean(branchPreview.error) ||
+          Boolean(branchChanged) ||
+          busy
+        }
+        onConfirm={async () => {
+          if (!branchPreview.data || branchChanged)
+            throw new ApiError(409, "The part changed. Close and review Adopt branch again.");
+          const result = await perform({ adopt: branchPreview.data });
+          if (!result.ok) throw result.error;
+        }}
+      >
+        {branchPreview.isPending && <p role="status">Reading the part's branch…</p>}
+        {branchPreview.error && <FailureMessage failure={describeFailure(branchPreview.error)} />}
+        {branchPreview.data && (
+          <p>
+            Use <code className="font-mono break-all">{branchPreview.data.expectedBranch}</code> at{" "}
+            <code className="font-mono break-all">{branchPreview.data.partHead}</code> for this
+            part.
+          </p>
+        )}
+        {branchChanged && (
+          <p role="alert">The integration changed. Close and review Adopt branch again.</p>
+        )}
+      </ConfirmDialog>
       <ConfirmDialog
         open={excluding !== null}
         onOpenChange={(open) => {

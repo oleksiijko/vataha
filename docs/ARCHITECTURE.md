@@ -607,16 +607,23 @@ Rules that keep the system predictable:
   for a Resend message or Discard message decision. The queue is first-in, first-out; wake digests
   for the same room waiting in the queue are merged into one. `stop` holds the
   queue: held prompts are sent first when the next prompt arrives.
-  `beforeTurn(session, fresh)` runs while the prompt is still queued. Assembly
+  `beforeTurn(session, fresh, replay)` runs while the prompt is still queued. Assembly
   landings hold it through this hook, then sync the part before dispatch. Stop
   during the wait keeps the prompt queued; preparing it never consumes the
-  assembly's pending context. A hook error produces a notice.
+  assembly's pending context. A replay waits for workspace operations but skips
+  sync and context preparation: it sends the saved blocks and leaves new notices
+  for the next prompt. A hook error produces a notice.
   Migration 078 stores queued engine input in `session_prompts`, separately
   from its optional chat item. The input is validated by
   `shared/session-prompt.ts`; handoff context is never displayed as the user's
   message, and hidden prompts survive a restart too. Enqueue and dispatch
   update the queue and chat/turn rows in the same transaction. The migration
   imports existing queued user messages in their original order.
+  Core shutdown preserves unacknowledged input even after sending starts; only
+  an engine acknowledgement or explicit user/task cancel authorizes removal.
+  Resend uses every saved text block unchanged, including preamble and context.
+  Migration 083 tags journal-owned questions as delivery reviews; their UI offers
+  only Resend and Discard, ahead of ordinary agent questions.
   Migration 081 gives each input a stable dispatch id and records `queued`,
   `prepared` (turn created, input not sent) and `sending` states. Full input,
   composed text blocks and the chat/turn links survive until a terminal engine
@@ -2372,10 +2379,10 @@ otherwise an agent's resolution merge could disappear from this decision.
    lines. Approval is refused if HEAD changed meanwhile.
 5. **Check the combined tree.** Use one Vataha-owned detached landing folder at
    `<dataDir>/assembly-landings/<assemblyId>`. Before each check, including the
-   retry, reset it to the candidate and remove non-ignored untracked files.
-   Copy approved files and run setup on first use, after any candidate-tree or
-   setup-command change, or when remembered ignored dependencies are missing.
-   Ignored dependencies may persist; after restart setup runs again. Hash every
+   retry, reset it to the candidate and remove all untracked files, including ignored
+   output and nested repositories, also inside submodules. Copy approved files
+   and rerun approved setup on every attempt. Check filesystem types against
+   tree modes (regular, executable, symlink, gitlink) before hashing. Hash every
    tracked file's raw bytes with git's blob header, including symlink targets
    and submodule contents. This bypasses filters and index flags, uses bounded
    concurrent file reads, and compares with the candidate's blob ids before
@@ -2540,7 +2547,7 @@ owned commands, waits for workers and leaves interrupted work queued.
 | `assembly/service.ts`                     | Serial worker, lazy sync, dependencies, actions, startup/shutdown                                      |
 | `assembly/store.ts`, `db/rows.ts`         | Typed persistence, queue/progress, monotonic updates; JSON parsed with shared zod schemas              |
 | `assembly/git.ts`                         | Mechanical git operations, retries, remerge reader and line ownership                                  |
-| `assembly/landing-workspace.ts`           | Owned candidate checkout, setup reuse and raw blob verification                                        |
+| `assembly/landing-workspace.ts`           | Owned candidate checkout, clean setup and file type/raw blob verification                              |
 | `assembly/text.ts`                        | Preamble, notices, failure context and user refusal sentences                                          |
 | `assembly/view.ts`                        | Derived part states and assembly read view, including `/api/state`                                     |
 | `assembly/routes.ts`                      | Authenticated HTTP actions; shared request schemas                                                     |
@@ -2548,18 +2555,19 @@ owned commands, waits for workers and leaves interrupted work queued.
 | `sessions/session-manager.ts`             | Holds queued prompts during `beforeTurn`; dispatches them afterwards                                   |
 | `advisor/metrics.ts`, `workspaces/git.ts` | Part-aware overlap and actual merge-base diff reads                                                    |
 
-| HTTP route                                                                               | Request / result                                                                                                            |
-| ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/assemblies`                                                                   | `{ sourceTaskId, baseBranch?, contract?, parts: [{ ref, title?, prompt, agentId?, dependsOn? }], start? }` → 201 `Assembly` |
-| `GET /api/assemblies[/:id]`                                                              | `Assembly[]` / `Assembly`                                                                                                   |
-| `PATCH /api/assemblies/:id`                                                              | `{ expectedRevision, contract?, paused?, checksMode? }` → `Assembly`                                                        |
-| `GET /api/assemblies/:id/landings?before=&limit=`                                        | `{ landings, hasMore }`, newest id first                                                                                    |
-| `POST /api/assemblies/:id/update-base`                                                   | `{ expectedRevision, expectedTip }` queues a base landing → `Assembly`                                                      |
-| `GET /api/assemblies/:id/finish`                                                         | `FinishPreview`: commit count and local/PR refusals plus PR draft                                                           |
-| `POST /api/assemblies/:id/finish`                                                        | `{ way: "merge", expectedTip }` → `Assembly`; `{ way: "pull_request", expectedTip, title?, body? }` → git-service `Task`    |
-| `PATCH /api/assemblies/:id/parts/:partId`                                                | `{ expectedRevision, dependsOn }` → `Assembly`                                                                              |
-| `POST /api/assemblies/:id/parts/:partId/{land,exclude,reland,adopt-branch,start-anyway}` | Explicit part action → `Assembly`; Exclude requires `{ expectedRevision }`                                                  |
-| `POST /api/assemblies/:id/parts/:partId/approve`                                         | `{ landingId, partHead }` → `Assembly`                                                                                      |
+| HTTP route                                                                               | Request / result                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/assemblies`                                                                   | `{ sourceTaskId, baseBranch?, contract?, parts: [{ ref, title?, prompt, agentId?, dependsOn? }], start? }` → 201 `Assembly`                                                                       |
+| `GET /api/assemblies[/:id]`                                                              | `Assembly[]` / `Assembly`                                                                                                                                                                         |
+| `PATCH /api/assemblies/:id`                                                              | `{ expectedRevision, contract?, paused?, checksMode? }` → `Assembly`                                                                                                                              |
+| `GET /api/assemblies/:id/landings?before=&limit=`                                        | `{ landings, hasMore }`, newest id first                                                                                                                                                          |
+| `POST /api/assemblies/:id/update-base`                                                   | `{ expectedRevision, expectedTip }` queues a base landing → `Assembly`                                                                                                                            |
+| `GET /api/assemblies/:id/finish`                                                         | `FinishPreview`: commit count and local/PR refusals plus PR draft                                                                                                                                 |
+| `POST /api/assemblies/:id/finish`                                                        | `{ way: "merge", expectedTip }` → `Assembly`; `{ way: "pull_request", expectedTip, title?, body? }` → git-service `Task`                                                                          |
+| `PATCH /api/assemblies/:id/parts/:partId`                                                | `{ expectedRevision, dependsOn }` → `Assembly`                                                                                                                                                    |
+| `GET /api/assemblies/:id/parts/:partId/adopt-branch`                                     | Read the branch name, HEAD, assembly revision and verified tip for Adopt confirmation                                                                                                             |
+| `POST /api/assemblies/:id/parts/:partId/{land,exclude,reland,adopt-branch,start-anyway}` | Explicit part action → `Assembly`; Exclude requires `{ expectedRevision }`; other actions require `{ expectedRevision, expectedTip }`; Adopt additionally requires `{ expectedBranch, partHead }` |
+| `POST /api/assemblies/:id/parts/:partId/approve`                                         | `{ landingId, partHead }` → `Assembly`                                                                                                                                                            |
 
 The public read contracts and event union are in `src/shared/contracts.ts`;
 `src/shared/assembly.ts` owns dependency cycle detection. `assembly.updated`
@@ -2573,3 +2581,9 @@ Real-git regression coverage and its limits are recorded in
 [ASSEMBLY_TESTING.md](ASSEMBLY_TESTING.md). Contract versions, agent contract
 editing, a dependency canvas, cross-repository assemblies, batched checks and
 flow integration blocks remain outside this version.
+
+Assembly consent is checked again after waiting for a worker or reading Git,
+before mutating metadata. Migration 082 stores queued base-update consent with
+the original revision/tip, the revision after queue bookkeeping and whether the
+worker has validated it. A queued operation whose snapshot changed is refused;
+recovery preserves the journal rather than inventing fresh user consent.

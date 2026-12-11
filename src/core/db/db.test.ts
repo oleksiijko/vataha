@@ -89,7 +89,12 @@ describe("migrations", () => {
       migrations
         .filter((migration) => migration.name.includes("assembly"))
         .map((migration) => migration.name),
-    ).toEqual(["075_assembly.sql", "076_assembly_recovery.sql", "077_assembly_review.sql"]);
+    ).toEqual([
+      "075_assembly.sql",
+      "076_assembly_recovery.sql",
+      "077_assembly_review.sql",
+      "082_assembly_consent.sql",
+    ]);
     for (const db of [fresh, incremental]) {
       for (const table of ["assemblies", "landings"]) {
         const columns = db

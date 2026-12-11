@@ -167,9 +167,16 @@ export async function harness(
     card: saved,
     part,
     newPart,
+    consent: () => ({
+      expectedRevision: service.get(card.id).revision,
+      expectedTip: service.get(card.id).verifiedTip,
+    }),
     log: () => pageLandings(db, card.id, { limit: 100 }).landings,
     async land(id: string) {
-      await service.land(card.id, id);
+      await service.land(card.id, id, {
+        expectedRevision: service.get(card.id).revision,
+        expectedTip: service.get(card.id).verifiedTip,
+      });
       await service.idle();
     },
   };

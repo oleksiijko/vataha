@@ -1,15 +1,18 @@
 import type {
+  AdoptAssemblyBranch,
   ApproveAssemblyPart,
   Assembly,
   AssemblyPartPatch,
   AssemblyPatch,
+  UpdateAssemblyBase,
 } from "@shared/contracts";
 import { useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { applyLocally, queryClient, reloadAfterConflict } from "@/lib/data";
 
 export type PartAction =
-  | Parameters<typeof api.assemblies.partAction>[2]
+  | { action: Parameters<typeof api.assemblies.partAction>[2]; consent: UpdateAssemblyBase }
+  | { adopt: AdoptAssemblyBranch }
   | { approve: ApproveAssemblyPart }
   | { exclude: Pick<AssemblyPatch, "expectedRevision"> }
   | AssemblyPartPatch;
@@ -24,8 +27,15 @@ export function usePartActions(assemblyId: string) {
     setStates((current) => ({ ...current, [partId]: { busy: true, error: null } }));
     try {
       let assembly: Assembly;
-      if (typeof action === "string")
-        assembly = await api.assemblies.partAction(assemblyId, partId, action);
+      if ("action" in action)
+        assembly = await api.assemblies.partAction(
+          assemblyId,
+          partId,
+          action.action,
+          action.consent,
+        );
+      else if ("adopt" in action)
+        assembly = await api.assemblies.adoptBranch(assemblyId, partId, action.adopt);
       else if ("exclude" in action)
         assembly = await api.assemblies.excludePart(assemblyId, partId, action.exclude);
       else if ("approve" in action)

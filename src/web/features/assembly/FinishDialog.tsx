@@ -33,12 +33,14 @@ export function FinishDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const busy = useRef(false);
-  const [confirming, setConfirming] = useState(false);
   const [reviewed, setReviewed] = useState<{
     preview: FinishPreview;
     expectedTip: string;
     revision: number;
+    baseBranch: string;
+    integrationBranch: string;
   } | null>(null);
+  const [confirming, setConfirming] = useState<typeof reviewed>(null);
   const mutation = useMutation({
     mutationKey: ["finish-assembly", assembly.taskId],
     mutationFn: (body: FinishAssembly) => api.assemblies.finish(assembly.taskId, body),
@@ -48,7 +50,7 @@ export function FinishDialog({
       else applyLocally({ t: "task.updated", task: result });
       void queryClient.invalidateQueries({ queryKey: STATE_KEY });
       toast("Integration finished");
-      setConfirming(false);
+      setConfirming(null);
       onOpenChange(false);
     },
     onSettled: () => {
@@ -61,6 +63,8 @@ export function FinishDialog({
       preview: await api.assemblies.previewFinish(assembly.taskId, signal),
       expectedTip: assembly.verifiedTip,
       revision: assembly.revision,
+      baseBranch: assembly.baseBranch,
+      integrationBranch: assembly.integrationBranch,
     }),
     enabled: open && !mutation.isPending,
     staleTime: 0,
@@ -68,6 +72,9 @@ export function FinishDialog({
   if (preview.data && preview.data !== reviewed && !mutation.isPending) setReviewed(preview.data);
   const refreshing =
     preview.isFetching || Boolean(preview.error) || reviewed?.revision !== assembly.revision;
+  const confirmationChanged =
+    confirming !== null &&
+    (confirming.revision !== assembly.revision || confirming.expectedTip !== assembly.verifiedTip);
   return (
     <Dialog
       open={open}
@@ -113,7 +120,7 @@ export function FinishDialog({
             refreshing={refreshing}
             saving={mutation.isPending}
             expectedTip={reviewed.expectedTip}
-            onMerge={() => setConfirming(true)}
+            onMerge={() => setConfirming(reviewed)}
             onSubmit={(body) => {
               if (busy.current || refreshing) return;
               busy.current = true;
@@ -128,25 +135,33 @@ export function FinishDialog({
         )}
       </DialogContent>
       <ConfirmDialog
-        open={confirming}
-        onOpenChange={setConfirming}
-        title={`Merge into ${assembly.baseBranch}?`}
+        open={confirming !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirming(null);
+        }}
+        title={`Merge into ${confirming?.baseBranch ?? assembly.baseBranch}?`}
         confirmLabel="Merge locally"
-        disabled={refreshing || Boolean(reviewed?.preview.merge.blocked) || mutation.isPending}
+        disabled={
+          confirmationChanged ||
+          refreshing ||
+          Boolean(reviewed?.preview.merge.blocked) ||
+          mutation.isPending
+        }
         onConfirm={async () => {
           if (busy.current) return;
-          if (!reviewed || refreshing)
+          if (!confirming || confirmationChanged || refreshing)
             throw new ApiError(409, "The integration changed. Read the finish preview again.");
-          if (reviewed.preview.merge.blocked)
+          if (reviewed?.preview.merge.blocked)
             throw new ApiError(409, reviewed.preview.merge.blocked);
           busy.current = true;
-          await mutation.mutateAsync({ way: "merge", expectedTip: reviewed.expectedTip });
+          await mutation.mutateAsync({ way: "merge", expectedTip: confirming.expectedTip });
         }}
       >
         <p>
-          Merge {reviewed?.preview.commits} {reviewed?.preview.commits === 1 ? "commit" : "commits"}{" "}
-          from <code className="font-mono break-all">{assembly.integrationBranch}</code> into{" "}
-          <code className="font-mono break-all">{assembly.baseBranch}</code> in the project's
+          Merge {confirming?.preview.commits}{" "}
+          {confirming?.preview.commits === 1 ? "commit" : "commits"} from{" "}
+          <code className="font-mono break-all">{confirming?.integrationBranch}</code> into{" "}
+          <code className="font-mono break-all">{confirming?.baseBranch}</code> in the project's
           folder.
         </p>
         {reviewed?.preview.merge.blocked && (
@@ -154,7 +169,12 @@ export function FinishDialog({
             <InlineCode text={reviewed.preview.merge.blocked} copy />
           </Callout>
         )}
-        {refreshing && !reviewed?.preview.merge.blocked && (
+        {confirmationChanged && (
+          <p role="alert">
+            The integration changed. Close this confirmation and review Finish again.
+          </p>
+        )}
+        {refreshing && !confirmationChanged && !reviewed?.preview.merge.blocked && (
           <p>Read the finish preview before confirming.</p>
         )}
       </ConfirmDialog>

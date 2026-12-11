@@ -564,6 +564,15 @@ in the shared confirmation, and reopening it captures the latest snapshot.
 Dependency removal sends the displayed revision. The existing layout and shared
 controls are unchanged.
 
+As built (assembly correctness re-review): Finish freezes the branch names,
+commit count and tip shown by its confirmation. A live change disables Merge
+and asks the user to close and review again. Adopt branch now reads and shows
+the exact branch name and HEAD in the shared confirmation before submitting
+that snapshot. These confirmations prevent a live update from changing what
+the user approves. Delivery reviews temporarily replace the free-form composer
+with Resend and Discard; they describe a saved delivery decision, not an agent
+question, because arbitrary text cannot answer that decision.
+
 All views use the shared kit, theme tokens and visible keyboard focus. The
 Integration view, log, contract, diffs and dialogs fit at 390 px; the board
 retains its existing horizontal column scrolling. Browser coverage combines

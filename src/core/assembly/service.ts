@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { dependencyCycle } from "@shared/assembly";
 import type { ProjectSettings } from "@shared/config";
 import type {
+  AdoptAssemblyBranch,
   ApproveAssemblyPart,
   Assembly,
   AssemblyPartPatch,
@@ -755,6 +756,14 @@ export function createAssemblyService(deps: AssemblyDeps) {
   }
 
   async function runBase(queued: Landing): Promise<void> {
+    const consent = store.baseConsent(queued.id);
+    if (consent) {
+      if (!consent.validated)
+        requireConsent(queued.assemblyId, { ...consent, expectedRevision: consent.queuedRevision });
+      else if (store.assembly(queued.assemblyId).verifiedTip !== consent.expectedTip)
+        throw refusal("The verified tip changed. Review Update from base again.");
+      store.saveBaseConsent(queued.id, { ...consent, validated: true });
+    }
     const task = card(queued.assemblyId);
     const assembly = get(task.id);
     const landing = log(queued.id, {
@@ -880,7 +889,9 @@ export function createAssemblyService(deps: AssemblyDeps) {
                   detail: "Integration stopped; queued for restart.",
                   endedAt: Date.now(),
                 });
-                store.enqueue(assemblyId, null);
+                const retry = store.enqueue(assemblyId, null);
+                const consent = store.baseConsent(next.id);
+                if (consent) store.saveBaseConsent(retry.id, consent);
               } else if (store.landing(next.id).status !== "landed")
                 log(next.id, { status: "refused", detail: messageOf(error), endedAt: Date.now() });
               if (!disposed) hold(assemblyId, `Base update failed: ${messageOf(error)}`);
@@ -957,7 +968,12 @@ export function createAssemblyService(deps: AssemblyDeps) {
     workers.set(assemblyId, work);
   }
 
-  async function queuePart(assemblyId: string, partId: string): Promise<void> {
+  async function queuePart(
+    assemblyId: string,
+    partId: string,
+    consent?: UpdateAssemblyBase,
+    resetHistory = false,
+  ): Promise<void> {
     const task = partTask(assemblyId, partId);
     if (
       disposed ||
@@ -969,13 +985,20 @@ export function createAssemblyService(deps: AssemblyDeps) {
     )
       return;
     if (!task.worktreePath) throw refusal("Start the part before landing its work.");
-    const count = await refreshPart(task);
+    const count = await git.commitsAhead(task.worktreePath, store.assembly(assemblyId).verifiedTip);
     const part = store.part(partId);
-    if (
-      count === 0 &&
-      part?.landedSha &&
-      !(await git.isAncestor(task.worktreePath, part.landedSha, "HEAD"))
-    ) {
+    const rewritten =
+      !resetHistory && part?.landedSha
+        ? !(await git.isAncestor(task.worktreePath, part.landedSha, "HEAD"))
+        : false;
+    const dirty = count === 0 ? await dirtyFiles(task) : [];
+    if (consent) requireConsent(assemblyId, consent);
+    if (resetHistory) {
+      store.savePart(partId, { landedSha: null, attempts: 0, approvedMerges: [] });
+      tasks.setByAssembly(partId, { status: "review", attention: null });
+    }
+    if (part && part.pendingCommits !== count) store.savePart(partId, { pendingCommits: count });
+    if (count === 0 && rewritten) {
       if (stopping.has(partId) || stopping.has(assemblyId) || !store.part(partId)) return;
       // This is a closed refusal, never visible to the worker as an empty queued landing.
       const landing = transaction(db, () =>
@@ -990,7 +1013,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
       hold(partId, text.REWRITTEN_TEXT);
       return;
     }
-    if (count === 0 && (await dirtyFiles(task)).length === 0) {
+    if (count === 0 && dirty.length === 0) {
       if (getAssemblyRecord(db, assemblyId)) announce(assemblyId);
       return;
     }
@@ -1138,7 +1161,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
     const current = store.assembly(id);
     requireRevision(current.revision, input.expectedRevision);
     if (input.expectedTip !== undefined && current.verifiedTip !== input.expectedTip)
-      throw refusal("The verified tip changed. Review Update from base again before continuing.");
+      throw refusal("The verified tip changed. Review the integration again before continuing.");
   }
 
   async function updatePart(
@@ -1428,18 +1451,28 @@ export function createAssemblyService(deps: AssemblyDeps) {
         return get(assemblyId);
       });
     },
-    async startAnyway(assemblyId: string, partId: string): Promise<Assembly> {
-      const part = get(assemblyId).parts.find((p) => p.taskId === partId);
-      if (!part || part.removedDependencies.length === 0)
-        throw refusal("This part has no removed dependency.");
-      await updatePart(assemblyId, partId, {
-        expectedRevision: get(assemblyId).revision,
-        dependsOn: part.dependsOn.filter(
-          (id) => !part.removedDependencies.some((d) => d.taskId === id),
-        ),
+    async startAnyway(
+      assemblyId: string,
+      partId: string,
+      input: UpdateAssemblyBase,
+    ): Promise<Assembly> {
+      requireConsent(assemblyId, input);
+      return exclusive(assemblyId, async () => {
+        requireConsent(assemblyId, input);
+        const part = get(assemblyId).parts.find((p) => p.taskId === partId);
+        if (!part || part.removedDependencies.length === 0)
+          throw refusal("This part has no removed dependency.");
+        store.savePart(partId, {
+          dependsOn: part.dependsOn.filter(
+            (id) => !part.removedDependencies.some((d) => d.taskId === id),
+          ),
+        });
+        // Reserve the start synchronously with the consent-bearing dependency change.
+        const start = tasks.begin(partId);
+        announce(assemblyId);
+        await start.done;
+        return get(assemblyId);
       });
-      await tasks.begin(partId).done;
-      return get(assemblyId);
     },
     async approve(
       assemblyId: string,
@@ -1486,26 +1519,59 @@ export function createAssemblyService(deps: AssemblyDeps) {
       await queuePart(assemblyId, partId);
       return get(assemblyId);
     },
-    async reland(assemblyId: string, partId: string): Promise<Assembly> {
-      requireOpen(assemblyId);
-      await exclusive(assemblyId, async () => {
-        const task = partTask(assemblyId, partId);
-        if (tasks.isActive(partId)) throw refusal("Wait for the part's turn before re-landing.");
-        store.savePart(partId, { landedSha: null, attempts: 0, approvedMerges: [] });
-        tasks.setByAssembly(task.id, { status: "review", attention: null });
-      });
-      await queuePart(assemblyId, partId);
-      return get(assemblyId);
-    },
-    async adoptBranch(assemblyId: string, partId: string): Promise<Assembly> {
-      requireOpen(assemblyId);
+    async reland(assemblyId: string, partId: string, input: UpdateAssemblyBase): Promise<Assembly> {
+      requireConsent(assemblyId, input);
       return exclusive(assemblyId, async () => {
+        requireConsent(assemblyId, input);
+        if (tasks.isActive(partId)) throw refusal("Wait for the part's turn before re-landing.");
+        await queuePart(assemblyId, partId, input, true);
+        return get(assemblyId);
+      });
+    },
+    async previewAdoptBranch(assemblyId: string, partId: string): Promise<AdoptAssemblyBranch> {
+      return exclusive(assemblyId, async () => {
+        requireOpen(assemblyId);
+        const assembly = get(assemblyId);
+        const task = partTask(assemblyId, partId);
+        if (!task.worktreePath || tasks.isActive(partId))
+          throw refusal("Wait for the part's turn before reviewing its branch.");
+        const expectedBranch = await git.currentBranch(task.worktreePath);
+        const partHead = await headOf(task.worktreePath);
+        if (!expectedBranch || !partHead)
+          throw refusal("A detached HEAD cannot be adopted. Switch to a local branch first.");
+        const input = {
+          expectedRevision: assembly.revision,
+          expectedTip: assembly.verifiedTip,
+          expectedBranch,
+          partHead,
+        };
+        requireConsent(assemblyId, input);
+        return input;
+      });
+    },
+    async adoptBranch(
+      assemblyId: string,
+      partId: string,
+      input: AdoptAssemblyBranch,
+    ): Promise<Assembly> {
+      requireConsent(assemblyId, input);
+      return exclusive(assemblyId, async () => {
+        requireConsent(assemblyId, input);
         const task = partTask(assemblyId, partId);
         if (!task.worktreePath || tasks.isActive(partId))
           throw refusal("Wait for the part's turn before adopting its branch.");
         const branch = await git.currentBranch(task.worktreePath);
-        if (!branch)
-          throw refusal("A detached HEAD cannot be adopted. Switch to a local branch first.");
+        const head = await headOf(task.worktreePath);
+        requireConsent(assemblyId, input);
+        if (
+          branch !== input.expectedBranch ||
+          head !== input.partHead ||
+          (await git.currentBranch(task.worktreePath)) !== branch
+        )
+          throw refusal("The part's branch or commit changed. Review Adopt branch again.");
+        requireConsent(assemblyId, input);
+        if (tasks.isActive(partId))
+          throw refusal("Wait for the part's turn before adopting its branch.");
         if (
           branch === get(assemblyId).baseBranch ||
           listTasks(db, { includeArchived: true }).some(
@@ -1521,12 +1587,21 @@ export function createAssemblyService(deps: AssemblyDeps) {
     async updateBase(assemblyId: string, input: UpdateAssemblyBase): Promise<Assembly> {
       transaction(db, () => {
         requireConsent(assemblyId, input);
-        if (!store.open(assemblyId).some((l) => l.kind === "base")) {
-          const landing = store.enqueue(assemblyId, null);
-          bus.emit("landing.updated", { landing });
-        }
+        if (store.open(assemblyId).some((l) => l.kind === "base"))
+          throw refusal(
+            "An Update from base is already queued. Wait for it before reviewing another.",
+          );
+        const landing = store.enqueue(assemblyId, null);
+        bus.emit("landing.updated", { landing });
+        announce(assemblyId);
+        // Queue bookkeeping changes the revision itself. Retain the original consent
+        // and the resulting revision, so any subsequent change invalidates the queue.
+        store.saveBaseConsent(landing.id, {
+          ...input,
+          queuedRevision: get(assemblyId).revision,
+          validated: false,
+        });
       });
-      announce(assemblyId);
       kick(assemblyId);
       return get(assemblyId);
     },
@@ -1571,12 +1646,15 @@ export function createAssemblyService(deps: AssemblyDeps) {
         }
       });
     },
-    async land(assemblyId: string, partId: string): Promise<Assembly> {
-      requireOpen(assemblyId);
-      partTask(assemblyId, partId);
-      if (store.part(partId)?.excluded) throw refusal("This part is excluded from integration.");
-      await queuePart(assemblyId, partId);
-      return get(assemblyId);
+    async land(assemblyId: string, partId: string, input: UpdateAssemblyBase): Promise<Assembly> {
+      requireConsent(assemblyId, input);
+      return exclusive(assemblyId, async () => {
+        requireConsent(assemblyId, input);
+        partTask(assemblyId, partId);
+        if (store.part(partId)?.excluded) throw refusal("This part is excluded from integration.");
+        await queuePart(assemblyId, partId, input);
+        return get(assemblyId);
+      });
     },
     async beforeTurn(session: Session, fresh: boolean, replay = false): Promise<string | null> {
       const taskId = session.taskId;
@@ -1708,6 +1786,8 @@ export function createAssemblyService(deps: AssemblyDeps) {
                 const task = landing.partId ? getTask(db, landing.partId) : null;
                 if (landing.kind === "base" || task) {
                   const queued = store.enqueue(assembly.taskId, task);
+                  const consent = store.baseConsent(landing.id);
+                  if (consent) store.saveBaseConsent(queued.id, consent);
                   bus.emit("landing.updated", { landing: queued });
                 }
               }

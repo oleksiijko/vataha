@@ -2056,6 +2056,18 @@ export const updateAssemblyBaseSchema = revisionInputSchema.extend({
 });
 export type UpdateAssemblyBase = z.infer<typeof updateAssemblyBaseSchema>;
 
+/** Part mutations use the same reviewed assembly snapshot as a base update. */
+export const adoptAssemblyBranchSchema = updateAssemblyBaseSchema.extend({
+  expectedBranch: z.string().min(1),
+  partHead: z.string().min(1),
+});
+export type AdoptAssemblyBranch = z.infer<typeof adoptAssemblyBranchSchema>;
+
+export const queuedAssemblyConsentSchema = updateAssemblyBaseSchema.extend({
+  queuedRevision: revisionSchema,
+  validated: z.boolean(),
+});
+
 /** `before` is a landing id; pages go backwards from the newest landing. */
 export const landingsQuerySchema = pageQuery(z.coerce.number().int().positive());
 export type LandingsQuery = z.infer<typeof landingsQuerySchema>;

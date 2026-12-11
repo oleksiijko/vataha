@@ -1,4 +1,5 @@
 import {
+  adoptAssemblyBranchSchema,
   approveAssemblyPartSchema,
   assemblyPartPatchSchema,
   assemblyPatchSchema,
@@ -38,7 +39,6 @@ export function assemblyRoutes({
   const partActions = {
     land: assemblies.land,
     reland: assemblies.reland,
-    "adopt-branch": assemblies.adoptBranch,
     "start-anyway": assemblies.startAnyway,
   };
   return [
@@ -131,12 +131,38 @@ export function assemblyRoutes({
           ),
         ),
     },
+    {
+      method: "GET",
+      path: "/api/assemblies/:id/parts/:partId/adopt-branch",
+      waits: true,
+      handler: async ({ params }) =>
+        json(await assemblies.previewAdoptBranch(id(params.id), id(params.partId))),
+    },
+    {
+      method: "POST",
+      path: "/api/assemblies/:id/parts/:partId/adopt-branch",
+      waits: true,
+      handler: async ({ req, params }) =>
+        json(
+          await assemblies.adoptBranch(
+            id(params.id),
+            id(params.partId),
+            await readBody(req, adoptAssemblyBranchSchema),
+          ),
+        ),
+    },
     ...Object.entries(partActions).map(([action, run]) => ({
       method: "POST" as const,
       path: `/api/assemblies/:id/parts/:partId/${action}`,
       waits: true as const,
-      handler: async ({ params }: RouteContext) =>
-        json(await run(id(params.id), id(params.partId))),
+      handler: async ({ req, params }: RouteContext) =>
+        json(
+          await run(
+            id(params.id),
+            id(params.partId),
+            await readBody(req, updateAssemblyBaseSchema),
+          ),
+        ),
     })),
   ];
 }

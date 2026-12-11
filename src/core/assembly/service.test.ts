@@ -323,7 +323,7 @@ test("delete during a landing waits and its safeguard counts every family branch
   writeFiles(p.worktreePath, { "new.ts": "new\n" });
   await commitAll(p.worktreePath, "New work");
   const control = controlledCheck(h, "wait");
-  await h.service.land(h.card.id, p.id);
+  await h.service.land(h.card.id, p.id, h.consent());
   await until(() => control.runs() > 0);
   let deleted = false;
   const deletion = h.tasks.remove(p.id).then(() => {
@@ -375,7 +375,7 @@ test("a flaky combined check reruns exactly once and a CAS refusal never overwri
   writeFiles(p.worktreePath, { "more.ts": "more\n" });
   await commitAll(p.worktreePath, "More work");
   control.set("wait");
-  await h.service.land(h.card.id, p.id);
+  await h.service.land(h.card.id, p.id, h.consent());
   await until(() => control.runs() === 3);
   const external = await gitOk(h.repo, [
     "commit-tree",
@@ -858,7 +858,7 @@ test("a queued part that starts a turn is skipped and requeued only after a comp
     expectedRevision: h.service.get(h.card.id).revision,
     paused: true,
   });
-  await h.service.land(h.card.id, p.id);
+  await h.service.land(h.card.id, p.id, h.consent());
   await h.tasks.send(p.id, "Keep working");
   await h.service.update(h.card.id, {
     expectedRevision: h.service.get(h.card.id).revision,
@@ -926,7 +926,7 @@ test("shutdown before a check starts is bounded and leaves the landing queued fo
   const control = controlledCheck(h, "wait");
   writeFiles(p.worktreePath, { "new.ts": "new\n" });
   const head = await commitAll(p.worktreePath, "New work");
-  await h.service.land(h.card.id, p.id);
+  await h.service.land(h.card.id, p.id, h.consent());
   const stopped = h.service.dispose();
   const bounded = await Promise.race([
     stopped.then(() => true),
@@ -1355,7 +1355,7 @@ test("consent is rechecked after waiting for a running landing, without partiall
   writeFiles(p.worktreePath, { "api-new.ts": "API\n" });
   await commitAll(p.worktreePath, "API");
   const check = controlledCheck(h, "wait");
-  await h.service.land(h.card.id, p.id);
+  await h.service.land(h.card.id, p.id, h.consent());
   await until(() => check.runs() > 0);
   const reviewed = h.service.get(h.card.id);
   const changes = Promise.allSettled([
@@ -1403,7 +1403,7 @@ test("Exclude revalidates consent after waiting for a landing", async () => {
   writeFiles(p.worktreePath, { "new.ts": "new\n" });
   await commitAll(p.worktreePath, "New work");
   const check = controlledCheck(h, "wait");
-  await h.service.land(h.card.id, p.id);
+  await h.service.land(h.card.id, p.id, h.consent());
   await until(() => check.runs() === 1);
   const reviewed = h.service.get(h.card.id);
   const result = h.service.exclude(h.card.id, p.id, { expectedRevision: reviewed.revision }).then(
@@ -1496,14 +1496,14 @@ test("explicit branch adoption and re-land allow recovery without changing anoth
   await gitOk(a.worktreePath, ["switch", "-c", "agent-choice"]);
   writeFiles(a.worktreePath, { "api-new.ts": "API\n" });
   await commitAll(a.worktreePath, "API");
-  await h.service.adoptBranch(h.card.id, a.id);
+  await h.service.adoptBranch(h.card.id, a.id, await h.service.previewAdoptBranch(h.card.id, a.id));
   expect(getTask(h.db, a.id)?.branch).toBe("agent-choice");
   await h.land(a.id);
   writeFiles(a.worktreePath, { "api-new.ts": "rewritten\n" });
   await gitOk(a.worktreePath, ["commit", "-a", "--amend", "--no-edit"]);
   await h.land(a.id);
   expect(getTask(h.db, a.id)?.attention?.kind).toBe("landing");
-  await h.service.reland(h.card.id, a.id);
+  await h.service.reland(h.card.id, a.id, h.consent());
   await h.service.idle();
   expect(assemblyStore(h.db).part(a.id)?.landedSha).toBeNull();
   expect(h.log()[0]?.status).toBe("conflict");
@@ -1522,7 +1522,7 @@ test("setup reruns after a manifest landing and an archive waits for its complet
     .run(h.project.id, `"${process.execPath}" "${script}"`);
   writeFiles(p.worktreePath, { "package.json": "{}\n" });
   await commitAll(p.worktreePath, "Manifest");
-  await h.service.land(h.card.id, p.id);
+  await h.service.land(h.card.id, p.id, h.consent());
   await until(() => control.runs() === 1);
   let archived = false;
   const work = h.tasks.archive(h.card.id).then(() => {
@@ -1664,8 +1664,12 @@ test("SQL directives inside diff hunks cannot hide dropped integration lines", a
   expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
 });
 
-for (const manual of [false, true]) {
-  test(`custom merge drivers are held before ${manual ? "remerge inspection" : "automatic sync"}`, async () => {
+for (const { manual, driverName } of [
+  { manual: false, driverName: "ours" },
+  { manual: true, driverName: "ours" },
+  ...["set", "unset", "unspecified", "union"].map((driverName) => ({ manual: false, driverName })),
+]) {
+  test(`custom merge drivers (${driverName}) are held before ${manual ? "remerge inspection" : "automatic sync"}`, async () => {
     const h = await harness(null, [], { "audit.txt": "base\n" });
     const a = await h.part("Protected integration");
     const b = await h.part("Custom driver");
@@ -1674,9 +1678,13 @@ for (const manual of [false, true]) {
     const driver = join(h.dataDir, "ours.cjs");
     const marker = join(h.dataDir, "driver-ran");
     writeFileSync(driver, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`);
-    await gitOk(h.repo, ["config", "merge.ours.driver", `"${process.execPath}" "${driver}"`]);
+    await gitOk(h.repo, [
+      "config",
+      `merge.${driverName}.driver`,
+      `"${process.execPath}" "${driver}"`,
+    ]);
     writeFiles(b.worktreePath, {
-      ".gitattributes": "api.ts merge=ours\n",
+      ".gitattributes": `api.ts merge=${driverName}\n`,
       "api.ts": "OURS\n",
       ...(manual ? { "audit.txt": "OUR_AUDIT\n" } : {}),
     });
@@ -1698,3 +1706,101 @@ for (const manual of [false, true]) {
     expect(existsSync(marker)).toBe(false);
   });
 }
+
+test("queued Update from base rechecks consent after a part advances the tip", async () => {
+  const h = await harness();
+  const p = await h.part("Part before base");
+  writeFiles(p.worktreePath, { "part.txt": "part\n" });
+  await commitAll(p.worktreePath, "Part work");
+  writeFiles(h.repo, { "base.txt": "base\n" });
+  await commitAll(h.repo, "Base work");
+  const control = controlledCheck(h, "wait");
+  await h.service.land(h.card.id, p.id, h.consent());
+  await until(() => control.runs() === 1);
+  const reviewed = h.service.get(h.card.id);
+  try {
+    await h.service.updateBase(h.card.id, {
+      expectedRevision: reviewed.revision,
+      expectedTip: reviewed.verifiedTip,
+    });
+  } finally {
+    control.set("pass");
+  }
+  await h.service.idle();
+  const part = h.log().find((entry) => entry.partId === p.id);
+  expect(part?.status).toBe("landed");
+  expect(h.log().find((entry) => entry.kind === "base")?.status).toBe("refused");
+  expect(h.service.get(h.card.id).verifiedTip).toBe(part?.tipAfter ?? "");
+});
+
+for (const action of ["land", "reland", "adoptBranch", "startAnyway"] as const) {
+  test(`${action} rechecks reviewed consent after waiting for a running check`, async () => {
+    const h = await harness();
+    const a = await h.part("Checking part");
+    const b = await h.part("Reviewed part");
+    writeFiles(a.worktreePath, { "checking.txt": "checked\n" });
+    await commitAll(a.worktreePath, "Checked work");
+    writeFiles(b.worktreePath, { "reviewed.txt": "reviewed\n" });
+    await commitAll(b.worktreePath, "Reviewed work");
+    const control = controlledCheck(h, "wait");
+    await h.service.land(h.card.id, a.id, h.consent());
+    await until(() => control.runs() > 0);
+    const input = {
+      ...h.consent(),
+      expectedBranch: b.branch ?? "",
+      partHead: (await headOf(b.worktreePath)) ?? "",
+    };
+    const before = assemblyStore(h.db).part(b.id);
+    const pending = h.service[action](h.card.id, b.id, input).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    control.set("pass");
+    const failure = await pending;
+    expect(failure).toBeInstanceOf(Error);
+    expect(String(failure)).toContain("changed");
+    expect(assemblyStore(h.db).part(b.id)).toEqual(before);
+    expect(h.log().filter((entry) => entry.partId === b.id)).toEqual([]);
+  });
+}
+
+test("Adopt branch is bound to both the reviewed branch name and HEAD", async () => {
+  const h = await harness();
+  const p = await h.part("Branch drift");
+  await gitOk(p.worktreePath, ["switch", "-c", "reviewed"]);
+  const input = await h.service.previewAdoptBranch(h.card.id, p.id);
+  await gitOk(p.worktreePath, ["switch", "-c", "different"]);
+  await expect(h.service.adoptBranch(h.card.id, p.id, input)).rejects.toThrow(
+    "branch or commit changed",
+  );
+  await gitOk(p.worktreePath, ["switch", "reviewed"]);
+  writeFiles(p.worktreePath, { "new.txt": "unreviewed\n" });
+  await commitAll(p.worktreePath, "Unreviewed head");
+  await expect(h.service.adoptBranch(h.card.id, p.id, input)).rejects.toThrow(
+    "branch or commit changed",
+  );
+  expect(getTask(h.db, p.id)?.branch).toBe(p.branch);
+});
+
+test("queued Update from base retains consent across restart and rejects later edits", async () => {
+  const h = await harness();
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    paused: true,
+  });
+  writeFiles(h.repo, { "base.txt": "new base\n" });
+  await commitAll(h.repo, "Base work");
+  const consent = h.consent();
+  await h.service.updateBase(h.card.id, consent);
+  const queued = h.log()[0];
+  if (!queued) throw new Error("Missing queue entry");
+  expect(assemblyStore(h.db).baseConsent(queued.id)).toMatchObject(consent);
+  await h.restart();
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    paused: false,
+  });
+  await h.service.idle();
+  expect(h.log()[0]?.status).toBe("refused");
+  expect(h.service.get(h.card.id).verifiedTip).toBe(consent.expectedTip);
+});

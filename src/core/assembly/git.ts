@@ -155,19 +155,20 @@ async function mergeDriverRefusal(worktree: string, revisions: string[]): Promis
   // attributes edit must not hide the driver used by an earlier resolution.
   for (const source of [null, ...revisions]) {
     for (let offset = 0; offset < files.length; offset += 100) {
-      const attributes = nulList(
+      const attributes = (
         await gitOk(worktree, [
           "check-attr",
+          "--all",
           "-z",
           ...(source ? [`--source=${source}`] : []),
-          "merge",
           "--",
           ...files.slice(offset, offset + 100),
-        ]),
-      );
+        ])
+      ).split("\0");
       for (let index = 0; index < attributes.length; index += 3) {
-        const value = attributes[index + 2];
-        if (value && !["unspecified", "set", "unset"].includes(value))
+        // --all distinguishes an absent rule from a driver literally named "unspecified".
+        // Hold boolean merge rules too: Git prints them like drivers named "set"/"unset".
+        if (attributes[index + 1] === "merge")
           return `The merge driver for ${attributes[index]} cannot be checked automatically. Merge manually and review the resolution before approving it.`;
       }
     }

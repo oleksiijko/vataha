@@ -9,12 +9,14 @@ import {
 } from "@shared/config";
 import {
   type AddRoomMember,
+  type AdoptAssemblyBranch,
   type AdvisorDays,
   type AgentPatch,
   type ApproveAssemblyPart,
   type ApproveGate,
   type AssemblyPartPatch,
   type AssemblyPatch,
+  adoptAssemblyBranchSchema,
   advisorViewSchema,
   agentRecordSchema,
   agentSchema,
@@ -235,12 +237,27 @@ export const api = {
     partAction: (
       assemblyId: string,
       partId: string,
-      action: "land" | "reland" | "adopt-branch" | "start-anyway",
+      action: "land" | "reland" | "start-anyway",
+      body: UpdateAssemblyBase,
     ) =>
       request(
         "POST",
         `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/${action}`,
         assemblySchema,
+        { body },
+      ),
+    previewAdoptBranch: (assemblyId: string, partId: string) =>
+      request(
+        "GET",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/adopt-branch`,
+        adoptAssemblyBranchSchema,
+      ),
+    adoptBranch: (assemblyId: string, partId: string, body: AdoptAssemblyBranch) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/adopt-branch`,
+        assemblySchema,
+        { body },
       ),
     excludePart: (
       assemblyId: string,

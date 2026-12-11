@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
+  adoptAssemblyBranchSchema,
   approveAssemblyPartSchema,
   assemblyPartPatchSchema,
   assemblyPatchSchema,
@@ -11,6 +12,7 @@ import {
   landingsPageSchema,
   newAssemblySchema,
   taskSchema,
+  updateAssemblyBaseSchema,
 } from "../src/shared/contracts";
 import { ASSEMBLY_PARTS_MAX, CONTRACT_MAX } from "../src/shared/limits";
 import {
@@ -105,7 +107,28 @@ for (const action of [
       const harness = await serveAssembly(page, fixture);
       const reason = `Cannot ${action}: run \`git status\` in the part's folder first.`;
       await page.route(`**/parts/${part.taskId}/${action}`, async (route) => {
+        if (action === "adopt-branch" && route.request().method() === "GET")
+          return route.fulfill({
+            json: adoptAssemblyBranchSchema.parse({
+              expectedRevision: harness.fixture.assembly.revision,
+              expectedTip: harness.fixture.assembly.verifiedTip,
+              expectedBranch: "reviewed-branch",
+              partHead: "e".repeat(40),
+            }),
+          });
         expect(route.request().method()).toBe("POST");
+        if (["land", "reland", "start-anyway"].includes(action))
+          expect(updateAssemblyBaseSchema.parse(route.request().postDataJSON())).toEqual({
+            expectedRevision: harness.fixture.assembly.revision,
+            expectedTip: harness.fixture.assembly.verifiedTip,
+          });
+        if (action === "adopt-branch")
+          expect(adoptAssemblyBranchSchema.parse(route.request().postDataJSON())).toEqual({
+            expectedRevision: harness.fixture.assembly.revision,
+            expectedTip: harness.fixture.assembly.verifiedTip,
+            expectedBranch: "reviewed-branch",
+            partHead: "e".repeat(40),
+          });
         if (action === "approve")
           expect(approveAssemblyPartSchema.parse(route.request().postDataJSON())).toEqual({
             landingId: part.lastLanding?.id,
@@ -158,6 +181,11 @@ for (const action of [
             "adopt-branch": "Adopt branch",
           }[action],
         );
+      if (action === "adopt-branch") {
+        const confirm = page.getByRole("alertdialog");
+        await expect(confirm).toContainText("reviewed-branch");
+        await confirm.getByRole("button", { name: "Adopt branch", exact: true }).click();
+      }
       if (action === "exclude") {
         const confirm = page.getByRole("alertdialog");
         await expect(confirm).toContainText("what it already landed stays");
@@ -165,7 +193,7 @@ for (const action of [
       }
       if (refused) {
         const alert =
-          action === "exclude"
+          action === "exclude" || action === "adopt-branch"
             ? page.getByRole("alertdialog")
             : page.getByTestId(`part-${part.taskId}`);
         await expect(alert).toContainText(`Cannot ${action}: run`);
@@ -766,7 +794,8 @@ test("Finish preview failure recovers; a live refusal stops an already open conf
   harness.fixture.preview.commits = 8;
   harness.fixture.preview.merge.blocked = "The base moved. Update from base first.";
   harness.send({ t: "assembly.updated", assembly: harness.update() });
-  await expect(confirm).toContainText("Merge 8 commits");
+  await expect(confirm).toContainText("Merge 7 commits");
+  await expect(confirm).toContainText("The integration changed");
   await expect(
     confirm.getByText("The base moved. Update from base first.", { exact: true }),
   ).toBeVisible();

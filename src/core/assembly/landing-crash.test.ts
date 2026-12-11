@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { REVISION_CONFLICT } from "@shared/revision";
 import { z } from "zod";
 import { getTask } from "../db/rows";
 import { bunChildArgs } from "../platform/bun-child";
@@ -17,9 +18,20 @@ const fixtureSchema = z.object({
   dependentId: z.string(),
   head: z.string(),
   branch: z.string(),
+  protectedTip: z.string(),
+  guarded: z.boolean(),
 });
 
-for (const kind of ["part", "base"] as const) {
+for (const kind of [
+  "part",
+  "base",
+  "sql",
+  "driver-sync",
+  "driver-resolution",
+  "symlink",
+  "ignored-output",
+  "queued-base",
+] as const) {
   test(`process-crash sweep recovers every persisted ${kind} landing checkpoint`, async () => {
     let checkpoints: string[] = [];
     // Target 0 records the real path. Each following process dies at the next write on it.
@@ -50,7 +62,8 @@ for (const kind of ["part", "base"] as const) {
             new Response(child.stderr).text(),
             new Response(child.stdout).text(),
           ]);
-          expect(stderr, `${kind} checkpoint ${target}`).toBe("");
+          if (kind === "driver-resolution" && stderr) expect(stderr).toContain("merge driver");
+          else expect(stderr, `${kind} checkpoint ${target}`).toBe("");
           expect(code, `${kind} checkpoint ${target}`).toBe(target === 0 ? 0 : 77);
         } finally {
           await stopProcessTree(child);
@@ -64,10 +77,12 @@ for (const kind of ["part", "base"] as const) {
           .parse(JSON.parse(readFileSync(join(output, "checkpoints.json"), "utf8")));
         if (target === 0) {
           checkpoints = trace;
-          expect(checkpoints).toContain("ref advanced");
-          expect(checkpoints).toContain("progress saved");
+          if (!fixture.guarded) {
+            expect(checkpoints).toContain("ref advanced");
+            expect(checkpoints).toContain("progress saved");
+          }
           expect(checkpoints).toContain("transaction committed");
-          expect(checkpoints).toContain("folder detached");
+          if (!fixture.guarded) expect(checkpoints).toContain("folder detached");
         } else expect(trace).toEqual(checkpoints.slice(0, target));
         const core = await startTestCore(
           { dataDir: fixture.dataDir },
@@ -78,6 +93,41 @@ for (const kind of ["part", "base"] as const) {
         try {
           await core.services.assemblies.idle();
           const assembly = core.services.assemblies.get(fixture.assemblyId);
+          const baseRefused =
+            kind === "base" &&
+            core.db
+              .query<{ detail: string }, [string]>(
+                "SELECT detail FROM landings WHERE assembly_id=?1 AND kind='base' AND status='refused'",
+              )
+              .get(fixture.assemblyId);
+          if (baseRefused) expect(baseRefused.detail).toBe(REVISION_CONFLICT);
+          if (fixture.guarded || baseRefused) {
+            expect(assembly.verifiedTip).toBe(fixture.protectedTip);
+            expect((await gitOk(fixture.repo, ["rev-parse", fixture.branch])).trim()).toBe(
+              fixture.protectedTip,
+            );
+            if (kind === "queued-base" && assembly.paused) {
+              await core.services.assemblies.update(assembly.taskId, {
+                expectedRevision: core.services.assemblies.get(assembly.taskId).revision,
+                paused: false,
+              });
+              await core.services.assemblies.idle();
+            }
+            await core.services.assemblies.recover();
+            await core.services.assemblies.idle();
+            expect(core.services.assemblies.get(fixture.assemblyId).verifiedTip).toBe(
+              fixture.protectedTip,
+            );
+            if (kind === "sql") {
+              const held = core.db
+                .query<{ dropped_lines: string }, [string]>(
+                  "SELECT dropped_lines FROM landings WHERE part_id=?1 AND status='held_resolution' ORDER BY id DESC LIMIT 1",
+                )
+                .get(fixture.partId);
+              expect(held?.dropped_lines).toContain("-- name: ProtectedQuery :one");
+            }
+            continue;
+          }
           expect(assembly.parts.find((part) => part.taskId === fixture?.partId)?.landedSha).toBe(
             fixture.head,
           );
