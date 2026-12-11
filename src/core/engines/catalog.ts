@@ -10,6 +10,7 @@ import type {
 import pkg from "../../../package.json" with { type: "json" };
 import { isInside } from "../platform/paths";
 import { resolveExecutable, runFor } from "../platform/process";
+import { engineEnvironment } from "./environment";
 import { isRecord, str } from "./exec/common";
 
 /** How long model discovery may take before the curated list is used. */
@@ -435,7 +436,7 @@ export async function execReadiness(
   const exec = definition.exec;
   if (!exec || !status.installed) return { status, discovered: [] };
   const catalog = EXEC_CATALOGS[exec.adapter];
-  const env = { ...process.env, ...exec.env };
+  const env = engineEnvironment(exec);
   const binary = resolveExecutable(exec.command, env);
   if (!binary) return { status, discovered: [] };
   const [loggedIn, discovered] = await Promise.all([
@@ -443,7 +444,12 @@ export async function execReadiness(
     probe.discoverModels(exec.adapter, binary, env),
   ]);
   const notices: string[] = [];
-  if (loggedIn === false) notices.push(`Not signed in. ${catalog.loginHint}`);
+  if (loggedIn === false)
+    notices.push(
+      definition.account
+        ? "Not signed in. Use this account's sign-in command in Settings → Engines."
+        : `Not signed in. ${catalog.loginHint}`,
+    );
   // Against the curated default: an older CLI does not even list it.
   const model = catalog.models.find((m) => m.id === catalog.defaultModel);
   if (model?.minVersion && !versionSatisfies(status.version, model.minVersion)) {

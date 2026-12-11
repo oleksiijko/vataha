@@ -45,7 +45,7 @@ test.describe("agents, injected states", () => {
     );
     await expect(sheet.getByText("Waits for your answer")).toBeVisible();
 
-    await sheet.getByLabel("Model").click();
+    await sheet.getByLabel("Model", { exact: true }).click();
     await expect(page.getByRole("option", { name: "Opus" })).toBeVisible();
     await page.getByRole("option", { name: "Sonnet" }).click();
     await sheet.getByText("Advanced").click();
@@ -58,7 +58,7 @@ test.describe("agents, injected states", () => {
     await expect(sheet.getByText("npm install -g @openai/codex")).toBeVisible();
     await expect(sheet.getByRole("button", { name: "Check again" })).toBeVisible();
     await expect(sheet.getByText("Advanced")).toBeHidden();
-    await expect(sheet.getByText("Codex lists its models after it has run a task")).toBeVisible();
+    await expect(sheet.getByText("Models not known yet")).toBeVisible();
     await shoot(page, "agent-editor-not-installed");
 
     await page.keyboard.press("Escape");
@@ -189,14 +189,14 @@ test.describe("agents, injected states", () => {
     ).toBeVisible();
     await expect(sheet.getByText("codex login")).toBeVisible();
 
-    await sheet.getByLabel("Model").click();
+    await sheet.getByLabel("Model", { exact: true }).click();
     await page.getByRole("option", { name: "Fast" }).click();
     await sheet.getByText("Advanced").click();
     await sheet.getByLabel("Effort", { exact: true }).click();
     await expect(page.getByRole("option", { name: "Low" })).toBeVisible();
     await expect(page.getByRole("option", { name: "High" })).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await sheet.getByLabel("Model").click();
+    await sheet.getByLabel("Model", { exact: true }).click();
     await page.getByRole("option", { name: "Deep" }).click();
     await sheet.getByLabel("Effort", { exact: true }).click();
     await expect(page.getByRole("option", { name: "High" })).toBeVisible();

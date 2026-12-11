@@ -28,6 +28,23 @@ import { ExecSession } from "./exec-session";
 
 const LAUNCH_STDIO = join(import.meta.dir, "launch-stdio.ts");
 
+test("command-line accounts use their private home on every turn", async () => {
+  const h = setup("codex", {
+    launchExtras: () => ({ args: [], env: { HOME: "wrong-home", CODEX_API_KEY: "fixture-key" } }),
+  });
+  const account = h.engines.addAccount({ engineId: "fake-codex", name: "Work", command: null });
+  const session = h.create({ engineId: account.id });
+  for (let turn = 0; turn < 2; turn++) {
+    expect((await h.turn(session.id, "echo-var: HOME\necho-var: CODEX_API_KEY")).status).toBe(
+      "completed",
+    );
+  }
+  const replies = h.items(session.id).filter((item) => item.kind === "agent_message");
+  expect(replies).toHaveLength(2);
+  for (const reply of replies)
+    expect(reply.text).toBe(`env:HOME=${account.account?.directory}\nenv:CODEX_API_KEY unset`);
+});
+
 const cleanups: (() => void | Promise<void>)[] = [];
 const dirs: string[] = [];
 afterEach(async () => {
@@ -78,6 +95,7 @@ function setup(
   cleanups.push(() => db.close());
   const bus = createBus();
   const engines = createEngineRegistry({ db, bus, builtins: [builtin] });
+  cleanups.push(() => engines.dispose());
   const make = () => {
     const manager = createSessionManager({ db, bus, engines, dataDir, ...overrides });
     cleanups.push(() => manager.stopAll());
@@ -261,7 +279,7 @@ test("a session keeps the driver it was created with; a new one takes the new dr
   const before = h.create();
   expect((await h.turn(before.id, "reply: from exec")).status).toBe("completed");
   const thread = h.engineSessionId(before.id);
-  h.engines.setDriver("fake-codex", "acp");
+  h.engines.setDriver("fake-codex", "acp", 1);
   await h.sessions.stop(before.id);
   expect((await h.turn(before.id, "echo-argv")).status).toBe("completed");
   expect(answers(h.items(before.id)).at(-1)).toContain('"resume"');

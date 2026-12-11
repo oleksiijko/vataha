@@ -64,6 +64,36 @@ describe("detectEngine", () => {
     expect(status.problem).toContain("exited with code 1");
   });
 
+  test("Claude sign-in checks use the account environment and keep unknown responses distinct", async () => {
+    const dir = makeTempDir();
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const account = {
+      ...definition("account-claude", process.execPath),
+      account: { engineId: "claude-code", name: "Test", directory: dir, command: null },
+      launch: { command: process.execPath, args: [], env: { CLAUDE_CONFIG_DIR: dir } },
+    };
+    for (const [auth, loggedIn] of [
+      [{ code: 0, out: '{"authMethod":"claude.ai","email":"fixture"}' }, true],
+      [{ code: 1, out: '{"authMethod":"none"}' }, false],
+      [{ code: 1, out: '{"authMethod":"claude.ai"}' }, null],
+      [{ code: 0, out: "Old CLI help" }, null],
+      [null, null],
+    ] as const) {
+      const status = await detectEngine(account, ["--version"], {
+        runAuthStatus: async (argv, env) => {
+          expect(argv.slice(1)).toEqual(["auth", "status"]);
+          expect(env.CLAUDE_CONFIG_DIR).toBe(dir);
+          return auth;
+        },
+      });
+      expect(status.loggedIn).toBe(loggedIn);
+      expect(status.notice).toEqual(
+        loggedIn === null ? expect.stringContaining("could not be checked") : null,
+      );
+      expect(JSON.stringify(status)).not.toContain("fixture");
+    }
+  });
+
   test("gives up on a version command that hangs", async () => {
     const started = Date.now();
     const status = await detectEngine(
@@ -169,9 +199,9 @@ describe("engine registry", () => {
     const again = createEngineRegistry({ db, bus, builtins: [builtin("one")], detect });
     expect(again.get("mine")?.models).toEqual([{ id: "m", name: "M", description: null }]);
 
-    expect(() => again.removeCustom("one")).toThrow("built-in");
-    expect(() => again.removeCustom("other")).toThrow("No custom engine");
-    again.removeCustom("mine");
+    expect(() => again.removeCustom("one", 1)).toThrow("built-in");
+    expect(() => again.removeCustom("other", 1)).toThrow("No custom engine");
+    again.removeCustom("mine", 1);
     expect(again.get("mine")).toBeNull();
     expect(removed).toEqual(["mine"]);
   });
@@ -286,12 +316,12 @@ describe("engine registry", () => {
     expect(exec?.status).toMatchObject({ loggedIn: false, notice: "checked codex" });
     expect(exec?.models[0]?.id).toBe("gpt-7");
 
-    expect(registry.setDriver("codex", "acp").driver).toBe("acp");
+    expect(registry.setDriver("codex", "acp", 1).driver).toBe("acp");
     await registry.refresh("codex");
     expect(launched.at(-1)).toContain("codex-acp");
     expect(make().get("codex")?.driver).toBe("acp");
-    expect(() => registry.setDriver("codex", "exec")).not.toThrow();
-    expect(() => make().setDriver("nope", "exec")).toThrow("Unknown engine");
+    expect(() => registry.setDriver("codex", "exec", 2)).not.toThrow();
+    expect(() => make().setDriver("nope", "exec", 1)).toThrow("Unknown engine");
   });
 
   test("refuses a driver the engine lacks", () => {
@@ -300,7 +330,7 @@ describe("engine registry", () => {
       bus: createBus(),
       builtins: [fakeEngine()],
     });
-    expect(() => registry.setDriver("fake", "exec")).toThrow("has no exec driver");
+    expect(() => registry.setDriver("fake", "exec", 1)).toThrow("has no exec driver");
   });
 });
 
@@ -508,12 +538,29 @@ describe("engine routes", () => {
     const state = await (await core.api("/api/state")).json();
     expect(state.engines.map((e: { id: string }) => e.id)).toContain("custom-one");
 
-    expect((await core.api("/api/engines/custom/fake", { method: "DELETE" })).status).toBe(400);
-    expect((await core.api("/api/engines/custom/custom-one", { method: "DELETE" })).status).toBe(
-      204,
-    );
-    expect((await core.api("/api/engines/custom/custom-one", { method: "DELETE" })).status).toBe(
-      404,
-    );
+    expect(
+      (
+        await core.api("/api/engines/custom/fake", {
+          method: "DELETE",
+          body: JSON.stringify({ expectedRevision: 1 }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await core.api("/api/engines/custom/custom-one", {
+          method: "DELETE",
+          body: JSON.stringify({ expectedRevision: 1 }),
+        })
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await core.api("/api/engines/custom/custom-one", {
+          method: "DELETE",
+          body: JSON.stringify({ expectedRevision: 1 }),
+        })
+      ).status,
+    ).toBe(404);
   });
 });

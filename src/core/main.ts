@@ -16,7 +16,9 @@ import { configRoutes } from "./config/routes";
 import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
 import { getProject, getTask, listItems } from "./db/rows";
+import { discoverAcpChoices } from "./engines/model-discovery";
 import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
+import type { EngineRegistry } from "./engines/types";
 import { graphProblems } from "./flows/graph";
 import { flowRoutes, registerFlowTools } from "./flows/routes";
 import { createFlowRunner, type FlowRunner } from "./flows/runner";
@@ -176,6 +178,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let advisor: Advisor | null = null;
   let flowRuns: FlowRunner | null = null;
   let gitService: GitService | null = null;
+  let engineRegistry: EngineRegistry | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
     // Writes the empty config every Bun child reads instead of its task folder's; each
@@ -188,8 +191,11 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const engines = createEngineRegistry({
       db,
       bus,
+      dataDir: config.dataDir,
+      discoverChoices: (engine) => discoverAcpChoices(engine, config.dataDir),
       ...(services.engines ? { builtins: services.engines } : {}),
     });
+    engineRegistry = engines;
     const connections = createConnections(db);
     // Section 19: project configuration, per-agent launch settings, connection access.
     const projectConfig = createProjectConfig({ db, bus });
@@ -386,6 +392,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         } finally {
           hub.close();
           await running.stop(true);
+          await engines.dispose();
           db.close();
         }
       },
@@ -397,6 +404,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     rooms?.dispose();
     await tasks?.dispose();
     await server?.stop(true);
+    await engineRegistry?.dispose();
     db.close();
     throw error;
   }

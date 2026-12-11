@@ -183,6 +183,7 @@ export function sampleEngine(
   return {
     id,
     label: id,
+    revision: 1,
     launch: { command: id, args: [] },
     exec: null,
     drivers: ["acp"],

@@ -36,7 +36,7 @@ const CORE_GROUPS: {
   { name: "rooms", file: /rooms\.spec\.ts$/, tagged: true },
   { name: "agents", file: /agents\.spec\.ts$/, tagged: true },
   // Its tests share the fake engine's driver setting and restore it, one at a time.
-  { name: "settings", file: /settings\.spec\.ts$/, tagged: true, workers: 1 },
+  { name: "settings", file: /(?:settings|accounts)\.spec\.ts$/, tagged: true, workers: 1 },
   {
     name: "advisor",
     file: /advisor\.core\.spec\.ts$/,

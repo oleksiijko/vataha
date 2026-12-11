@@ -1,5 +1,10 @@
-import type { EngineDefinition, EngineStatus } from "@shared/contracts";
-import { OWN_PROCESS_GROUP, resolveExecutable, stopProcessTree } from "../platform/process";
+import {
+  claudeAuthStatusSchema,
+  type EngineDefinition,
+  type EngineStatus,
+} from "@shared/contracts";
+import { OWN_PROCESS_GROUP, resolveExecutable, runFor, stopProcessTree } from "../platform/process";
+import { engineEnvironment } from "./environment";
 
 export const VERSION_TIMEOUT_MS = 5_000;
 const OUTPUT_CAP = 4_096;
@@ -11,7 +16,7 @@ const OUTPUT_CAP = 4_096;
 export async function detectEngine(
   definition: EngineDefinition,
   versionArgs: readonly string[],
-  options: { timeoutMs?: number; now?: () => number } = {},
+  options: { timeoutMs?: number; now?: () => number; runAuthStatus?: typeof runFor } = {},
 ): Promise<EngineStatus> {
   const now = options.now ?? Date.now;
   const status = (installed: boolean, version: string | null, problem: string | null) => ({
@@ -23,7 +28,7 @@ export async function detectEngine(
     checkedAt: now(),
   });
 
-  const env = { ...process.env, ...definition.launch.env };
+  const env = engineEnvironment(definition.launch);
   const binary = resolveExecutable(definition.requires, env);
   if (!binary) return status(false, null, `"${definition.requires}" was not found on PATH`);
   if (!resolveExecutable(definition.launch.command, env)) {
@@ -70,6 +75,26 @@ export async function detectEngine(
       );
     }
     const version = firstLine(stdout) ?? firstLine(stderr);
+    if ((definition.account?.engineId ?? definition.id) === "claude-code") {
+      const auth = await (options.runAuthStatus ?? runFor)(
+        [binary, "auth", "status"],
+        env,
+        timeoutMs,
+      );
+      if (auth) {
+        try {
+          const parsed = claudeAuthStatusSchema.safeParse(JSON.parse(auth.out));
+          if (parsed.success && (auth.code === 0 || parsed.data.authMethod === "none"))
+            return { ...status(true, version, null), loggedIn: parsed.data.authMethod !== "none" };
+        } catch {
+          // Older CLIs can print help instead of JSON. Do not mistake that for signed out.
+        }
+      }
+      return {
+        ...status(true, version, null),
+        notice: "Sign-in could not be checked. Use the sign-in command, then check again.",
+      };
+    }
     return status(true, version, null);
   } finally {
     clearTimeout(timer);

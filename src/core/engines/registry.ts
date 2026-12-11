@@ -1,5 +1,5 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   type CustomEngineInput,
@@ -10,19 +10,27 @@ import {
   type EngineDriver,
   type EngineStatus,
   type ExecAdapterId,
+  engineAccountPatchSchema,
+  engineAccountSchema,
   engineChoiceSchema,
   engineDriverInputSchema,
   engineDriverSchema,
   engineIdSchema,
+  newEngineAccountSchema,
   storedCustomEngineSchema,
 } from "@shared/contracts";
+import { newId } from "@shared/ids";
 import { ENGINE_DETECT_CACHE_MS } from "@shared/limits";
+import { revisionInputSchema } from "@shared/revision";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { getSetting } from "../db/rows";
+import { requireRevision } from "../http/revision";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
 import { resolveExecutable } from "../platform/process";
+import { accountEntry, engineSetup } from "./accounts";
+import type { EngineChoices } from "./acp-session";
 import {
   type CatalogModel,
   EFFORT_CHOICES,
@@ -31,7 +39,7 @@ import {
   mergeModels,
 } from "./catalog";
 import { CLAUDE_CODE_CLIENT_APP, claudeCodeLaunch, claudeCodeStatus } from "./claude-code";
-import { detectEngine } from "./detect";
+import { detectEngine, messageOf } from "./detect";
 import { EXEC_ADAPTERS } from "./exec/adapters";
 import type { EngineRegistry } from "./types";
 
@@ -335,6 +343,8 @@ function detectedDefinition(definition: EngineDefinition, driver: EngineDriver):
 export interface EngineRegistryDeps {
   db: Db;
   bus: Bus;
+  dataDir?: string;
+  discoverChoices?: (engine: Engine) => Promise<EngineChoices>;
   builtins?: BuiltinEngine[];
   detect?: typeof detectEngine;
   /** Sign-in check and model discovery of command-line engines. */
@@ -343,8 +353,7 @@ export interface EngineRegistryDeps {
 }
 
 /**
- * Custom engines and remembered choices are read from settings once and written through, so
- * answering `list` and finishing a background detection never touch the database.
+ * Account configuration and driver choices have revisions; runtime status does not change them.
  */
 export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   const { db, bus } = deps;
@@ -358,9 +367,34 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   /** Models a command-line engine's account offers, from its last detection. */
   const discovered = new Map<string, CatalogModel[]>();
   const inFlight = new Map<string, Promise<void>>();
+  const pending = new Set<Promise<void>>();
+  let disposed = false;
+  const discovery = new Map<string, NonNullable<Engine["modelDiscovery"]>>();
   let customs = readSetting(db, CUSTOM_KEY, z.array(storedCustomEngineSchema), []);
   let choices: StoredChoices = readSetting(db, CHOICES_KEY, choicesSchema, {});
   let drivers = readSetting(db, DRIVERS_KEY, driversSchema, {});
+  const readAccounts = () =>
+    z
+      .array(engineAccountSchema.extend({ id: engineIdSchema }))
+      .parse(
+        db
+          .query("SELECT id, engine_id AS engineId, name, command, directory FROM engine_accounts")
+          .all(),
+      );
+  let accounts = readAccounts();
+  const revisionOf = (id: string) =>
+    db
+      .query<{ revision: number }, [string]>(
+        "SELECT revision FROM engine_revisions WHERE engine_id = ?",
+      )
+      .get(id)?.revision ?? 1;
+  // Called inside the same transaction as the configuration write.
+  function advanceRevision(id: string, expected: number): void {
+    requireRevision(revisionOf(id), expected);
+    db.query(
+      "INSERT INTO engine_revisions (engine_id, revision) VALUES (?1, 2) ON CONFLICT (engine_id) DO UPDATE SET revision = revision + 1",
+    ).run(id);
+  }
 
   /** The driver in use: the stored choice when the engine has it, else its default. */
   const driverOf = (definition: EngineDefinition): EngineDriver => {
@@ -370,7 +404,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
       : (definition.drivers[0] ?? "acp");
   };
 
-  const entries = (): BuiltinEngine[] => [
+  const baseEntries = (): BuiltinEngine[] => [
     ...builtins,
     ...customs
       .filter((input) => !fakeOnly || isFakeCustom(input))
@@ -380,6 +414,17 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         experimental: false,
       })),
   ];
+  const entries = (): BuiltinEngine[] => {
+    const bases = baseEntries();
+    return [
+      ...bases,
+      ...accounts.flatMap(({ id, ...account }) => {
+        const base = bases.find((entry) => entry.definition.id === account.engineId);
+        if (!base || (fakeOnly && account.command !== null)) return [];
+        return [accountEntry(base, id, account)];
+      }),
+    ];
+  };
   const entryById = (id: string) => entries().find((e) => e.definition.id === id);
 
   /** The engine as its `driver` sees it; detection reports only on the driver in use. */
@@ -390,6 +435,18 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     const id = entry.definition.id;
     const base = {
       ...entry.definition,
+      revision: revisionOf(id),
+      setup: engineSetup(entry.definition),
+      modelDiscovery: discovery.get(id) ?? {
+        source:
+          driver === "exec"
+            ? ("curated" as const)
+            : choices[id]?.models.length
+              ? ("reported" as const)
+              : ("unknown" as const),
+        checkedAt: null,
+        problem: null,
+      },
       experimental: entry.experimental,
       status: driver === driverOf(entry.definition) ? (statuses.get(id) ?? null) : null,
     };
@@ -422,34 +479,105 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     };
   }
 
-  function detectOne(entry: BuiltinEngine): Promise<void> {
+  function saveChoices(id: string, reported: EngineChoices): void {
+    const updated = { ...choices, [id]: reported };
+    writeSetting(db, CHOICES_KEY, updated);
+    choices = updated;
+    discovery.set(id, {
+      source: reported.models.length ? "reported" : "unknown",
+      checkedAt: now(),
+      problem: null,
+    });
+  }
+
+  function invalidate(id: string): void {
+    statuses.delete(id);
+    discovered.delete(id);
+    discovery.delete(id);
+    inFlight.delete(id);
+    const { [id]: _forgotten, ...kept } = choices;
+    choices = kept;
+    writeSetting(db, CHOICES_KEY, choices);
+  }
+
+  function detectOne(entry: BuiltinEngine, modelsRequested = false): Promise<void> {
+    if (disposed) return Promise.resolve();
     const id = entry.definition.id;
     const running = inFlight.get(id);
-    if (running) return running;
+    if (running)
+      return modelsRequested
+        ? running.then(() => {
+            const current = entryById(id);
+            return current ? detectOne(current, true) : undefined;
+          })
+        : running;
     const driver = driverOf(entry.definition);
+    const revision = revisionOf(id);
+    const isCurrent = () => !disposed && entryById(id) !== undefined && revisionOf(id) === revision;
     const run = detect(detectedDefinition(entry.definition, driver), entry.versionArgs, { now })
       .then((status) =>
         driver === "exec"
           ? readiness(entry.definition, status)
           : { status: claudeCodeStatus(entry.definition, status), discovered: [] },
       )
-      .then(({ status, discovered: models }) => {
-        // The driver changed while detection ran; the newer run reports.
-        if (driverOf(entry.definition) !== driver) return;
+      .then(async ({ status, discovered: models }) => {
+        if (!isCurrent()) return;
+        const statusChanged = !sameStatus(statuses.get(id), status);
         const changed =
-          !sameStatus(statuses.get(id), status) ||
-          JSON.stringify(discovered.get(id) ?? []) !== JSON.stringify(models);
+          statusChanged || JSON.stringify(discovered.get(id) ?? []) !== JSON.stringify(models);
         statuses.set(id, status);
         discovered.set(id, models);
+        if (driver === "exec") {
+          discovery.set(id, {
+            source: models.length ? "reported" : "curated",
+            checkedAt: now(),
+            problem: null,
+          });
+        } else if (
+          (statusChanged || modelsRequested) &&
+          status.installed &&
+          !status.problem &&
+          status.loggedIn !== false &&
+          deps.discoverChoices
+        ) {
+          try {
+            const reported = await deps.discoverChoices(toEngine(entry));
+            if (!isCurrent()) return;
+            saveChoices(id, reported);
+          } catch {
+            if (!isCurrent()) return;
+            discovery.set(id, {
+              source: choices[id]?.models.length ? "reported" : "unknown",
+              checkedAt: now(),
+              // An engine's raw stderr can contain authentication details.
+              problem: "Models could not be refreshed. Check sign-in and try again.",
+            });
+          }
+        }
         // A custom engine removed while detection ran must not reappear.
         const current = entryById(id);
-        if (changed && current) bus.emit("engine.updated", { engine: toEngine(current) });
+        if ((changed || modelsRequested) && current)
+          bus.emit("engine.updated", { engine: toEngine(current) });
       })
       .catch((error: unknown) => {
         console.error(`[engines] detecting "${id}" failed:`, error);
+        if (!isCurrent()) return;
+        statuses.set(id, {
+          installed: false,
+          version: null,
+          loggedIn: null,
+          notice: null,
+          checkedAt: now(),
+          problem: `Could not check the engine. Try again. ${messageOf(error)}`,
+        });
+        bus.emit("engine.updated", { engine: toEngine(entry) });
       })
-      .finally(() => inFlight.delete(id));
+      .finally(() => {
+        pending.delete(run);
+        if (inFlight.get(id) === run) inFlight.delete(id);
+      });
     inFlight.set(id, run);
+    pending.add(run);
     return run;
   }
 
@@ -461,6 +589,10 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   }
 
   return {
+    async dispose() {
+      disposed = true;
+      await Promise.all(pending);
+    },
     list() {
       const list = entries();
       refreshStale(list);
@@ -480,7 +612,101 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
       const list = entries().filter((e) => !engineId || e.definition.id === engineId);
       if (engineId && list.length === 0) throw new HttpError(404, `Unknown engine "${engineId}"`);
       await Promise.all(list.map((entry) => detectOne(entry)));
-      return list.map((entry) => toEngine(entry));
+      return entries()
+        .filter((entry) => !engineId || entry.definition.id === engineId)
+        .map((entry) => toEngine(entry));
+    },
+
+    async refreshModels(engineId) {
+      const entry = entryById(engineId);
+      if (!entry) throw new HttpError(404, `Unknown engine "${engineId}"`);
+      await detectOne(entry, true);
+      const current = entryById(engineId);
+      if (!current) throw new HttpError(404, "This engine was removed. Reload Engines.");
+      return toEngine(current);
+    },
+
+    addAccount(input) {
+      const base = baseEntries().find((entry) => entry.definition.id === input.engineId);
+      if (!base) throw new HttpError(404, "Choose an available engine for the account.");
+      if (fakeOnly && input.command !== null)
+        throw new HttpError(400, "Fake accounts must use the bundled fake command.");
+      if (
+        accounts.some(
+          (a) => a.engineId === input.engineId && a.name.toLowerCase() === input.name.toLowerCase(),
+        )
+      ) {
+        throw new HttpError(409, "An account with this name already exists for this engine.");
+      }
+      const id = `account-${newId()}`;
+      const directory = join(deps.dataDir ?? dirname(db.filename), "accounts", id);
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      db.query(
+        "INSERT INTO engine_accounts (id, engine_id, name, command, directory) VALUES (?, ?, ?, ?, ?)",
+      ).run(id, input.engineId, input.name, input.command, directory);
+      accounts = readAccounts();
+      const entry = accountEntry(base, id, { ...input, directory });
+      const engine = toEngine(entry);
+      bus.emit("engine.updated", { engine });
+      void detectOne(entry);
+      return engine;
+    },
+
+    updateAccount(engineId, patch) {
+      const entry = entryById(engineId);
+      const account = entry?.definition.account;
+      if (!entry || !account) throw new HttpError(404, "This account no longer exists.");
+      const next = { ...account, ...patch };
+      if (fakeOnly && next.command !== null)
+        throw new HttpError(400, "Fake accounts must use the bundled fake command.");
+      transaction(db, () => {
+        advanceRevision(engineId, patch.expectedRevision);
+        if (
+          accounts.some(
+            (a) =>
+              a.id !== engineId &&
+              a.engineId === account.engineId &&
+              a.name.toLowerCase() === next.name.toLowerCase(),
+          )
+        ) {
+          throw new HttpError(409, "An account with this name already exists for this engine.");
+        }
+        db.query("UPDATE engine_accounts SET name = ?, command = ? WHERE id = ?").run(
+          next.name,
+          next.command,
+          engineId,
+        );
+      });
+      accounts = readAccounts();
+      invalidate(engineId);
+      const updated = entryById(engineId);
+      if (!updated) throw new Error("The account could not be read after saving.");
+      const engine = toEngine(updated);
+      bus.emit("engine.updated", { engine });
+      void detectOne(updated);
+      return engine;
+    },
+
+    removeAccount(engineId, expectedRevision) {
+      if (!entryById(engineId)?.definition.account)
+        throw new HttpError(404, "This account no longer exists.");
+      transaction(db, () => {
+        advanceRevision(engineId, expectedRevision);
+        const used = db
+          .query(
+            "SELECT id FROM agents WHERE engine_id = ?1 UNION ALL SELECT id FROM sessions WHERE engine_id = ?1 LIMIT 1",
+          )
+          .get(engineId);
+        if (used)
+          throw new HttpError(
+            409,
+            "This account is used by an Agent or a saved Session. Keep it to preserve their sign-in.",
+          );
+        db.query("DELETE FROM engine_accounts WHERE id = ?").run(engineId);
+      });
+      accounts = readAccounts();
+      invalidate(engineId);
+      bus.emit("engine.removed", { engineId });
     },
 
     addCustom(input) {
@@ -501,7 +727,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
       return engine;
     },
 
-    removeCustom(engineId) {
+    removeCustom(engineId, expectedRevision) {
       if (builtins.some((e) => e.definition.id === engineId)) {
         throw new HttpError(400, `"${engineId}" is a built-in engine and cannot be removed`);
       }
@@ -509,46 +735,50 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         throw new HttpError(404, `No custom engine "${engineId}"`);
       }
       const remaining = customs.filter((c) => c.id !== engineId);
-      discovered.delete(engineId);
+      if (accounts.some((account) => account.engineId === engineId))
+        throw new HttpError(409, "Remove this engine's accounts first.");
       const { [engineId]: _forgotten, ...kept } = choices;
       transaction(db, () => {
+        advanceRevision(engineId, expectedRevision);
         writeSetting(db, CUSTOM_KEY, remaining);
         writeSetting(db, CHOICES_KEY, kept);
       });
       customs = remaining;
       choices = kept;
       statuses.delete(engineId);
+      discovered.delete(engineId);
+      discovery.delete(engineId);
+      inFlight.delete(engineId);
       bus.emit("engine.removed", { engineId });
     },
 
-    setDriver(engineId, driver) {
+    setDriver(engineId, driver, expectedRevision) {
       const entry = entryById(engineId);
       if (!entry) throw new HttpError(404, `Unknown engine "${engineId}"`);
       if (!entry.definition.drivers.includes(driver)) {
         throw new HttpError(400, `${entry.definition.label} has no ${driver} driver`);
       }
-      if (driverOf(entry.definition) !== driver) {
-        const updated = { ...drivers, [engineId]: driver };
+      const updated = { ...drivers, [engineId]: driver };
+      transaction(db, () => {
+        advanceRevision(engineId, expectedRevision);
         writeSetting(db, DRIVERS_KEY, updated);
-        drivers = updated;
-        // Detection checks the launch line of the driver in use.
-        statuses.delete(engineId);
-        discovered.delete(engineId);
-        void detectOne(entry);
-      }
+      });
+      drivers = updated;
+      invalidate(engineId);
+      void detectOne(entry);
       const engine = toEngine(entry);
       bus.emit("engine.updated", { engine });
       return engine;
     },
 
-    rememberChoices(engineId, reported) {
+    rememberChoices(engineId, reported, expectedRevision) {
+      const entry = entryById(engineId);
+      if (!entry || driverOf(entry.definition) !== "acp") return;
+      if (expectedRevision !== undefined && expectedRevision !== revisionOf(engineId)) return;
       const next = { models: reported.models, modes: reported.modes };
       if (JSON.stringify(choices[engineId]) === JSON.stringify(next)) return;
-      const updated = { ...choices, [engineId]: next };
-      writeSetting(db, CHOICES_KEY, updated);
-      choices = updated;
-      const entry = entryById(engineId);
-      if (entry) bus.emit("engine.updated", { engine: toEngine(entry) });
+      saveChoices(engineId, next);
+      bus.emit("engine.updated", { engine: toEngine(entry) });
     },
   };
 }
@@ -564,6 +794,42 @@ export function engineRoutes(deps: { engines: EngineRegistry }): RouteModule {
     { method: "GET", path: "/api/engines", handler: () => json(deps.engines.list()) },
     {
       method: "POST",
+      path: "/api/engines/:id/models/refresh",
+      waits: true,
+      async handler({ params }) {
+        return json(await deps.engines.refreshModels(params.id ?? ""));
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/engines/accounts",
+      async handler({ req }) {
+        return json(deps.engines.addAccount(await readBody(req, newEngineAccountSchema)), 201);
+      },
+    },
+    {
+      method: "PATCH",
+      path: "/api/engines/accounts/:id",
+      async handler({ req, params }) {
+        return json(
+          deps.engines.updateAccount(
+            params.id ?? "",
+            await readBody(req, engineAccountPatchSchema),
+          ),
+        );
+      },
+    },
+    {
+      method: "DELETE",
+      path: "/api/engines/accounts/:id",
+      async handler({ req, params }) {
+        const { expectedRevision } = await readBody(req, revisionInputSchema);
+        deps.engines.removeAccount(params.id ?? "", expectedRevision);
+        return new Response(null, { status: 204 });
+      },
+    },
+    {
+      method: "POST",
       path: "/api/engines/refresh",
       // Detection runs each engine's version command.
       waits: true,
@@ -577,8 +843,8 @@ export function engineRoutes(deps: { engines: EngineRegistry }): RouteModule {
       method: "PUT",
       path: "/api/engines/:id/driver",
       async handler({ req, params }) {
-        const { driver } = await readBody(req, engineDriverInputSchema);
-        return json(deps.engines.setDriver(params.id ?? "", driver));
+        const { driver, expectedRevision } = await readBody(req, engineDriverInputSchema);
+        return json(deps.engines.setDriver(params.id ?? "", driver, expectedRevision));
       },
     },
     {
@@ -592,8 +858,9 @@ export function engineRoutes(deps: { engines: EngineRegistry }): RouteModule {
     {
       method: "DELETE",
       path: "/api/engines/custom/:id",
-      handler({ params }) {
-        deps.engines.removeCustom(params.id ?? "");
+      async handler({ req, params }) {
+        const { expectedRevision } = await readBody(req, revisionInputSchema);
+        deps.engines.removeCustom(params.id ?? "", expectedRevision);
         return new Response(null, { status: 204 });
       },
     },

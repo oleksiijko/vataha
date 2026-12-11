@@ -44,7 +44,20 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
     case "room.removed":
       return withList(state, "rooms", remove(state.rooms, frame.roomId));
     case "engine.updated":
-      return withList(state, "engines", upsert(state.engines, frame.engine));
+      return withList(
+        state,
+        "engines",
+        upsert(state.engines, frame.engine, (current) => {
+          if (current.revision !== frame.engine.revision)
+            return current.revision < frame.engine.revision;
+          // A delayed HTTP answer must not erase a completed live status/model check.
+          return (
+            (current.status?.checkedAt ?? 0) <= (frame.engine.status?.checkedAt ?? 0) &&
+            (current.modelDiscovery?.checkedAt ?? 0) <=
+              (frame.engine.modelDiscovery?.checkedAt ?? 0)
+          );
+        }),
+      );
     case "engine.removed":
       return withList(state, "engines", remove(state.engines, frame.engineId));
     case "room.message":
@@ -63,9 +76,15 @@ function withList<K extends keyof State>(state: State, key: K, list: State[K]): 
 }
 
 /** Replaces by id or appends. */
-function upsert<T extends { id: string }>(list: T[], next: T): T[] {
+function upsert<T extends { id: string }>(
+  list: T[],
+  next: T,
+  accept?: (current: T) => boolean,
+): T[] {
   const index = list.findIndex((entry) => entry.id === next.id);
   if (index === -1) return [...list, next];
+  const current = list[index];
+  if (current && accept && !accept(current)) return list;
   const copy = list.slice();
   copy[index] = next;
   return copy;
