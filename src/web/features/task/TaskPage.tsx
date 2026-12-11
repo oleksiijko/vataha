@@ -57,6 +57,17 @@ const WIDE = "(min-width: 1280px)";
 
 export function TaskPage() {
   const { taskId } = useParams();
+  return <TaskChat taskId={taskId} />;
+}
+
+/** Shared chat for the full page and task sheets. */
+export function TaskChat({
+  taskId,
+  onClose,
+}: {
+  taskId: string | undefined;
+  onClose?: () => void;
+}) {
   const query = useTask(taskId);
   const task = query.data;
 
@@ -91,10 +102,10 @@ export function TaskPage() {
     );
   }
   // A new task is a new page: drafts, scroll and requests never carry over.
-  return <TaskView key={task.id} task={task} />;
+  return <TaskView key={task.id} task={task} onClose={onClose} />;
 }
 
-function TaskView({ task }: { task: Task }) {
+function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
   const [params] = useSearchParams();
   const openChanges = params.get("view") === "changes";
   const agent = useAgent(task.agentId).data ?? null;
@@ -159,7 +170,8 @@ function TaskView({ task }: { task: Task }) {
   const forward = forwardAction(task);
 
   // ─── Inspector: beside the chat when wide, a sheet otherwise ────────────────────────────
-  const wide = useMediaQuery(WIDE);
+  const windowWide = useMediaQuery(WIDE);
+  const wide = windowWide && !onClose;
   const [inspectorOpen, setInspectorOpen] = useState(
     () => openChanges || (wide && task.status === "review"),
   );
@@ -371,6 +383,7 @@ function TaskView({ task }: { task: Task }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <TaskHeader
+        onBack={onClose}
         task={task}
         agent={agent}
         project={project}

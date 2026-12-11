@@ -1443,6 +1443,12 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
 
 ### Implemented UI entry points (advisor-ui)
 
+- `web/features/board/TaskCard.tsx` exports `TaskSurface`, shared by the Board
+  and Floor: hover facts, the context menu, task shortcuts and focus return.
+- `web/features/task/TaskPage.tsx` exports `TaskChat` for the page and
+  `web/features/task/TaskSheet.tsx`. The sheet uses the same conversation,
+  composer, requests and inspector; Back closes the sheet.
+
 - `web/lib/guarded-action.ts` exports `useGuardedAction`: share its returned
   guard across competing writes to one object. `run(action, onError)` takes a
   synchronous ref lock before calling the async action, keeps it through error

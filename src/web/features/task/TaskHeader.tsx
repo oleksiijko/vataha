@@ -52,6 +52,7 @@ type TaskHeaderProps = {
   actions: TaskActions;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  onBack?: () => void;
 };
 
 /** Back, the title (click to rename), what state the task is in, its one action, a menu. */
@@ -63,6 +64,7 @@ export function TaskHeader({
   actions,
   inspectorOpen,
   onToggleInspector,
+  onBack,
 }: TaskHeaderProps) {
   const navigate = useNavigate();
   const archived = task.archivedAt !== null;
@@ -73,6 +75,10 @@ export function TaskHeader({
       <IconButton
         label="Back"
         onClick={() => {
+          if (onBack) {
+            onBack();
+            return;
+          }
           // Opened from a link or a fresh tab there is no page to go back to.
           const index: unknown = window.history.state?.idx;
           if (typeof index === "number" && index > 0) navigate(-1);
