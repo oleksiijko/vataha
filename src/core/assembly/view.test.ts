@@ -114,6 +114,10 @@ function part(taskId: string, over: Partial<PartRecord> = {}): PartRecord {
 function landing(over: Partial<Omit<Landing, "id">>): Omit<Landing, "id"> {
   return {
     assemblyId: "",
+    revision: 1,
+    refusalReason: null,
+    droppedLinesTruncated: false,
+    droppedLinesOmitted: 0,
     kind: "part",
     partId: null,
     partTitle: "",
@@ -137,6 +141,7 @@ function landing(over: Partial<Omit<Landing, "id">>): Omit<Landing, "id"> {
 function addAssembly(card: Task, over: Partial<AssemblyRecord> = {}): AssemblyRecord {
   insertRow(db, "tasks", taskToRow(card));
   const record: AssemblyRecord = {
+    revision: 1,
     taskId: card.id,
     verifiedTip: "b".repeat(40),
     contract: "Errors are { error: string }.",
@@ -219,6 +224,47 @@ describe("listAssemblies", () => {
     ]);
     expect(assembly?.overlaps).toHaveLength(1);
     expect(listAssemblies(db).map((a) => a.taskId)).toEqual([c.id]);
+  });
+
+  test("review metadata round-trips through the stored assembly and landing", () => {
+    const c = card();
+    addAssembly(c, { revision: 12 });
+    const p = addPart(c.id, {
+      status: "needs_you",
+      attention: { kind: "landing", detail: "Review the resolution." },
+    });
+    insertRow(
+      db,
+      "landings",
+      landingToRow(
+        landing({
+          assemblyId: c.id,
+          partId: p.id,
+          revision: 7,
+          status: "held_resolution",
+          refusalReason: "rewritten_history",
+          droppedLinesTruncated: true,
+          droppedLinesOmitted: 37,
+        }),
+      ),
+    );
+    expect(getAssembly(db, c.id)).toMatchObject({
+      revision: 12,
+      parts: [
+        {
+          lastLanding: {
+            revision: 7,
+            refusalReason: "rewritten_history",
+            droppedLinesTruncated: true,
+            droppedLinesOmitted: 37,
+          },
+        },
+      ],
+    });
+    expect(pageLandings(db, c.id, { limit: 10 }).landings[0]).toMatchObject({
+      revision: 7,
+      droppedLinesOmitted: 37,
+    });
   });
 
   test("a part waits for a dependency that has not landed; an archived card is not listed", () => {
