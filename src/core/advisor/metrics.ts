@@ -463,6 +463,8 @@ export async function overlapMetric(
   options: {
     maxTasks?: number;
     timeoutMs?: number;
+    /** Restrict the scan before its worktree limit, for one assembly's active parts. */
+    taskIds?: ReadonlySet<string>;
     /** Schedules the deadline (a timer by default); tests fire it themselves. */
     atDeadline?: (stop: () => void, ms: number) => () => void;
   } = {},
@@ -493,6 +495,7 @@ export async function overlapMetric(
   );
   const byPath = new Map<string, Workspace>();
   for (const row of rowsRead) {
+    if (options.taskIds && !options.taskIds.has(row.topId)) continue;
     const owner = { taskId: row.topId, title: row.topTitle, createdAt: row.topCreatedAt };
     const known = byPath.get(row.worktreePath);
     if (!known) {

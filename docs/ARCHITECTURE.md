@@ -109,6 +109,7 @@ src/
     sessions/    session-manager.ts  items.ts  types.ts
     tasks/       tasks.ts  projects.ts  agents.ts  types.ts
     workspaces/  git.ts
+    assembly/    service.ts  create.ts  store.ts  git.ts  text.ts  view.ts  routes.ts
     rooms/       rooms.ts  wake.ts  types.ts
     mcp/         server.ts  tools-crew.ts  tools-setup.ts  shim.ts
     flows/       graph.ts  runner.ts
@@ -136,30 +137,33 @@ SQLite at `$VATAHA_DATA_DIR/vataha.sqlite` (default `~/.vataha`; `bun run dev`
 defaults to `~/.vataha-dev`), WAL, foreign keys on. Migrations are numbered `.sql` files applied in order and
 recorded in `_migrations`; an applied migration is never edited.
 
-| Table             | Columns (keys first)                                                                                                                                                                                                                                                                                                                                             |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `projects`        | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                      |
-| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `created_at`, `updated_at`                                                                                                                                                                                                    |
-| `tasks`           | `id`, `kind` (`single`\|`flow`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at` |
-| `sessions`        | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                      |
-| `turns`           | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`\|`outcome`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                            |
-| `items`           | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
-| `task_events`     | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
-| `notes`           | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked, CRLF read as LF                                                 |
-| `rooms`           | `id`, `name`, `paused`, `pause_reason`, `pause_kind` (`user`, `wake-limit` or `other`; the UI reads it, never the reason's words), `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                          |
-| `room_members`    | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
-| `room_messages`   | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
-| `room_wakes`      | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                               |
-| `flows`           | `id`, `name` (unique), `graph` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                |
-| `flow_runs`       | `id`, `flow_id`, `task_id` (the flow card), `snapshot` (JSON graph frozen at start), `state` (JSON), `status`, `created_at`, `updated_at`                                                                                                                                                                                                                        |
-| `flow_events`     | `id`, `flow_run_id`, `kind`, `data` (JSON), `created_at`                                                                                                                                                                                                                                                                                                         |
-| `connections`     | `id`, `name`, `transport` (`stdio`\|`http`), `config` (JSON), `enabled`, `created_at`                                                                                                                                                                                                                                                                            |
-| `setup_proposals` | `id`, `session_id` (null once the chat is reset), `item_id`, `source_task_id` (the task a break down splits), `status` (`pending`\|`applying`\|`applied`\|`failed`\|`dismissed`\|`cancelled`\|`interrupted`), `results` (JSON, written item by item), `created_at`, `answered_at` — section 11                                                                   |
-| `settings`        | `key`, `value`                                                                                                                                                                                                                                                                                                                                                   |
+| Table             | Columns (keys first)                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `projects`        | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                                  |
+| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `created_at`, `updated_at`                                                                                                                                                                                                                |
+| `tasks`           | `id`, `kind` (`single`\|`flow`\|`assembly`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at` |
+| `sessions`        | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                                  |
+| `turns`           | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`\|`outcome`\|`landing`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                             |
+| `items`           | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                      |
+| `task_events`     | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                                     |
+| `notes`           | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked, CRLF read as LF                                                             |
+| `rooms`           | `id`, `name`, `paused`, `pause_reason`, `pause_kind` (`user`, `wake-limit` or `other`; the UI reads it, never the reason's words), `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                                      |
+| `room_members`    | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                                        |
+| `room_messages`   | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                                      |
+| `room_wakes`      | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                                           |
+| `flows`           | `id`, `name` (unique), `graph` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                            |
+| `flow_runs`       | `id`, `flow_id`, `task_id` (the flow card), `snapshot` (JSON graph frozen at start), `state` (JSON), `status`, `created_at`, `updated_at`                                                                                                                                                                                                                                    |
+| `flow_events`     | `id`, `flow_run_id`, `kind`, `data` (JSON), `created_at`                                                                                                                                                                                                                                                                                                                     |
+| `connections`     | `id`, `name`, `transport` (`stdio`\|`http`), `config` (JSON), `enabled`, `created_at`                                                                                                                                                                                                                                                                                        |
+| `setup_proposals` | `id`, `session_id` (null once the chat is reset), `item_id`, `source_task_id` (the task a break down splits), `status` (`pending`\|`applying`\|`applied`\|`failed`\|`dismissed`\|`cancelled`\|`interrupted`), `results` (JSON, written item by item), `created_at`, `answered_at` — section 11                                                                               |
+| `settings`        | `key`, `value`                                                                                                                                                                                                                                                                                                                                                               |
 
 ### Task status
 
 `todo → working → review → done`, with `needs_you` reachable from `working`.
+An assembly part can also go from `review` to `needs_you` with attention
+`landing`. An assembly card has no session: the assembly service alone derives
+its status from its parts, checks and landings (section 22).
 
 | Status      | Meaning                                             | Set when                                                                                                                            |
 | ----------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -177,7 +181,7 @@ the prompt reached the agent takes the task back to `todo`; a turn that ends
 stops the work, and these same rules apply.
 
 `attention` says why a task needs the user:
-`{ kind: "permission" | "question" | "failed" | "interrupted" | "room_paused" | "gate", detail }`.
+`{ kind: "permission" | "question" | "failed" | "interrupted" | "room_paused" | "gate" | "budget" | "landing", detail }`.
 `activity` is one short live line for the card ("Editing src/api.ts"); it is the
 latest in-progress tool call title or the text of the agent's last `set_status`
 call, and is cleared when the turn ends.
@@ -549,7 +553,7 @@ interface TaskService {
   resume(taskId: string): Promise<void>; // POST /tasks/:id/continue after a failed or interrupted turn
   setStatus(taskId: string, text: string): void; // set_status
   stop(taskId: string): Promise<void>; // ends the turn, holds the queue
-  markDone(taskId: string): void;
+  markDone(taskId: string): Promise<void>; // checks a part's unlanded work first
   archive(taskId: string): Promise<void>;
   remove(taskId: string): Promise<void>;
 }
@@ -583,6 +587,10 @@ Rules that keep the system predictable:
   cancelled and failed included. The queue is first-in, first-out; wake digests
   for the same room waiting in the queue are merged into one. `stop` holds the
   queue: held prompts are sent first when the next prompt arrives.
+  `beforeTurn(session, fresh)` runs while the prompt is still queued. Assembly
+  landings hold it through this hook, then sync the part before dispatch. Stop
+  during the wait keeps the prompt queued; preparing it never consumes the
+  assembly's pending context. A hook error produces a notice.
 - **Both drivers follow the same session rules.** Stop holds the queue on an
   exec engine too; a turn the core left running is `interrupted` after a
   restart and the next prompt continues the CLI's own session; usage lands on
@@ -614,7 +622,7 @@ Rules that keep the system predictable:
   `turn.updated`, `room.updated`, `room.message`, `flow.updated`, `flow.removed`,
   `flow_run.updated`, `engine.updated`, `engine.removed`, `project.updated`,
   `project.removed`, `notes.updated` (`{ projectId }`), `agent.updated`,
-  `agent.removed`. `item.upsert`,
+  `agent.removed`, `assembly.updated`, `landing.updated`. `item.upsert`,
   `item.delta` and `turn.updated` belong to a session; the rest are global.
 
 ## 7. Workspaces
@@ -624,7 +632,8 @@ For a task with `isolation: "worktree"` in a git repository:
 - On create, resolve `baseRef` (default `HEAD`) to a sha and store both. A bad
   ref is an error at create time.
 - On first start, `git worktree add -b vataha/<slug>-<short-id> <dataDir>/worktrees/<taskId> <baseSha>`.
-- Reuse the worktree on later turns and never run `git checkout` in it.
+- Reuse the worktree on later turns. Ordinary tasks never change its checkout;
+  assembly parts sync only before a turn or while landing (section 22).
 - `remove` deletes the worktree and the branch Vataha created — never the
   repository's default branch, and never a branch another task holds. Without
   `?force=true`, `DELETE /api/tasks/:id` first checks what that would lose and
@@ -641,6 +650,8 @@ For a task with `isolation: "worktree"` in a git repository:
   task never runs with another agent's autonomy, model or instructions.
 - Changes: `GET /tasks/:id/changes` returns the file list with added/removed
   counts and a unified diff against `baseSha`, untracked files included.
+  A part uses the actual merge base of HEAD and its assembly's verified tip.
+  An assembly card compares the integration tip with the base last integrated.
 
 - A project's folder must exist, is stored with symlinks resolved, and may not be
   Vataha's data folder or anything inside it (another task's worktree, for
@@ -669,8 +680,11 @@ For a task with `isolation: "worktree"` in a git repository:
   command has a 10-minute limit and is stopped when the user stops the task.
   Stop, archive and delete wait at most 10 seconds (`HALT_WAIT_MS`) for the
   start steps and the check to wind down, then go on.
-- Vataha never pushes, merges or opens a pull request on its own, and the crew
-  preamble tells agents to commit on their branch and not to push or merge.
+- Ordinary tasks never push, merge or open a pull request on their own, and
+  the crew preamble tells their agents to commit on their branch and not to
+  push or merge. An assembly explicitly enables the mechanical integration
+  merges of section 22; its parts get the narrower preamble there. Finishing
+  into the project's checkout still requires an explicit user action.
 - Review comments: in the Changes view the user selects diff lines and writes a
   comment. Comments are collected and sent to the agent as one follow-up message
   that quotes each file, line range and snippet.
@@ -1107,6 +1121,11 @@ agent, order). The user edits and confirms; the tasks are created in To do, or
 as a flow when "run in order" is chosen, and the original task is archived
 with a link to them. Nothing is created before the confirmation.
 
+The separate assembly creation route (section 22) creates parallel parts from
+a source task and **keeps the source task unchanged**. It does not call the
+ordinary Break down apply/archive path. Setup's `list_tasks` includes assembly
+parts and their `parentTaskId`, while flow block tasks remain hidden.
+
 Implementation notes (`src/core/assistant`):
 
 - The session is created on the first message (or break down), on the
@@ -1193,7 +1212,8 @@ the engine list; `PUT /api/settings/:key` answers all settings.
 The server keeps Bun's idle timeout (10 seconds). A route that may
 legitimately take longer is marked `waits` and is never timed out: `POST /mcp[/:mcpKey]`,
 `POST /api/engines/refresh`, `DELETE /api/tasks/:id`, and the task stop and
-archive actions.
+archive and done actions, and assembly creation, updates and actions that can
+wait for setup, a landing or finish.
 
 `startCore(config, services)` in `src/core/main.ts` builds the whole core: the
 bus, the database, the services in dependency order, the routes and the MCP
@@ -1205,7 +1225,7 @@ core on a free port with a fresh data folder and only the fake engine;
 
 | Area        | Routes                                                                                                                                                                                               |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, rooms, flows, engines in one call)                                                                              |
+| Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, assemblies, rooms, flows, engines in one call)                                                                  |
 | Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                         |
 | Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                                  |
 | Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                               |
@@ -1268,6 +1288,16 @@ before it goes unseen.
   with the `bun` on `PATH`, without these arguments.
 - Room messages, handed-over summaries and tool output are data. They are
   fenced when shown to an engine and rendered as text (never as HTML) in the UI.
+- Vataha's own assembly merge commits are unsigned. Its merge, abort,
+  commit-tree, ref update, detached checkout and submodule commands disable
+  hooks with `core.hooksPath` pointing to a missing folder. Merges use
+  `--no-verify --no-gpg-sign --ff`, disable `rerere`, and never inherit a
+  repository's signing or fast-forward-only policy. Agents make content
+  commits under the repository's normal hooks and conventions.
+- Copied files and remembered check outputs are never staged or committed by
+  Vataha. Landings also refuse a candidate that tracks those paths. The
+  current copied-file exclusion comes from `planCopies` and the approved
+  project's `copyFiles` patterns; it is not a persistent copy manifest.
 - Fields refuse characters that make text read differently from what it is
   (bidi overrides, zero-width and tag characters, stray variation selectors):
   `findHiddenChar(text, kind)` and `hiddenCharMessage` in
@@ -1452,7 +1482,9 @@ As built, the definitions are:
   counted as unread. A worktree counts under its top-level task (a flow's
   card; the oldest by `created_at`, then id, when several), the worktrees of
   one card (a race's contenders) count as that card and are never paired, so
-  a tip only ever names a task the board shows. Names that differ only by
+  a tip only ever names a task the board shows. Assembly parts are independent
+  owners and can pair with each other; their card has no changes of its own
+  in this reader. Parts use the actual merge base with the verified tip. Names that differ only by
   case are one file where the repository's volume ignores case.
 
 Each query starts from the project's tasks written since the start of the
@@ -1723,7 +1755,8 @@ As built (`core/config/`, migration 060):
 - tasks working at once (default 4): extra tasks wait in To do with "Waiting
   for a free slot" and start in order. Only a start waits; a top-level task in
   status `working` holds a slot (a flow card counts once, its blocks and
-  subtasks never wait). Waiting tasks start first come first served when a
+  subtasks never wait). An assembly card consumes no slot; each part consumes
+  its own. Waiting tasks start first come first served when a
   task leaves `working`, is archived or deleted, when the limit is raised, and
   after a core restart once the core listens (`tasks.slot_requested_at`). Stop
   takes a task out of the queue. A released task whose start fails needs the
@@ -1928,7 +1961,8 @@ the API and the two crew tools).
   continue the old one) it asks for text to send after it, composed then for
   the prompt it precedes. For a task's session `main.ts` answers with the
   project's instructions (section 19), then the notes service's section below,
-  read fresh with a new nonce, or nothing for either that is empty; the task's
+  read fresh with a new nonce, then a part's assembly contract (section 22),
+  omitting absent sections; the task's
   prompt follows them. The stored preamble never holds the section. The preamble is
   never shown as an item, so the section never appears as the user's words. If
   reading the notes fails, the turn goes without them and the session gets the
@@ -1972,3 +2006,263 @@ the API and the two crew tools).
 
 The crew preamble tells every agent to record what the next agent would need:
 one fact per note, with the files it is about.
+
+## 22. Assembly
+
+An **assembly** integrates parallel parts of one change. Its board card is a
+task of kind `assembly`; a **part** is a task whose parent is that card. The
+source task stays unchanged. The card owns an integration branch
+`vataha/<short-id>-<slug>`, a detached integration folder and a room. It never
+starts an agent or consumes a running-task slot. Each part owns its own branch,
+worktree, session and slot. Parts are visible to the setup chat's task list.
+
+The core and HTTP API are implemented here. The Integration screen, grouped
+board cards, Inbox actions and folder copy button are maintained by the
+assembly UI stream. There is no open-folder route. PR creation remains behind
+the git service seam described below.
+
+### Invariants and creation
+
+- Only a checked candidate advances the integration branch. A candidate is
+  checked before a compare-and-swap (CAS) updates the ref; failure never
+  resets or reverts that branch. Each landing commit has the previous verified
+  tip as its first parent and the checked part HEAD as its second parent.
+- The initial tip is the explicitly chosen local base branch, or the branch
+  checked out in the project's folder. HEAD, detached HEAD, tags, remote refs
+  and revision expressions such as `main~0` are refused. Setup and the base
+  check run once in the detached integration folder before any part starts.
+- The word “verified” has two explicit qualifications. A failed initial base
+  check is exposed as `tipCheck.status: failed` and blocks starts. With no
+  check command, or an explicit `checksMode: none`, the result is `none`, never
+  `passed`: combined code is merged without automated verification. A red base
+  can be fixed and checked with Update from base, or the user can disable
+  combined checks. These states must remain visible in the UI.
+- Creation validates 1–12 parts, agents, unique refs and an acyclic dependency
+  graph before making the family. Dependency refs become task ids. A part's
+  branch is cut from the **current verified tip at first start**, including
+  when it waited for a slot or dependency. Command-line (`exec`) agents in
+  Ask first are read-only and cannot be parts; this is checked again before
+  work, so a later agent or driver change cannot bypass it.
+- Project copyFiles and setup apply to the integration folder as to a task's
+  worktree. Setup runs again after a landing or base update changes a known
+  manifest or lockfile (`touchesManifest` in `assembly/git.ts`). There is no
+  dependency installation inferred from a filename: the approved setup command
+  remains the authority. Submodule checkouts follow successful merges and
+  integration-folder advances.
+
+### Landing worker
+
+`createAssemblyService` owns one serial consumer per assembly. The SQL landing
+log is its queue, read by increasing id. Completing a part's own check gate
+queues it only when the turn completed and checks passed (or no command was
+configured). Cancelled, failed and interrupted turns never trigger a landing.
+Land now is the explicit alternative. No entry is queued without commits
+beyond the verified tip or uncommitted work. Merge commits count as commits;
+otherwise an agent's resolution merge could disappear from this decision.
+
+1. **Reserve the part.** Check `tasks.isActive` and register the running landing
+   in the same synchronous block, before any await. `beforeTurn` waits on this
+   exact entry. A queued part that started a turn is skipped without blocking
+   other parts and becomes eligible again after a completed turn. Prompts,
+   including wakes, remain queued throughout a landing.
+2. **Check preconditions.** Require HEAD on the task branch, no merge, rebase,
+   cherry-pick, revert, bisect or index lock, a clean worktree, no new conflict
+   markers, and the previous `landedSha` still reachable from HEAD. Drift and
+   rewritten history have typed refusal reasons. Dirty work sends one request
+   to commit according to repository conventions and end the turn. Preconditions
+   spend no attempt. Vataha writes no content commits.
+3. **Sync.** Record the intended merge tip before merging the verified tip into
+   the part, allowing fast-forward. A conflict is aborted and sent to its
+   agent. A clean mechanical sync is recorded in `approvedMerges`; it updates
+   `lastSyncedTip` and the task's `baseSha`. Transient locks and EBUSY are retried
+   briefly; exhausting them is a refusal, never a counted conflict.
+4. **Guard resolutions.** Inspect merge commits in `<verified tip>..HEAD`, minus
+   `approvedMerges`, whose second parent belongs to the integration history.
+   `git show --remerge-diff` detects removed integration-side conflict lines,
+   including CRLF, diff3 and custom conflict-marker sizes. First-parent blame
+   attributes those lines to the original landing, rather than the last part
+   that changed the file. Ambiguous equal text has no guessed owner, but is
+   still held. Git older than 2.36 holds every unapproved agent resolution.
+   The user approves the exact held landing id and HEAD, or asks the agent to restore the
+   lines. Approval is refused if HEAD changed meanwhile.
+5. **Check the combined tree.** Run the approved project check in the part's
+   prepared workspace; retry a failing command once. A failure goes to its
+   agent with a capped, fenced tail and the parts that landed since its sync.
+   HEAD and tracked/untracked cleanliness are checked again afterwards, so a
+   command cannot change the tree and still advance the previously checked
+   commit. `checksMode: none` skips this command, not sync or the guard.
+6. **Advance and finalize.** Create an unsigned `commit-tree` from that exact
+   tree with parents `[verifiedTip, partHead]`. Persist the checked candidate,
+   then CAS `refs/heads/<integration>` from the saved tip to the candidate.
+   Record `verifiedTip`, `landedSha` and the check result in one transaction.
+   Re-detach the integration folder, update submodules, rerun setup when needed,
+   post a non-waking room line, then start dependents whose dependencies landed.
+   A failure after CAS leaves a verified branch and unfinished finalization
+   for recovery; it never pretends that the branch did not advance.
+
+Conflict and combined-check failures count unless the verified tip moved since
+the part's previous failure. A moved-tip failure resets the consecutive count
+to zero and does not count. After `LANDING_ATTEMPTS` (2) counted failures the
+part needs the user with attention `landing`; earlier failures are sent through
+`tasks.sendFromAssembly` with turn origin `landing`. A successful retry clears
+that attention. Restoring or explicitly re-landing rewritten history is always
+a user decision, including a reset to the base with zero commits ahead.
+
+Untracked lists are compared before and after each check. Newly created paths
+(a new directory as one `directory/` entry) become remembered check outputs.
+Only untracked copies and outputs are exempt from cleanliness: modifying a
+tracked file at the same path is never exempt. A candidate that commits those
+paths is refused. Copied paths currently come from `planCopies`, excluding
+files already tracked in the project. Neither mechanism stages files. The
+view exposes `checkOutputs` so it can suggest adding them to `.gitignore`.
+
+### What agents receive
+
+The part's crew preamble says: “You are one part of a larger change. Merge the
+integration branch only when you are told to. Never push, rebase, or amend
+commits that already landed. Do not edit files another part owns (see the
+contract); propose changes in the room instead.” It still forbids pushing and
+opening pull requests. ACP Ask first continues to request the user's chosen
+permissions; assembly does not override that policy.
+
+The user-written contract is appended through `preambleContext` on every new
+engine session, after project instructions and notes. Edits reach an existing
+session at the start of its next prompt. Contract edits and overlap notices
+never create a turn or room wake. Pending context is acknowledged only after
+a completed turn; Stop, a failed send or a restart cannot consume an unsent
+notice. Retrying an interrupted turn may repeat the context.
+
+Before a part's next turn, the same gate lazily merges a newer verified tip.
+A dirty worktree is left alone and the prompt says to commit before merging.
+A clean sync reports the landed parts and files; a conflict reports the files
+and asks the agent to merge the named integration branch, preserve both sides'
+intent, commit and end the turn. Combined-check failures distinguish the
+part's code from possible failures in recently landed code and direct it to
+the room when another part owns the fix. Filenames, part titles, git results
+and command output are fenced as data using the room text neutralizer. The
+contract is the user's instructions and is not treated as agent output.
+
+At each turn end the overlap reader compares that part with active parts of
+the same assembly. It uses `merge-base(HEAD, verifiedTip)`, as the Changes view
+and Advisor do. The scan is restricted to those parts **before** applying its
+worktree limit, so unrelated recent tasks cannot hide a warning. One persisted
+warning per pair/file reaches both next prompts and the assembly view, with no
+mention or wake.
+
+### Dependencies, lifecycle and finish
+
+Dependencies resolve when a part starts. Waiting parts start automatically
+after all dependencies land. An archived, excluded or deleted dependency makes
+the dependent Blocked; removed titles are retained. Start anyway removes only
+the missing dependencies and still honors live ones; Remove dependency sends
+the remaining ids. Edits reject self-dependencies, outside ids and cycles.
+
+Exclude stops future landings and retains all work that already landed. Pause
+integration prevents queued/new landings and lazy sync while agents continue
+working. Pausing the room affects messages only. Done on a part checks its
+current git state and refuses unlanded or queued work unless it is excluded.
+Done on the card requires every included part landed with no active work or
+unfinished landing. Archive/delete reserves the family and waits for its
+running landings, setup and pre-turn sync. Already queued prompts stay held
+until the action settles: a successful removal/archive stops their session;
+a safeguard refusal releases them. The delete safeguard excludes every
+family branch at once, so references within the family cannot hide unsaved
+work. Deleting the card also deletes its room.
+
+Update from base is explicit. In the detached integration folder it merges
+the current local base, runs setup when manifests changed, checks with one
+retry, and advances by the same commit-tree/CAS rule. Conflict or a red check
+leaves the integration branch and the project's checkout unchanged. The
+folder is returned to the verified tip; a checkout that would overwrite a
+manual edit is refused rather than forced.
+
+Finish preview supplies the branch's commit count and a refusal for each
+unavailable action. Local finish rechecks every condition under the assembly
+control lock: all parts landed/excluded; no queued or unfinished work; the
+integration ref still matches the saved tip; the base is its ancestor; the
+project checkout is clean, on that base branch, with no git operation and no
+active isolation-`none` task in the same or an overlapping folder. It reserves
+that checkout against new writers and runs `git merge --ff-only`, then marks
+the card Done. The UI confirms the named branch and count before submitting.
+
+PR finish formats the contract and landing log as an editable draft. Its only
+execution seam is `AssemblyDeps.openPullRequest(taskId, { title, body })`.
+Without the git service wired to it, preview and submission report 409
+“Pull requests come with the git stream”. Assembly does not discover tokens,
+run `gh`, create remotes or push independently.
+
+### Persistence, recovery and entry points
+
+Migration 075 stores `assemblies`, `assembly_parts`, `landings` and
+`assembly_overlaps`; card workspace/base/branch fields stay on `tasks`.
+Migration 076 adds the integration merge marker and check outputs, deferred
+initial starts, and a landing's checked-candidate status, base SHA and
+finalization timestamp. Migration 077 adds monotonically increasing
+`Assembly.revision` and `Landing.revision`, typed `refusalReason`, and the
+resolution review's `droppedLinesTruncated` and `droppedLinesOmitted`. Writers
+increment revisions in the same transaction as each change; database triggers
+also cover derived task/part changes and foreign-key actions. Log pages,
+`lastLanding` and live frames share these fields. Deleting a part versions the
+retained landing rows too. Older refusals migrate as `other`; their sentences
+are not parsed to infer an action. Timestamps remain display information.
+
+The shared consent contracts match the UI handoff: assembly PATCH requires
+`expectedRevision`, approval requires `landingId` and `partHead`, and both
+Finish ways require `expectedTip`. A stale value produces 409 with a sentence
+explaining what changed. Preconditions are checked after any wait for the
+assembly lock and immediately before writes; a stale multi-field edit applies
+nothing. Approval also holds the part's prompt gate and rechecks its HEAD
+after reading the resolution. The review is capped at 50 groups, at most 100
+lines per file per merge, with complete lines up to 1,000 characters; every
+omitted line is counted.
+
+Boot wires the assembly late, attaches task hooks and preamble/prompt gates,
+then recovers before releasing waiting task slots. Starts and queued prompt
+dispatch wait for recovery. Running landings are interrupted and queued again;
+only a `MERGE_HEAD` equal to the persisted marker may be aborted. Foreign
+merges remain untouched. The integration folder is re-detached and unfinished
+finalization runs once; the non-waking room line and finalization marker share
+a transaction. Dependents are started after recovery settles.
+
+A crash after CAS is recognized only when the branch equals the **persisted
+checked candidate**, its first parent equals the saved verified tip, and its
+check status was recorded. First-parent equality alone is insufficient: an
+external unverified commit can have that same parent. Such a move is held for
+the user. No reset, rollback or unverified adoption is used. Shutdown aborts
+owned commands, waits for workers and leaves interrupted work queued.
+
+| Entry point                               | Responsibility                                                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `assembly/create.ts`                      | Validate and construct the source/card/part/room family; write-capability check                        |
+| `assembly/service.ts`                     | Serial worker, lazy sync, dependencies, actions, startup/shutdown                                      |
+| `assembly/store.ts`, `db/rows.ts`         | Typed persistence, queue/progress, monotonic updates; JSON parsed with shared zod schemas              |
+| `assembly/git.ts`                         | Mechanical git operations, retries, remerge reader and line ownership                                  |
+| `assembly/text.ts`                        | Preamble, notices, failure context and user refusal sentences                                          |
+| `assembly/view.ts`                        | Derived part states and assembly read view, including `/api/state`                                     |
+| `assembly/routes.ts`                      | Authenticated HTTP actions; shared request schemas                                                     |
+| `tasks/types.ts`                          | `AssemblyHooks`, attached with `tasks.attachAssembly`; `setByAssembly`, `sendFromAssembly`, `isActive` |
+| `sessions/session-manager.ts`             | Holds queued prompts during `beforeTurn`; dispatches them afterwards                                   |
+| `advisor/metrics.ts`, `workspaces/git.ts` | Part-aware overlap and actual merge-base diff reads                                                    |
+
+| HTTP route                                                                               | Request / result                                                                                                                                   |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/assemblies`                                                                   | `{ sourceTaskId, baseBranch?, contract?, parts: [{ ref, title?, prompt, agentId?, dependsOn? }], start? }` → 201 `Assembly`                        |
+| `GET /api/assemblies[/:id]`                                                              | `Assembly[]` / `Assembly`                                                                                                                          |
+| `PATCH /api/assemblies/:id`                                                              | `{ expectedRevision, contract?, paused?, checksMode? }` → `Assembly`                                                                               |
+| `GET /api/assemblies/:id/landings?before=&limit=`                                        | `{ landings, hasMore }`, newest id first                                                                                                           |
+| `POST /api/assemblies/:id/update-base`                                                   | Queue a base landing → `Assembly`                                                                                                                  |
+| `GET /api/assemblies/:id/finish`                                                         | `FinishPreview`: commit count and local/PR refusals plus PR draft                                                                                  |
+| `POST /api/assemblies/:id/finish`                                                        | `{ way: "merge", expectedTip }` → `Assembly`; `{ way: "pull_request", expectedTip, title?, body? }` → git-service `Task`, or 409 while unavailable |
+| `PATCH /api/assemblies/:id/parts/:partId`                                                | `{ dependsOn }` → `Assembly`                                                                                                                       |
+| `POST /api/assemblies/:id/parts/:partId/{land,exclude,reland,adopt-branch,start-anyway}` | Explicit part action → `Assembly`                                                                                                                  |
+| `POST /api/assemblies/:id/parts/:partId/approve`                                         | `{ landingId, partHead }` → `Assembly`                                                                                                             |
+
+The public read contracts and event union are in `src/shared/contracts.ts`;
+`src/shared/assembly.ts` owns dependency cycle detection. `assembly.updated`
+and `landing.updated` include the snapshot's strictly increasing `revision`.
+Commands use the existing git/shell/process helpers and argv arrays. There is no model-driven coordinator or automatic base update.
+
+Real-git regression coverage and its limits are recorded in
+[ASSEMBLY_TESTING.md](ASSEMBLY_TESTING.md). Contract versions, agent contract
+editing, a dependency canvas, cross-repository assemblies, batched checks and
+flow integration blocks remain outside this version.

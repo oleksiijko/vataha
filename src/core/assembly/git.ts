@@ -185,7 +185,9 @@ export async function mergeInto(
 }
 
 export async function abortMerge(worktree: string): Promise<void> {
-  await retryTransient(() => gitOk(worktree, ["merge", "--abort"]));
+  await retryTransient(() =>
+    gitOk(worktree, [...ownCommitConfig(join(worktree, ".git", "no-hooks")), "merge", "--abort"]),
+  );
 }
 
 /** The merge in progress in the worktree: the commit being merged, or null. */
@@ -197,12 +199,20 @@ export async function mergingCommit(worktree: string): Promise<string | null> {
 /** Checks out the submodules a merge may have moved. */
 export async function updateSubmodules(worktree: string): Promise<void> {
   if (!existsSync(join(worktree, ".gitmodules"))) return;
-  await retryTransient(() => gitOk(worktree, ["submodule", "update", "--init", "--recursive"]));
+  await retryTransient(() =>
+    gitOk(worktree, [
+      ...ownCommitConfig(join(worktree, ".git", "no-hooks")),
+      "submodule",
+      "update",
+      "--init",
+      "--recursive",
+    ]),
+  );
 }
 
-/** Commits on HEAD the verified tip lacks, merges left out. */
+/** Commits on HEAD the verified tip lacks, including an agent's merge commits. */
 export async function commitsAhead(worktree: string, tip: string): Promise<number> {
-  const out = await gitOk(worktree, ["rev-list", "--count", "--no-merges", `${tip}..HEAD`]);
+  const out = await gitOk(worktree, ["rev-list", "--count", `${tip}..HEAD`]);
   return Number(out.trim()) || 0;
 }
 
@@ -330,6 +340,44 @@ export async function remergeDiff(worktree: string, commit: string): Promise<str
   ]);
 }
 
+/** Attribute identical lines through the integration branch's first-parent landing history. */
+export async function integrationLineOwners(
+  repo: string,
+  tip: string,
+  path: string,
+): Promise<Map<string, string | null>> {
+  const owners = new Map<string, string | null>();
+  const exists = await gitOk(repo, [
+    "--literal-pathspecs",
+    "ls-tree",
+    "--name-only",
+    tip,
+    "--",
+    path,
+  ]);
+  if (!exists.trim()) return owners;
+  const output = await gitOk(repo, [
+    "--literal-pathspecs",
+    "blame",
+    "--first-parent",
+    "--line-porcelain",
+    tip,
+    "--",
+    path,
+  ]);
+  let sha: string | null = null;
+  for (const line of output.split("\n")) {
+    const header = /^([0-9a-f]{40,64}) \d+ \d+/.exec(line);
+    if (header?.[1]) sha = header[1];
+    else if (line.startsWith("\t") && sha) {
+      const content = line.slice(1).replace(/\r$/, "");
+      // Equal text introduced by different landings cannot be attributed from text alone.
+      owners.set(content, owners.has(content) && owners.get(content) !== sha ? null : sha);
+    }
+  }
+  return owners;
+}
+
 /** Lines of the integration side a resolution removed, per file. */
 export interface DroppedInFile {
   path: string;
@@ -346,10 +394,12 @@ export function droppedIntegrationLines(remerge: string): DroppedInFile[] {
   let path: string | null = null;
   let dropped: string[] = [];
   let region: "none" | "ours" | "base" | "theirs" = "none";
+  let markerSize = 0;
   const flush = () => {
     if (path !== null && dropped.length > 0) files.push({ path, lines: dropped });
     dropped = [];
     region = "none";
+    markerSize = 0;
   };
   for (const raw of remerge.split("\n")) {
     const line = raw.replace(/\r$/, "");
@@ -372,10 +422,14 @@ export function droppedIntegrationLines(remerge: string): DroppedInFile[] {
     const sign = line.charAt(0);
     if (sign !== "-" && sign !== " ") continue;
     const content = line.slice(1);
-    if (/^<{7}( |$)/.test(content)) region = "ours";
-    else if (region !== "none" && /^\|{7}( |$)/.test(content)) region = "base";
-    else if (region !== "none" && /^={7}$/.test(content)) region = "theirs";
-    else if (region !== "none" && /^>{7}( |$)/.test(content)) region = "none";
+    const start = /^(<+)( |$)/.exec(content);
+    if (start?.[1]) {
+      region = "ours";
+      markerSize = start[1].length;
+    } else if (region !== "none" && content.startsWith(`${"|".repeat(markerSize)} `))
+      region = "base";
+    else if (region !== "none" && content === "=".repeat(markerSize)) region = "theirs";
+    else if (region !== "none" && content.startsWith(`${">".repeat(markerSize)} `)) region = "none";
     else if (region === "theirs" && sign === "-") dropped.push(content);
   }
   flush();

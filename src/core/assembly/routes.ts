@@ -1,4 +1,5 @@
 import {
+  approveAssemblyPartSchema,
   assemblyPartPatchSchema,
   assemblyPatchSchema,
   finishAssemblySchema,
@@ -35,7 +36,6 @@ export function assemblyRoutes({
   const partActions = {
     land: assemblies.land,
     exclude: assemblies.exclude,
-    approve: assemblies.approve,
     reland: assemblies.reland,
     "adopt-branch": assemblies.adoptBranch,
     "start-anyway": assemblies.startAnyway,
@@ -88,6 +88,19 @@ export function assemblyRoutes({
       waits: true,
       handler: async ({ req, params }) =>
         json(await assemblies.finish(id(params.id), await readBody(req, finishAssemblySchema))),
+    },
+    {
+      method: "POST",
+      path: "/api/assemblies/:id/parts/:partId/approve",
+      waits: true,
+      handler: async ({ req, params }) =>
+        json(
+          await assemblies.approve(
+            id(params.id),
+            id(params.partId),
+            await readBody(req, approveAssemblyPartSchema),
+          ),
+        ),
     },
     {
       method: "PATCH",

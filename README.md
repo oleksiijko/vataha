@@ -6,9 +6,11 @@
 
 <p align="center">Run a crew of coding agents from one local app.</p>
 
-> **Status: early development.** The foundation runs — the core, its database,
-> the API and an interface that connects to it — but agents cannot be run yet.
-> Follow the build order in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#15-build-order).
+> **Status: early development.** The core runs tasks, rooms, flows and the setup
+> chat. Assembly integration has a working core and HTTP API; its Integration
+> screen is maintained in the separate UI stream. See
+> [the architecture](docs/ARCHITECTURE.md#22-assembly) and
+> [assembly verification](docs/ASSEMBLY_TESTING.md) for behavior and tested limits.
 
 Vataha gives each piece of work to a coding agent in its own git worktree,
 shows every agent's work live, and lets agents on different engines talk to

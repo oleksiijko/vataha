@@ -1,5 +1,6 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import type { Landing, Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { type Db, openDatabase } from "../db/db";
@@ -21,6 +22,47 @@ import { getAssembly, listAssemblies, partState } from "./view";
 const T = 1_760_000_000_000;
 const projectId = newId();
 const agentId = newId();
+
+test("review migration preserves older log timestamps and backfills review fields", () => {
+  const older = new Database(":memory:");
+  try {
+    older.exec(
+      "CREATE TABLE landings (id INTEGER PRIMARY KEY, assembly_id TEXT, part_id TEXT, created_at INTEGER, started_at INTEGER, ended_at INTEGER, status TEXT); CREATE TABLE assemblies (task_id TEXT, updated_at INTEGER); CREATE TABLE tasks (id TEXT, parent_task_id TEXT); CREATE TABLE assembly_parts (task_id TEXT); CREATE TABLE assembly_overlaps (assembly_id TEXT)",
+    );
+    older.exec(
+      "INSERT INTO landings VALUES (1, 'assembly', 'part', 10, 20, 30, 'refused'), (2, 'assembly', 'part', 40, NULL, NULL, 'queued')",
+    );
+    older.exec(
+      readFileSync(new URL("../db/migrations/077_assembly_review.sql", import.meta.url), "utf8"),
+    );
+    expect(
+      older
+        .query(
+          "SELECT id,created_at,revision,refusal_reason,dropped_lines_truncated,dropped_lines_omitted FROM landings ORDER BY id",
+        )
+        .all(),
+    ).toEqual([
+      {
+        id: 1,
+        created_at: 10,
+        revision: 0,
+        refusal_reason: "other",
+        dropped_lines_truncated: 0,
+        dropped_lines_omitted: 0,
+      },
+      {
+        id: 2,
+        created_at: 40,
+        revision: 0,
+        refusal_reason: null,
+        dropped_lines_truncated: 0,
+        dropped_lines_omitted: 0,
+      },
+    ]);
+  } finally {
+    older.close();
+  }
+});
 
 let dataDir: string;
 let db: Db;
@@ -111,11 +153,13 @@ function part(taskId: string, over: Partial<PartRecord> = {}): PartRecord {
 
 function landing(over: Partial<Omit<Landing, "id">>): Omit<Landing, "id"> {
   return {
+    revision: 0,
     assemblyId: "",
     kind: "part",
     partId: null,
     partTitle: "",
     status: "landed",
+    refusalReason: null,
     counted: false,
     tipBefore: null,
     tipAfter: null,
@@ -123,6 +167,8 @@ function landing(over: Partial<Omit<Landing, "id">>): Omit<Landing, "id"> {
     files: [],
     conflictFiles: [],
     droppedLines: [],
+    droppedLinesTruncated: false,
+    droppedLinesOmitted: 0,
     checkTail: null,
     detail: null,
     createdAt: T,
@@ -135,6 +181,7 @@ function landing(over: Partial<Omit<Landing, "id">>): Omit<Landing, "id"> {
 function addAssembly(card: Task, over: Partial<AssemblyRecord> = {}): AssemblyRecord {
   insertRow(db, "tasks", taskToRow(card));
   const record: AssemblyRecord = {
+    revision: 0,
     taskId: card.id,
     verifiedTip: "b".repeat(40),
     contract: "Errors are { error: string }.",

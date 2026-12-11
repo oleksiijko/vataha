@@ -67,6 +67,7 @@ function buildAssembly(db: Db, record: AssemblyRecord): Assembly {
   });
   return {
     taskId: record.taskId,
+    revision: record.revision,
     integrationBranch: card.branch,
     baseBranch: card.baseRef,
     verifiedTip: record.verifiedTip,

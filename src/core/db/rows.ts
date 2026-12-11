@@ -1068,6 +1068,7 @@ const countSchema = z.number().int().nonnegative();
 
 /** An assembly's own row. Its card's task and its parts complete the view (`assembly/view.ts`). */
 export const assemblyRecordSchema = z.object({
+  revision: countSchema,
   taskId: idSchema,
   verifiedTip: z.string(),
   contract: z.string(),
@@ -1082,6 +1083,7 @@ export const assemblyRecordSchema = z.object({
 export type AssemblyRecord = z.infer<typeof assemblyRecordSchema>;
 
 export interface AssemblyRow {
+  revision: number;
   task_id: string;
   verified_tip: string;
   contract: string;
@@ -1098,6 +1100,7 @@ export function assemblyRecordFromRow(row: AssemblyRow): AssemblyRecord {
     assemblyRecordSchema,
     {
       taskId: row.task_id,
+      revision: row.revision,
       verifiedTip: row.verified_tip,
       contract: row.contract,
       contractUpdatedAt: row.contract_updated_at,
@@ -1115,6 +1118,7 @@ export function assemblyRecordFromRow(row: AssemblyRow): AssemblyRecord {
 export function assemblyRecordToRow(a: AssemblyRecord): AssemblyRow {
   return {
     task_id: a.taskId,
+    revision: a.revision,
     verified_tip: a.verifiedTip,
     contract: a.contract,
     contract_updated_at: a.contractUpdatedAt,
@@ -1232,12 +1236,16 @@ export function listPartRecords(db: Db, assemblyId: string): PartRecord[] {
 }
 
 export interface LandingRow {
+  revision: number;
+  dropped_lines_truncated: number;
+  dropped_lines_omitted: number;
   id: number;
   assembly_id: string;
   kind: string;
   part_id: string | null;
   part_title: string;
   status: string;
+  refusal_reason: string | null;
   counted: number;
   tip_before: string | null;
   tip_after: string | null;
@@ -1257,11 +1265,15 @@ export function landingFromRow(row: LandingRow): Landing {
     landingSchema,
     {
       id: row.id,
+      revision: row.revision,
+      droppedLinesTruncated: bool(row.dropped_lines_truncated),
+      droppedLinesOmitted: row.dropped_lines_omitted,
       assemblyId: row.assembly_id,
       kind: row.kind,
       partId: row.part_id,
       partTitle: row.part_title,
       status: row.status,
+      refusalReason: row.refusal_reason,
       counted: bool(row.counted),
       tipBefore: row.tip_before,
       tipAfter: row.tip_after,
@@ -1284,10 +1296,14 @@ export function landingFromRow(row: LandingRow): Landing {
 export function landingToRow(l: Omit<Landing, "id">): Omit<LandingRow, "id"> {
   return {
     assembly_id: l.assemblyId,
+    revision: l.revision,
+    dropped_lines_truncated: bit(l.droppedLinesTruncated),
+    dropped_lines_omitted: l.droppedLinesOmitted,
     kind: l.kind,
     part_id: l.partId,
     part_title: l.partTitle,
     status: l.status,
+    refusal_reason: l.refusalReason,
     counted: bit(l.counted),
     tip_before: l.tipBefore,
     tip_after: l.tipAfter,

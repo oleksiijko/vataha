@@ -1,0 +1,110 @@
+# Assembly core verification
+
+The assembly suite uses real git in temporary repositories, temporary data
+folders, fake sessions and the fake ACP engine. HTTP tests start the real core
+on port 0. No real engine, remote, push or user CLI configuration is involved.
+`src/test-setup.ts` excludes global/system git configuration. Tests use argv
+arrays and Bun/Node scripts, including a check script controlled by a flag
+file (`pass`, `fail`, `flaky`, `wait`). They exercise the same shell and process
+helpers as the app. A fake engine is still required for predictable turn
+completion, Stop and queued-prompt assertions.
+
+Run the suite with `bun run check`. For the integration-specific tests:
+
+```sh
+bun test src/core/assembly src/core/sessions/session-manager.test.ts src/core/advisor/metrics.test.ts
+```
+
+## Binding design coverage
+
+The test names below are search terms in `src/core/assembly/service.test.ts`
+unless another file is named. The original t1b–t12 review repositories were
+read as seeds and were not modified.
+
+| Design           | Behavior and evidence                                                                                                                                                                                                                                                                         |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| §1 Model         | `routes.test.ts`: source unchanged; local-base validation, including revision-expression refusals; card has no agent, detached folder, room membership, separate part workspaces; read-only agents refused at creation and after an agent edit; setup MCP lists parts.                        |
+| §2 Landing       | `a failed combined check` (t1b); serial queue and active-part skipping; counted failures/new-tip reset; dirty, drift, operation, markers and history guards; exact checked tree and CAS.                                                                                                      |
+| §3 Agent context | Fake ACP prompt test in `routes.test.ts` verifies part preamble, contract delivery, held dispatch, no extra wake and no repeated acknowledged contract edit. `text.test.ts` checks fence/hidden-character attacks in check output, filenames and titles.                                      |
+| §4 Check outputs | `untracked check outputs`; `remembered check outputs cannot be committed`; `copied files do not block`. Both untracked exemptions and committed-artifact refusals are covered.                                                                                                                |
+| §5 Lazy sync     | `pause stops lazy sync`; submodule consumer sync; dirty workspace unchanged; pending contract/overlap notices survive an unsent prompt and service restart.                                                                                                                                   |
+| §6 Overlap       | `the Advisor pairs assembly parts` (t6) checks both pairing and Changes' actual merge base. `unrelated recent worktrees` checks filtering before the worktree cap. Warning deduplication and zero room wakes are asserted.                                                                    |
+| §7 Lifecycle     | Dependent cut from the verified tip; removed dependency blocked/start-anyway; exclusion retains landed code; pause; current-git Done guard; delete/archive during a check or setup waits; full-family safeguard.                                                                              |
+| §8 Base/finish   | Base check once and no starts on red; explicit checks-mode change; copy/setup before creation check; failed base update keeps coworker work (t2); manifest setup; local finish refuses dirty/wrong-branch/unisolated-writer/outdated-base states, then performs ff-only; PR seam returns 409. |
+| §9 Data/API      | Shared cycle/schema tests, `view.test.ts`, route tests, migration backfill and monotonic landing revisions across equal-time/backdated corrections, derived task/dependency changes and part deletion. `lastLanding`, log pages and emitted frames carry the same fields.                     |
+| §10 UI contract  | All approved core route shapes and read models exist, including finish preview, folder path, typed recovery actions, required consent fields and stale-consent 409s. This branch does not implement or browser-test the Integration UI. DESIGN.md is unchanged.                               |
+| §11 Exclusions   | No coordinator, contract versions, graph canvas, batching, cross-repository integration or flow integration block was added.                                                                                                                                                                  |
+| §12 Regressions  | The detailed cases below run against real git; portable parsers and EBUSY handling are exercised locally. OS execution is reported separately.                                                                                                                                                |
+
+## Required real-git regressions
+
+| Scenario                                     | Test evidence                                                                                                                                                                                                                                   |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Re-land after a failed check retains work    | `a failed combined check leaves the branch and the part intact` (t1b)                                                                                                                                                                           |
+| Failed base update preserves coworker commit | `a failed base update keeps the coworker's commit` (t2)                                                                                                                                                                                         |
+| Ours resolution drops integration lines      | `a merge that drops the integration side` (t3); original line owner remains correct after a later part edits that file                                                                                                                          |
+| Stop never lands                             | `Stop never queues`: an active fake turn commits work, then the task is stopped; the landing log remains empty                                                                                                                                  |
+| Branch drift and markers refused             | The same test checks both separately, with no attempt spent and typed refusal reasons (t12)                                                                                                                                                     |
+| Rewritten landed history held                | `rewriting a landed commit` (t7), plus reset to the base with no commits ahead                                                                                                                                                                  |
+| Actual overlap diff base                     | Advisor and Changes assertions after an agent merge (t6)                                                                                                                                                                                        |
+| Submodule bump checked out                   | Integration folder and the next-turn consumer both read the new submodule content (t8); fixture uses local linked checkouts and creates no remote                                                                                               |
+| Outputs neither block nor get committed      | Cleanliness exception and candidate-tree refusal, including copied paths                                                                                                                                                                        |
+| CAS refusal                                  | Move the integration ref while a controlled check waits; the external tip is not overwritten                                                                                                                                                    |
+| Crash after every landing phase              | Queue, sync, check, candidate creation, CAS, database record, detached checkout and notification; dependent starts and exactly one room line                                                                                                    |
+| Crash during base update                     | Queue, merge, check, candidate, CAS, record and detach; checked tree, base SHA and one room line                                                                                                                                                |
+| Ownership-aware merge abort                  | Own and foreign part MERGE_HEAD markers; integration-folder marker; a foreign merge is untouched                                                                                                                                                |
+| Full core restart                            | `routes.test.ts` closes/reopens the database and starts the real core after a persisted post-CAS checkpoint; the candidate is adopted and the dependent starts from it                                                                          |
+| CRLF                                         | `git.test.ts` creates real CRLF conflicts, diff3 output and marker widths 7/11; both keep-both and dropped-line resolutions                                                                                                                     |
+| Flaky check                                  | Controlled script fails once, then passes; exactly two invocations before advance                                                                                                                                                               |
+| Family delete safeguard                      | Both part branches and the integration branch point to the same tip; deleting the family still refuses because no outside ref saves that work (t11)                                                                                             |
+| Mechanical git configuration                 | Executable test hooks prove ordinary git invokes them, while mechanical merge/CAS/checkout do not; signing, rerere and merge.ff settings cannot override assembly behavior (t9)                                                                 |
+| Pending prompt during landing                | Fake ACP session keeps the prompt item queued, then dispatches it after landing (t4); queued active parts are skipped and requeued after completion; archive/delete holds the queue until the session stops, while refused deletion releases it |
+
+## Negative checks and limits
+
+Regressions were observed before fixes for copied/committed artifacts,
+shutdown/requeue, attempt reset and attention, reset history, notice durability,
+line ownership, merge-only work, custom markers, local-branch validation,
+startup recovery gating, crowded overlap scans, changed agent capability,
+prompt fencing, landing revisions and queued dispatch during deletion. UI-handoff
+regressions also failed first for stale assembly edits, both Finish ways,
+approval of an older held landing with the same HEAD, and omitted-line counts.
+The running-landing consent test proves all fields of a stale edit stay unchanged
+after waiting, and both Finish ways recheck the reviewed tip. Approval holds
+queued prompts while reading git and refuses a changed HEAD. A failing-first
+frame test catches a revision captured before the card status changed. Unsafe
+variants without the post-wait tip check, the post-read HEAD check or derived
+revision trigger were also caught, then restored. Deliberately naive temporary
+variants also failed the corresponding tests when check/guard/CAS/recovery/ownership
+logic, submodule checkout, output exemptions, overlap grouping/base, dependency
+base selection, prompt holding, active-part skipping, Stop exclusion, flaky
+retry or the family safeguard was removed. Those variants were restored and
+are not part of the implementation.
+
+Recovery tests reconstruct persistent git/SQLite checkpoints, including a real
+database close/reopen. They do not simulate power loss inside SQLite or kill a
+real engine. The older-Git fallback is tested by disabling the capability
+probe while retaining real git merges; an actual pre-2.36 binary was not run.
+EBUSY is injected into the retry boundary; a real Windows file-lock scenario
+was not run. CRLF fixtures run on macOS and are included in the normal suite
+for Windows CI, but Windows and Linux were not executed in this workspace.
+
+The independent engine-based review was not run because this task prohibits
+real engines. Local adversarial, code-simplifier, code-humanizer and
+ponytail-review passes covered the changed code and its callers. Browser/UI
+integration, real engines and the future git-service PR seam remain unverified.
+
+## Design clarifications
+
+First-parent equality cannot prove that a post-crash branch advance was
+checked. `recovery refuses an unrelated commit` constructs an external commit
+whose first parent is the saved tip and proves it must not be adopted. Recovery
+therefore also requires the persisted candidate SHA and check result.
+
+The initial red-base and no-check paths qualify the phrase “verified tip”:
+their check states are explicitly `failed`/`none`. They are never reported as a
+passed check. A failure on a moved verified tip resets attempts to zero and is
+not counted, following the engine brief's explicit rule. Pending context is
+acknowledged on completed turns, allowing repeats after interruption rather
+than losing an undelivered notice. Ambiguous duplicate lines are held without
+guessing a landing owner.

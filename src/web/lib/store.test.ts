@@ -105,6 +105,7 @@ describe("applyFrame", () => {
     const state = base();
     const task = firstTask(state);
     const assembly: Assembly = {
+      revision: 0,
       taskId: task.id,
       integrationBranch: "vataha/abcd-checkout",
       baseBranch: "main",

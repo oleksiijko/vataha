@@ -85,9 +85,10 @@ export function assemblyStore(db: Db) {
         .map(landingFromRow);
     },
     saveAssembly(id: string, patch: Partial<AssemblyRecord>) {
-      const next = { ...assembly(id), ...patch };
+      const current = assembly(id);
+      const next = { ...current, ...patch, revision: current.revision + 1 };
       const row = assemblyRecordToRow(next);
-      db.query(`UPDATE assemblies SET verified_tip=$verified_tip, contract=$contract,
+      db.query(`UPDATE assemblies SET revision=$revision, verified_tip=$verified_tip, contract=$contract,
         contract_updated_at=$contract_updated_at, paused=$paused, checks_mode=$checks_mode,
         tip_check=$tip_check, removed_parts=$removed_parts, updated_at=$updated_at WHERE task_id=$task_id`).run(
         { ...row },
@@ -107,22 +108,30 @@ export function assemblyStore(db: Db) {
       return next;
     },
     saveLanding(id: number, patch: Partial<Landing>) {
-      const next = { ...landing(id), ...patch };
+      const current = landing(id);
+      const next = { ...current, ...patch, revision: current.revision + 1 };
+      if (next.status !== "refused") next.refusalReason = null;
+      else next.refusalReason ??= "other";
       const row = landingToRow(next);
-      db.query(`UPDATE landings SET assembly_id=$assembly_id, kind=$kind, part_id=$part_id,
+      db.query(`UPDATE landings SET revision=$revision, assembly_id=$assembly_id, kind=$kind, part_id=$part_id,
         part_title=$part_title, status=$status, counted=$counted, tip_before=$tip_before,
         tip_after=$tip_after, part_head=$part_head, files=$files, conflict_files=$conflict_files,
-        dropped_lines=$dropped_lines, check_tail=$check_tail, detail=$detail, created_at=$created_at,
+        dropped_lines=$dropped_lines, dropped_lines_truncated=$dropped_lines_truncated,
+        dropped_lines_omitted=$dropped_lines_omitted, check_tail=$check_tail, detail=$detail,
+        refusal_reason=$refusal_reason, created_at=$created_at,
         started_at=$started_at, ended_at=$ended_at WHERE id=$id`).run({ ...row, id });
       return next;
     },
     enqueue(assemblyId: string, task: { id: string; title: string } | null): Landing {
+      const now = Date.now();
       const value: Omit<Landing, "id"> = {
+        revision: 0,
         assemblyId,
         kind: task ? "part" : "base",
         partId: task?.id ?? null,
         partTitle: task?.title ?? "",
         status: "queued",
+        refusalReason: null,
         counted: false,
         tipBefore: null,
         tipAfter: null,
@@ -130,9 +139,11 @@ export function assemblyStore(db: Db) {
         files: [],
         conflictFiles: [],
         droppedLines: [],
+        droppedLinesTruncated: false,
+        droppedLinesOmitted: 0,
         checkTail: null,
         detail: null,
-        createdAt: Date.now(),
+        createdAt: now,
         startedAt: null,
         endedAt: null,
       };

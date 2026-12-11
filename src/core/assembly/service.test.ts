@@ -1,8 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Project } from "@shared/contracts";
+import type { Assembly, Landing, Project } from "@shared/contracts";
 import { newId } from "@shared/ids";
+import { OVERLAP_MAX_TASKS } from "@shared/limits";
 import { overlapMetric } from "../advisor/metrics";
 import { createBus } from "../bus";
 import { defaultSettings } from "../config/project-file";
@@ -22,9 +23,10 @@ import { createRoomService } from "../rooms/rooms";
 import { createFakeSessions } from "../tasks/fake-sessions";
 import { createTaskService } from "../tasks/tasks";
 import { makeTempDir } from "../testing";
-import { gitOk, headOf } from "../workspaces/git";
+import { git as gitCommand, gitOk, headOf } from "../workspaces/git";
 import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
-import { detachAt, landingCommit, treeOf } from "./git";
+import * as assemblyGit from "./git";
+import { abortMerge, detachAt, landingCommit, mergingCommit, treeOf } from "./git";
 import { createAssemblyService } from "./service";
 import { assemblyStore } from "./store";
 
@@ -85,6 +87,7 @@ async function harness(checkCommand: string | null = null, copyFiles: string[] =
     db,
     "assemblies",
     assemblyRecordToRow({
+      revision: 0,
       taskId: card.id,
       verifiedTip: saved.baseSha,
       contract: "Keep both routes",
@@ -233,16 +236,22 @@ test("pause holds landings and lazy sync; excluding a landed part keeps its code
   const p = await h.part("API");
   writeFiles(p.worktreePath, { "new.ts": "new\n" });
   await commitAll(p.worktreePath, "New work");
-  await h.service.update(h.card.id, { paused: true });
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    paused: true,
+  });
   await h.land(p.id);
   expect(h.log()[0]?.status).toBe("queued");
-  await h.service.update(h.card.id, { paused: false });
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    paused: false,
+  });
   await h.service.idle();
   expect(h.log()[0]?.status).toBe("landed");
   await h.service.exclude(h.card.id, p.id);
   writeFiles(p.worktreePath, { "new.ts": "not landed\n" });
   await commitAll(p.worktreePath, "More work");
-  await h.land(p.id);
+  await expect(h.land(p.id)).rejects.toThrow("excluded");
   expect(await gitOk(h.repo, ["show", `${h.card.branch}:new.ts`])).toBe("new\n");
   expect(h.service.get(h.card.id).parts[0]?.state).toBe("excluded");
 });
@@ -277,7 +286,12 @@ test("Done reads current git state, and local finish refuses each unsafe checkou
   expect((await h.service.finishPreview(h.card.id)).merge.blocked).toContain("uncommitted");
   rmSync(join(h.repo, "dirty"));
   await gitOk(h.repo, ["switch", "-c", "different"]);
-  await expect(h.service.finish(h.card.id, { way: "merge" })).rejects.toThrow("base branch");
+  await expect(
+    h.service.finish(h.card.id, {
+      way: "merge",
+      expectedTip: h.service.get(h.card.id).verifiedTip,
+    }),
+  ).rejects.toThrow("base branch");
   await gitOk(h.repo, ["switch", "main"]);
   const other = await h.tasks.create({
     projectId: h.project.id,
@@ -287,7 +301,10 @@ test("Done reads current git state, and local finish refuses each unsafe checkou
   await h.tasks.start(other.id);
   expect((await h.service.finishPreview(h.card.id)).merge.blocked).toContain("without isolation");
   await h.tasks.stop(other.id);
-  await h.service.finish(h.card.id, { way: "merge" });
+  await h.service.finish(h.card.id, {
+    way: "merge",
+    expectedTip: h.service.get(h.card.id).verifiedTip,
+  });
   expect(await headOf(h.repo)).toBe(h.service.get(h.card.id).verifiedTip);
 });
 
@@ -310,7 +327,10 @@ test("a failed base update keeps the coworker's commit, then a passing retry can
   control.set("pass");
   await h.service.updateBase(h.card.id);
   await h.service.idle();
-  await h.service.finish(h.card.id, { way: "merge" });
+  await h.service.finish(h.card.id, {
+    way: "merge",
+    expectedTip: h.service.get(h.card.id).verifiedTip,
+  });
   expect(readFileSync(join(h.repo, "coworker.ts"), "utf8")).toBe("coworker\n");
 });
 
@@ -337,6 +357,27 @@ test("delete during a landing waits and its safeguard counts every family branch
   expect(await outcome).toBeNull();
   await expect(h.tasks.remove(h.card.id)).rejects.toMatchObject({ status: 409 });
   expect(await gitOk(h.repo, ["show", `${h.card.branch}:new.ts`])).toBe("new\n");
+});
+
+test("the delete safeguard excludes all family branches when they point at the same landed tip", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  writeFiles(a.worktreePath, { "api-new.ts": "API\n" });
+  await commitAll(a.worktreePath, "API");
+  await h.land(a.id);
+  writeFiles(b.worktreePath, { "ui.ts": "UI\n" });
+  await commitAll(b.worktreePath, "UI");
+  await h.land(b.id);
+  for (const part of [a, b]) {
+    const session = getTaskSession(h.db, part.id);
+    if (!session) throw new Error("Missing part session");
+    await h.service.beforeTurn(session, false);
+    expect(await headOf(part.worktreePath)).toBe(h.service.get(h.card.id).verifiedTip);
+  }
+  await expect(h.tasks.remove(h.card.id)).rejects.toMatchObject({ status: 409 });
+  expect(getTask(h.db, a.id)).not.toBeNull();
+  expect(getTask(h.db, b.id)).not.toBeNull();
 });
 
 test("a flaky combined check reruns exactly once and a CAS refusal never overwrites the external tip", async () => {
@@ -451,20 +492,24 @@ test("recovery refuses an unrelated commit even when its first parent is the sav
 test("Stop never queues a landing, and drift and leftover markers are refused without an attempt (t12)", async () => {
   const h = await harness();
   const p = await h.part("API");
+  await h.tasks.send(p.id, "Keep working");
   writeFiles(p.worktreePath, { "new.ts": "new\n" });
   await commitAll(p.worktreePath, "New work");
+  await h.tasks.stop(p.id);
   await h.service.idle();
   expect(h.log()).toEqual([]);
   await gitOk(p.worktreePath, ["switch", "-c", "feature-drift"]);
   await h.land(p.id);
   expect(h.log()[0]).toMatchObject({ status: "refused", counted: false });
   expect(h.log()[0]?.detail).toContain("feature-drift");
+  expect(h.log()[0]).toMatchObject({ refusalReason: "branch_drift" });
   await gitOk(p.worktreePath, ["switch", p.branch ?? ""]);
   writeFiles(p.worktreePath, { "new.ts": "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n" });
   await commitAll(p.worktreePath, "Broken resolution");
   await h.land(p.id);
   expect(h.log()[0]).toMatchObject({ status: "refused", counted: false });
   expect(h.log()[0]?.detail).toContain("conflict marker");
+  expect(h.log()[0]).toMatchObject({ refusalReason: "conflict_markers" });
 });
 
 test("a merge that drops the integration side is held and names its owner (t3)", async () => {
@@ -517,6 +562,7 @@ test("rewriting a landed commit needs the user even if no new content commit is 
   await h.land(p.id);
   expect(getTask(h.db, p.id)?.attention).toMatchObject({ kind: "landing" });
   expect(h.log()[0]?.detail).toContain("rewritten");
+  expect(h.log()[0]).toMatchObject({ refusalReason: "rewritten_history" });
 });
 
 test("the Advisor pairs assembly parts and the Changes view uses their current merge base (t6)", async () => {
@@ -599,10 +645,16 @@ test("a queued part that starts a turn is skipped and requeued only after a comp
   const p = await h.part("API");
   writeFiles(p.worktreePath, { "new.ts": "new\n" });
   const head = await commitAll(p.worktreePath, "New work");
-  await h.service.update(h.card.id, { paused: true });
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    paused: true,
+  });
   await h.service.land(h.card.id, p.id);
   await h.tasks.send(p.id, "Keep working");
-  await h.service.update(h.card.id, { paused: false });
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    paused: false,
+  });
   await h.service.idle();
   expect(h.log()[0]).toMatchObject({ status: "skipped", counted: false });
   expect(h.service.get(h.card.id).parts[0]?.landedSha).toBeNull();
@@ -611,7 +663,7 @@ test("a queued part that starts a turn is skipped and requeued only after a comp
   expect(h.service.get(h.card.id).parts[0]?.landedSha).toBe(head);
 });
 
-test("a submodule bump is checked out in the integration folder and before the next turn (t4)", async () => {
+test("a submodule bump is checked out in the integration folder and before the next turn (t8)", async () => {
   const h = await harness();
   const library = await makeRepo({ "version.txt": "one\n" });
   cleanups.push(async () => rmSync(library, { recursive: true, force: true }));
@@ -675,4 +727,582 @@ test("shutdown before a check starts is bounded and leaves the landing queued fo
   expect(h.log()[1]?.status).toBe("interrupted");
   await h.restart();
   expect(h.service.get(h.card.id).parts[0]?.landedSha).toBe(head);
+});
+
+test("counted failures hold after two, a new tip resets the count, and a successful retry clears attention", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  const control = controlledCheck(h, "fail");
+  writeFiles(a.worktreePath, { "api-new.ts": "a\n" });
+  await commitAll(a.worktreePath, "API");
+  await h.land(a.id);
+  expect(h.service.get(h.card.id).parts[0]?.attempts).toBe(1);
+  h.sessions.finish(a.sessionId, "cancelled");
+  control.set("pass");
+  writeFiles(b.worktreePath, { "ui.ts": "b\n" });
+  await commitAll(b.worktreePath, "UI");
+  await h.land(b.id);
+  control.set("fail");
+  await h.land(a.id);
+  expect(h.log()[0]?.counted).toBe(false);
+  expect(h.service.get(h.card.id).parts[0]?.attempts).toBe(0);
+  h.sessions.finish(a.sessionId, "cancelled");
+  await h.land(a.id);
+  h.sessions.finish(a.sessionId, "cancelled");
+  await h.land(a.id);
+  expect(h.service.get(h.card.id).parts[0]?.attempts).toBe(2);
+  expect(getTask(h.db, a.id)?.attention?.kind).toBe("landing");
+  control.set("pass");
+  await h.land(a.id);
+  expect(h.service.get(h.card.id).parts[0]?.state).toBe("landed");
+  expect(getTask(h.db, a.id)?.attention).toBeNull();
+});
+
+test("resetting a landed part to its base is held without queuing an empty landing", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  const base = await headOf(p.worktreePath);
+  writeFiles(p.worktreePath, { "new.ts": "new\n" });
+  await commitAll(p.worktreePath, "New work");
+  await h.land(p.id);
+  await gitOk(p.worktreePath, ["reset", "--hard", base ?? ""]);
+  await expect(Promise.resolve().then(() => h.tasks.markDone(p.id))).rejects.toThrow("rewritten");
+  const count = h.log().length;
+  await h.land(p.id);
+  expect(h.log()).toHaveLength(count);
+  expect(getTask(h.db, p.id)?.attention?.kind).toBe("landing");
+});
+
+test("preparing an unsent prompt never consumes contract or overlap notices across restart", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  const session = getTaskSession(h.db, p.id);
+  if (!session) throw new Error("Missing session");
+  h.service.preambleContext(p.id);
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    contract: "Updated contract",
+  });
+  assemblyStore(h.db).savePart(p.id, {
+    nextPromptLines: ["API and UI both change api.ts — agree in the room who owns it."],
+  });
+  const first = await h.service.beforeTurn(session, false);
+  expect(first).toContain("Updated contract");
+  expect(first).toContain("both change");
+  await h.restart();
+  const retried = await h.service.beforeTurn(session, false);
+  expect(retried).toContain("Updated contract");
+  expect(retried).toContain("both change");
+  await h.tasks.send(p.id, "Dispatch the prepared prompt");
+  h.sessions.finish(p.sessionId, "completed");
+  await h.service.idle();
+  expect(await h.service.beforeTurn(session, false)).toBeNull();
+});
+
+test("dropped lines name their landing owner even when a later part edited the same file", async () => {
+  const h = await harness();
+  const a = await h.part("Users");
+  const b = await h.part("Orders");
+  writeFiles(a.worktreePath, { "api.ts": "export const routes = ['/health', '/users'];\n" });
+  await commitAll(a.worktreePath, "Users route");
+  writeFiles(b.worktreePath, { "api.ts": "export const routes = ['/health', '/orders'];\n" });
+  await commitAll(b.worktreePath, "Orders route");
+  await h.land(a.id);
+  const c = await h.part("Comments");
+  writeFiles(c.worktreePath, {
+    "api.ts": "// API routes\nexport const routes = ['/health', '/users'];\n",
+  });
+  await commitAll(c.worktreePath, "Document routes");
+  await h.land(c.id);
+  await gitOk(b.worktreePath, ["merge", "-s", "ours", "--no-edit", h.card.branch ?? ""]);
+  await h.land(b.id);
+  expect(h.log()[0]?.status).toBe("held_resolution");
+  const dropped = h
+    .log()[0]
+    ?.droppedLines.find((d) => d.lines.some((line) => line.includes("/users")));
+  expect(dropped?.landedBy?.title).toBe("Users");
+});
+
+test("a new merge commit beyond the tip is pending work even without a new non-merge commit", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "new.ts": "new\n" });
+  await commitAll(p.worktreePath, "New work");
+  await h.land(p.id);
+  await gitOk(p.worktreePath, ["merge", "--no-ff", "--no-edit", h.card.branch ?? ""]);
+  const head = await headOf(p.worktreePath);
+  await h.land(p.id);
+  expect(h.log()).toHaveLength(2);
+  expect(h.service.get(h.card.id).parts[0]?.landedSha).toBe(head);
+});
+
+for (const stage of [
+  "queued",
+  "merged",
+  "checked",
+  "candidate",
+  "cas",
+  "recorded",
+  "detached",
+] as const) {
+  test(`base update recovery after ${stage} keeps the checked tree and posts once`, async () => {
+    const h = await harness();
+    writeFiles(h.repo, { "base.ts": "base work\n" });
+    const base = await commitAll(h.repo, "Base update");
+    const store = assemblyStore(h.db);
+    const tip = h.service.get(h.card.id).verifiedTip;
+    const landing = store.enqueue(h.card.id, null);
+    if (stage !== "queued") {
+      store.saveLanding(landing.id, { status: "running", tipBefore: tip, startedAt: Date.now() });
+      await gitOk(h.card.worktreePath ?? "", ["merge", "--ff-only", base]);
+    }
+    const candidate = await landingCommit(
+      h.repo,
+      await treeOf(h.repo, base),
+      [tip, base],
+      "Update from main",
+      join(h.dataDir, "no-hooks"),
+    );
+    if (["candidate", "cas", "recorded", "detached"].includes(stage)) {
+      store.saveLanding(landing.id, { partHead: base, tipAfter: candidate, files: ["base.ts"] });
+      store.saveProgress(landing.id, { checkStatus: "none", finalizedAt: null, baseSha: base });
+    }
+    if (["cas", "recorded", "detached"].includes(stage))
+      await gitOk(h.repo, ["update-ref", `refs/heads/${h.card.branch}`, candidate, tip]);
+    if (["recorded", "detached"].includes(stage)) {
+      store.saveAssembly(h.card.id, {
+        verifiedTip: candidate,
+        tipCheck: { status: "none", sha: candidate, summary: null, at: Date.now() },
+      });
+      h.tasks.setByAssembly(h.card.id, { baseSha: base });
+      store.saveLanding(landing.id, { status: "landed", endedAt: Date.now() });
+    }
+    if (stage === "detached") await detachAt(h.card.worktreePath ?? "", candidate);
+    await h.restart();
+    const recovered = h.service.get(h.card.id);
+    expect(await gitOk(h.repo, ["show", `${recovered.verifiedTip}:base.ts`])).toBe("base work\n");
+    expect(getTask(h.db, h.card.id)?.baseSha).toBe(base);
+    expect(await headOf(recovered.folder)).toBe(recovered.verifiedTip);
+    expect(
+      h.rooms
+        .messages(h.card.roomId ?? "", { limit: 100 })
+        .messages.filter((m) => m.text.includes("Base update landed")),
+    ).toHaveLength(1);
+  });
+}
+
+for (const owned of [true, false]) {
+  test(`recovery ${owned ? "aborts its own" : "leaves a foreign"} part merge marker`, async () => {
+    const h = await harness();
+    const a = await h.part("API");
+    const b = await h.part("UI");
+    writeFiles(a.worktreePath, { "api.ts": "API\n" });
+    await commitAll(a.worktreePath, "API");
+    writeFiles(b.worktreePath, { "api.ts": "UI\n" });
+    await commitAll(b.worktreePath, "UI");
+    await h.land(a.id);
+    const tip = h.service.get(h.card.id).verifiedTip;
+    const result = await gitCommand(b.worktreePath, ["merge", "--no-edit", tip]);
+    expect(result.exitCode).toBe(1);
+    assemblyStore(h.db).savePart(b.id, { merging: owned ? tip : h.card.baseSha });
+    await h.restart();
+    expect(await mergingCommit(b.worktreePath)).toBe(owned ? null : tip);
+    if (!owned) await abortMerge(b.worktreePath);
+  });
+}
+
+test("a conflict in the integration folder is aborted only for its recorded base marker", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "api.ts": "part\n" });
+  await commitAll(p.worktreePath, "Part");
+  await h.land(p.id);
+  const tip = h.service.get(h.card.id).verifiedTip;
+  writeFiles(h.repo, { "api.ts": "base\n" });
+  const base = await commitAll(h.repo, "Conflicting base");
+  expect((await gitCommand(h.card.worktreePath ?? "", ["merge", "--no-edit", base])).exitCode).toBe(
+    1,
+  );
+  const store = assemblyStore(h.db);
+  store.saveWorkspace(h.card.id, { ...store.workspace(h.card.id), merging: base });
+  const landing = store.enqueue(h.card.id, null);
+  store.saveLanding(landing.id, { status: "running", tipBefore: tip });
+  await h.restart();
+  expect(h.log()[0]?.status).toBe("conflict");
+  expect(await mergingCommit(h.card.worktreePath ?? "")).toBeNull();
+  expect(await headOf(h.card.worktreePath ?? "")).toBe(tip);
+  expect(await headOf(h.repo)).toBe(base);
+});
+
+test("pause stops lazy sync, dirty work is untouched, and overlap warnings wake nobody", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  writeFiles(a.worktreePath, { "api.ts": "API\n" });
+  await commitAll(a.worktreePath, "API");
+  writeFiles(b.worktreePath, { "api.ts": "UI\n" });
+  await h.tasks.send(a.id, "Work");
+  await h.tasks.send(b.id, "Work");
+  h.sessions.finish(a.sessionId, "cancelled");
+  await h.service.idle();
+  h.sessions.finish(b.sessionId, "cancelled");
+  await h.service.idle();
+  expect(h.service.get(h.card.id).overlaps).toHaveLength(1);
+  await h.land(a.id);
+  const session = getTaskSession(h.db, b.id);
+  if (!session) throw new Error("Missing session");
+  const before = await headOf(b.worktreePath);
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    paused: true,
+  });
+  expect(await h.service.beforeTurn(session, false)).toContain("both change");
+  expect(await headOf(b.worktreePath)).toBe(before);
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    paused: false,
+  });
+  expect(await h.service.beforeTurn(session, false)).toContain("Integrated work is waiting");
+  expect(readFileSync(join(b.worktreePath, "api.ts"), "utf8")).toBe("UI\n");
+  expect(h.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM room_wakes").get()?.n).toBe(0);
+});
+
+test("approval covers only the held resolution and leaves a later changed head for review", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  writeFiles(a.worktreePath, { "api.ts": "API\n" });
+  await commitAll(a.worktreePath, "API");
+  writeFiles(b.worktreePath, { "api.ts": "UI\n" });
+  await commitAll(b.worktreePath, "UI");
+  await h.land(a.id);
+  await gitOk(b.worktreePath, ["merge", "-s", "ours", "--no-edit", h.card.branch ?? ""]);
+  await h.land(b.id);
+  expect(h.log()[0]?.status).toBe("held_resolution");
+  writeFiles(b.worktreePath, { "extra.ts": "changed after hold\n" });
+  await commitAll(b.worktreePath, "New head");
+  await expect(
+    h.service.approve(h.card.id, b.id, {
+      landingId: h.log()[0]?.id ?? 0,
+      partHead: h.log()[0]?.partHead ?? "",
+    }),
+  ).rejects.toThrow("changed");
+  await h.land(b.id);
+  await h.service.approve(h.card.id, b.id, {
+    landingId: h.log()[0]?.id ?? 0,
+    partHead: h.log()[0]?.partHead ?? "",
+  });
+  await h.service.idle();
+  expect(h.log()[0]?.status).toBe("landed");
+  expect(getTask(h.db, b.id)?.attention).toBeNull();
+});
+
+test("approval rejects an older held landing even when its part head is unchanged", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  writeFiles(a.worktreePath, { "api.ts": "API\n" });
+  await commitAll(a.worktreePath, "API");
+  writeFiles(b.worktreePath, { "api.ts": "UI\n" });
+  await commitAll(b.worktreePath, "UI");
+  await h.land(a.id);
+  await gitOk(b.worktreePath, ["merge", "-s", "ours", "--no-edit", h.card.branch ?? ""]);
+  await h.land(b.id);
+  const earlier = h.log()[0];
+  if (!earlier?.partHead) throw new Error("Missing held landing");
+  await h.land(b.id);
+  const latest = h.log()[0];
+  expect(latest?.partHead).toBe(earlier.partHead);
+  await expect(
+    h.service.approve(h.card.id, b.id, {
+      landingId: earlier.id,
+      partHead: earlier.partHead,
+    }),
+  ).rejects.toThrow("changed");
+  expect(assemblyStore(h.db).part(b.id)?.approvedMerges).toEqual([]);
+  expect(h.log()[0]?.status).toBe("held_resolution");
+});
+
+test("approval holds queued prompts and refuses a HEAD changed while reading the resolution", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  writeFiles(a.worktreePath, { "api.ts": "API\n" });
+  await commitAll(a.worktreePath, "API");
+  writeFiles(b.worktreePath, { "api.ts": "UI\n" });
+  await commitAll(b.worktreePath, "UI");
+  await h.land(a.id);
+  await gitOk(b.worktreePath, ["merge", "-s", "ours", "--no-edit", h.card.branch ?? ""]);
+  await h.land(b.id);
+  const held = h.log()[0];
+  const session = getTaskSession(h.db, b.id);
+  if (!held?.partHead || !session) throw new Error("Missing held resolution");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const read = assemblyGit.remergeDiff;
+  const inspection = spyOn(assemblyGit, "remergeDiff").mockImplementation(async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return read(...args);
+  });
+  const approval = h.service.approve(h.card.id, b.id, {
+    landingId: held.id,
+    partHead: held.partHead,
+  });
+  const result = Promise.allSettled([approval]);
+  let dispatched = false;
+  let prompt: Promise<void> | undefined;
+  try {
+    await entered.promise;
+    prompt = h.service.beforeTurn(session, false).then(() => {
+      dispatched = true;
+    });
+    await Bun.sleep(30);
+    expect(dispatched).toBe(false);
+    writeFiles(b.worktreePath, { "after-review.ts": "new work\n" });
+    await commitAll(b.worktreePath, "Change while approval reads git");
+  } finally {
+    release.resolve();
+    await result;
+    await prompt;
+    inspection.mockRestore();
+  }
+  const outcome = (await result)[0];
+  expect(outcome?.status).toBe("rejected");
+  if (outcome?.status === "rejected") expect(String(outcome.reason)).toContain("changed");
+  expect(assemblyStore(h.db).part(b.id)?.approvedMerges).toEqual([]);
+  expect(dispatched).toBe(true);
+});
+
+test("a capped resolution reports every omitted integration line", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  writeFiles(a.worktreePath, {
+    "api.ts": `${Array.from({ length: 107 }, (_, i) => `API line ${i}`).join("\n")}\n`,
+  });
+  await commitAll(a.worktreePath, "API");
+  writeFiles(b.worktreePath, { "api.ts": "UI\n" });
+  await commitAll(b.worktreePath, "UI");
+  await h.land(a.id);
+  await gitOk(b.worktreePath, ["merge", "-s", "ours", "--no-edit", h.card.branch ?? ""]);
+  await h.land(b.id);
+  const landing = h.log()[0];
+  expect(landing?.status).toBe("held_resolution");
+  expect(landing?.droppedLinesTruncated).toBe(true);
+  expect(landing?.droppedLinesOmitted).toBe(7);
+  expect(landing?.droppedLines.flatMap((entry) => entry.lines)).toHaveLength(100);
+});
+
+test("consent is rechecked after waiting for a running landing, without partially applying an edit", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "api-new.ts": "API\n" });
+  await commitAll(p.worktreePath, "API");
+  const check = controlledCheck(h, "wait");
+  await h.service.land(h.card.id, p.id);
+  await until(() => check.runs() > 0);
+  const reviewed = h.service.get(h.card.id);
+  const changes = Promise.allSettled([
+    h.service.update(h.card.id, {
+      expectedRevision: reviewed.revision,
+      checksMode: "none",
+      paused: true,
+      contract: "Must not replace the contract",
+    }),
+    h.service.finish(h.card.id, { way: "merge", expectedTip: reviewed.verifiedTip }),
+    h.service.finish(h.card.id, { way: "pull_request", expectedTip: reviewed.verifiedTip }),
+  ]);
+  check.set("pass");
+  const results = await changes;
+  for (const result of results) {
+    expect(result.status).toBe("rejected");
+    if (result.status === "rejected") expect(String(result.reason)).toContain("changed");
+  }
+  const current = h.service.get(h.card.id);
+  expect(current.verifiedTip).not.toBe(reviewed.verifiedTip);
+  expect(current.contract).toBe(reviewed.contract);
+  expect(current.paused).toBe(false);
+  expect(current.checksMode).toBe("combined");
+  expect(await headOf(h.repo)).toBe(reviewed.verifiedTip);
+});
+
+test("task and dependency changes version assembly snapshots before any later announcement", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  const before = h.service.get(h.card.id);
+  h.db.query("UPDATE tasks SET status='working' WHERE id=?1").run(p.id);
+  const working = h.service.get(h.card.id);
+  expect(working.parts[0]?.state).toBe("working");
+  expect(working.revision).toBeGreaterThan(before.revision);
+  const store = assemblyStore(h.db);
+  store.savePart(p.id, { excluded: true });
+  const excluded = h.service.get(h.card.id);
+  expect(excluded.parts[0]?.state).toBe("excluded");
+  expect(excluded.revision).toBeGreaterThan(working.revision);
+});
+
+test("assembly frames carry the final revision after updating the card", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  const frames: Assembly[] = [];
+  const off = h.bus.on("assembly.updated", ({ assembly }) => frames.push(assembly));
+  try {
+    const result = await h.service.exclude(h.card.id, p.id);
+    expect(frames.at(-1)).toEqual(result);
+  } finally {
+    off();
+  }
+});
+
+test("explicit branch adoption and re-land allow recovery without changing another task's branch", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  await gitOk(a.worktreePath, ["switch", "-c", "agent-choice"]);
+  writeFiles(a.worktreePath, { "api-new.ts": "API\n" });
+  await commitAll(a.worktreePath, "API");
+  await h.service.adoptBranch(h.card.id, a.id);
+  expect(getTask(h.db, a.id)?.branch).toBe("agent-choice");
+  await h.land(a.id);
+  writeFiles(a.worktreePath, { "api-new.ts": "rewritten\n" });
+  await gitOk(a.worktreePath, ["commit", "-a", "--amend", "--no-edit"]);
+  await h.land(a.id);
+  expect(getTask(h.db, a.id)?.attention?.kind).toBe("landing");
+  await h.service.reland(h.card.id, a.id);
+  await h.service.idle();
+  expect(assemblyStore(h.db).part(a.id)?.landedSha).toBeNull();
+  expect(h.log()[0]?.status).toBe("conflict");
+  expect(getTask(h.db, b.id)?.branch).toBe(b.branch);
+});
+
+test("setup reruns after a manifest landing and an archive waits for its completion", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  const control = controlledCheck(h, "wait");
+  const script = join(h.dataDir, "setup.cjs");
+  const runs = join(h.dataDir, "setup-runs");
+  writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(runs)}, 'done')`);
+  h.db
+    .query("UPDATE projects SET setup_command=?2 WHERE id=?1")
+    .run(h.project.id, `"${process.execPath}" "${script}"`);
+  writeFiles(p.worktreePath, { "package.json": "{}\n" });
+  await commitAll(p.worktreePath, "Manifest");
+  await h.service.land(h.card.id, p.id);
+  await until(() => control.runs() === 1);
+  let archived = false;
+  const work = h.tasks.archive(h.card.id).then(() => {
+    archived = true;
+  });
+  expect(archived).toBe(false);
+  control.set("pass");
+  await work;
+  expect(readFileSync(runs, "utf8")).toBe("done");
+  expect(getTask(h.db, p.id)?.archivedAt).not.toBeNull();
+  expect(h.log()[0]?.status).toBe("landed");
+});
+
+test("older git holds agent resolutions but trusts Vataha's clean sync and explicit approval", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  const c = await h.part("Orders");
+  writeFiles(a.worktreePath, { "api.ts": "API\n" });
+  await commitAll(a.worktreePath, "API");
+  writeFiles(b.worktreePath, { "ui.ts": "UI\n" });
+  await commitAll(b.worktreePath, "UI");
+  writeFiles(c.worktreePath, { "api.ts": "Orders\n" });
+  await commitAll(c.worktreePath, "Orders");
+  await h.land(a.id);
+  const capability = spyOn(assemblyGit, "hasRemergeDiff").mockResolvedValue(false);
+  try {
+    await h.land(b.id);
+    expect(h.log()[0]?.status).toBe("landed");
+    expect(assemblyStore(h.db).part(b.id)?.approvedMerges).toHaveLength(1);
+    await gitOk(c.worktreePath, ["merge", "-s", "ours", "--no-edit", h.card.branch ?? ""]);
+    await h.land(c.id);
+    expect(h.log()[0]?.status).toBe("held_resolution");
+    expect(h.log()[0]?.detail).toContain("git version");
+    await h.service.approve(h.card.id, c.id, {
+      landingId: h.log()[0]?.id ?? 0,
+      partHead: h.log()[0]?.partHead ?? "",
+    });
+    await h.service.idle();
+    expect(h.log()[0]?.status).toBe("landed");
+  } finally {
+    capability.mockRestore();
+  }
+});
+
+test("startup recovery refuses new part turns until its merge and base check have settled", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  const control = controlledCheck(h, "wait");
+  const store = assemblyStore(h.db);
+  const saved = store.assembly(h.card.id);
+  store.saveAssembly(h.card.id, { tipCheck: { ...saved.tipCheck, status: "running" } });
+  const recovery = h.service.recover();
+  try {
+    await until(() => control.runs() === 1);
+    await expect(h.tasks.send(p.id, "Start while recovery runs")).rejects.toThrow("recovering");
+  } finally {
+    control.set("pass");
+    await recovery;
+  }
+});
+
+test("unrelated recent worktrees cannot crowd assembly parts out of overlap detection", async () => {
+  const h = await harness();
+  const a = await h.part("API");
+  const b = await h.part("UI");
+  writeFiles(a.worktreePath, { "api.ts": "API\n" });
+  writeFiles(b.worktreePath, { "api.ts": "UI\n" });
+  for (let index = 0; index < OVERLAP_MAX_TASKS; index++) {
+    const task = await h.tasks.create({ projectId: h.project.id, prompt: `Unrelated ${index}` });
+    h.db
+      .query(
+        "UPDATE tasks SET status='review',worktree_path=?2,base_sha=?3,updated_at=?4 WHERE id=?1",
+      )
+      .run(task.id, join(h.dataDir, `unavailable-${index}`), h.card.baseSha, Date.now() + 60_000);
+  }
+  await h.tasks.send(a.id, "Work");
+  await h.tasks.send(b.id, "Work");
+  h.sessions.finish(a.sessionId, "cancelled");
+  await h.service.idle();
+  expect(h.service.get(h.card.id).overlaps).toHaveLength(1);
+});
+
+test("landing revisions order equal-time corrections in the log, part view and live frames", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "new.ts": "new\n" });
+  await commitAll(p.worktreePath, "API");
+  const frames: Landing[] = [];
+  const off = h.bus.on("landing.updated", ({ landing }) => frames.push(landing));
+  try {
+    await h.land(p.id);
+  } finally {
+    off();
+  }
+  expect(frames.length).toBeGreaterThan(2);
+  for (let index = 1; index < frames.length; index++)
+    expect(frames[index]?.revision).toBeGreaterThan(frames[index - 1]?.revision ?? 0);
+  const last = h.log()[0];
+  if (!last) throw new Error("Missing landing");
+  const clock = spyOn(Date, "now").mockReturnValue(last.createdAt - 1000);
+  try {
+    const store = assemblyStore(h.db);
+    const first = store.saveLanding(last.id, { detail: "First correction" });
+    const second = store.saveLanding(last.id, { detail: "Second correction" });
+    expect(second.revision).toBeGreaterThan(first.revision);
+    expect(h.service.get(h.card.id).parts[0]?.lastLanding?.revision).toBe(second.revision);
+    expect(h.log()[0]?.revision).toBe(second.revision);
+  } finally {
+    clock.mockRestore();
+  }
+  const beforeDelete = h.log()[0]?.revision ?? 0;
+  await h.tasks.remove(p.id);
+  expect(h.log()[0]?.partId).toBeNull();
+  expect(h.log()[0]?.revision).toBeGreaterThan(beforeDelete);
 });

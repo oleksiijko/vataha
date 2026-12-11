@@ -808,7 +808,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
               live.session,
               live.sendPreamble || live.session.engineSessionId === null,
             );
-            if (lead) entry.lead = [entry.lead, lead].filter(Boolean).join("\n\n");
+            entry.lead = lead ?? undefined;
           } catch (error) {
             console.error(`[sessions] preparing the turn of ${live.session.id} failed:`, error);
             addItem(live.session.id, null, {

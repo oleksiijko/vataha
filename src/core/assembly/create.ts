@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { type Assembly, type NewAssembly, newAssemblySchema } from "@shared/contracts";
+import { type Agent, type Assembly, type NewAssembly, newAssemblySchema } from "@shared/contracts";
 import { transaction } from "../db/db";
 import {
   assemblyRecordToRow,
@@ -14,6 +14,17 @@ import { branchName } from "../tasks/text";
 import { repoOf } from "../workspaces/git";
 import { currentBranch, isLocalBranch } from "./git";
 import type { AssemblyDeps } from "./service";
+
+export function assertWritablePartAgent(agent: Agent, engines: AssemblyDeps["engines"]): void {
+  const engine = engines.get(agent.engineId);
+  if (!engine)
+    throw new HttpError(409, `The engine for ${agent.name} is unavailable. Choose another agent.`);
+  if (engine.driver === "exec" && agent.autonomy === "ask")
+    throw new HttpError(
+      409,
+      `${agent.name} runs read-only with a command-line engine in Ask first. Choose the agent protocol or a mode that can write.`,
+    );
+}
 
 /** Build the family first; initialization owns setup and the base check before any start. */
 export async function createAssembly(
@@ -43,17 +54,7 @@ export async function createAssembly(
     const id = part.agentId ?? source.agentId;
     const agent = id ? getAgent(db, id) : null;
     if (!agent) throw new HttpError(409, `Choose an agent for ${part.title ?? part.ref}.`);
-    const engine = engines.get(agent.engineId);
-    if (!engine)
-      throw new HttpError(
-        409,
-        `The engine for ${agent.name} is unavailable. Choose another agent.`,
-      );
-    if (engine.driver === "exec" && agent.autonomy === "ask")
-      throw new HttpError(
-        409,
-        `${agent.name} runs read-only with a command-line engine in Ask first. Choose the agent protocol or a mode that can write.`,
-      );
+    assertWritablePartAgent(agent, engines);
     return agent;
   });
   const room = rooms.create(source.title);
@@ -77,6 +78,7 @@ export async function createAssembly(
     const now = Date.now();
     insertRow(db, "assemblies", {
       ...assemblyRecordToRow({
+        revision: 0,
         taskId: card.id,
         verifiedTip: card.baseSha,
         contract: spec.contract,
