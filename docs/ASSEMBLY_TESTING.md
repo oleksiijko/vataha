@@ -108,3 +108,7 @@ not counted, following the engine brief's explicit rule. Pending context is
 acknowledged on completed turns, allowing repeats after interruption rather
 than losing an undelivered notice. Ambiguous duplicate lines are held without
 guessing a landing owner.
+
+A reset all the way to the base records a closed `rewritten_history` refusal
+for the UI's Re-land action. It preserves the previous landed log entry and
+never exposes an empty queued/running landing or spends an attempt.

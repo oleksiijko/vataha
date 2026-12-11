@@ -769,8 +769,25 @@ test("resetting a landed part to its base is held without queuing an empty landi
   await gitOk(p.worktreePath, ["reset", "--hard", base ?? ""]);
   await expect(Promise.resolve().then(() => h.tasks.markDone(p.id))).rejects.toThrow("rewritten");
   const count = h.log().length;
-  await h.land(p.id);
-  expect(h.log()).toHaveLength(count);
+  const frames: Landing[] = [];
+  const off = h.bus.on("landing.updated", ({ landing }) => frames.push(landing));
+  try {
+    await h.land(p.id);
+  } finally {
+    off();
+  }
+  expect(assemblyStore(h.db).open(h.card.id)).toEqual([]);
+  expect(
+    frames.some((landing) => landing.status === "queued" || landing.status === "running"),
+  ).toBe(false);
+  expect(h.log()).toHaveLength(count + 1);
+  expect(h.log()[0]).toMatchObject({
+    status: "refused",
+    refusalReason: "rewritten_history",
+    counted: false,
+  });
+  expect(h.log()[1]?.status).toBe("landed");
+  expect(h.service.get(h.card.id).parts[0]?.lastLanding?.refusalReason).toBe("rewritten_history");
   expect(getTask(h.db, p.id)?.attention?.kind).toBe("landing");
 });
 

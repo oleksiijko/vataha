@@ -2205,6 +2205,8 @@ also cover derived task/part changes and foreign-key actions. Log pages,
 `lastLanding` and live frames share these fields. Deleting a part versions the
 retained landing rows too. Older refusals migrate as `other`; their sentences
 are not parsed to infer an action. Timestamps remain display information.
+Rewritten history with no commits ahead records a closed typed refusal in one
+transaction, preserving the landed log and never queuing an empty landing.
 
 The shared consent contracts match the UI handoff: assembly PATCH requires
 `expectedRevision`, approval requires `landingId` and `partHead`, and both

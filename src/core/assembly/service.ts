@@ -894,6 +894,17 @@ export function createAssemblyService(deps: AssemblyDeps) {
       part?.landedSha &&
       !(await git.isAncestor(task.worktreePath, part.landedSha, "HEAD"))
     ) {
+      if (stopping.has(partId) || stopping.has(assemblyId) || !store.part(partId)) return;
+      // This is a closed refusal, never visible to the worker as an empty queued landing.
+      const landing = transaction(db, () =>
+        store.saveLanding(store.enqueue(assemblyId, task).id, {
+          status: "refused",
+          refusalReason: "rewritten_history",
+          detail: text.REWRITTEN_TEXT,
+          endedAt: Date.now(),
+        }),
+      );
+      bus.emit("landing.updated", { landing });
       hold(partId, text.REWRITTEN_TEXT);
       return;
     }
