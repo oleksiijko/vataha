@@ -38,6 +38,8 @@ type ConversationProps = {
   olderError: unknown;
   /** Above the messages: the empty state, a failed start. */
   header?: ReactNode;
+  /** Replay suppresses live activity and actions without changing the task itself. */
+  readOnly?: boolean;
 };
 
 /**
@@ -55,6 +57,7 @@ export function Conversation({
   loadingOlder,
   olderError,
   header,
+  readOnly = false,
 }: ConversationProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -161,7 +164,7 @@ export function Conversation({
     return () => observer.disconnect();
   }, [hasMore, olderError, requestOlder]);
 
-  const working = task.status === "working";
+  const working = !readOnly && task.status === "working";
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -199,7 +202,7 @@ export function Conversation({
             </div>
           )}
           {header}
-          <ReadOnlyChat value={task.archivedAt !== null}>
+          <ReadOnlyChat value={readOnly || task.archivedAt !== null}>
             <ChatOffers value={offers}>
               {blocks.map((block) => (
                 <div key={block.key} data-block={block.kind}>

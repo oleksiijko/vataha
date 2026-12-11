@@ -229,8 +229,8 @@ const message: Omit<RoomMessage, "id"> = {
 };
 
 const flow: Flow = {
-  id: newId(),
   revision: 1,
+  id: newId(),
   name: "Plan, build, review",
   graph: {
     blocks: [
@@ -256,6 +256,7 @@ const flow: Flow = {
 const flowTask: Task = { ...task, id: newId(), kind: "flow", roomId: null, checks: null };
 
 const flowRun: FlowRun = {
+  revision: 1,
   id: newId(),
   flowId: flow.id,
   taskId: flowTask.id,

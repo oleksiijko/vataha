@@ -54,6 +54,7 @@ import type { PromptInput, SessionManager } from "../sessions/types";
 import {
   branchKeptBecause,
   commitsOnlyIn,
+  committedChanges,
   deleteOwnBranch,
   ensureWorktree,
   headOf,
@@ -1658,18 +1659,27 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     async changes(taskId): Promise<Changes> {
       const task = mustTask(taskId);
       if (task.isolation === "none" || task.baseSha === null) {
-        return { comparable: false, baseSha: null, files: [], diff: "" };
+        return { comparable: false, headSha: null, baseSha: null, files: [], diff: "" };
       }
       const root = task.worktreePath;
       if (root === null || !existsSync(root)) {
-        return { comparable: true, baseSha: task.baseSha, files: [], diff: "" };
+        return { comparable: true, headSha: null, baseSha: task.baseSha, files: [], diff: "" };
       }
       try {
-        return {
-          comparable: true,
-          baseSha: task.baseSha,
-          ...(await workspaceChanges(root, task.baseSha)),
-        };
+        const headSha = await headOf(root);
+        const contender = ownsWorktree(taskId);
+        const parent = contender && task.parentTaskId ? getTask(db, task.parentTaskId) : null;
+        const baseSha = parent?.worktreePath ? await headOf(parent.worktreePath) : task.baseSha;
+        if (!baseSha)
+          throw new HttpError(
+            409,
+            "The comparison base is gone. Open the flow to check its workspace.",
+          );
+        const changes =
+          contender && headSha
+            ? await committedChanges(root, baseSha, headSha)
+            : await workspaceChanges(root, baseSha);
+        return { comparable: true, headSha, baseSha, ...changes };
       } catch (error) {
         throw new HttpError(500, `The changes could not be read: ${messageOf(error)}`);
       }

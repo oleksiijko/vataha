@@ -1,0 +1,121 @@
+.flow-canvas {
+  --xy-background-color: var(--background);
+  --xy-background-pattern-dots-color: var(--border);
+  --xy-controls-button-background-color: var(--surface);
+  --xy-controls-button-background-color-hover: var(--accent);
+  --xy-controls-button-color: var(--foreground);
+  --xy-controls-button-border-color: var(--border);
+  --xy-edge-stroke: var(--muted-foreground);
+  --xy-attribution-background-color: var(--surface);
+}
+.flow-block {
+  width: 240px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--foreground);
+}
+.flow-block-selected {
+  box-shadow: 0 0 0 2px var(--primary);
+}
+.flow-block-pending,
+.flow-block-skipped,
+.flow-block-stopped {
+  opacity: 0.6;
+}
+.flow-block-active {
+  border-color: var(--info);
+  animation: flow-pulse 1.6s ease-in-out infinite;
+}
+.flow-block-done {
+  border-color: var(--success);
+}
+.flow-block-blocked {
+  border-color: var(--warning);
+}
+.flow-block-failed,
+.flow-block-invalid {
+  border-color: var(--danger);
+}
+.flow-state {
+  color: var(--muted-foreground);
+}
+.flow-block-active .flow-state {
+  color: var(--info);
+}
+.flow-block-done .flow-state {
+  color: var(--success);
+}
+.flow-block-blocked .flow-state {
+  color: var(--warning);
+}
+.flow-block-failed .flow-state {
+  color: var(--danger);
+}
+.flow-canvas .react-flow__handle {
+  background: var(--muted-foreground);
+  border: 2px solid var(--raised);
+  width: 10px;
+  height: 10px;
+}
+.flow-canvas .react-flow__node:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+.flow-canvas .react-flow__controls {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: none;
+  overflow: hidden;
+}
+.flow-canvas .flow-edge {
+  stroke: var(--muted-foreground);
+  stroke-width: 1.5;
+}
+.flow-canvas .flow-edge-traversed {
+  stroke: var(--success);
+}
+.flow-canvas .flow-edge-selected {
+  stroke: var(--primary);
+  stroke-width: 2.5;
+}
+.flow-edge-label {
+  position: absolute;
+  pointer-events: all;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--muted-foreground);
+  opacity: 0;
+}
+.flow-edge-label:hover,
+.flow-edge-label-visible,
+.flow-canvas:has(.react-flow__edge:hover) .flow-edge-label {
+  opacity: 1;
+}
+@keyframes flow-pulse {
+  0%,
+  100% {
+    outline: 2px solid color-mix(in srgb, var(--info) 15.0%, transparent);
+    outline-offset: 1px;
+  }
+  50% {
+    outline: 2px solid color-mix(in srgb, var(--info) 60.0%, transparent);
+    outline-offset: 3px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-block-active {
+    animation: none;
+    outline: 2px solid color-mix(in srgb, var(--info) 40.0%, transparent);
+  }
+}

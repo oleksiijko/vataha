@@ -356,8 +356,8 @@ test("Arrange drop, keyboard assignment, connection, and Run use the real routes
   await dialog.getByLabel("Goal").fill("Check this flow");
   await shoot(page, "run-dialog");
   await dialog.getByRole("button", { name: "Run", exact: true }).click();
-  await expect(page).toHaveURL(/\/floor$/);
-  await expect(page.getByTestId("floor-plan")).toBeVisible();
+  await expect(page).toHaveURL(/\/flow-runs\/[^/]+$/);
+  await expect(page.getByRole("heading", { name: flow.name, exact: true })).toBeVisible();
 });
 
 test("Arrange prevents competing writes and leaves a failed move available to retry", async ({
@@ -568,7 +568,7 @@ test("background dragging pans and a real two-finger gesture zooms at 390 px", a
   await page.setViewportSize({ width: 390, height: 844 });
   await visit(page, await project(request, "Floor performance"));
   const zoom = page.getByRole("status", { name: "Zoom" });
-  const before = Number.parseFloat(await zoom.innerText());
+  const before = Number.parseFloat((await zoom.textContent()) ?? "");
   const cdp = await page.context().newCDPSession(page);
   try {
     await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -589,7 +589,7 @@ test("background dragging pans and a real two-finger gesture zooms at 390 px", a
       });
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect
-      .poll(async () => Number.parseFloat(await zoom.innerText()))
+      .poll(async () => Number.parseFloat((await zoom.textContent()) ?? ""))
       .toBeGreaterThan(before);
   } finally {
     await cdp.detach();
@@ -672,7 +672,7 @@ test("50 agents in 10 rooms stay reachable at 390 px and do not regress frame ti
   await expect(page.getByRole("status", { name: "Zoom" })).not.toHaveText("100%");
   await shoot(page, "fifty-agents-zoomed", undefined, async () => {
     const zoom = page.getByRole("status", { name: "Zoom" });
-    while (Number.parseFloat(await zoom.innerText()) < 100)
+    while (Number.parseFloat((await zoom.textContent()) ?? "") < 100)
       await page.getByRole("button", { name: "Zoom in" }).click();
     await page.locator("[data-floor-dot] a").first().scrollIntoViewIfNeeded();
     await page.mouse.move(12, 400);

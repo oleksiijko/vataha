@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type Block, type FlowGraph, newFlowSchema } from "@shared/contracts";
+import { agentIdsOf, edgeFor, graphProblems } from "@shared/flow-graph";
 import { FLOW_MAX_BLOCKS, FLOW_MAX_EDGES } from "@shared/limits";
-import { agentIdsOf, edgeFor, graphProblems } from "./graph";
 import { evaluatePredicate, predicateText } from "./predicate";
 
 const at = { x: 0, y: 0 };

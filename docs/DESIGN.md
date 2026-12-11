@@ -596,6 +596,63 @@ As built (ui-rooms), and why it differs:
 - The editor and the run view have a Canvas | Floor switch next to the flow
   name.
 
+**As built (flows-ui).** The list, four templates, all eight block settings,
+editor, run history, live run, race picker and replay are implemented.
+
+- The right panel stays 320 px at widths of at least 1024 px. Below that it
+  opens as a sheet from **Block panel** or **Timeline and room**, leaving a
+  usable canvas at 390 px. Race columns stack in a scrollable area on phones.
+  Dialogs and task chat take precedence over those sheets. Resizing fits the
+  graph again; normal live frames preserve its viewport and node measurements.
+- **Save flow** is a secondary toolbar icon. Run names the problem while a
+  draft is unsaved or invalid. Navigation and browser unload guard edits;
+  changes from another window offer **Reload flow** instead of overwriting the
+  local draft. A rejected save keeps the draft and offers **Review current flow**
+  with the changed blocks and current prompts. Save locks fields, Undo, Redo,
+  Auto layout and canvas mutations until the write finishes. Native field validity keeps an invalid numeric draft visible
+  until it is corrected or explicitly discarded by undo or navigation.
+- Undo/redo stores serialized graphs after 350 ms without changes and adds
+  checkpoints before structural edits, so a quick Delete can be undone by
+  itself. Recording pauses during a drag; one completed move is one undo step.
+  Auto layout handles branches, cycles and disconnected blocks.
+  Keyboard connections use **Connect to** and **Label** in block settings.
+  Enter/Space opens a focused block; Delete/Backspace ignore fields and layers.
+- Templates ask only for role assignments. Research starts with two researchers;
+  members can be changed in the editor. The check template uses the selected
+  project's check command, falling back to `bun test`; it remains an editable
+  `CommandField`. The empty Runs tab offers **Start**, which opens the run
+  dialog: the core creates a run only when its goal and project are submitted.
+- The Canvas | Floor switch checks the registered routes. Until `/floor` is
+  present, Floor is disabled with **Floor is not built yet**. **Describe it**
+  navigates to `/?prompt=Create%20a%20flow%20that%20`; Home displays that draft.
+  The setup-chat stream still owns sending and generating a flow; the draft
+  does not claim that chat is available.
+- Consent actions ignore repeated clicks from the same gesture and remain inert
+  for 600 ms after a new decision arrives. Pending requests also guard against
+  duplicates. Refusals preserve keyboard focus; transitions focus the next action
+  or the run heading. Long approval prompts and objections scroll above the
+  actions, including at 390 px.
+- Child permissions and questions show **Needs an answer** on the block and run,
+  using the board's status language. Retained active entries in a stopped run
+  never pulse, even when replay fails to load. Race Picks carry the head and
+  comparison base shown in Changes; a refusal refreshes the review before another
+  pick is possible.
+- Replay loads the paged event history before enabling its scrubber. It uses
+  task creation events to include late judges and critics and filters room
+  messages by time. The core stores only the latest version of each transcript
+  item, so items changed after the selected moment are hidden with a short
+  notice. Exact partial-message playback requires timestamped item revisions
+  or persisted deltas from the core. Existing events without a blocked `kind`
+  retain the older failure presentation. Edges follow recorded port decisions;
+  parallel edges to one block do not imply both were taken. The badge says
+  **Final result** while the scrubber shows an earlier moment.
+
+Verified with the real core and fake engines: template creation, save/reload,
+all settings, validation, approval, race pick, retry/skip/stop and refusal text,
+replay, stale frames, 20 successive updates of a graph with an edge, keyboard
+editing, empty/error recovery and both themes at 1440 and 390 px. Screenshots
+are in `.crew/shots/flows-ui/`.
+
 ### Floor
 
 - Reached from the board's title switch and from a flow. The sidebar collapses
@@ -658,10 +715,10 @@ As built (floor-ui), and integration details:
   closed chat no longer watches the session. Deleting from the sheet closes it
   onto the Floor; closing after its review chip disappears returns focus to a
   remaining dot, or the title switch when no dot remains.
-- The Flows canvas switch and run replay belong to the Flows stream. Recheck
-  the entry link, graph/revision contracts and migration 086 after that stream
-  lands; this Floor works against the contracts on main `51de319` plus the
-  saved-flow revision precondition required for safe Arrange edits.
+- Flows is merged: Arrange reuses `RunFlowDialog`, including its race-count
+  notice and pending guards. Run opens the created run. Floor and Flows share
+  `TaskChatSheet`, preserving task selection and historical conversation views.
+  Graph validation, revisions and conflict reload have one implementation.
 
 ### Project
 

@@ -1,15 +1,7 @@
-import type { Agent, ChangedFile, Engine, Item, Project, Task } from "@shared/contracts";
+import type { Agent, ChangedFile, Changes, Engine, Item, Project, Task } from "@shared/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, ChevronRightIcon, CircleAlertIcon, RefreshCwIcon } from "lucide-react";
-import {
-  type ReactNode,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api } from "@/lib/api";
 import { useRoom } from "@/lib/data";
@@ -33,19 +25,6 @@ import { GitSection } from "./GitSection";
 import { type CheckRound, checkRounds, checksCouldNotRun } from "./transcript";
 
 export type InspectorTab = "changes" | "checks" | "details" | "room";
-
-/** True while the media query matches; follows changes. */
-export function useMediaQuery(query: string): boolean {
-  return useSyncExternalStore(
-    (listener) => {
-      const list = window.matchMedia(query);
-      list.addEventListener("change", listener);
-      return () => list.removeEventListener("change", listener);
-    },
-    () => window.matchMedia(query).matches,
-    () => false,
-  );
-}
 
 type InspectorProps = {
   task: Task;
@@ -121,7 +100,13 @@ const STATUS_LETTER: Record<ChangedFile["status"], { letter: string; word: strin
     renamed: { letter: "R", word: "Renamed", tone: "text-muted-foreground" },
   };
 
-function ChangesTab({ task }: { task: Task }) {
+export function ChangesTab({
+  task,
+  onReviewChange,
+}: {
+  task: Task;
+  onReviewChange?: (changes: Changes | null) => void;
+}) {
   const [params] = useSearchParams();
   const requestedFile = params.get("file");
   const queryClient = useQueryClient();
@@ -136,6 +121,10 @@ function ChangesTab({ task }: { task: Task }) {
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: ["task", task.id, "changes"] });
   }, [task.status, task.id, queryClient]);
+
+  useEffect(() => {
+    onReviewChange?.(query.isFetching || query.error ? null : (query.data ?? null));
+  }, [query.data, query.isFetching, query.error, onReviewChange]);
 
   const sections = useMemo(
     () =>

@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router";
 import { openNewTask } from "@/app/dialog-store";
 import { BoardFloorSwitch, rememberBoardView } from "@/features/board/BoardFloorSwitch";
 import { DeleteTaskDialog } from "@/features/board/task-actions";
-import { TaskSheet } from "@/features/task/TaskSheet";
+import { TaskChatSheet } from "@/features/flow-run/TaskChatSheet";
 import { useCurrentProject } from "@/lib/current-project";
 import { useAdvisor, useStateQuery } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
@@ -100,7 +100,6 @@ export function FloorPage() {
         key={flow.id}
         flow={flow}
         agents={state.data.agents}
-        projects={state.data.projects}
         project={project}
         tips={advisor.data?.tips ?? []}
         onOpen={openTask}
@@ -164,7 +163,7 @@ export function FloorPage() {
           </Button>
         </div>
       )}
-      <TaskSheet
+      <TaskChatSheet
         taskId={opened?.id ?? null}
         opener={opened?.from ?? null}
         onFocusLost={returnToFloor}

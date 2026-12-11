@@ -3,23 +3,22 @@ import { PORTS } from "@shared/flow-graph";
 import { ArrowRight, Play } from "lucide-react";
 import { Toolbar } from "radix-ui";
 import { useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import { toast } from "sonner";
+import { RunFlowDialog } from "@/features/flows/RunFlowDialog";
 import { ApiError, api } from "@/lib/api";
-import { setCurrentProjectId } from "@/lib/current-project";
-import { applyLocally, queryClient, readAgain, STATE_KEY } from "@/lib/data";
+import { applyLocally, queryClient, reloadAfterConflict, STATE_KEY } from "@/lib/data";
 import { describeFailure, type Failure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/ui/dialog";
-import { FailureMessage, toastFailure } from "@/ui/failure";
+import { FailureMessage } from "@/ui/failure";
 import { Field } from "@/ui/field";
 import { Hint } from "@/ui/help";
 import { Input } from "@/ui/input";
 import { PageHeader, Truncated } from "@/ui/layout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { EmptyState } from "@/ui/states";
-import { Textarea } from "@/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import { assignAgent, assignmentProblem } from "./arrange-model";
 import { FloorPlan } from "./FloorPlan";
@@ -35,7 +34,6 @@ interface Intent {
 export function ArrangeFloor({
   flow,
   agents,
-  projects,
   project,
   tips,
   onOpen,
@@ -43,7 +41,6 @@ export function ArrangeFloor({
 }: {
   flow: Flow;
   agents: Agent[];
-  projects: Project[];
   project: Project | null;
   tips: Tip[];
   onOpen: (task: Task, from: HTMLElement | null) => void;
@@ -75,7 +72,7 @@ export function ArrangeFloor({
           setIntent(null);
           toast("The flow changed. Your move was not saved.");
           try {
-            await readAgain(queryClient, { queryKey: STATE_KEY });
+            await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
           } catch (reloadError) {
             setFailure(describeFailure(reloadError));
           }
@@ -261,14 +258,7 @@ export function ArrangeFloor({
           onSave={save}
         />
       )}
-      {running && (
-        <RunDialog
-          flow={flow}
-          projects={projects}
-          project={project}
-          onClose={() => setRunning(false)}
-        />
-      )}
+      <RunFlowDialog flow={flow} open={running} onOpenChange={setRunning} />
     </>
   );
 }
@@ -412,105 +402,6 @@ function ArrangeDialog({
             <Button type="submit" disabled={busy || !room || !!problem || (!!ports && !label)}>
               {busy ? "Saving…" : placing ? "Place agent" : "Connect"}
               <ArrowRight />
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function RunDialog({
-  flow,
-  projects,
-  project,
-  onClose,
-}: {
-  flow: Flow;
-  projects: Project[];
-  project: Project | null;
-  onClose: () => void;
-}) {
-  const [projectId, setProjectId] = useState(project?.id ?? "");
-  const [goal, setGoal] = useState("");
-  const [failure, setFailure] = useState<Failure | null>(null);
-  const guard = useGuardedAction();
-  const navigate = useNavigate();
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !guard.busy) onClose();
-      }}
-    >
-      <DialogContent className="grid-cols-1">
-        <DialogHeader>
-          <DialogTitle className="break-words">Run {flow.name}</DialogTitle>
-        </DialogHeader>
-        <form
-          className="grid min-w-0 gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!goal.trim() || !projectId) return;
-            setFailure(null);
-            void guard.run(
-              async () => {
-                await api.flows.run(flow.id, { projectId, goal: goal.trim() });
-                setCurrentProjectId(projectId);
-                navigate("/floor");
-                toast("Flow started");
-                try {
-                  await readAgain(queryClient, { queryKey: STATE_KEY });
-                } catch (error) {
-                  toastFailure("Flow started, but the Floor could not refresh", error);
-                }
-              },
-              (error) => setFailure(describeFailure(error)),
-            );
-          }}
-        >
-          <Field id="run-project" label="Project">
-            <Select value={projectId} onValueChange={setProjectId} disabled={guard.busy}>
-              <SelectTrigger
-                id="run-project"
-                className="w-full min-w-0 [&>span:first-child]:min-w-0 [&>span:first-child]:truncate"
-              >
-                <SelectValue placeholder="Choose a project" />
-              </SelectTrigger>
-              <SelectContent className="max-w-[calc(100vw-2rem)]">
-                {projects.map((project) => (
-                  <SelectItem
-                    key={project.id}
-                    value={project.id}
-                    className="[&>span:first-child]:truncate"
-                    title={project.name}
-                  >
-                    {project.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field id="run-goal" label="Goal">
-            <Textarea
-              id="run-goal"
-              value={goal}
-              onChange={(event) => setGoal(event.target.value)}
-              disabled={guard.busy}
-              required
-            />
-          </Field>
-          {failure && (
-            <div role="alert">
-              <FailureMessage failure={failure} />
-            </div>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="ghost" disabled={guard.busy} onClick={onClose}>
-              Cancel
-            </Button>
-            <Button disabled={guard.busy || !goal.trim() || !projectId} type="submit">
-              {guard.busy ? "Starting…" : "Run"}
             </Button>
           </DialogFooter>
         </form>

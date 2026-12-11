@@ -25,6 +25,9 @@ import {
   engineSchema,
   errorBodySchema,
   type FlowPatch,
+  type FlowRunListQuery,
+  flowReplayPageSchema,
+  flowRunListSchema,
   flowRunSchema,
   flowRunViewSchema,
   flowSchema,
@@ -47,6 +50,7 @@ import {
   okSchema,
   type PauseRoom,
   type PermissionAnswer,
+  type PickFlow,
   type PostRoomMessage,
   type ProjectPatch,
   type ProposalAnswer,
@@ -69,6 +73,7 @@ import {
   type UnsavedWork,
   unsavedWorkSchema,
 } from "@shared/contracts";
+import { FLOW_REPLAY_PAGE_MAX } from "@shared/limits";
 import { z } from "zod";
 
 const TOKEN_KEY = "vataha.token";
@@ -381,13 +386,38 @@ export const api = {
   },
 
   flowRuns: {
+    list: (query: Partial<FlowRunListQuery> = {}, signal?: AbortSignal) => {
+      const search = new URLSearchParams();
+      if (query.flowId) search.set("flowId", query.flowId);
+      if (query.before) search.set("before", query.before);
+      if (query.limit) search.set("limit", String(query.limit));
+      return request("GET", `/api/flow-runs?${search}`, flowRunListSchema, { signal });
+    },
+    replay: (runId: string, before?: string, signal?: AbortSignal) => {
+      const search = new URLSearchParams({ limit: String(FLOW_REPLAY_PAGE_MAX) });
+      if (before) search.set("before", before);
+      return request("GET", `/api/flow-runs/${id(runId)}/replay?${search}`, flowReplayPageSchema, {
+        signal,
+      });
+    },
+    pick: (runId: string, body: PickFlow) =>
+      request("POST", `/api/flow-runs/${id(runId)}/pick`, flowRunSchema, { body }),
     get: (runId: string, signal?: AbortSignal) =>
       request("GET", `/api/flow-runs/${id(runId)}`, flowRunViewSchema, { signal }),
-    approve: (runId: string, body: ApproveGate = {}) =>
-      ignore(request("POST", `/api/flow-runs/${id(runId)}/approve`, done, { body })),
-    retry: (runId: string) => ignore(request("POST", `/api/flow-runs/${id(runId)}/retry`, done)),
-    skip: (runId: string) => ignore(request("POST", `/api/flow-runs/${id(runId)}/skip`, done)),
-    stop: (runId: string) => ignore(request("POST", `/api/flow-runs/${id(runId)}/stop`, done)),
+    approve: (runId: string, body: ApproveGate) =>
+      request("POST", `/api/flow-runs/${id(runId)}/approve`, flowRunSchema, { body }),
+    retry: (runId: string, expectedRevision: number) =>
+      request("POST", `/api/flow-runs/${id(runId)}/retry`, flowRunSchema, {
+        body: { expectedRevision },
+      }),
+    skip: (runId: string, expectedRevision: number) =>
+      request("POST", `/api/flow-runs/${id(runId)}/skip`, flowRunSchema, {
+        body: { expectedRevision },
+      }),
+    stop: (runId: string, expectedRevision: number) =>
+      request("POST", `/api/flow-runs/${id(runId)}/stop`, flowRunSchema, {
+        body: { expectedRevision },
+      }),
   },
 
   setup: {
