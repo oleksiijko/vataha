@@ -127,11 +127,30 @@ test("the derived state puts a finished pull request first, then local work", ()
 
 test("tests read no git configuration but each repository's own", async () => {
   const lonely = await makeRepo();
+  // A system file like a CI runner's and a home like a developer's, planted so the test means
+  // the same on every machine. (`config --system --list` would read the system file anyway:
+  // naming the scope asks for the file itself, whatever GIT_CONFIG_NOSYSTEM says.)
+  const home = makeTempDir("vataha-home-");
   cleanups.push(() => rmSync(lonely, { recursive: true, force: true }));
-  for (const scope of ["--global", "--system"]) {
-    const listed = await git(lonely, ["config", scope, "--list"]);
-    expect([scope, listed.stdout]).toEqual([scope, ""]);
-  }
+  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  writeFiles(home, {
+    "system-gitconfig": '[safe]\n\tdirectory = *\n[filter "lfs"]\n\trequired = true\n',
+    ".gitconfig": "[push]\n\tfollowTags = true\n",
+    ".config/git/config": "[commit]\n\tgpgsign = true\n",
+  });
+  const listed = await git(lonely, ["config", "--list", "--show-scope"], {
+    GIT_CONFIG_SYSTEM: join(home, "system-gitconfig"),
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+  });
+  expect(listed.exitCode).toBe(0);
+  const scopes = new Set(
+    listed.stdout
+      .trim()
+      .split("\n")
+      .map((line) => line.split("\t")[0]),
+  );
+  expect([...scopes]).toEqual(["local"]);
 });
 
 describe("a branch against a local bare origin", () => {
