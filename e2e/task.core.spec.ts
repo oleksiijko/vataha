@@ -489,26 +489,56 @@ test("a 2,000-item chat scrolls without a long frame", async ({ page, request })
   await openApp(page, `/tasks/${task.id}`, { sample: false });
   const log = chat(page);
   await expect(agentText(page, "Module 999 is tidy now.")).toBeVisible();
-  await page.evaluate(() => {
-    const frames: number[] = [];
-    Object.assign(window, { __longFrames: frames });
-    new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) frames.push(entry.duration);
-    }).observe({ type: "long-animation-frame" });
-  });
   await log.hover();
-  for (let i = 0; i < 120 && (await agentText(page, "Module 0 is tidy now.").count()) === 0; i++) {
+  // Playwright's role/text queries scan the transcript on the renderer thread. Keep
+  // them outside the measured scroll phases so the harness cannot cause a long frame.
+  const scrolling = await log.evaluateHandle((element) => {
+    const frames: number[] = [];
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) frames.push(entry.duration);
+    });
+    // Cross a rendered frame before starting, and drain the final scroll frame before
+    // disconnecting: an assertion must neither contaminate nor truncate a measurement.
+    const frameBoundary = () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+    return {
+      firstReplyLoaded: () =>
+        element.querySelector("[data-item-kind=agent_message]")?.textContent ===
+        "Module 0 is tidy now.",
+      start: async () => {
+        await frameBoundary();
+        performance.mark("chat-scroll-start");
+        observer.observe({ type: "long-animation-frame" });
+      },
+      stop: async () => {
+        await frameBoundary();
+        for (const entry of observer.takeRecords()) frames.push(entry.duration);
+        observer.disconnect();
+        performance.mark("chat-scroll-end");
+        return frames;
+      },
+    };
+  });
+  await scrolling.evaluate((measurement) => measurement.start());
+  for (
+    let i = 0;
+    i < 120 && !(await scrolling.evaluate((measurement) => measurement.firstReplyLoaded()));
+    i++
+  ) {
     await page.mouse.wheel(0, -2500);
     await page.waitForTimeout(100);
   }
+  await scrolling.evaluate((measurement) => measurement.stop());
   await expect(agentText(page, "Module 0 is tidy now.")).toBeVisible();
+  await scrolling.evaluate((measurement) => measurement.start());
   for (let i = 0; i < 40; i++) {
     await page.mouse.wheel(0, 3000);
     await page.waitForTimeout(30);
   }
-  const frames = await page.evaluate(
-    () => (window as unknown as { __longFrames: number[] }).__longFrames,
-  );
+  const frames = await scrolling.evaluate((measurement) => measurement.stop());
+  await scrolling.dispose();
   await test.info().attach("long-chat-frames", {
     body: JSON.stringify({ cpuRate, frames }),
     contentType: "application/json",
