@@ -377,7 +377,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       async stop() {
         try {
           setup.dispose();
-          git.dispose();
+          await git.dispose();
           flowRunner.dispose();
           advisorService.dispose();
           roomService.dispose();
@@ -391,7 +391,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       },
     };
   } catch (error) {
-    gitService?.dispose();
+    await gitService?.dispose();
     flowRuns?.dispose();
     advisor?.dispose();
     rooms?.dispose();

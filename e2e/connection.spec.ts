@@ -1,4 +1,5 @@
 import { expect, test, type WebSocketRoute } from "@playwright/test";
+import { serverFrameSchema } from "../src/shared/contracts";
 import { openApp, SAMPLE } from "./support";
 
 test("the sidebar says when the core cannot be reached, and stops once it can", async ({
@@ -77,7 +78,13 @@ test("the first load asks for each thing once, and a reconnect reads again", asy
   });
   const open: WebSocketRoute[] = [];
   await page.routeWebSocket("**/ws", (ws) => {
-    ws.connectToServer();
+    const server = ws.connectToServer();
+    // Other tests and engine discovery legitimately invalidate advisor data. This fixture
+    // measures initial load/reconnect only, so unrelated live changes must not enter it.
+    server.onMessage((message) => {
+      const frame = serverFrameSchema.parse(JSON.parse(String(message)));
+      if (frame.t === "ready" || frame.t === "error") ws.send(message);
+    });
     open.push(ws);
   });
   await openApp(page, "/board");

@@ -2299,3 +2299,6 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   inspector's switch to a sheet) shows its two steps, pushing only when origin
   lacks commits. Board cards carry a git chip; Settings → GitHub shows the
   token's source and takes a write-only token (DESIGN.md).
+
+Git shutdown joins in-flight reads before the database and temporary worktrees are
+closed or removed; Windows keeps files locked until those child processes exit.
