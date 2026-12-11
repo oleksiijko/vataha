@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 import { type Item, QUESTION_NOT_WAITING_NOTE } from "../src/shared/contracts";
 import {
   itemFactory,
@@ -247,6 +247,52 @@ test.describe("task page: states", () => {
     await openTask(page, { items: sampleTranscript(Date.now()), itemsDelayMs: 1_500 });
     await expect(page.getByRole("status", { name: "Loading the conversation" })).toBeVisible();
     await expect(chat(page)).toBeVisible();
+  });
+
+  test("a task update during the first items load reads the items again", async ({ page }) => {
+    // The page reads the items while the task is still starting, so the core has none yet;
+    // the turn then starts (the task changes) before that empty answer arrives. That change
+    // must lead to a second read: no session is known yet, so no item frame reaches the page.
+    const prompt = itemFactory(Date.now())("user_message", {
+      text: "The first message, written once the turn began.",
+      queued: false,
+    });
+    let reads = 0;
+    let firstRead: () => void = () => {};
+    const firstAsked = new Promise<void>((resolve) => {
+      firstRead = resolve;
+    });
+    let releaseFirst: () => void = () => {};
+    const firstReleased = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let socket: WebSocketRoute | null = null;
+    await page.routeWebSocket("**/ws", (ws) => {
+      socket = ws;
+      ws.onMessage(() => ws.send(JSON.stringify({ t: "ready" })));
+    });
+    const task = baseTask({ status: "working", activity: "Preparing workspace", checks: null });
+    await openTask(page, {
+      task,
+      serveItems: async (route) => {
+        reads += 1;
+        if (reads === 1) {
+          firstRead();
+          await firstReleased;
+          return route.fulfill({ json: { items: [], hasMore: false } });
+        }
+        return route.fulfill({ json: { items: [prompt], hasMore: false } });
+      },
+    });
+    await firstAsked;
+    const started = { ...task, activity: null, updatedAt: task.updatedAt + 1_000 };
+    (socket as WebSocketRoute | null)?.send(JSON.stringify({ t: "task.updated", task: started }));
+    await page.waitForTimeout(200);
+    releaseFirst();
+    await expect(
+      chat(page).getByText("The first message, written once the turn began."),
+    ).toBeVisible();
+    await expect(chat(page).getByText("Waiting for the task to start")).toHaveCount(0);
   });
 
   test("before the first run: the prompt and Start", async ({ page }) => {

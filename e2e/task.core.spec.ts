@@ -1,10 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import type { Agent, Project, Task } from "../src/shared/contracts";
-import { openApp, token } from "./support";
+import { openApp, tempDir, token } from "./support";
 
 /**
  * The task page against the real core and the scripted fake engine (VATAHA_FAKE_ENGINE=1,
@@ -57,7 +56,7 @@ async function api<T>(
 }
 
 function gitRepo(): string {
-  const dir = mkdtempSync(join(tmpdir(), "vataha-e2e-repo-"));
+  const dir = tempDir("repo-");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
   git("init", "-q", "-b", "main");
   writeFileSync(join(dir, "a.ts"), "export const v = 1;\n");
@@ -88,7 +87,7 @@ async function waitForStatus(request: APIRequestContext, taskId: string, status:
 const RUN = Date.now().toString(36).slice(-5);
 
 test.beforeAll(async ({ request }) => {
-  const flag = join(mkdtempSync(join(tmpdir(), "vataha-e2e-flag-")), "ran");
+  const flag = join(tempDir("flag-"), "ran");
   plain = await api<Project>(request, "POST", "/api/projects", {
     path: gitRepo(),
     name: `Live plain ${RUN}`,

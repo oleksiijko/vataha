@@ -1,10 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import type { Task } from "../src/shared/contracts";
-import { openApp, token } from "./support";
+import { openApp, tempDir, token } from "./support";
 
 /*
  * Against the real core with the fake engine (VATAHA_FAKE_ENGINE=1 in playwright.config.ts).
@@ -56,7 +55,7 @@ test.describe("board against the core", () => {
   let repo = "";
 
   test.beforeAll(() => {
-    repo = mkdtempSync(join(tmpdir(), "vataha-e2e-repo-"));
+    repo = tempDir("repo-");
     const git = (...args: string[]) =>
       execFileSync("git", ["-c", "user.name=E2E", "-c", "user.email=e2e@example.com", ...args], {
         cwd: repo,
@@ -65,10 +64,6 @@ test.describe("board against the core", () => {
     writeFileSync(join(repo, "README.md"), "# Demo\n");
     git("add", ".");
     git("commit", "-q", "-m", "First commit");
-  });
-
-  test.afterAll(() => {
-    if (repo) rmSync(repo, { recursive: true, force: true });
   });
 
   test.beforeEach(async ({ page }) => {

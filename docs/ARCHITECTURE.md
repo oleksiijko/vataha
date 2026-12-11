@@ -1230,7 +1230,10 @@ core on a free port with a fresh data folder and only the fake engine;
 WebSocket frames are the bus events (section 6) as `{ t: "<event>", … }`.
 Global frames go to every client. Item frames go only to clients that sent
 `{ t: "watch", sessionId }` for that session. On reconnect the UI refetches
-`/api/state` and the open session's items; frames are not replayed.
+`/api/state` and the open session's items; frames are not replayed. At
+startup the UI's requests wait for the first `ready` (or for the socket to
+fail, at most 2 s), so each first request is made once and nothing changed
+before it goes unseen.
 
 ### Security
 

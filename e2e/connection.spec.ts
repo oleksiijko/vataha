@@ -65,3 +65,29 @@ test("a change made before the live connection opened is still shown", async ({ 
   const review = page.getByTestId("board").locator('[data-board-column="review"]');
   await expect(review.getByTestId("task-card").filter({ hasText: task.title })).toBeVisible();
 });
+
+test("the first load asks for each thing once, and a reconnect reads again", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const asked = new Map<string, number>();
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith("/api/")) return;
+    const key = `${request.method()} ${url.pathname}${url.search}`;
+    asked.set(key, (asked.get(key) ?? 0) + 1);
+  });
+  const open: WebSocketRoute[] = [];
+  await page.routeWebSocket("**/ws", (ws) => {
+    ws.connectToServer();
+    open.push(ws);
+  });
+  await openApp(page, "/board");
+  await expect(page.getByTestId("board")).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  const once = Object.fromEntries([...asked].map(([key]) => [key, 1]));
+  expect(Object.fromEntries(asked)).toEqual(once);
+  expect(asked.get("GET /api/state")).toBe(1);
+
+  // After a drop, what was read before the new ready is read again.
+  for (const ws of open.splice(0)) await ws.close({ code: 1006 });
+  await expect.poll(() => asked.get("GET /api/state"), { timeout: 15_000 }).toBe(2);
+});
