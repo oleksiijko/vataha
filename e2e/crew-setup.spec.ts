@@ -487,3 +487,17 @@ for (const landed of [true, false]) {
     if (landed) await shoot(page, "crew-import-uncertain");
   });
 }
+
+test("Duplicate detects canonically identical copy names", async ({ page, request }) => {
+  const api = core(request);
+  const source = await api.agent(`Case ${unique()} J\u030c`);
+  await api.agent(`${source.name.toLowerCase().normalize("NFC")} (copy)`);
+  await openApp(page, "/agents", { sample: false });
+  await page.getByRole("button", { name: `More for ${source.name}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "Duplicate", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(
+    `${source.name} (copy 2)`,
+  );
+  await page.getByRole("button", { name: "Create agent", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});

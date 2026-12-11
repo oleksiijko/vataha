@@ -389,6 +389,21 @@ describe("bundle consent and engine mapping", () => {
   const preview = (bundle: unknown, engineMapping: Record<string, string> = {}) =>
     api.post<ImportResult>("/api/import", { document: bundle, dryRun: true, engineMapping });
 
+  test("name identity lowercases before NFC when planning imports", async () => {
+    const isolated = await startTestCore();
+    try {
+      const api = apiOf(isolated);
+      await api.post("/api/agents", { name: "j\u030c", engineId: "fake" }, 201);
+      const bundle = document("J\u030c");
+      const shown = await api.post<ImportResult>("/api/import", { document: bundle, dryRun: true });
+      expect(shown.plan.agents[0]?.action).toBe("rename");
+      expect(shown.plan.problems).toEqual([]);
+      await api.post("/api/import", { document: bundle, fingerprint: shown.fingerprint }, 201);
+    } finally {
+      await isolated.dispose();
+    }
+  });
+
   test("an imported suffix keeps a maximum-length Unicode name valid", async () => {
     const isolated = await startTestCore();
     try {

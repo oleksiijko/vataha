@@ -1,4 +1,5 @@
 import { type LaunchExtras, launchExtrasSchema } from "@shared/config";
+import { nameIdentity } from "@shared/names";
 // The task service (docs/ARCHITECTURE.md, sections 4, 6 and 7): task lifecycle, workspaces,
 // the setup command, the check gate, and the one place task status is derived.
 
@@ -1417,11 +1418,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return explicit;
     }
     // Section 19: the project's default agent, by name; a name no agent has is passed over.
+    const agents = listAgents(db);
     const named = settingsFor(project).defaultAgent;
     const byName = named
-      ? db
-          .query<{ id: string }, [string]>("SELECT id FROM agents WHERE name = ?1 COLLATE NOCASE")
-          .get(named)
+      ? agents.find((agent) => nameIdentity(agent.name) === nameIdentity(named))
       : null;
     if (byName) return byName.id;
     const last = db
@@ -1432,7 +1432,6 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (last) return last.agent_id;
     const fallback = getSetting(db, "defaultAgentId");
     if (typeof fallback === "string" && getAgent(db, fallback)) return fallback;
-    const agents = listAgents(db);
     if (agents.length === 1 && agents[0]) return agents[0].id;
     throw badRequest(
       agents.length === 0 ? "Create an agent first." : "Choose an agent for the task.",

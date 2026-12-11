@@ -67,3 +67,16 @@ test("agent revisions bind every write, including same-time edits and deletion",
     await core.dispose();
   }
 });
+
+test("creation refuses canonically identical Agent names", async () => {
+  const core = await startTestCore();
+  const api = apiOf(core);
+  try {
+    await api.post("/api/agents", { name: "ǰ", engineId: "fake" }, 201);
+    expect(
+      await api.refused("POST", "/api/agents", { name: " J\u030c ", engineId: "fake" }, 409),
+    ).toContain("already exists");
+  } finally {
+    await core.dispose();
+  }
+});

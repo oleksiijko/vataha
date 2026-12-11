@@ -5,6 +5,7 @@ import type { Flow, FlowGraph, FlowPatch } from "@shared/contracts";
 import { graphProblems } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import { NAME_MAX } from "@shared/limits";
+import { nameIdentity } from "@shared/names";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { requireRevision } from "../db/revision";
@@ -53,6 +54,12 @@ export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
   };
 
   function save(flow: Flow, insert: boolean, announce = true): Flow {
+    if (
+      listFlows(db).some(
+        (entry) => entry.id !== flow.id && nameIdentity(entry.name) === nameIdentity(flow.name),
+      )
+    )
+      throw new HttpError(409, `A flow named "${flow.name}" already exists.`);
     const row = flowToRow(flow);
     try {
       if (insert) insertRow(db, "flows", row);

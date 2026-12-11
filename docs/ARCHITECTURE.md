@@ -172,7 +172,9 @@ trigger, `task_start_agents` and `sessions.agent_revision`. Launch snapshots rea
 that session column; they do not store a second revision. Missing write revisions
 return 400; stale revisions return 409. Agent updates, deletes and launch-extra
 edits require `expectedRevision`; the shared revision helper checks and bumps
-inside the write transaction. Live Agent frames use the shared revision-aware
+inside the write transaction. Agent and Flow names share `shared/names.nameIdentity` (trim, lowercase, then NFC)
+across planning, creation, duplication and Agent-name lookups.
+Live Agent frames use the shared revision-aware
 store ordering. Advisor actions and undo follow the same contract.
 
 Tasks follow the Agent until their first prompt. Each prompted Session retains

@@ -1,5 +1,6 @@
 import type { Agent, Engine, State, Task } from "@shared/contracts";
 import { NAME_MAX } from "@shared/limits";
+import { nameIdentity } from "@shared/names";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, Copy, MoreHorizontal, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -80,7 +81,7 @@ export function AgentsPage() {
   }, [state.isSuccess, editing, agent, setEditing]);
 
   const duplicate = (source: Agent) => {
-    const names = new Set(agents.map((item) => item.name.toLocaleLowerCase()));
+    const names = new Set(agents.map((item) => nameIdentity(item.name)));
     let number = 1;
     let name: string;
     do {
@@ -88,7 +89,7 @@ export function AgentsPage() {
       // The input limit counts UTF-16 units; do not leave half an emoji at the cut.
       name = `${source.name.slice(0, NAME_MAX - suffix.length).replace(/[\uD800-\uDBFF]$/, "")}${suffix}`;
       number += 1;
-    } while (names.has(name.toLocaleLowerCase()));
+    } while (names.has(nameIdentity(name)));
     setCopying({ ...draftFrom(source), name });
     setEditing("new");
   };

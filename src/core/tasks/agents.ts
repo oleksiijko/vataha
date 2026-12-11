@@ -10,6 +10,7 @@ import {
   newAgentSchema,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
+import { nameIdentity } from "@shared/names";
 import { revisionInputSchema } from "@shared/revision";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
@@ -26,11 +27,9 @@ function freeColor(agents: Agent[]): AgentColor {
   );
 }
 
-/** Names are unique regardless of case (the column is NOCASE). */
+/** Match the import planner and the editor, including canonical Unicode equivalents. */
 function assertNameFree(db: Db, name: string, exceptId: string | null): void {
-  const clash = db
-    .query<{ id: string }, [string]>("SELECT id FROM agents WHERE name = ?1 COLLATE NOCASE")
-    .get(name);
+  const clash = listAgents(db).find((agent) => nameIdentity(agent.name) === nameIdentity(name));
   if (clash && clash.id !== exceptId) {
     throw new HttpError(409, `An agent named "${name}" already exists.`);
   }

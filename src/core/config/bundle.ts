@@ -1,4 +1,5 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
+
 import {
   agentLaunchPatchSchema,
   type BundleEngine,
@@ -27,6 +28,7 @@ import {
 import { blockAgentIds, graphProblems, mapAgentIds } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
+import { nameIdentity } from "@shared/names";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
@@ -60,7 +62,6 @@ const KNOWN_KINDS = new Set([
 const kindOf = (engine: Engine) =>
   engine.exec?.adapter ?? (KNOWN_KINDS.has(engine.id) ? engine.id : null);
 const agentRefs = (graph: FlowGraph) => graph.blocks.flatMap(blockAgentIds);
-const fold = (name: string) => name.normalize("NFC").toLowerCase();
 
 function checkSize(document: unknown) {
   if (Buffer.byteLength(JSON.stringify(document) ?? "") > L.BUNDLE_MAX_BYTES) {
@@ -165,7 +166,7 @@ function importedName(name: string, taken: Set<string>): string {
         .slice(0, L.NAME_MAX - suffix.length)
         .replace(/[\uD800-\uDBFF]$/, "")
         .trimEnd() + suffix;
-    if (!taken.has(fold(candidate))) return candidate;
+    if (!taken.has(nameIdentity(candidate))) return candidate;
   }
 }
 const firstIssue = (error: z.ZodError) => {
@@ -291,7 +292,7 @@ function prepare(
     resolutions.set(sourceId, result);
     return result;
   };
-  const agentNames = new Set(current.agents.map((agent) => fold(agent.name)));
+  const agentNames = new Set(current.agents.map((agent) => nameIdentity(agent.name)));
   const skipRevisions: { kind: string; id: string; revision: number }[] = [];
   for (const [index, item] of envelope.data.agents.entries()) {
     const parsed = importedAgentSchema.safeParse(item);
@@ -320,7 +321,8 @@ function prepare(
     };
     const same = current.agents.find(
       (entry) =>
-        fold(entry.name) === fold(agent.name) && sameAgent(entry, current.argsOf(entry.id), agent),
+        nameIdentity(entry.name) === nameIdentity(agent.name) &&
+        sameAgent(entry, current.argsOf(entry.id), agent),
     );
     if (same) {
       prepared.agentIds.set(agent.key, same.id);
@@ -332,9 +334,9 @@ function prepare(
       });
       continue;
     }
-    const clash = agentNames.has(fold(agent.name));
+    const clash = agentNames.has(nameIdentity(agent.name));
     const finalName = clash ? importedName(agent.name, agentNames) : agent.name;
-    agentNames.add(fold(finalName));
+    agentNames.add(nameIdentity(finalName));
     prepared.agents.push({ input: agent, name: finalName });
     // File-local placeholders are never persisted; commit allocates actual ids.
     prepared.agentIds.set(agent.key, `new:${agent.key}`);
@@ -345,7 +347,7 @@ function prepare(
     });
     plan.warnings.push(...actsWithoutAsking(finalName, agent));
   }
-  const flowNames = new Set(current.flows.map((flow) => fold(flow.name)));
+  const flowNames = new Set(current.flows.map((flow) => nameIdentity(flow.name)));
   for (const [index, item] of envelope.data.flows.entries()) {
     const parsed = importedFlowSchema.safeParse(item);
     const label = `Flow ${index + 1}`;
@@ -369,7 +371,8 @@ function prepare(
     const mapped = mapAgentIds(graph, (key) => prepared.agentIds.get(key) ?? key);
     const same = current.flows.find(
       (flow) =>
-        fold(flow.name) === fold(name) && JSON.stringify(flow.graph) === JSON.stringify(mapped),
+        nameIdentity(flow.name) === nameIdentity(name) &&
+        JSON.stringify(flow.graph) === JSON.stringify(mapped),
     );
     if (same) {
       if (prepared.skippedFlowIds.includes(same.id)) continue;
@@ -378,9 +381,9 @@ function prepare(
       plan.flows.push({ name, graph, action: "skip", finalName: same.name });
       continue;
     }
-    const clash = flowNames.has(fold(name));
+    const clash = flowNames.has(nameIdentity(name));
     const finalName = clash ? importedName(name, flowNames) : name;
-    flowNames.add(fold(finalName));
+    flowNames.add(nameIdentity(finalName));
     prepared.flows.push({ name: finalName, graph });
     plan.flows.push({ name, graph, action: clash ? "rename" : "create", finalName });
   }
