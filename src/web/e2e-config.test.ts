@@ -48,3 +48,27 @@ test("each real-core group has its own core and never waits on another project",
   ]);
   expect(projects.at(-1)?.metadata?.githubUrl).toBe(github);
 });
+
+test("the flows worktree never assigns Chromium's refused 5060/5061 ports", () => {
+  for (const base of [4860, 4861]) {
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        "-e",
+        'import config from "./playwright.config"; console.log(JSON.stringify([config.webServer].flat().map(s => new URL(s.url).port)))',
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, VATAHA_E2E_PORT: String(base) },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    expect(result.exitCode).toBe(0);
+    const ports: string[] = JSON.parse(result.stdout.toString());
+    expect(ports).not.toContain("5060");
+    expect(ports).not.toContain("5061");
+    expect(new Set(ports).size).toBe(9);
+    expect(ports[0]).toBe(String(base));
+  }
+});
