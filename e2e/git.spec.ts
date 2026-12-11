@@ -270,10 +270,17 @@ test("a draft refused for want of a token says how to sign in", async ({ page })
   await expect(dialog.getByRole("alert").locator("code")).toHaveText("gh auth login");
   // Focus goes to the next step, not the close button it sat on while the draft loaded.
   await expect(dialog.getByRole("button", { name: "Try again" })).toBeFocused();
-  await shoot(page, "git-pull-request-no-token");
   await dialog.getByRole("link", { name: "GitHub settings" }).click();
   await expect(page).toHaveURL(/\/settings\?section=github$/);
   await expect(page.getByRole("heading", { name: "GitHub" })).toBeVisible();
+
+  // The draft route stays refused for each reopen.
+  await shootAtEachWidth(page, "git-pull-request-no-token", async () => {
+    await reopenTask(page, { task: { git: git({ unpushed: 1 }) } });
+    if (!(await section(page).isVisible())) await page.keyboard.press("d");
+    await gitButton(page, "pullRequest").click();
+    await expect(dialog.getByRole("button", { name: "Try again" })).toBeFocused();
+  });
 });
 
 test("Settings → GitHub: a failed read is retried; gh's sign-in comes first", async ({ page }) => {
