@@ -210,6 +210,26 @@ place of its live line.
 - With no engine installed the composer is disabled and its place shows one
   action: "Set up an engine".
 
+As built (home-ui):
+
+- Home reuses the task conversation, work groups, notices, streaming cursor and
+  history scrolling directly. Plan cards are shared with task history too.
+- Each plan row has a collapsed Review disclosure for its full name, prompt,
+  commands and other creation details. This keeps consent reviewable without
+  making the conversation a form. Invalid subsets retain their checkboxes and
+  show the core's refusal; a stale answer reloads the card without retrying it.
+  The core stores only confirmed rows after apply, so unchecked rows leave the
+  result card. Each created or updated result has an Open link.
+- Get started uses installed-engine, project and task state. Its dismissal is
+  saved in the `getStartedDismissed` user setting; completion is never cached as
+  a guess. The project and task steps open the existing creation dialogs.
+- `/?describe=…` and Flows' `/?prompt=…` both prefill the composer, appending to
+  an existing draft to preserve unsent work. The consumed parameter is removed
+  so reload does not append it again. Drafts use the task composer's storage.
+- Start over is a secondary header action with a confirmation naming the
+  conversation, draft and unanswered plans that will be lost. Created objects
+  stay. The action is unavailable while a plan is being applied.
+
 ### Inbox
 
 - A list grouped by what is needed: Questions and permissions, Failed or

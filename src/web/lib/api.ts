@@ -367,7 +367,6 @@ export const api = {
     resume: (roomId: string) => roomAction(roomId, "resume"),
   },
 
-  // Flows and the setup chat are Wave 2: their routes answer 404 until they land.
   flows: {
     list: (signal?: AbortSignal) => request("GET", "/api/flows", z.array(flowSchema), { signal }),
     create: (body: NewFlow) => request("POST", "/api/flows", flowSchema, { body }),
@@ -389,9 +388,15 @@ export const api = {
   },
 
   setup: {
-    get: (signal?: AbortSignal) => request("GET", "/api/setup", setupViewSchema, { signal }),
-    send: (body: SendMessage) => ignore(request("POST", "/api/setup/send", done, { body })),
-    reset: () => ignore(request("POST", "/api/setup/reset", done)),
+    get: (signal?: AbortSignal, before?: number) =>
+      request(
+        "GET",
+        `/api/setup${before === undefined ? "" : `?before=${before}`}`,
+        setupViewSchema,
+        { signal },
+      ),
+    send: (body: SendMessage) => request("POST", "/api/setup/send", setupViewSchema, { body }),
+    reset: () => request("POST", "/api/setup/reset", setupViewSchema),
   },
 
   connections: {

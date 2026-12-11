@@ -44,7 +44,7 @@
  * VATAHA_FAKE_NO_LOAD=1 declares no session loading. Loading replays one history message.
  * Only protocol messages go to stdout; diagnostics go to stderr.
  */
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
@@ -205,6 +205,57 @@ async function callMcpTool(
   }
 }
 
+/** Natural-language scripts for setup UI tests; only this fake invents a plan. */
+function setupPlan(line: string): unknown | null {
+  if (line.startsWith("Plan rooms: ")) {
+    const names = line
+      .slice("Plan rooms: ".length)
+      .split(";")
+      .map((name) => name.trim());
+    return {
+      summary: "Make room for the crew",
+      items: names.map((name, i) => ({ op: "create_room", ref: `room${i}`, name, tasks: [] })),
+    };
+  }
+  const isolated = line.startsWith("Set up an isolated crew in ");
+  const prefix = isolated ? "Set up an isolated crew in " : "Set up a crew in ";
+  if (!line.startsWith(prefix)) return null;
+  const path = line.slice(prefix.length).trim();
+  const suffix = basename(path).slice(-6);
+  return {
+    summary: "A project, a builder, and a first task",
+    items: [
+      { op: "add_project", ref: "project", name: `Atlas ${suffix}`, path },
+      {
+        op: "create_agent",
+        ref: "builder",
+        name: `Builder ${suffix}`,
+        engineId: "fake",
+        autonomy: "ask",
+      },
+      {
+        op: "create_task",
+        ref: "task",
+        title: `Review the setup ${suffix}`,
+        project: "project",
+        agent: "builder",
+        prompt:
+          "Review the project setup and suggest one small improvement. Verify it with the project's checks.",
+        start: false,
+        ...(isolated && { isolation: "worktree" }),
+      },
+      { op: "create_room", ref: "room", name: `Build room ${suffix}`, tasks: ["task"] },
+      {
+        op: "create_flow",
+        ref: "flow",
+        name: `Build and review ${suffix}`,
+        template: "plan-build-review",
+        roles: { planner: "builder", builder: "builder", reviewer: "builder" },
+      },
+    ],
+  };
+}
+
 async function runPrompt(
   sessionId: string,
   session: FakeSession,
@@ -214,10 +265,15 @@ async function runPrompt(
 ): Promise<acp.PromptResponse> {
   const update = (u: acp.SessionUpdate) =>
     client.notify("session/update", { sessionId, update: u });
-  const stream = async (kind: "agent_message_chunk" | "agent_thought_chunk", text: string) => {
+  const stream = async (
+    kind: "agent_message_chunk" | "agent_thought_chunk",
+    text: string,
+    pause = 0,
+  ) => {
     const messageId = nextId("msg");
     for (const part of chunks(text)) {
       await update({ sessionUpdate: kind, messageId, content: { type: "text", text: part } });
+      if (pause) await sleep(pause, signal);
     }
   };
   const tool = async (
@@ -246,7 +302,13 @@ async function runPrompt(
   };
 
   const texts = prompt.flatMap((b) => (b.type === "text" ? [b.text] : []));
-  const lines = texts.flatMap((t) => t.split("\n")).map((l) => l.trim());
+  const lines = texts
+    .flatMap((t) => t.split("\n"))
+    .flatMap((line) =>
+      line.trim() === "Check the setup status"
+        ? ["notice: Your plan is safe to review.", "reply: Nothing has been created yet."]
+        : [line.trim()],
+    );
   let usage: acp.Usage | null = null;
   let stopReason: acp.StopReason = "end_turn";
   let acted = false;
@@ -255,16 +317,44 @@ async function runPrompt(
   try {
     for (const line of lines) {
       const marker = /^([a-z-]+):\s*(.*)$/.exec(line);
-      const mcp = /^mcp:(\S+)\s*(.*)$/.exec(line);
+      const plan = setupPlan(line);
+      const mcp = plan
+        ? [line, "propose_setup", JSON.stringify(plan)]
+        : /^mcp:(\S+)\s*(.*)$/.exec(line);
       if (signal.aborted) throw new Cancelled();
+      if (line === "Walk me through the setup") {
+        acted = true;
+        await stream(
+          "agent_message_chunk",
+          "First, choose a project. Then give an agent a small task with a clear check. Review the plan before creating anything.",
+          350,
+        );
+        continue;
+      }
+      if (line === "Show the setup history") {
+        acted = true;
+        for (let n = 1; n <= 60; n++) {
+          await stream(
+            "agent_message_chunk",
+            `Step ${n}: Keep each task small and check its result before moving on.`,
+          );
+          await tool(`Reviewed step ${n}`, "completed", "The step is ready.");
+        }
+        continue;
+      }
       if (mcp) {
         acted = true;
+        if (plan)
+          await stream(
+            "agent_message_chunk",
+            "Here is a plan for your crew. Choose the items you want to create.",
+          );
         const [, name = "", json = ""] = mcp;
         const toolCallId = nextId("tool");
         await update({
           sessionUpdate: "tool_call",
           toolCallId,
-          title: `mcp: ${name}`,
+          title: plan ? "Prepared a setup plan" : `mcp: ${name}`,
           kind: "other",
           status: "in_progress",
         });
@@ -282,7 +372,12 @@ async function runPrompt(
           status,
           content: [{ type: "content", content: { type: "text", text: reply } }],
         });
-        await stream("agent_message_chunk", reply);
+        await stream(
+          "agent_message_chunk",
+          plan && status === "completed"
+            ? "The plan was answered. Its results are on the card above."
+            : reply,
+        );
         continue;
       }
       if (line === "crash") {

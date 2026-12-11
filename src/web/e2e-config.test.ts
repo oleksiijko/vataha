@@ -22,6 +22,8 @@ test("each real-core group has its own core and never waits on another project",
     ["core-settings", "http://127.0.0.1:5400", join(root, "settings")],
     ["core-advisor", "http://127.0.0.1:5500", join(root, "advisor")],
     ["core-git", "http://127.0.0.1:5600", join(root, "git")],
+    ["core-home", "http://127.0.0.1:5700", join(root, "home")],
+    ["core-home-no-engine", "http://127.0.0.1:5800", join(root, "home-no-engine")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
@@ -34,7 +36,7 @@ test("each real-core group has its own core and never waits on another project",
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
   // Only the git group's core reaches the fake GitHub, on the port after the last group's.
-  const github = "http://127.0.0.1:5700";
+  const github = "http://127.0.0.1:5900";
   expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
   expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual([
     null,
@@ -45,6 +47,15 @@ test("each real-core group has its own core and never waits on another project",
     null,
     null,
     github,
+    null,
+    null,
   ]);
-  expect(projects.at(-1)?.metadata?.githubUrl).toBe(github);
+  expect(projects.find((project) => project.name === "core-git")?.metadata?.githubUrl).toBe(github);
+  const homeServers = cores.filter((server) => server.command.includes("e2e/home-server.ts"));
+  expect(homeServers).toHaveLength(2);
+  expect(homeServers.map((server) => server.env?.VATAHA_HOME_NO_ENGINE ?? null)).toEqual([
+    null,
+    "1",
+  ]);
+  expect(cores.every((server) => server.env?.VATAHA_FAKE_ENGINE === "1")).toBe(true);
 });

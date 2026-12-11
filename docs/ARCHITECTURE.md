@@ -1138,6 +1138,19 @@ Implementation notes (`src/core/assistant`):
   reset waits for it and goes to the new chat; a plan proposed during it is
   refused. A new session (new key)
   is created right away when an engine is installed.
+- `GET /api/setup` accepts the ordinary item pagination query (`before`, `limit`)
+  and returns `session`, `items`, `hasMore` and the latest `turn` (null before the
+  first turn, including a notice-only session). Creating or resetting the setup
+  session emits `setup.changed`, so other open pages discover its new identity.
+- A proposal id identifies an immutable proposed plan. Home sends that displayed
+  id with exactly its checked operations, in their displayed order. The pending
+  row is claimed atomically; a replaced or answered id is refused with 409.
+  Project-command proposals also capture `projectRevisions` on the proposal
+  item. Apply checks the captured revisions with the shared `requireRevision`
+  helper in the claim transaction, before creating anything. Each command write
+  uses the same revision precondition as the ordinary project API; subsequent
+  operations carry forward only this plan's own successful writes. A stale or
+  legacy command proposal without a captured revision needs a fresh proposal.
 - Each item's result is written to the row and the card as it is applied. A
   plan still `applying` when the core starts (it stopped halfway) is marked
   `interrupted`, keeping those results, with a notice in the chat; answering it
@@ -1223,7 +1236,7 @@ core on a free port with a fresh data folder and only the fake engine;
 | Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                         |
 | Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                           |
 | Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay` |
-| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                                            |
+| Setup       | `GET /api/setup` (session + paged items + latest turn), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                        |
 | Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                     |
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
 | Git         | `POST /api/tasks/:id/{commit,push,pull-request,git/refresh}`, `GET /api/tasks/:id/pull-request/draft`, `GET /api/github`, `PUT/DELETE /api/github/token`                                             |
@@ -1423,7 +1436,7 @@ merges them and reruns every check before the next wave starts.
 | 1    | Rooms & MCP                                         | `src/core/rooms`, `src/core/mcp`, `src/core/connections`                                                                |
 | 1    | Design system & shell                               | `src/web/app`, `src/web/ui`, `src/web/lib`                                                                              |
 | 2    | Flows (core): runner, all blocks, templates, replay | `src/core/flows`, `src/shared/flow-templates.ts`                                                                        |
-| 2    | Setup chat and break down (core)                    | `src/core/assistant`                                                                                                    |
+| 2    | Setup chat and break down (core + Home)             | `src/core/assistant`, `src/web/features/home`                                                                           |
 | 2    | Notes (core)                                        | `src/core/notes`, the three note tools                                                                                  |
 | 2    | Board, Home, Agents, Settings                       | `src/web/features/{board,home,agents,settings}`                                                                         |
 | 2    | Task chat & inspector                               | `src/web/features/chat`                                                                                                 |
@@ -1447,6 +1460,22 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
   activity, read-only state and notice actions explicitly, without a fabricated
   Task. `transcript.ts` groups tool work and renders setup outcome messages as
   system lines; internal outcome instructions and ids stay out of the chat.
+- `/` is `features/home/HomePage.tsx`. `SetupComposer` uses the task draft
+  storage and `ui/textarea.tsx`'s shared `useAutoGrow` fallback. `GetStartedCard`
+  derives progress with `home.ts` and persists only `getStartedDismissed` through
+  the ordinary settings API. Both `describe` and Flows' `prompt` entry parameters
+  append to an unsent draft and are then consumed.
+- `features/task/ProposalCard.tsx` is the Home/task consent card;
+  `proposals.ts` owns operation labels, exact checked-row selection and result
+  links. It uses the shared action guard through conflict refresh.
+- `web/lib/data.ts` owns `useSetup` for Home and Inbox. `setup-store.ts` folds
+  each live frame once and merges snapshots without regressing streamed text,
+  answered plans or completed turns. Session replacement discards old history;
+  the store owns the setup-session watch and refetches after attaching it.
+- `e2e/home-server.ts` exposes only the fake engine (or none), with isolated
+  temporary data. Home's natural-language proposal scripts live in the fake
+  agent, which calls the real setup MCP tools. Its groups use base port +800
+  and +900; no production code invents test plans.
 - `web/lib/guarded-action.ts` exports `useGuardedAction`: share its returned
   guard across competing writes to one object. `run(action, onError)` takes a
   synchronous ref lock before calling the async action, keeps it through error

@@ -45,6 +45,18 @@ const CORE_GROUPS: {
   },
   // One fake GitHub for the file: its pull requests are numbered in order.
   { name: "git", file: /git\.core\.spec\.ts$/, workers: 1, github: true },
+  {
+    name: "home",
+    file: /home\.core\.spec\.ts$/,
+    workers: 1,
+    command: "bun --no-env-file e2e/home-server.ts",
+  },
+  {
+    name: "home-no-engine",
+    file: /home-no-engine\.core\.spec\.ts$/,
+    workers: 1,
+    command: "bun --no-env-file e2e/home-server.ts",
+  },
 ];
 
 /** The fake GitHub (e2e/fake-github-server.ts), on the port after the last group's. */
@@ -114,12 +126,10 @@ export default defineConfig({
   webServer: [
     server(port, join(root, "chromium")),
     ...groups.map((group) =>
-      server(
-        group.port,
-        group.dataDir,
-        group.command,
-        group.github ? { VATAHA_GITHUB_API_URL: githubUrl } : undefined,
-      ),
+      server(group.port, group.dataDir, group.command, {
+        ...(group.github ? { VATAHA_GITHUB_API_URL: githubUrl } : {}),
+        ...(group.name === "home-no-engine" ? { VATAHA_HOME_NO_ENGINE: "1" } : {}),
+      }),
     ),
     {
       command: "bun --no-env-file e2e/fake-github-server.ts",

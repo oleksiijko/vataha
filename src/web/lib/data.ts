@@ -1,4 +1,11 @@
-import type { AdvisorDays, BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
+import type {
+  AdvisorDays,
+  BusEventFrame,
+  FlowRunView,
+  SetupView,
+  State,
+  Task,
+} from "@shared/contracts";
 import {
   onlineManager,
   type Query,
@@ -7,7 +14,8 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { ApiError, api } from "./api";
-import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
+import { getLiveStatus, subscribe, subscribeLiveStatus, watch } from "./live";
+import { foldSetupFrame, mergeSetupView, SETUP_KEY } from "./setup-store";
 import { applyFrameRemembering, StateLoader } from "./store";
 
 /**
@@ -53,7 +61,22 @@ const LIVE_WAIT_MS = 2_000;
  * render; returns a function that undoes it.
  */
 export function connectStore(client: QueryClient = queryClient): () => void {
+  let setupSessionId: string | undefined;
+  let unwatchSetup: (() => void) | undefined;
+  const stopSetupWatch = client.getQueryCache().subscribe(() => {
+    const next = client.getQueryData<SetupView>(SETUP_KEY)?.session?.id;
+    if (next === setupSessionId) return;
+    unwatchSetup?.();
+    setupSessionId = next;
+    unwatchSetup = next ? watch(next) : undefined;
+    // Close the gap between the snapshot and subscribing to the new session.
+    if (next) void readAgain(client, { queryKey: SETUP_KEY });
+  });
   const unsubscribe = subscribe((frame) => {
+    client.setQueryData<SetupView>(SETUP_KEY, (view) =>
+      view ? foldSetupFrame(view, frame) : view,
+    );
+    if (frame.t === "setup.changed") void readAgain(client, { queryKey: SETUP_KEY });
     const previous = client.getQueryData<State>(STATE_KEY);
     loader.record(frame);
     client.setQueryData<State>(STATE_KEY, (state) => (state ? applyLive(state, frame) : state));
@@ -126,6 +149,8 @@ export function connectStore(client: QueryClient = queryClient): () => void {
   });
 
   return () => {
+    stopSetupWatch();
+    unwatchSetup?.();
     unsubscribe();
     unsubscribeStatus();
     release();
@@ -182,6 +207,17 @@ export const useConnections = () =>
 export const SETTINGS_KEY = ["settings"] as const;
 export const useSettings = () =>
   useQuery({ queryKey: SETTINGS_KEY, queryFn: ({ signal }) => api.settings.get(signal) });
+
+/** Home and the Inbox share one snapshot and one live subscription. */
+export const useSetup = () =>
+  useQuery({
+    queryKey: SETUP_KEY,
+    queryFn: async ({ signal }) => {
+      const incoming = await api.setup.get(signal);
+      return mergeSetupView(queryClient.getQueryData<SetupView>(SETUP_KEY), incoming);
+    },
+    staleTime: 0,
+  });
 
 /** The core's name and version. */
 export const useHealth = () =>
