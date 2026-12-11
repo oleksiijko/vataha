@@ -152,6 +152,13 @@ export interface SessionManagerDeps {
    * preamble goes without it.
    */
   preambleContext?: (session: Session, prompt: string) => Promise<string | null>;
+  /**
+   * Section 22: runs after a turn started and before its prompt reaches the engine; it may
+   * wait (an assembly part's landing), change the workspace (a sync) and return lines that go
+   * ahead of the prompt. `fresh` says the preamble goes with this prompt. When it throws, its
+   * message becomes an error notice and the prompt goes as it is.
+   */
+  beforeTurn?: (session: Session, fresh: boolean) => Promise<string | null>;
 }
 
 export interface SessionManagerService extends SessionManager {
@@ -693,10 +700,27 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return parts.length > 0 ? parts.join("\n\n") : null;
   }
 
-  async function runTurn(live: Live, running: RunningTurn, text: string): Promise<void> {
+  /** What `beforeTurn` puts ahead of the prompt; a failure is a notice, never a lost turn. */
+  async function leadOf(live: Live, running: RunningTurn): Promise<string | null> {
+    try {
+      return (await deps.beforeTurn?.(live.session, live.sendPreamble)) ?? null;
+    } catch (error) {
+      console.error(`[sessions] preparing the turn of ${live.session.id} failed:`, error);
+      addItem(live.session.id, running.turn.id, {
+        kind: "notice",
+        level: "error",
+        text: messageOf(error),
+      });
+      return null;
+    }
+  }
+
+  async function runTurn(live: Live, running: RunningTurn, prompt: string): Promise<void> {
     let result: { stopReason: StopReason; usage: Usage | null } | null = null;
     let failure: unknown = null;
     try {
+      const lead = running.cancelRequested ? null : await leadOf(live, running);
+      const text = lead ? `${lead}\n\n${prompt}` : prompt;
       const engine = await ensureEngine(live);
       const preamble =
         live.sendPreamble && !running.cancelRequested

@@ -222,16 +222,16 @@ export async function defaultBranches(repo: string): Promise<Set<string>> {
 
 /**
  * Commits reachable from `tips` that no local branch, remote-tracking branch or tag holds,
- * newest first. `dropping` is a branch about to be deleted, so it does not count as holding.
+ * newest first. `dropping` are branches about to be deleted, so they do not count as holding.
  */
 export async function commitsOnlyIn(
   repo: string,
   tips: string[],
-  dropping: string | null,
+  dropping: readonly string[],
 ): Promise<CommitSummary[]> {
   if (tips.length === 0) return [];
   // For --branches the pattern is the name without refs/heads/ (git rev-parse --help).
-  const exclude = dropping ? [`--exclude=${dropping}`] : [];
+  const exclude = dropping.map((branch) => `--exclude=${branch}`);
   const out = await gitOk(repo, [
     "log",
     "--no-decorate",

@@ -257,7 +257,16 @@ export const sessionSchema = z.object({
 export type Session = z.infer<typeof sessionSchema>;
 
 /** `outcome`: the setup chat telling its agent how a plan it proposed was answered. */
-export const turnOriginSchema = z.enum(["user", "wake", "flow", "reminder", "check", "outcome"]);
+/** "landing": a conflict, a failed combined check or a commit request from integration (section 22). */
+export const turnOriginSchema = z.enum([
+  "user",
+  "wake",
+  "flow",
+  "reminder",
+  "check",
+  "outcome",
+  "landing",
+]);
 export type TurnOrigin = z.infer<typeof turnOriginSchema>;
 
 export const turnStatusSchema = z.enum([

@@ -4,6 +4,7 @@
 import { isSafeBranchName, renderBranchTemplate } from "@shared/config";
 import type { BlockAccess, Isolation } from "@shared/contracts";
 import { randomHex } from "@shared/ids";
+import { PART_PREAMBLE_LINES } from "../assembly/text";
 import { BRANCH_PREFIX } from "../workspaces/git";
 
 const TITLE_TARGET = 60;
@@ -63,6 +64,8 @@ export interface PreambleInput {
   /** The agent's standing instructions, written by the user. */
   instructions: string;
   room: { name: string; teammates: { handle: string; title: string }[] } | null;
+  /** One part of an assembly (section 22). */
+  part?: boolean;
 }
 
 /** Sent ahead of a task's first prompt. */
@@ -78,7 +81,8 @@ export function crewPreamble(input: PreambleInput): string {
   } else if (input.isolation === "worktree") {
     lines.push("- You have your own branch. Commit your work on it as you go.");
   }
-  lines.push("- Never push, merge or open a pull request.");
+  if (input.part) lines.push(...PART_PREAMBLE_LINES);
+  else lines.push("- Never push, merge or open a pull request.");
 
   if (input.room) {
     lines.push("", `You share the room "${input.room.name}" with:`);

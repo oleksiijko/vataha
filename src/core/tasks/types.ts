@@ -23,6 +23,32 @@ export interface CreateTaskInput extends NewTask {
 /** What the flow runner sets on a flow card; nothing else changes a flow card's status. */
 export type FlowCardChange = Pick<Task, "status" | "attention" | "activity">;
 
+/** What the assembly service (section 22) sets on its card and its parts. */
+export type AssemblyTaskChange = Partial<
+  Pick<Task, "status" | "attention" | "activity" | "branch" | "worktreePath" | "baseSha">
+>;
+
+/**
+ * Section 22: how the assembly service takes part in a task's life. The task service calls
+ * these for parts (tasks whose parent is an assembly card); `isPart` says which those are.
+ */
+export interface AssemblyHooks {
+  isPart(task: Task): boolean;
+  /**
+   * A part is about to start for the first time: throws an HttpError to refuse (waiting for
+   * dependencies, the base's check failing), otherwise returns the commit its branch is cut from.
+   */
+  partStarting(task: Task): string;
+  /** Runs a part's own check command, learning the untracked paths it leaves behind. */
+  aroundPartCheck<T>(task: Task, cwd: string, run: () => Promise<T>): Promise<T>;
+  /** A part's completed turn passed its checks, or the project has no check command. */
+  partReady(taskId: string): void;
+  /** Throws an HttpError when a part or card cannot be marked done. */
+  beforeDone(task: Task): void;
+  /** Resolves once no landing of the task runs (before delete or archive). */
+  settle(taskId: string): Promise<void>;
+}
+
 /** How a setup command ended: `reason` is one line, `report` the notice with the output tail. */
 export type SetupRun =
   | { status: "done" | "stopped" }
@@ -123,6 +149,14 @@ export interface TaskRuntime extends TaskService {
   releaseSlots(projectId?: string): void;
   /** GET /api/tasks/:id/changes. */
   changes(taskId: string): Promise<Changes>;
+  /** Section 22: the assembly service joins in; called once, before tasks run. */
+  attachAssembly(hooks: AssemblyHooks): void;
+  /** Section 22: what only the assembly service sets on its card and parts. */
+  setByAssembly(taskId: string, change: AssemblyTaskChange): Task;
+  /** Section 22: a conflict, a failed combined check or a commit request for a part. */
+  sendFromAssembly(taskId: string, text: string): Promise<void>;
+  /** Whether a start, a turn, a queued prompt or a check of the task is in flight. */
+  isActive(taskId: string): boolean;
   /** Stops listening to the bus, kills running setup and check commands and waits for them. */
   dispose(): Promise<void>;
 }

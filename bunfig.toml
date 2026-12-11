@@ -1,3 +1,5 @@
 [test]
 # e2e/ holds Playwright specs, which bun test must not pick up.
 root = "src"
+# No git configuration but each test repository's own.
+preload = ["./src/test-setup.ts"]

@@ -1,0 +1,433 @@
+// Git plumbing for landings (docs/ARCHITECTURE.md, section 22). Every call goes through
+// `workspaces/git.ts`, so it names its repository with -C and ignores the variables that
+// point git at another one. Output is read tolerating CRLF.
+
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { git, gitOk } from "../workspaces/git";
+
+/**
+ * Settings for every merge and commit Vataha makes itself: no hooks (a folder that does not
+ * exist), no signing, no recorded resolutions, and a fast-forward allowed whatever the
+ * user's `merge.ff` says. Vataha's merges are mechanical; a hook or a signing prompt would
+ * stall a landing.
+ */
+export function ownCommitConfig(noHooksDir: string): string[] {
+  return [
+    "-c",
+    `core.hooksPath=${noHooksDir}`,
+    "-c",
+    "commit.gpgSign=false",
+    "-c",
+    "rerere.enabled=false",
+    "-c",
+    "core.quotePath=false",
+  ];
+}
+
+const lines = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.replace(/\r$/, ""))
+    .filter((line) => line !== "");
+
+const nulList = (text: string) => text.split("\0").filter((entry) => entry !== "");
+
+/** A held lock or a busy file (Windows): worth one more try after a short wait. */
+export function isTransient(message: string): boolean {
+  return /index\.lock|\.lock': File exists|EBUSY|resource busy|Device or resource busy|Permission denied/i.test(
+    message,
+  );
+}
+
+/** Runs `step` again after a short wait while it fails with a transient error, at most `tries` times. */
+export async function retryTransient<T>(step: () => Promise<T>, tries = 3, waitMs = 300): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await step();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (attempt >= tries || !isTransient(message)) throw error;
+      await Bun.sleep(waitMs * attempt);
+    }
+  }
+}
+
+/** Whether `ancestor` is reachable from `descendant`. */
+export async function isAncestor(repo: string, ancestor: string, descendant: string) {
+  const result = await git(repo, ["merge-base", "--is-ancestor", ancestor, descendant]);
+  if (result.exitCode === 0) return true;
+  if (result.exitCode === 1) return false;
+  throw new Error(`git merge-base failed: ${lines(result.stderr).pop() ?? result.exitCode}`);
+}
+
+export async function mergeBase(repo: string, a: string, b: string): Promise<string | null> {
+  const result = await git(repo, ["merge-base", a, b]);
+  return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+
+/** The branch a worktree has checked out; null when HEAD is detached. */
+export async function currentBranch(worktree: string): Promise<string | null> {
+  const result = await git(worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+
+/** Whether `name` is a local branch of the repository. */
+export async function isLocalBranch(repo: string, name: string): Promise<boolean> {
+  if (name.startsWith("-")) return false;
+  const result = await git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]);
+  return result.exitCode === 0;
+}
+
+const IN_PROGRESS: ReadonlyArray<[string, string]> = [
+  ["MERGE_HEAD", "a merge"],
+  ["rebase-merge", "a rebase"],
+  ["rebase-apply", "a rebase"],
+  ["CHERRY_PICK_HEAD", "a cherry-pick"],
+  ["REVERT_HEAD", "a revert"],
+  ["BISECT_LOG", "a bisect"],
+  ["index.lock", "another git command (index.lock)"],
+];
+
+/** What git operation is in progress in the worktree, in words, or null for none. */
+export async function operationInProgress(worktree: string): Promise<string | null> {
+  const args = IN_PROGRESS.flatMap(([name]) => ["--git-path", name]);
+  const paths = lines(await gitOk(worktree, ["rev-parse", ...args]));
+  for (const [index, [, what]] of IN_PROGRESS.entries()) {
+    const path = paths[index];
+    if (path && existsSync(isAbsolute(path) ? path : join(worktree, path))) return what;
+  }
+  return null;
+}
+
+/**
+ * Untracked paths that are not ignored, a whole new folder as one `dir/` entry. Read without
+ * the index lock, so an agent's own git command never meets it.
+ */
+export async function untrackedEntries(worktree: string): Promise<string[]> {
+  const out = await gitOk(
+    worktree,
+    ["ls-files", "--others", "--exclude-standard", "--directory", "-z"],
+    { GIT_OPTIONAL_LOCKS: "0" },
+  );
+  return nulList(out).sort();
+}
+
+/** Whether `path` is one of `entries` or inside an entry that names a folder (`dir/`). */
+export function coveredBy(path: string, entries: readonly string[]): boolean {
+  return entries.some((entry) =>
+    entry.endsWith("/") ? path === entry || path.startsWith(entry) : path === entry,
+  );
+}
+
+/**
+ * Leftover conflict markers the part's commits add since the verified tip
+ * (`git diff --check <tip>...HEAD`); other whitespace problems are not this step's business.
+ */
+export async function leftoverMarkers(worktree: string, tip: string): Promise<string[]> {
+  const result = await git(worktree, ["diff", "--check", `${tip}...HEAD`, "--"]);
+  if (result.exitCode !== 0 && result.exitCode !== 2) {
+    throw new Error(`git diff --check failed: ${lines(result.stderr).pop() ?? result.exitCode}`);
+  }
+  return lines(result.stdout)
+    .filter((line) => line.includes("leftover conflict marker"))
+    .map((line) => line.replace(/: leftover conflict marker$/, ""));
+}
+
+export type MergeOutcome =
+  | { outcome: "clean"; head: string }
+  | { outcome: "conflict"; files: string[] }
+  | { outcome: "refused"; reason: string };
+
+/**
+ * Merges `commit` into the worktree's HEAD (a fast-forward allowed) with Vataha's own
+ * settings. A conflict is aborted before this returns, so the worktree is as it was.
+ */
+export async function mergeInto(
+  worktree: string,
+  commit: string,
+  message: string,
+  noHooksDir: string,
+): Promise<MergeOutcome> {
+  const merge = () =>
+    git(worktree, [
+      ...ownCommitConfig(noHooksDir),
+      "merge",
+      "--ff",
+      "--no-verify",
+      "--no-gpg-sign",
+      "--no-edit",
+      "-m",
+      message,
+      commit,
+    ]);
+  let result = await merge();
+  for (let attempt = 1; result.exitCode !== 0 && attempt < 3; attempt++) {
+    if ((await operationInProgress(worktree)) === "a merge") break;
+    if (!isTransient(result.stderr)) break;
+    await Bun.sleep(300 * attempt);
+    result = await merge();
+  }
+  if (result.exitCode === 0) {
+    return { outcome: "clean", head: (await gitOk(worktree, ["rev-parse", "HEAD"])).trim() };
+  }
+  if ((await operationInProgress(worktree)) === "a merge") {
+    const files = nulList(
+      await gitOk(worktree, ["diff", "--name-only", "--diff-filter=U", "-z"]),
+    ).sort();
+    await abortMerge(worktree);
+    return { outcome: "conflict", files };
+  }
+  const reason = lines(`${result.stderr}\n${result.stdout}`).find((line) =>
+    /error|fatal|would be overwritten/i.test(line),
+  );
+  return { outcome: "refused", reason: reason ?? `git merge exited with ${result.exitCode}` };
+}
+
+export async function abortMerge(worktree: string): Promise<void> {
+  await retryTransient(() => gitOk(worktree, ["merge", "--abort"]));
+}
+
+/** The merge in progress in the worktree: the commit being merged, or null. */
+export async function mergingCommit(worktree: string): Promise<string | null> {
+  const result = await git(worktree, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]);
+  return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+
+/** Checks out the submodules a merge may have moved. */
+export async function updateSubmodules(worktree: string): Promise<void> {
+  if (!existsSync(join(worktree, ".gitmodules"))) return;
+  await retryTransient(() =>
+    gitOk(worktree, ["-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"]),
+  );
+}
+
+/** Commits on HEAD the verified tip lacks, merges left out. */
+export async function commitsAhead(worktree: string, tip: string): Promise<number> {
+  const out = await gitOk(worktree, ["rev-list", "--count", "--no-merges", `${tip}..HEAD`]);
+  return Number(out.trim()) || 0;
+}
+
+/** Merge commits between `since` (exclusive) and HEAD, oldest first. */
+export async function mergeCommitsSince(worktree: string, since: string): Promise<string[]> {
+  return lines(await gitOk(worktree, ["rev-list", "--merges", "--reverse", `${since}..HEAD`]));
+}
+
+/** Paths that differ between two commits, both sides of a rename. */
+export async function filesBetween(repo: string, from: string, to: string): Promise<string[]> {
+  const out = await gitOk(repo, ["diff", "--name-only", "--no-renames", "-z", from, to, "--"]);
+  return nulList(out).sort();
+}
+
+/**
+ * The commit that lands: HEAD's tree with the verified tip as its first parent and the
+ * part's HEAD as its second, unsigned and without hooks (commit-tree runs none).
+ */
+export async function landingCommit(
+  repo: string,
+  tree: string,
+  parents: [string, string],
+  message: string,
+  noHooksDir: string,
+): Promise<string> {
+  const out = await gitOk(repo, [
+    ...ownCommitConfig(noHooksDir),
+    "commit-tree",
+    "--no-gpg-sign",
+    "-p",
+    parents[0],
+    "-p",
+    parents[1],
+    "-m",
+    message,
+    tree,
+  ]);
+  return out.trim();
+}
+
+/** Moves `branch` from `expected` to `next`; false when it no longer points at `expected`. */
+export async function compareAndSwap(
+  repo: string,
+  branch: string,
+  next: string,
+  expected: string,
+): Promise<boolean> {
+  const result = await retryTransientResult(() =>
+    git(repo, ["update-ref", `refs/heads/${branch}`, next, expected]),
+  );
+  return result.exitCode === 0;
+}
+
+async function retryTransientResult(
+  step: () => ReturnType<typeof git>,
+): ReturnType<typeof git> {
+  let result = await step();
+  for (let attempt = 1; result.exitCode !== 0 && isTransient(result.stderr) && attempt < 3; attempt++) {
+    await Bun.sleep(300 * attempt);
+    result = await step();
+  }
+  return result;
+}
+
+/** Puts Vataha's integration worktree on a detached HEAD at `commit`, whatever it held. */
+export async function detachAt(worktree: string, commit: string): Promise<void> {
+  await retryTransient(() =>
+    gitOk(worktree, ["checkout", "--quiet", "--force", "--detach", commit, "--"]),
+  );
+}
+
+/** The tree of a commit. */
+export async function treeOf(repo: string, commit: string): Promise<string> {
+  return (await gitOk(repo, ["rev-parse", `${commit}^{tree}`])).trim();
+}
+
+let versionCache: [number, number] | null = null;
+
+/** git's version as [major, minor]. */
+export async function gitVersion(dir: string): Promise<[number, number]> {
+  if (versionCache) return versionCache;
+  const out = await gitOk(dir, ["version"]);
+  const match = /(\d+)\.(\d+)/.exec(out);
+  versionCache = match ? [Number(match[1]), Number(match[2])] : [0, 0];
+  return versionCache;
+}
+
+/** `git show --remerge-diff` exists from git 2.36. */
+export async function hasRemergeDiff(dir: string): Promise<boolean> {
+  const [major, minor] = await gitVersion(dir);
+  return major > 2 || (major === 2 && minor >= 36);
+}
+
+/** How a merge commit's conflicts were resolved, as `git show --remerge-diff` prints it. */
+export async function remergeDiff(worktree: string, commit: string): Promise<string> {
+  return gitOk(worktree, [
+    "-c",
+    "core.quotePath=false",
+    "show",
+    "--remerge-diff",
+    "--format=",
+    "--no-color",
+    "--no-ext-diff",
+    commit,
+  ]);
+}
+
+/** Lines of the integration side a resolution removed, per file. */
+export interface DroppedInFile {
+  path: string;
+  lines: string[];
+}
+
+/**
+ * Reads `git show --remerge-diff` output of a merge whose second parent is the integration
+ * side: the lines between `=======` and `>>>>>>>` of a conflict that the resolution removed.
+ * Tolerates CRLF and the diff3 layout (`|||||||` section).
+ */
+export function droppedIntegrationLines(remerge: string): DroppedInFile[] {
+  const files: DroppedInFile[] = [];
+  let path: string | null = null;
+  let dropped: string[] = [];
+  let region: "none" | "ours" | "base" | "theirs" = "none";
+  const flush = () => {
+    if (path !== null && dropped.length > 0) files.push({ path, lines: dropped });
+    dropped = [];
+    region = "none";
+  };
+  for (const raw of remerge.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    if (line.startsWith("diff --git ")) {
+      flush();
+      path = null;
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      const target = line.slice(4);
+      if (target !== "/dev/null") path = unquote(target).replace(/^b\//, "");
+      continue;
+    }
+    if (line.startsWith("--- ")) {
+      if (path === null && line.slice(4) !== "/dev/null") {
+        path = unquote(line.slice(4)).replace(/^a\//, "");
+      }
+      continue;
+    }
+    const sign = line.charAt(0);
+    if (sign !== "-" && sign !== " ") continue;
+    const content = line.slice(1);
+    if (/^<{7}( |$)/.test(content)) region = "ours";
+    else if (region !== "none" && /^\|{7}( |$)/.test(content)) region = "base";
+    else if (region !== "none" && /^={7}$/.test(content)) region = "theirs";
+    else if (region !== "none" && /^>{7}( |$)/.test(content)) region = "none";
+    else if (region === "theirs" && sign === "-") dropped.push(content);
+  }
+  flush();
+  return files;
+}
+
+/** A path git quoted C-style ("a/f\303\251.txt"), or the text as it is. */
+function unquote(text: string): string {
+  if (!text.startsWith('"') || !text.endsWith('"')) return text;
+  const bytes: number[] = [];
+  const body = text.slice(1, -1);
+  const escapes: Record<string, number> = { n: 10, t: 9, '"': 34, "\\": 92, a: 7, b: 8, f: 12, r: 13, v: 11 };
+  for (let i = 0; i < body.length; i++) {
+    const char = body.charAt(i);
+    if (char !== "\\") {
+      bytes.push(...new TextEncoder().encode(char));
+      continue;
+    }
+    const next = body.charAt(i + 1);
+    if (/[0-7]/.test(next)) {
+      bytes.push(Number.parseInt(body.slice(i + 1, i + 4), 8));
+      i += 3;
+    } else {
+      bytes.push(escapes[next] ?? next.charCodeAt(0));
+      i += 1;
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/** Manifests and lockfiles: a change to one means the setup command runs again. */
+const MANIFESTS = new Set([
+  "package.json",
+  "bun.lock",
+  "bun.lockb",
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "deno.json",
+  "deno.lock",
+  "Cargo.toml",
+  "Cargo.lock",
+  "go.mod",
+  "go.sum",
+  "pyproject.toml",
+  "poetry.lock",
+  "uv.lock",
+  "Pipfile",
+  "Pipfile.lock",
+  "requirements.txt",
+  "Gemfile",
+  "Gemfile.lock",
+  "composer.json",
+  "composer.lock",
+  "mix.exs",
+  "mix.lock",
+  "pubspec.yaml",
+  "pubspec.lock",
+  "Package.swift",
+  "Package.resolved",
+  "build.gradle",
+  "build.gradle.kts",
+  "pom.xml",
+  ".gitmodules",
+]);
+
+export function touchesManifest(paths: readonly string[]): boolean {
+  return paths.some((path) => {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return MANIFESTS.has(name) || /^requirements.*\.txt$/.test(name) || /\.(cs|fs|vb)proj$/.test(name);
+  });
+}
