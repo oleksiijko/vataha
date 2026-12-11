@@ -1098,6 +1098,16 @@ context. `flows/canvas/model.ts` owns layout and graph conversion,
 
 The run sheet renders the task feature's `Conversation` (with `readOnly` during
 replay) and `Composer`; race columns reuse `ChangesTab` from its `Inspector`.
+`task/transcript.ts`'s `blockPages` groups chat blocks by fixed item sequence
+ranges. `BlockPage` reuses the block comparator and contains each page's layout
+and paint, so prepending history does not render or lay out all older rows.
+Controls remain mounted; scroll anchors use scroll coordinates across these
+layout boundaries. `lib/items.ts` shares unchanged items by id with the query
+library's `replaceEqualDeep`; positional query sharing is disabled for this
+cache because prepending moves items to different array indices and would
+clone them, defeating the chat's row memoization.
+The long-chat e2e accepts `VATAHA_E2E_CPU_RATE` for Chromium
+CPU throttling and attaches frame durations without changing its 50 ms limit.
 The existing responsive hook is shared at `src/web/lib/media.ts`. Editor and
 run routes load lazily. All requests still go through `lib/api.ts`; ordered
 run snapshots and event merges live in `lib/store.ts` and `lib/data.ts`.

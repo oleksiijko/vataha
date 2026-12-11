@@ -14,9 +14,9 @@ import {
 import { describeFailure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import { LiveLine } from "@/ui/status";
-import { BlockView, ChatOffers, ReadOnlyChat } from "./blocks";
+import { BlockPage, ChatOffers, ReadOnlyChat } from "./blocks";
 import { distanceFromBottom, INITIAL_PIN, pinReducer } from "./pin";
-import { type Block, noticeOffers } from "./transcript";
+import { type Block, blockPages, noticeOffers } from "./transcript";
 
 /** How close to the top the next older page starts loading. */
 const OLDER_MARGIN_PX = 600;
@@ -97,7 +97,12 @@ export function Conversation({
     // One page at a time: the next waits until this one is on screen.
     if (!el || !hasMore || loadingOlder || restore.current) return;
     const node = contentRef.current?.querySelector<HTMLElement>("[data-block]") ?? null;
-    restore.current = { node, offset: node?.offsetTop ?? 0, height: el.scrollHeight };
+    restore.current = {
+      node,
+      // Layout containment gives each page its own offset parent. Use scroll coordinates.
+      offset: node ? node.getBoundingClientRect().top + el.scrollTop : 0,
+      height: el.scrollHeight,
+    };
     void loadOlder();
   }, [hasMore, loadOlder, loadingOlder]);
   const requestOlderRef = useRef(requestOlder);
@@ -119,7 +124,9 @@ export function Conversation({
       const { node, offset, height } = restore.current;
       restore.current = null;
       el.scrollTop +=
-        node?.isConnected === true ? node.offsetTop - offset : el.scrollHeight - height;
+        node?.isConnected === true
+          ? node.getBoundingClientRect().top + el.scrollTop - offset
+          : el.scrollHeight - height;
       // A short page leaves the top in reach; the observer will not fire again for it.
       if (el.scrollTop < OLDER_MARGIN_PX) requestOlderRef.current();
       return;
@@ -164,6 +171,7 @@ export function Conversation({
     return () => observer.disconnect();
   }, [hasMore, olderError, requestOlder]);
 
+  const pages = useMemo(() => blockPages(blocks), [blocks]);
   const working = !readOnly && task.status === "working";
 
   return (
@@ -204,10 +212,8 @@ export function Conversation({
           {header}
           <ReadOnlyChat value={readOnly || task.archivedAt !== null}>
             <ChatOffers value={offers}>
-              {blocks.map((block) => (
-                <div key={block.key} data-block={block.kind}>
-                  <BlockView block={block} />
-                </div>
+              {[...pages].map(([key, page]) => (
+                <BlockPage key={key} blocks={page} />
               ))}
             </ChatOffers>
           </ReadOnlyChat>
