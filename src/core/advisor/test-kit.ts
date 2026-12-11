@@ -102,6 +102,7 @@ export function seeder(db: Db) {
         status: "todo",
         attention: null,
         activity: null,
+        activityAt: createdAt,
         checks: null,
         position: 1,
         isolation: "none",

@@ -23,6 +23,7 @@ const task = (fields: Partial<Task> = {}): Task => ({
   status: "todo",
   kind: "single",
   updatedAt: now,
+  activityAt: now,
   ...fields,
 });
 
@@ -208,4 +209,13 @@ test("compound task subjects put the Advisor marker on both affected desks", () 
   };
   for (const entry of [a, b])
     expect(deskTip([tip], { id: entry.id, agent: null, tasks: [entry], x: 0, y: 0 })).toBe(tip);
+});
+
+test("review 9: metadata changes do not wake a quiet desk, fresh activity does", () => {
+  const working = task({ status: "working", updatedAt: now, activityAt: now - 60_000 });
+  expect(deskState([working], now)).toMatchObject({ pulse: false, quiet: "quiet for 1m" });
+  expect(deskState([{ ...working, activityAt: now }], now)).toMatchObject({
+    pulse: true,
+    quiet: null,
+  });
 });

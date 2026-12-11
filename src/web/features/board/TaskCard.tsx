@@ -290,7 +290,7 @@ export function TaskSurface({
 function CardMeta({ task, agent }: { task: Task; agent: Agent | null }) {
   const now = useNow(30_000);
   if (task.status === "working") {
-    return <LiveLine text={task.activity} lastEventAt={task.updatedAt} className="block" />;
+    return <LiveLine text={task.activity} lastEventAt={task.activityAt} className="block" />;
   }
   const chip =
     task.status === "needs_you" ? (
@@ -343,7 +343,7 @@ function TaskHoverCard({
         {lines.length > PROMPT_LINES && "…"}
       </p>
       {showActivity && task.status === "working" && (
-        <LiveLine text={task.activity} lastEventAt={task.updatedAt} />
+        <LiveLine text={task.activity} lastEventAt={task.activityAt} />
       )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta">
         <dt className="text-muted-foreground">Project</dt>

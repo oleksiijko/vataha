@@ -281,6 +281,8 @@ export const taskSchema = z.object({
   status: taskStatusSchema,
   attention: attentionSchema.nullable(),
   activity: z.string().nullable(),
+  /** Latest core activity, persisted and published at most every five seconds. */
+  activityAt: timestampSchema,
   checks: checksSchema.nullable(),
   /** Order within a board column; fractional so a card can be dropped between two others. */
   position: z.number(),

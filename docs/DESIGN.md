@@ -667,7 +667,7 @@ are in `.crew/shots/flows-ui/`.
   "You" — the only brand colour on the screen, and the same picture as the
   mark: the crew fanned out above the lead.
 - **States** follow section 3. Working: a pulsing info ring around the dot;
-  after 60 s without an event the ring stops and the hover card says "quiet
+  after 60 s without core-reported activity (`activityAt`) the ring stops and the hover card says "quiet
   for 1m". Needs you: a warning flag above the dot with the label of what is
   needed. Review: task chips stack beside the You dot, newest on top, a count
   above three. To do: a small stack with a count beside the desk. Done:

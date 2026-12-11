@@ -173,7 +173,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
         .length,
     [items, task],
   );
-  const lastEventAt = lastActivityAt(items.slice(-50), task.updatedAt);
+  const lastEventAt = lastActivityAt(items.slice(-50), task.activityAt);
   const forward = forwardAction(task);
 
   // ─── Inspector: beside the chat when wide, a sheet otherwise ────────────────────────────

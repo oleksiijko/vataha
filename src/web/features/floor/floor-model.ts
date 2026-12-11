@@ -55,7 +55,7 @@ export function deskState(tasks: readonly Task[], now: number) {
       a.id.localeCompare(b.id),
   );
   const task = ordered[0] ?? null;
-  const quiet = task?.status === "working" ? quietLabel(task.updatedAt, now) : null;
+  const quiet = task?.status === "working" ? quietLabel(task.activityAt, now) : null;
   return {
     task,
     label: task ? statusLabel(task.status, task.attention) : "No task",

@@ -103,6 +103,7 @@ function task(seed: TaskSeed, n: number, now: number): Task {
     status: seed.status,
     attention: seed.attention ?? null,
     activity: seed.activity ?? null,
+    activityAt: at,
     checks: null,
     position: n,
     isolation: "worktree",

@@ -83,7 +83,7 @@ function MemberRow({ member }: { member: MemberInfo }) {
               className="shrink-0 text-meta"
             />
             {task.status === "working" && (
-              <LiveLine text={task.activity} lastEventAt={task.updatedAt} />
+              <LiveLine text={task.activity} lastEventAt={task.activityAt} />
             )}
             {task.archivedAt !== null && (
               <span className="text-meta text-muted-foreground">· Archived</span>

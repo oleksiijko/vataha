@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Agent, Project, Room, Task } from "@shared/contracts";
@@ -1372,3 +1372,72 @@ describe("task events", () => {
     expect(listTaskEvents(h.db, { projectId: newId() })).toEqual([]);
   });
 });
+
+test("review 9: fresh text, thoughts and deltas report activity after a quiet minute", async () => {
+  const h = await harness({ git: false });
+  const task = await h.create();
+  await h.start(task.id);
+  const sessionId = h.sessionOf(task.id);
+  const turnId = h.sessions.running(sessionId)?.id ?? null;
+  let at = Date.now() + 61_000;
+  const clock = spyOn(Date, "now").mockImplementation(() => at);
+  try {
+    for (const kind of ["agent_message", "agent_thought"] as const) {
+      h.bus.emit("item.upsert", {
+        item: {
+          id: newId(),
+          sessionId,
+          turnId,
+          seq: 1,
+          kind,
+          text: "Fresh activity",
+          createdAt: at,
+          updatedAt: at,
+        },
+      });
+      expect(h.task(task.id).activityAt).toBe(at);
+      at += 5_000;
+    }
+    h.bus.emit("item.delta", { sessionId, itemId: newId(), delta: "More text" });
+    expect(h.task(task.id).activityAt).toBe(at);
+    expect(h.updates.at(-1)?.activityAt).toBe(at);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("review 9: activity bursts keep the latest time and write at most once per five seconds per task", async () => {
+  const h = await harness();
+  const a = await h.create();
+  const b = await h.create();
+  await h.start(a.id);
+  await h.start(b.id);
+  const firstAt = Date.now() + 1;
+  let at = firstAt;
+  const clock = spyOn(Date, "now").mockImplementation(() => at);
+  h.updates.length = 0;
+  try {
+    const activity = (id: string) =>
+      h.bus.emit("item.delta", { sessionId: h.sessionOf(id), itemId: newId(), delta: "chunk" });
+    activity(a.id);
+    expect(h.task(a.id).activityAt).toBe(firstAt);
+    for (let n = 1; n <= 100; n++) {
+      at = firstAt + n;
+      activity(a.id);
+    }
+    activity(b.id);
+    expect(h.updates.filter((task) => task.id === a.id)).toHaveLength(1);
+    expect(h.updates.filter((task) => task.id === b.id)).toHaveLength(1);
+    expect(h.task(a.id).activityAt).toBe(firstAt);
+    at = firstAt + 5_000;
+    await waitFor(
+      () => h.updates.filter((task) => task.id === a.id).length === 2,
+      "trailing activity",
+      6500,
+    );
+    expect(h.task(a.id).activityAt).toBe(firstAt + 100);
+    expect(h.updates.filter((task) => task.id === a.id)).toHaveLength(2);
+  } finally {
+    clock.mockRestore();
+  }
+}, 10_000);

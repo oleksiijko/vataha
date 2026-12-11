@@ -1729,6 +1729,12 @@ event.
 
 ## 17. Floor and replay
 
+Tasks report `activityAt` independently of metadata `updatedAt`. Text, thoughts,
+item deltas and other session items update the task service's in-memory activity.
+Activity-only writes and `task.updated` frames are coalesced to at most one per
+five seconds per task, with a trailing flush. Status and attention changes remain
+immediate. Migration 110 backfills the timestamp. Quiet detection uses this field.
+
 The run Floor at `/floor?run=<id>` uses `FlowRun.snapshot` and the shared
 `liveState` reducer, never the editable saved flow. It shows live block/run
 states and links back to run controls; `/floor?flow=<id>` remains Arrange.

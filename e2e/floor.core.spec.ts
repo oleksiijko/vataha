@@ -12,6 +12,7 @@ import {
   type Flow,
   flowRunSchema,
   flowSchema,
+  itemsPageSchema,
   type Project,
   projectSchema,
   roomWithMembersSchema,
@@ -1027,4 +1028,49 @@ test("review 7: replayed and delayed room frames use the original message lifeti
   socket.send(saved);
   await expect(page.getByTestId("floor-message")).toHaveCount(1);
   await expect(page.getByTestId("floor-message")).toHaveCount(0, { timeout: 1000 });
+});
+
+test("review 9: fresh fake-engine text after 61 seconds ends the quiet state", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(85_000);
+  const scope = await project(request);
+  const worker = await agent(request, "Active text");
+  const t = await task(
+    request,
+    scope,
+    worker,
+    "Text after quiet",
+    "reply: First text\ndelay: 61000\nreply: Fresh text after sixty seconds\ndelay: 120000",
+  );
+  await visit(page, scope);
+  await core(request).call("POST", `/api/tasks/${t.id}/start`);
+  try {
+    await expect
+      .poll(
+        async () => {
+          const data = itemsPageSchema.parse(
+            await core(request).call("GET", `/api/tasks/${t.id}/items`),
+          );
+          return data.items.some(
+            (item) =>
+              item.kind === "agent_message" && item.text.includes("Fresh text after sixty seconds"),
+          );
+        },
+        { timeout: 75_000, intervals: [1000] },
+      )
+      .toBe(true);
+    await expect(dot(page, worker).getByTestId("agent-dot")).toHaveAttribute(
+      "data-pulsing",
+      "true",
+    );
+    const current = await core(request).getTask(t.id);
+    expect(Date.now() - current.activityAt).toBeLessThan(5000);
+    await dot(page, worker).hover();
+    await expect(page.locator('[data-slot="hover-card-content"]')).not.toContainText("quiet for");
+    await shoot(page, "fresh-text-activity", undefined, () => dot(page, worker).hover());
+  } finally {
+    await core(request).call("POST", `/api/tasks/${t.id}/stop`);
+  }
 });

@@ -116,6 +116,8 @@ interface Live {
   /** The running turn, and the last one whose end was handled (events may repeat). */
   turnId: string | null;
   endedTurnId: string | null;
+  /** High-rate engine activity is remembered without writing each delta. */
+  activity: { at: number; writtenAt: number; timer: ReturnType<typeof setTimeout> | null } | null;
 }
 
 const conflict = (message: string) => new HttpError(409, message);
@@ -214,6 +216,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   ): Task {
     const current = mustTask(taskId);
     const next: Task = { ...current, ...change };
+    if (change.status === "working" && current.status !== "working") next.activityAt = Date.now();
     const unchanged = JSON.stringify(next) === JSON.stringify(current);
     if (unchanged && !options.force && !options.check) return current;
     next.updatedAt = Date.now();
@@ -392,6 +395,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         toolTitles: new Map(),
         turnId: null,
         endedTurnId: null,
+        activity: null,
       };
       lives.set(taskId, live);
     }
@@ -1117,9 +1121,38 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
   }
 
+  function recordActivity(taskId: string) {
+    if (!lives.has(taskId) && !getTask(db, taskId)) return;
+    const live = liveOf(taskId);
+    const activity = live.activity ?? { at: 0, writtenAt: 0, timer: null };
+    live.activity = activity;
+    activity.at = Date.now();
+    const flush = () => {
+      activity.timer = null;
+      const task = getTask(db, taskId);
+      if (!task || disposed) return;
+      write(taskId, { activityAt: Math.max(task.activityAt, activity.at) });
+      activity.writtenAt = Date.now();
+    };
+    const remaining = 5_000 - (Date.now() - activity.writtenAt);
+    if (remaining <= 0) {
+      if (activity.timer) clearTimeout(activity.timer);
+      flush();
+    } else if (!activity.timer) {
+      activity.timer = setTimeout(() => {
+        try {
+          flush();
+        } catch (error) {
+          console.error(`[tasks] could not persist activity for ${taskId}:`, error);
+        }
+      }, remaining);
+    }
+  }
+
   function onItem(item: Item) {
     const taskId = taskOfSession(item.sessionId);
     if (!taskId || !getTask(db, taskId)) return;
+    recordActivity(taskId);
     const live = liveOf(taskId);
     if (item.kind === "tool_call") {
       live.toolTitles.set(item.toolCallId, item.title);
@@ -1212,6 +1245,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const unsubscribe = [
     bus.on("turn.updated", ({ turn }) => onTurn(turn)),
     bus.on("item.upsert", ({ item }) => onItem(item)),
+    bus.on("item.delta", ({ sessionId }) => {
+      const taskId = taskOfSession(sessionId);
+      if (taskId) recordActivity(taskId);
+    }),
     bus.on("room.updated", ({ room }) => onRoom(room)),
   ];
 
@@ -1453,6 +1490,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         status: "todo",
         attention: null,
         activity: null,
+        activityAt: now,
         checks: null,
         position,
         isolation: workspace.isolation,
@@ -1545,6 +1583,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     setStatus(taskId, text) {
       mustTask(taskId);
       if (!turnBusy(taskId)) throw conflict("set_status works only while a turn runs.");
+      recordActivity(taskId);
       write(taskId, { activity: oneLine(text, L.STATUS_TEXT_MAX) });
     },
 
@@ -1646,6 +1685,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         const room = task.kind === "flow" ? task.roomId : null;
         if (room !== null) db.query("DELETE FROM rooms WHERE id = ?1").run(room);
         for (const id of family) {
+          const timer = lives.get(id)?.activity?.timer;
+          if (timer) clearTimeout(timer);
           lives.delete(id);
           bus.emit("task.removed", { taskId: id });
         }
@@ -1758,6 +1799,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       disposed = true;
       for (const off of unsubscribe) off();
       for (const live of lives.values()) {
+        if (live.activity?.timer) clearTimeout(live.activity.timer);
         live.run?.abort();
         live.check?.abort();
         live.setup?.abort();

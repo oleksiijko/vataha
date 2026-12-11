@@ -115,6 +115,7 @@ const task: Task = {
   status: "needs_you",
   attention: { kind: "permission", detail: "Run bun test" },
   activity: "Running tests",
+  activityAt: T,
   checks: { status: "failed", summary: "2 tests failed", rounds: 1 },
   position: 1.5,
   isolation: "worktree",

@@ -192,7 +192,7 @@ function TaskChat({ task, at }: { task: Task; at: number | null }) {
         task={task}
         blocks={blocks}
         readOnly={at !== null}
-        lastEventAt={lastActivityAt(items, task.updatedAt)}
+        lastEventAt={lastActivityAt(items, task.activityAt)}
         hasMore={session.hasMore}
         loadOlder={session.loadOlder}
         loadingOlder={session.loadingOlder}

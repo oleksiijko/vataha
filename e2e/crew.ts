@@ -126,7 +126,7 @@ export function crewState(): State {
     }
   }
   // A fresh event, so the working member's live line reads as live, not "quiet for 1m".
-  for (const task of live) if (task.status === "working") task.updatedAt = now;
+  for (const task of live) if (task.status === "working") task.activityAt = now;
   for (const task of paused) task.roomId = PAUSED_ROOM;
   state.agents = state.agents.map((agent, n) =>
     n === 1
