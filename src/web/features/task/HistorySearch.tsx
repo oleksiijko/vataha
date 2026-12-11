@@ -40,6 +40,7 @@ export function HistorySearch({
   }, [text]);
   const results = useInfiniteQuery({
     queryKey: ["task-search", task.id, query],
+    staleTime: 0,
     enabled: query.length > 0,
     initialPageParam: undefined as number | undefined,
     queryFn: ({ pageParam, signal }) => api.tasks.search(task.id, query, pageParam, signal),
@@ -49,6 +50,7 @@ export function HistorySearch({
   const match = matches[index];
   const context = useQuery({
     queryKey: ["task-search-context", task.id, match?.itemId],
+    staleTime: 0,
     enabled: !!match,
     queryFn: ({ signal }) => {
       if (!match) throw new Error("Choose a search result first.");

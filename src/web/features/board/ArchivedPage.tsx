@@ -1,4 +1,5 @@
 import type { Task } from "@shared/contracts";
+import { codeSpan } from "@shared/pull-request";
 import { ArchiveRestore, ArrowLeft } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import { Link } from "react-router";
@@ -14,6 +15,7 @@ import { hasUnread } from "@/lib/task-read";
 import { Button } from "@/ui/button";
 import { FailureMessage } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
+import { InlineCode } from "@/ui/inline-code";
 import { Input } from "@/ui/input";
 import { PageHeader } from "@/ui/layout";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
@@ -150,6 +152,11 @@ function ArchivedRow({ task, reload }: { task: Task; reload: () => void }) {
       {failure && (
         <div role="alert" className="text-ui text-danger-foreground">
           <FailureMessage failure={failure} />
+          {task.worktreePath && (
+            <div className="min-w-0 break-words text-muted-foreground">
+              <InlineCode text={codeSpan(task.worktreePath)} />
+            </div>
+          )}
           <Button variant="ghost" size="sm" onClick={reload}>
             Reload archived tasks
           </Button>

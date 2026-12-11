@@ -1,8 +1,13 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
-import { stateSchema, taskReadStateSchema } from "../src/shared/contracts";
-import { openApp, token } from "./support";
+import {
+  projectSchema,
+  stateSchema,
+  taskReadStateSchema,
+  taskSchema,
+} from "../src/shared/contracts";
+import { openApp, tempDir, token } from "./support";
 
 const auth = () => ({ Authorization: `Bearer ${token()}` });
 const TITLE = "Trace the pagination decision";
@@ -373,3 +378,49 @@ for (const theme of ["light", "dark"] as const) {
     });
   }
 }
+
+test("review: a real check startup failure opens Checks with safe recovery", async ({
+  page,
+  request,
+}) => {
+  const agent = (await state(request)).agents[0];
+  if (!agent) throw new Error("Missing history agent");
+  const folder = tempDir("history-checks-");
+  const configured = await request.post("/api/projects", {
+    headers: auth(),
+    data: { path: folder, checkCommand: `"${process.execPath}" -e "process.exit(0)"` },
+  });
+  expect(configured.ok()).toBe(true);
+  const project = projectSchema.parse(await configured.json());
+  const created = await request.post("/api/tasks", {
+    headers: auth(),
+    data: {
+      projectId: project.id,
+      agentId: agent.id,
+      prompt: "delay: 3000\nreply: Ready for checks",
+    },
+  });
+  expect(created.ok()).toBe(true);
+  const task = taskSchema.parse(await created.json());
+  expect((await request.post(`/api/tasks/${task.id}/start`, { headers: auth() })).ok()).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await expect(page.locator('[data-item-kind="user_message"]')).toContainText("delay: 3000");
+  rmSync(folder, { recursive: true });
+  const recovery = page.getByTestId("checks-could-not-run");
+  await expect(recovery).toContainText("fix the check command or folder", { timeout: 10_000 });
+  const failed = (await state(request)).tasks.find((entry) => entry.id === task.id);
+  expect(failed?.attention?.detail).toBe(
+    "Checks could not run: Open the task for details, fix the check command or folder, then retry.",
+  );
+  expect(failed?.attention?.detail).not.toContain(folder);
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await expect(recovery).toBeVisible();
+      await noOverflow(page);
+      await shot(page, `review-checks-recovery-${theme}-${width}`);
+    }
+  }
+});

@@ -77,7 +77,8 @@ test("the first load asks for each thing once, and a reconnect reads again", asy
   });
   const open: WebSocketRoute[] = [];
   await page.routeWebSocket("**/ws", (ws) => {
-    ws.connectToServer();
+    // This page uses injected state; other tests' core events must not refresh it.
+    ws.onMessage(() => ws.send(JSON.stringify({ t: "ready" })));
     open.push(ws);
   });
   await openApp(page, "/board");

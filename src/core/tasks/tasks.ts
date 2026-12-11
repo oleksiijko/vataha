@@ -143,6 +143,9 @@ interface WriteOptions {
   check?: CheckResult;
 }
 
+const CHECKS_COULD_NOT_RUN =
+  "Checks could not run: Open the task for details, fix the check command or folder, then retry.";
+
 const FAILED_DETAIL: Partial<Record<NonNullable<Turn["stopReason"]>, string>> = {
   refusal: "The engine refused to continue.",
   max_tokens: "The engine hit its token limit.",
@@ -225,8 +228,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const next: Task = { ...current, ...change };
     if (change.attention?.kind === "failed") {
       const detail = change.attention.detail;
-      const knownStop = Object.values(FAILED_DETAIL).includes(detail);
-      next.attention = { kind: "failed", detail: knownStop ? detail : failureSummary(detail) };
+      const knownDetail =
+        detail === CHECKS_COULD_NOT_RUN || Object.values(FAILED_DETAIL).includes(detail);
+      next.attention = { kind: "failed", detail: knownDetail ? detail : failureSummary(detail) };
     }
     const unchanged = JSON.stringify(next) === JSON.stringify(current);
     if (unchanged && !options.force && !options.check) return current;
@@ -952,7 +956,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         status: "needs_you",
         attention: {
           kind: "failed",
-          detail: oneLine(`Checks could not run: ${reason}`, DETAIL_MAX) ?? "Checks could not run.",
+          detail: CHECKS_COULD_NOT_RUN,
         },
         activity: null,
       });
@@ -1725,6 +1729,18 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         for (const member of restored) bus.emit("task.updated", { task: member });
         return mustTask(taskId);
       } catch (error) {
+        // Git recreation survives a refused restore; setup must reflect that folder too.
+        const reset = transaction(db, () => {
+          const changed: Task[] = [];
+          for (const id of recreated) {
+            const result = db
+              .query("UPDATE tasks SET setup_done = 0 WHERE id = ?1 AND setup_done <> 0")
+              .run(id);
+            if (result.changes > 0) changed.push(mustTask(id));
+          }
+          return changed;
+        });
+        for (const member of reset) bus.emit("task.updated", { task: member });
         if (error instanceof HttpError) throw error;
         throw conflict(
           `The task could not be restored: ${cleanLine(messageOf(error), DETAIL_MAX)}`,

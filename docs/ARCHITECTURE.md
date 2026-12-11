@@ -638,7 +638,9 @@ Rules that keep the system predictable:
   request cancellation between batches. `GET /api/tasks/:id/items/:itemId/context`
   validates ownership and returns at most 51 items around a match, with
   `hasMore` and `hasLater`. The UI keeps that window separate from the live
-  tail cache so it cannot introduce gaps in normal history pagination.
+  tail cache so it cannot introduce gaps in normal history pagination. Results and
+  context refetch when Find reopens; relevant item upserts and deltas invalidate
+  both caches, coalesced over 200 ms during streaming.
 - **Failure triage (097).** On a failed turn, the task service reads that turn's
   error notice and saves a safe attention summary. `failureSummary` reuses
   known engine failure explanations and maps recognized errors to fixed
@@ -682,8 +684,14 @@ For a task with `isolation: "worktree"` in a git repository:
   writes; read receipts have a separate clock. Restore claims the task family,
   refuses competing lifecycle actions, and uses the existing workspace lock.
   It validates the project, owned worktree path, repository and retained branch.
+  An existing folder must use this repository's individual worktree registration,
+  whose `gitdir` back-reference points to that folder, with HEAD on the task's
+  branch. A copied pointer to another task's checkout is refused.
   An existing checkout keeps its edits; a missing folder is reattached from
-  the retained branch and has setup reset for the next turn. A missing branch,
+  the retained branch and has setup reset for the next turn. If a later revision
+  or family check refuses restore, recreated folders still have setup reset in
+  one transaction, with updated task frames emitted afterward. Branch existence
+  is checked before either folder case is accepted. A missing branch,
   foreign checkout, other checkout of that branch or missing project is a plain
   refusal. It never invents a replacement branch. Parent and child revisions
   are checked again before clearing archive state together in one transaction;
@@ -722,7 +730,8 @@ For a task with `isolation: "worktree"` in a git repository:
   moves to `review` with `checks: { status: "failed", summary }` and the user
   decides. A command that could not start (its folder is gone, the shell could
   not be spawned) is not a failed check: the task becomes `needs_you` with
-  "Checks could not run: <reason>", no round is spent and nothing is sent to
+  a fixed safe "Checks could not run: …" summary recognized by the Checks panel;
+  the detailed diagnosis remains in the transcript. No round is spent and nothing is sent to
   the agent. No `check_command` means `checks` stays null and nothing runs. The
   command has a 10-minute limit and is stopped when the user stops the task.
   Stop, archive and delete wait at most 10 seconds (`HALT_WAIT_MS`) for the
@@ -2363,6 +2372,8 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
 - `web/lib/find-shortcut.ts`: platform Find routing, including task sheets and
   modal exclusion. `Conversation` scrolls only its own log and opens matching
   collapsed content; closing search returns to the live conversation.
-- `app/dialog-store.ts`: the existing new-task draft persists in localStorage,
-  parsed with shared `newTaskDraftSchema`. Creation clears it; failed storage
+- `app/dialog-store.ts`: one new-task draft per tab persists in sessionStorage,
+  using the existing task draft helpers and shared `newTaskDraftSchema`. It never
+  reads or writes shared drafts; the legacy localStorage copy is discarded.
+  Clearing updates memory and tab storage; creation clears it. Failed storage
   warns while retaining the in-memory draft. No new draft service.

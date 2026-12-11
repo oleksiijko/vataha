@@ -1135,7 +1135,7 @@ describe("a check that could not run", () => {
     expect(h.sessions.prompts.filter((p) => p.input.origin === "check")).toEqual([]);
     expect(h.task(task.id)).toMatchObject({ status: "needs_you", attention: { kind: "failed" } });
     expect(h.task(task.id).attention?.detail).toBe(
-      "A required file or folder is missing. Open the task for details, then retry.",
+      "Checks could not run: Open the task for details, fix the check command or folder, then retry.",
     );
     expect(h.task(task.id).checks).toBeNull();
   });
@@ -1487,6 +1487,107 @@ describe("changes, archive and remove", () => {
     await expectHttp(h.tasks.remove(task.id), 409);
     await expectHttp(h.tasks.archive(task.id), 409);
     await restoring;
+    expect(h.task(task.id).archivedAt).toBeNull();
+  });
+
+  test("restore explains an occupied folder without changing its files", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await h.tasks.archive(task.id);
+    const saved = h.task(task.id);
+    const folder = saved.worktreePath ?? "";
+    rmSync(folder, { recursive: true });
+    writeFiles(folder, { "keep.txt": "Unrelated work" });
+    const refusal = await expectHttp(h.tasks.restore(task.id, saved.revision), 409);
+    expect(refusal).toContain("saved folder is occupied by other files");
+    expect(refusal).toContain("Move those files or recover the original folder");
+    expect(refusal).not.toContain("git rev-parse");
+    expect(await Bun.file(join(folder, "keep.txt")).text()).toBe("Unrelated work");
+    expect(h.task(task.id).archivedAt).not.toBeNull();
+  });
+
+  test.each([true, false])(
+    "restore refuses a deleted branch with retained folder %s",
+    async (retained) => {
+      const h = await harness();
+      const task = await h.create();
+      await h.start(task.id);
+      h.sessions.finish(h.sessionOf(task.id), "completed");
+      await h.tasks.archive(task.id);
+      const saved = h.task(task.id);
+      if (!retained) rmSync(saved.worktreePath ?? "", { recursive: true });
+      await gitOk(h.project.path, ["update-ref", "-d", `refs/heads/${saved.branch}`]);
+      expect(await expectHttp(h.tasks.restore(task.id, saved.revision), 409)).toContain(
+        "branch is gone",
+      );
+      expect(h.task(task.id).archivedAt).not.toBeNull();
+      expect(existsSync(saved.worktreePath ?? "")).toBe(retained);
+    },
+  );
+
+  test("restore refuses another task's Git pointer in the saved folder", async () => {
+    const h = await harness();
+    const first = await h.create();
+    const second = await h.create();
+    for (const task of [first, second]) {
+      await h.start(task.id);
+      h.sessions.finish(h.sessionOf(task.id), "completed");
+      await h.tasks.archive(task.id);
+    }
+    const folder = h.task(first.id).worktreePath ?? "";
+    const otherFolder = h.task(second.id).worktreePath ?? "";
+    rmSync(folder, { recursive: true });
+    writeFiles(folder, {
+      ".git": await Bun.file(join(otherFolder, ".git")).text(),
+      "other-work.txt": "Keep this unrelated work.",
+    });
+    expect((await gitOk(folder, ["branch", "--show-current"])).trim()).toBe(
+      h.task(second.id).branch ?? "",
+    );
+
+    expect(await expectHttp(h.tasks.restore(first.id, h.task(first.id).revision), 409)).toContain(
+      "original folder and branch",
+    );
+    expect(h.task(first.id).archivedAt).not.toBeNull();
+    expect(h.task(second.id).archivedAt).not.toBeNull();
+    expect(await Bun.file(join(folder, "other-work.txt")).text()).toBe("Keep this unrelated work.");
+    expect((await gitOk(otherFolder, ["branch", "--show-current"])).trim()).toBe(
+      h.task(second.id).branch ?? "",
+    );
+  });
+
+  test("a refused restore resets setup after recreating its folder before retry", async () => {
+    const h = await harness({ setupCommand: bunLine("process.exit(0)") });
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await h.tasks.archive(task.id);
+    const setupDone = () =>
+      h.db
+        .query<{ setup_done: number }, [string]>("SELECT setup_done FROM tasks WHERE id = ?1")
+        .get(task.id)?.setup_done;
+    expect(setupDone()).toBe(1);
+    const folder = h.task(task.id).worktreePath ?? "";
+    rmSync(folder, { recursive: true });
+    const restoring = h.tasks.restore(task.id, h.task(task.id).revision);
+    h.tasks.setGit(task.id, {
+      git: {
+        state: "committed",
+        uncommitted: 0,
+        unpushed: 1,
+        behind: 0,
+        pushed: false,
+        remote: null,
+      },
+    });
+    await expectHttp(restoring, 409);
+    expect(existsSync(folder)).toBe(true);
+    expect(h.task(task.id).archivedAt).not.toBeNull();
+    expect(setupDone()).toBe(0);
+    await h.tasks.restore(task.id, h.task(task.id).revision);
+    expect(setupDone()).toBe(0);
     expect(h.task(task.id).archivedAt).toBeNull();
   });
 
