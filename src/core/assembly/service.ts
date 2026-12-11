@@ -50,6 +50,7 @@ import {
 } from "../workspaces/git";
 import { assertWritablePartAgent, createAssembly } from "./create";
 import * as git from "./git";
+import { landingWorkspaces, verifyCandidateBytes } from "./landing-workspace";
 import { assemblyStore } from "./store";
 import * as text from "./text";
 import { getAssembly } from "./view";
@@ -74,6 +75,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
   const store = assemblyStore(db);
   const settingsFor = deps.settingsFor ?? defaultSettings;
   const noHooks = join(deps.dataDir, "assembly-no-hooks");
+  const landingFolders = landingWorkspaces(deps.dataDir, noHooks);
   const workers = new Map<string, Promise<void>>();
   const rerun = new Set<string>();
   const running = new Map<string, Promise<void>>();
@@ -187,13 +189,6 @@ export function createAssemblyService(deps: AssemblyDeps) {
     void caught.then(() => pending.delete(caught));
   }
 
-  async function cwdOf(task: Task): Promise<string> {
-    if (!task.worktreePath) throw refusal("Start the part before landing its work.");
-    const repo = await repoOf(projectOf(task).path);
-    if (!repo) throw refusal("The project is no longer a git repository.");
-    return join(task.worktreePath, repo.prefix);
-  }
-
   async function copiedPaths(task: Task): Promise<string[]> {
     const project = projectOf(task);
     const patterns = settingsFor(project).copyFiles;
@@ -265,20 +260,37 @@ export function createAssemblyService(deps: AssemblyDeps) {
     const settings = settingsFor(projectOf(task));
     if (store.assembly(assemblyId).checksMode === "none" || settings.checkCommand === null)
       return null;
-    const cwd = await cwdOf(task);
+    const project = projectOf(task);
+    const repo = await repoOf(project.path);
+    const candidate = task.worktreePath ? await headOf(task.worktreePath) : null;
+    if (!repo || !candidate)
+      throw refusal("The candidate commit is no longer available. Land again.");
     const controller = new AbortController();
     if (disposed) controller.abort();
     commands.add(controller);
     try {
-      const run = () =>
-        runShellCommand(settings.checkCommand ?? "", {
-          cwd,
-          env: withoutRepoVariables(),
-          timeoutMs: settings.limits.checkTimeoutMs,
-          tailBytes: CHECK_OUTPUT_TAIL_BYTES,
+      const once = async () => {
+        const { root, cwd } = await landingFolders.prepare({
+          assemblyId,
+          repo: repo.root,
+          project: project.path,
+          prefix: repo.prefix,
+          candidate,
+          settings,
           signal: controller.signal,
         });
-      const once = () => aroundPartCheck(task, cwd, run);
+        const outcome = await aroundPartCheck({ ...task, worktreePath: root }, cwd, () =>
+          runShellCommand(settings.checkCommand ?? "", {
+            cwd,
+            env: withoutRepoVariables(),
+            timeoutMs: settings.limits.checkTimeoutMs,
+            tailBytes: CHECK_OUTPUT_TAIL_BYTES,
+            signal: controller.signal,
+          }),
+        );
+        await verifyCandidateBytes(root, candidate);
+        return outcome;
+      };
       let outcome = await once();
       if (twice && outcome.exitCode !== 0 && !outcome.aborted) outcome = await once();
       if (outcome.aborted) throw new Error("The integration check was interrupted.");
@@ -395,6 +407,15 @@ export function createAssemblyService(deps: AssemblyDeps) {
       return {
         detail: `Finish ${operation} in the part's workspace, then try landing again.`,
         refusalReason: "operation_in_progress",
+      };
+    const masked = (await gitOk(root, ["ls-files", "-v", "-z"]))
+      .split("\0")
+      .filter((entry) => /^[a-zS] /.test(entry))
+      .map((entry) => entry.slice(2));
+    if (masked.length > 0)
+      return {
+        detail: `Clear assume-unchanged and skip-worktree on these files before landing: ${masked.join(", ")}.`,
+        refusalReason: "other",
       };
     const dirty = await dirtyFiles(task);
     if (dirty.length > 0) return { detail: text.COMMIT_REQUEST, refusalReason: "dirty" };
@@ -1234,6 +1255,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
         const landings = db
           .query<{ id: number }, [string]>("SELECT id FROM landings WHERE part_id=?1")
           .all(taskId);
+        const projectPath = task?.kind === "assembly" ? projectOf(task).path : null;
         return () => {
           stopping.delete(taskId);
           stopped.resolve();
@@ -1245,7 +1267,11 @@ export function createAssemblyService(deps: AssemblyDeps) {
             for (const { id } of landings)
               bus.emit("landing.updated", { landing: store.landing(id) });
           if (task?.parentTaskId) kick(task.parentTaskId);
-          else if (task?.kind === "assembly") kick(taskId);
+          else if (task?.kind === "assembly") {
+            if (!getTask(db, taskId) && projectPath)
+              background(landingFolders.remove(taskId, projectPath), taskId);
+            else kick(taskId);
+          }
         };
       } catch (error) {
         stopping.delete(taskId);

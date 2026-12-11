@@ -2326,7 +2326,8 @@ otherwise an agent's resolution merge could disappear from this decision.
    other parts and becomes eligible again after a completed turn. Prompts,
    including wakes, remain queued throughout a landing.
 2. **Check preconditions.** Require HEAD on the task branch, no merge, rebase,
-   cherry-pick, revert, bisect or index lock, a clean worktree, no new conflict
+   cherry-pick, revert, bisect or index lock, no assume-unchanged or skip-worktree
+   index entries (refusals name the paths), a clean worktree, no new conflict
    markers, and the previous `landedSha` still reachable from HEAD. Drift and
    rewritten history have typed refusal reasons. Dirty work sends one request
    to commit according to repository conventions and end the turn. Preconditions
@@ -2345,12 +2346,21 @@ otherwise an agent's resolution merge could disappear from this decision.
    still held. Git older than 2.36 holds every unapproved agent resolution.
    The user approves the exact held landing id and HEAD, or asks the agent to restore the
    lines. Approval is refused if HEAD changed meanwhile.
-5. **Check the combined tree.** Run the approved project check in the part's
-   prepared workspace; retry a failing command once. A failure goes to its
-   agent with a capped, fenced tail and the parts that landed since its sync.
-   HEAD and tracked/untracked cleanliness are checked again afterwards, so a
-   command cannot change the tree and still advance the previously checked
-   commit. `checksMode: none` skips this command, not sync or the guard.
+5. **Check the combined tree.** Use one Vataha-owned detached landing folder at
+   `<dataDir>/assembly-landings/<assemblyId>`. Before each check, including the
+   retry, reset it to the candidate and remove non-ignored untracked files.
+   Copy approved files and run setup on first use, after any candidate-tree or
+   setup-command change, or when remembered ignored dependencies are missing.
+   Ignored dependencies may persist; after restart setup runs again. Hash every
+   tracked file's raw bytes with git's blob header, including symlink targets
+   and submodule contents. This bypasses filters and index flags, uses bounded
+   concurrent file reads, and compares with the candidate's blob ids before
+   setup, after setup and after the check. A mismatch is an `other` refusal
+   naming the file: the check would not test what lands. Retry a failing command
+   once; send failures to the agent with a capped, fenced tail and recent parts.
+   Recheck the part's HEAD and cleanliness before advancing. `checksMode: none`
+   skips the command, not sync or the guard. Creation and base updates use the
+   same landing folder; deleting the assembly also removes this owned worktree.
 6. **Advance and finalize.** Create an unsigned `commit-tree` from that exact
    tree with parents `[verifiedTip, partHead]`. Persist the checked candidate,
    then CAS `refs/heads/<integration>` from the saved tip to the candidate.
@@ -2502,6 +2512,7 @@ owned commands, waits for workers and leaves interrupted work queued.
 | `assembly/service.ts`                     | Serial worker, lazy sync, dependencies, actions, startup/shutdown                                      |
 | `assembly/store.ts`, `db/rows.ts`         | Typed persistence, queue/progress, monotonic updates; JSON parsed with shared zod schemas              |
 | `assembly/git.ts`                         | Mechanical git operations, retries, remerge reader and line ownership                                  |
+| `assembly/landing-workspace.ts`           | Owned candidate checkout, setup reuse and raw blob verification                                       |
 | `assembly/text.ts`                        | Preamble, notices, failure context and user refusal sentences                                          |
 | `assembly/view.ts`                        | Derived part states and assembly read view, including `/api/state`                                     |
 | `assembly/routes.ts`                      | Authenticated HTTP actions; shared request schemas                                                     |

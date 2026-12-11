@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Assembly, Landing, Project } from "@shared/contracts";
 import { newId } from "@shared/ids";
@@ -230,6 +230,141 @@ async function until(check: () => boolean) {
     await Bun.sleep(10);
   }
 }
+
+for (const flag of ["assume-unchanged", "skip-worktree"] as const) {
+  test(`landing refuses ${flag} entries instead of checking concealed bytes`, async () => {
+    const h = await harness(
+      bunLine(
+        "if (require('fs').readFileSync('payload.txt', 'utf8').trim() !== 'SAFE') process.exit(1)",
+      ),
+    );
+    const p = await h.part("Concealed payload");
+    writeFiles(p.worktreePath, { "payload.txt": "BROKEN\n" });
+    await commitAll(p.worktreePath, "Commit broken payload");
+    await gitOk(p.worktreePath, ["update-index", `--${flag}`, "payload.txt"]);
+    writeFiles(p.worktreePath, { "payload.txt": "SAFE\n" });
+    expect(await gitOk(p.worktreePath, ["status", "--porcelain"])).toBe("");
+    const before = h.service.get(h.card.id).verifiedTip;
+    await h.land(p.id);
+    expect(h.service.get(h.card.id).verifiedTip).toBe(before);
+    expect(h.log()[0]).toMatchObject({ status: "refused", refusalReason: "other" });
+    expect(h.log()[0]?.detail).toContain("payload.txt");
+    expect(h.log()[0]?.detail).toContain(flag);
+  });
+}
+
+for (const scope of ["part", "repository"] as const) {
+  test(`a ${scope} checkout filter cannot certify different committed bytes`, async () => {
+    const h = await harness(
+      bunLine(
+        "if (require('fs').readFileSync('payload.txt', 'utf8').trim() !== 'SAFE') process.exit(1)",
+      ),
+    );
+    const p = await h.part("Filtered payload");
+    const filter = join(h.dataDir, "filter.cjs");
+    writeFileSync(
+      filter,
+      "let s='';process.stdin.setEncoding('utf8');process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>process.stdout.write(process.argv[2]==='clean'?s.replaceAll('SAFE','BROKEN'):s.replaceAll('BROKEN','SAFE')));",
+    );
+    const config = scope === "part" ? join(h.dataDir, "part-filter.config") : null;
+    const args = config ? ["--file", config] : [];
+    await gitOk(h.repo, [
+      "config",
+      ...args,
+      "filter.review.clean",
+      `"${process.execPath}" "${filter}" clean`,
+    ]);
+    await gitOk(h.repo, [
+      "config",
+      ...args,
+      "filter.review.smudge",
+      `"${process.execPath}" "${filter}" smudge`,
+    ]);
+    await gitOk(h.repo, ["config", ...args, "filter.review.required", "true"]);
+    if (config) {
+      const gitDir = (await gitOk(p.worktreePath, ["rev-parse", "--absolute-git-dir"])).trim();
+      await gitOk(h.repo, ["config", `includeIf.gitdir:${gitDir}.path`, config]);
+    }
+    writeFiles(p.worktreePath, {
+      ".gitattributes": "payload.txt filter=review\n",
+      "payload.txt": "SAFE\n",
+    });
+    await commitAll(p.worktreePath, "Commit through a filter");
+    expect(await gitOk(p.worktreePath, ["show", "HEAD:payload.txt"])).toBe("BROKEN\n");
+    expect(await gitOk(p.worktreePath, ["status", "--porcelain"])).toBe("");
+    const before = h.service.get(h.card.id).verifiedTip;
+    await h.land(p.id);
+    expect(h.service.get(h.card.id).verifiedTip).toBe(before);
+    expect(h.log()[0]?.status).toBe(scope === "part" ? "checks_failed" : "refused");
+    if (scope === "repository") {
+      expect(h.log()[0]?.refusalReason).toBe("other");
+      expect(h.log()[0]?.detail).toContain("payload.txt");
+      expect(h.log()[0]?.detail).toContain("check would not test what lands");
+    }
+  });
+}
+
+test("landing setup reuses ignored dependencies, repairs missing ones and follows changed inputs", async () => {
+  const h = await harness();
+  const p = await h.part("Dependencies");
+  const control = controlledCheck(h, "fail");
+  const setup = join(h.dataDir, "landing-setup.cjs");
+  const count = join(h.dataDir, "setup-count");
+  writeFileSync(count, "0");
+  writeFileSync(
+    setup,
+    `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(count)}, String(Number(fs.readFileSync(${JSON.stringify(count)}, 'utf8')) + 1)); fs.mkdirSync('node_modules', {recursive: true}); fs.writeFileSync('node_modules/installed', fs.readFileSync('dependencies.txt'));`,
+  );
+  h.db
+    .query("UPDATE projects SET setup_command=?1 WHERE id=?2")
+    .run(`"${process.execPath}" "${setup}"`, h.project.id);
+  writeFiles(p.worktreePath, { ".gitignore": "node_modules/\n", "dependencies.txt": "one\n" });
+  await commitAll(p.worktreePath, "Dependency inputs");
+  await h.land(p.id);
+  const folder = join(h.dataDir, "assembly-landings", h.card.id);
+  expect(readFileSync(count, "utf8")).toBe("1");
+  expect(existsSync(join(p.worktreePath, "node_modules"))).toBe(false);
+  expect(readFileSync(join(folder, "node_modules/installed"), "utf8")).toBe("one\n");
+  h.sessions.finish(p.sessionId, "cancelled");
+  rmSync(join(folder, "node_modules"), { recursive: true });
+  await h.land(p.id);
+  expect(readFileSync(count, "utf8")).toBe("2");
+  writeFiles(p.worktreePath, { "dependencies.txt": "two\n" });
+  await commitAll(p.worktreePath, "Changed inputs");
+  control.set("pass");
+  await h.land(p.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  expect(readFileSync(count, "utf8")).toBe("3");
+  expect(readFileSync(join(folder, "node_modules/installed"), "utf8")).toBe("two\n");
+  await h.tasks.remove(h.card.id, { force: true });
+  await h.service.idle();
+  expect(existsSync(folder)).toBe(false);
+});
+
+test("the landing folder checks raw CRLF and binary bytes, and refuses a check that edits tracked content", async () => {
+  const h = await harness(
+    bunLine("if (require('fs').readFileSync('payload.bin').length !== 4) process.exit(1)"),
+  );
+  const p = await h.part("Raw bytes");
+  writeFiles(p.worktreePath, {
+    "payload.bin": new Uint8Array([0, 13, 10, 255]),
+    "lines.txt": "one\r\ntwo\r\n",
+  });
+  await commitAll(p.worktreePath, "Raw files");
+  await h.land(p.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  const before = h.service.get(h.card.id).verifiedTip;
+  writeFiles(p.worktreePath, { "new.txt": "new\n" });
+  await commitAll(p.worktreePath, "Next candidate");
+  h.db
+    .query("UPDATE projects SET check_command=?1 WHERE id=?2")
+    .run(bunLine("require('fs').writeFileSync('lines.txt', 'changed')"), h.project.id);
+  await h.land(p.id);
+  expect(h.service.get(h.card.id).verifiedTip).toBe(before);
+  expect(h.log()[0]).toMatchObject({ status: "refused", refusalReason: "other" });
+  expect(h.log()[0]?.detail).toContain("lines.txt");
+  expect(readFileSync(join(p.worktreePath, "lines.txt"), "utf8")).toBe("one\r\ntwo\r\n");
+});
 
 test("pause holds landings and lazy sync; excluding a landed part keeps its code", async () => {
   const h = await harness();
@@ -633,6 +768,8 @@ test("remembered check outputs cannot be committed into a later landing", async 
   await commitAll(p.worktreePath, "New work");
   await h.land(p.id);
   const tip = h.service.get(h.card.id).verifiedTip;
+  // The part's own check can generate the same paths as the isolated combined check.
+  writeFiles(p.worktreePath, { "coverage/report": "ok" });
   await commitAll(p.worktreePath, "Accidentally include coverage");
   await h.land(p.id);
   expect(h.log()[0]?.status).toBe("refused");
@@ -688,6 +825,9 @@ test("a submodule bump is checked out in the integration folder and before the n
   await prime(c.worktreePath);
   await gitOk(join(b.worktreePath, "lib"), ["checkout", "--detach", two]);
   await commitAll(b.worktreePath, "Bump library");
+  const landingFolder = join(h.dataDir, "assembly-landings", h.card.id);
+  await gitOk(h.repo, ["worktree", "add", "--detach", landingFolder, "HEAD"]);
+  await prime(landingFolder);
   h.db
     .query("UPDATE projects SET check_command=?2 WHERE id=?1")
     .run(

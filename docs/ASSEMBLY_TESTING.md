@@ -18,7 +18,7 @@ bun test src/core/assembly src/core/sessions/session-manager.test.ts src/core/ad
 The real-core browser scenario is `e2e/assembly.core.spec.ts`. Run it after
 `bun run build` with `VATAHA_E2E_PORT=4841 bunx playwright test
 --project=core-assembly`. The full suite uses the same base port and separate
-cores per group; the assembly core uses 5541 and the fake GitHub uses 5641.
+cores per group; the assembly core uses 5641 and the fake GitHub uses 5741.
 The port allocator skips Chromium's refused 5060 and 5061 ports. Every test
 core uses the fake GitHub instead of the user's GitHub CLI, and Playwright
 also excludes global/system git configuration.
@@ -81,6 +81,17 @@ read as seeds and were not modified.
 | Pending prompt during landing                | Fake ACP session keeps the prompt item queued, then dispatches it after landing (t4); queued active parts are skipped and requeued after completion; archive/delete holds the queue until the session stops, while refused deletion releases it |
 
 ## Negative checks and limits
+
+The independent review's conditional-filter and assume-unchanged proofs now
+have failing-first real-git regressions in `service.test.ts`. All four initially
+advanced unchecked bytes (part-only filter, repository-wide filter,
+assume-unchanged and skip-worktree). Combined checks now run in an owned landing
+folder, hashing every blob without filters before/after setup and after checks.
+Tests also cover raw CRLF/binary bytes, tracked edits by a check, ignored
+dependency reuse, missing dependencies, changed setup inputs and folder cleanup.
+The setup cache conservatively treats any candidate-tree change as changed
+inputs, and reruns after a restart. Check outputs remain visible and cannot
+enter a later committed candidate.
 
 Regressions were observed before fixes for copied/committed artifacts,
 shutdown/requeue, attempt reset and attention, reset history, notice durability,
