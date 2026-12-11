@@ -80,6 +80,8 @@ export const BlockView = memo(function BlockView({ block }: { block: Block }) {
       return <SetupLine command={block.command} level={block.item.level} />;
     case "continued":
       return <CentredLine icon={PlayIcon}>You asked the agent to continue</CentredLine>;
+    case "outcome":
+      return <CentredLine icon={CheckIcon}>Plan result sent to the assistant</CentredLine>;
     case "notice":
       return <NoticeLine item={block.item} />;
     case "proposal":

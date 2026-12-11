@@ -1443,6 +1443,10 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
 
 ### Implemented UI entry points (advisor-ui)
 
+- `features/task/Conversation.tsx` is shared by task and setup chats. It takes
+  activity, read-only state and notice actions explicitly, without a fabricated
+  Task. `transcript.ts` groups tool work and renders setup outcome messages as
+  system lines; internal outcome instructions and ids stay out of the chat.
 - `web/lib/guarded-action.ts` exports `useGuardedAction`: share its returned
   guard across competing writes to one object. `run(action, onError)` takes a
   synchronous ref lock before calling the async action, keeps it through error

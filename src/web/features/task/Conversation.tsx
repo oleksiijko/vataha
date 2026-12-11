@@ -1,4 +1,3 @@
-import type { Task } from "@shared/contracts";
 import { ArrowDownIcon } from "lucide-react";
 import {
   type ReactNode,
@@ -7,7 +6,6 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
-  useMemo,
   useReducer,
   useRef,
 } from "react";
@@ -16,7 +14,7 @@ import { Button } from "@/ui/button";
 import { LiveLine } from "@/ui/status";
 import { BlockView, ChatOffers, ReadOnlyChat } from "./blocks";
 import { distanceFromBottom, INITIAL_PIN, pinReducer } from "./pin";
-import { type Block, noticeOffers } from "./transcript";
+import type { Block, NoticeOffers } from "./transcript";
 
 /** How close to the top the next older page starts loading. */
 const OLDER_MARGIN_PX = 600;
@@ -28,14 +26,17 @@ export type ConversationHandle = {
 
 type ConversationProps = {
   handle: RefObject<ConversationHandle | null>;
-  task: Task;
+  working: boolean;
+  activity?: string | null;
+  readOnly?: boolean;
+  offers: NoticeOffers;
   blocks: Block[];
   /** When anything last happened, for "quiet for 2m". */
   lastEventAt: number;
-  hasMore: boolean;
-  loadOlder: () => Promise<void>;
-  loadingOlder: boolean;
-  olderError: unknown;
+  hasMore?: boolean;
+  loadOlder?: () => Promise<void>;
+  loadingOlder?: boolean;
+  olderError?: unknown;
   /** Above the messages: the empty state, a failed start. */
   header?: ReactNode;
 };
@@ -47,7 +48,10 @@ type ConversationProps = {
  */
 export function Conversation({
   handle,
-  task,
+  working,
+  activity = null,
+  readOnly = false,
+  offers,
   blocks,
   lastEventAt,
   hasMore,
@@ -68,9 +72,6 @@ export function Conversation({
    * continues across the page boundary).
    */
   const restore = useRef<{ node: HTMLElement | null; offset: number; height: number } | null>(null);
-  const offer = noticeOffers(task);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the two flags are the identity
-  const offers = useMemo(() => offer, [offer.continue, offer.send]);
 
   const toBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -92,7 +93,7 @@ export function Conversation({
   const requestOlder = useCallback(() => {
     const el = scrollRef.current;
     // One page at a time: the next waits until this one is on screen.
-    if (!el || !hasMore || loadingOlder || restore.current) return;
+    if (!el || !hasMore || !loadOlder || loadingOlder || restore.current) return;
     const node = contentRef.current?.querySelector<HTMLElement>("[data-block]") ?? null;
     restore.current = { node, offset: node?.offsetTop ?? 0, height: el.scrollHeight };
     void loadOlder();
@@ -161,8 +162,6 @@ export function Conversation({
     return () => observer.disconnect();
   }, [hasMore, olderError, requestOlder]);
 
-  const working = task.status === "working";
-
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <section
@@ -199,7 +198,7 @@ export function Conversation({
             </div>
           )}
           {header}
-          <ReadOnlyChat value={task.archivedAt !== null}>
+          <ReadOnlyChat value={readOnly}>
             <ChatOffers value={offers}>
               {blocks.map((block) => (
                 <div key={block.key} data-block={block.kind}>
@@ -214,7 +213,7 @@ export function Conversation({
                 aria-hidden
                 className="size-1.5 shrink-0 animate-status-pulse rounded-full bg-info"
               />
-              <LiveLine text={task.activity} lastEventAt={lastEventAt} />
+              <LiveLine text={activity} lastEventAt={lastEventAt} />
             </div>
           )}
         </div>
