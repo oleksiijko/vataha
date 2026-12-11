@@ -185,6 +185,7 @@ describe("inboxEntries", () => {
 test("pending configuration reviews count once per project after blocked work", () => {
   const review = {
     summary: null,
+    baselineRevision: 1,
     projectId: id("prj", 1),
     projectName: "Shop",
     path: "/work/.vataha/project.json",

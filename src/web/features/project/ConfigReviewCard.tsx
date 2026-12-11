@@ -14,7 +14,11 @@ export function ConfigReviewCard({ review }: { review: ConfigReview }) {
   const client = useQueryClient();
   const decide = useMutation({
     mutationFn: (decision: ConfigDecision["decision"]) =>
-      api.config.decide(review.projectId, { hash: review.hash, decision }),
+      api.config.decide(review.projectId, {
+        hash: review.hash,
+        expectedRevision: review.baselineRevision,
+        decision,
+      }),
     onSuccess: (_, decision) =>
       toast.success(decision === "approve" ? "Configuration approved" : "Configuration rejected"),
     onSettled: async () => {

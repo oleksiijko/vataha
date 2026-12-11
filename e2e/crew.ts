@@ -313,8 +313,12 @@ export function core(request: APIRequestContext) {
     path: string,
     data?: unknown,
   ) => {
-    const target = /^\/api\/projects\/([^/]+)\/(config(?:\/save)?|rules)$/.exec(path);
-    if (target && (method === "PUT" || (method === "POST" && target[2] === "config/save"))) {
+    const target = /^\/api\/projects\/([^/]+)\/(config(?:\/(?:save|approve))?|rules)$/.exec(path);
+    if (
+      target &&
+      (method === "PUT" ||
+        (method === "POST" && (target[2] === "config/save" || target[2] === "config/approve")))
+    ) {
       const fields = (data ?? {}) as Record<string, unknown>;
       if (!("expectedRevision" in fields)) {
         const current = await call<{ revision: number }>(

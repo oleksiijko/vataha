@@ -242,6 +242,8 @@ export const configReviewSchema = z.object({
    * a deletion, `DELETED_FILE_HASH`.
    */
   hash: z.string(),
+  /** Effective configuration used to compute this review. */
+  baselineRevision: revisionSchema,
   /**
    * The approved file was deleted: approving confirms the deletion and the database
    * configuration takes over (`changes` says how); dismissing keeps the approved version.
@@ -278,6 +280,7 @@ export const DELETED_FILE_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
 
 /** Body of `POST /api/projects/:id/config/approve`. */
 export const configDecisionSchema = z.object({
+  expectedRevision: revisionSchema,
   hash: z.string().regex(/^[0-9a-f]{64}$/, "Not a file hash"),
   decision: z.enum(["approve", "dismiss"]),
 });

@@ -9,7 +9,7 @@ import {
   projectSchema,
 } from "../src/shared/contracts";
 import { core, shoot } from "./crew";
-import { openApp } from "./support";
+import { openApp, tempDir } from "./support";
 
 async function project(request: APIRequestContext, name = "Advisor history") {
   const projects = projectSchema.array().parse(await core(request).call("GET", "/api/projects"));
@@ -39,6 +39,43 @@ async function noOverflow(page: Page) {
     true,
   );
 }
+
+test("approval refreshes a review whose effective baseline changed", async ({ page, request }) => {
+  const api = core(request);
+  const scope = projectSchema.parse(
+    await api.call("POST", "/api/projects", {
+      name: "Review baseline",
+      path: tempDir("review-baseline-"),
+    }),
+  );
+  mkdirSync(join(scope.path, ".vataha"));
+  writeFileSync(
+    join(scope.path, ".vataha/project.json"),
+    JSON.stringify({ checkCommand: "bun test" }),
+  );
+  await openApp(page, `/projects/${scope.id}?view=settings`, { sample: false });
+  const card = page.getByTestId("config-review");
+  await expect(card).toContainText("bun test");
+  await page.route(`**/api/projects/${scope.id}/config/approve`, async (route) => {
+    await api.call("PUT", `/api/projects/${scope.id}/rules`, {
+      rules: [{ scope: {}, match: { kind: "edit", path: "secret.txt" }, decision: "deny" }],
+    });
+    await route.continue();
+  });
+  await card.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(card.getByRole("alert")).toContainText(
+    "This changed since you opened it. Reload to see the latest.",
+  );
+  await expect(card).toContainText("Removed: Refuse edit requests on secret.txt");
+  expect(
+    projectConfigViewSchema.parse(await api.call("GET", `/api/projects/${scope.id}/config`))
+      .effective.rules,
+  ).toHaveLength(1);
+  await page.unroute(`**/api/projects/${scope.id}/config/approve`);
+  await shoot(page, "config-baseline-changed", card);
+  await card.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(card).toHaveCount(0);
+});
 
 test("Advisor reports history, explains tips, applies and really undoes, and dismisses", async ({
   page,

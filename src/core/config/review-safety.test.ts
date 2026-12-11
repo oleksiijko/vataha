@@ -96,3 +96,40 @@ test("a review exposes a permission-changing reorder even when another rule was 
     ],
   });
 });
+
+test("approval cannot discard a deny rule added after the review was shown", async () => {
+  const p = await project();
+  const path = `/api/projects/${p.id}/config`;
+  mkdirSync(join(p.path, ".vataha"));
+  writeFileSync(join(p.path, ".vataha/project.json"), JSON.stringify({ checkCommand: "bun test" }));
+  const shown = await api.get<ProjectConfigView>(path);
+  expect(shown.review?.changes).toEqual([
+    { field: "Check command", was: null, willBe: "bun test" },
+  ]);
+  await api.put(`/api/projects/${p.id}/rules`, { rules: [deny], expectedRevision: shown.revision });
+  expect(
+    await api.refused(
+      "POST",
+      `${path}/approve`,
+      {
+        hash: shown.review?.hash,
+        expectedRevision: shown.revision,
+        decision: "approve",
+      },
+      409,
+    ),
+  ).toBe("This changed since you opened it. Reload to see the latest.");
+  const latest = await api.get<ProjectConfigView>(path);
+  expect(latest.effective.rules).toEqual([deny]);
+  expect(latest.effective.checkCommand).toBeNull();
+  expect(latest.review).toMatchObject({ baselineRevision: latest.revision });
+  expect(latest.review?.changes.find((change) => change.field === "Rules")?.was).toContain(
+    "Removed:",
+  );
+  await api.post(`${path}/approve`, {
+    hash: latest.review?.hash,
+    expectedRevision: latest.revision,
+    decision: "approve",
+  });
+  expect((await api.get<ProjectConfigView>(path)).effective.checkCommand).toBe("bun test");
+});

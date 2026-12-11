@@ -12,10 +12,14 @@ export function apiOf(core: TestCore) {
   const request = async <T>(method: string, path: string, body?: unknown, status = 200) => {
     // Ordinary fixtures act like a client that opened the current configuration. Race
     // tests supply an explicit older revision; malformed requests use core.api directly.
-    const target = /^\/api\/projects\/([^/]+)(?:\/(config(?:\/save)?|rules))?$/.exec(path);
+    const target = /^\/api\/projects\/([^/]+)(?:\/(config(?:\/(?:save|approve))?|rules))?$/.exec(
+      path,
+    );
     if (
       target &&
-      (method === "PUT" || (method === "POST" && target[2] === "config/save") || method === "PATCH")
+      (method === "PUT" ||
+        (method === "POST" && (target[2] === "config/save" || target[2] === "config/approve")) ||
+        method === "PATCH")
     ) {
       const fields = (body ?? {}) as Record<string, unknown>;
       if (

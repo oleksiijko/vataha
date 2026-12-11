@@ -1258,6 +1258,9 @@ before it goes unseen.
   compares the submitted revision inside its transaction and refuses stale or
   missing revisions; a title-based note creation never replaces existing data.
   MCP note updates obey the same rule as the UI (sections 19 and 20).
+- A configuration approval binds both the candidate file hash and the effective
+  configuration revision shown in the review. The core compares both inside
+  the decision transaction; a changed baseline cannot silently discard a rule.
 - A configuration review treats rule order as policy: whenever any rule changes,
   it shows the complete ordered lists and evaluates each existing rule's own
   pattern against both policies to name changed decisions (section 19).
@@ -1781,9 +1784,12 @@ As built (`core/config/`, migrations 060 and 080):
   decisions. It always says: "Rules are checked top to bottom; the first match
   decides." This checks those patterns, not every possible path or command.
 - A changed file waits for review while the approved version stays in use.
-  Approving or dismissing names the file's sha256, so a file that changed
-  meanwhile is answered with 409. A dismissed version stays ignored until the
-  file changes again. A file that is not valid JSON, breaks the schema or
+  Each review carries `baselineRevision`, the effective configuration revision
+  used for its diff. Approve and Reject send the candidate sha256 and that
+  baseline as `expectedRevision`. The core checks both inside the decision
+  transaction, including deletion reviews. A changed hash or baseline returns
+  409 and applies nothing; the UI refreshes and shows the newly computed review.
+  A dismissed version stays ignored until the file changes again. A file that is not valid JSON, breaks the schema or
   carries a rule that `ruleProblem` refuses can only be dismissed. A symlinked
   file or `.vataha` folder, or a file over 256 KB, is never read.
 - While the file is the source, Settings edits are refused (409) when the disk

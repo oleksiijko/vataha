@@ -55,7 +55,7 @@ export interface ProjectConfigService {
   ): ProjectConfigView;
   rulesView(projectId: string): RulesView;
   putRules(projectId: string, rules: PermissionRule[], expectedRevision: number): RulesView;
-  /** Approves or dismisses the file version named by its hash. */
+  /** Approves or dismisses the candidate hash against the reviewed configuration revision. */
   decide(projectId: string, decision: ConfigDecision): ProjectConfigView;
   /** "Save to repository": writes the database configuration into a new project file. */
   saveToRepository(projectId: string, expectedRevision: number): ProjectConfigView;
@@ -256,6 +256,7 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
       projectName: project.name,
       path: projectFilePath(project),
       hash: pending.hash,
+      baselineRevision: state.row.revision,
       deleted: pending.deleted,
       summary: next ? reviewPolicy(state.effective.rules, next.rules) : null,
       changes: next ? reviewChanges(state.effective, next) : [],
@@ -382,43 +383,49 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
       return service.rulesView(projectId);
     },
 
-    decide(projectId, { hash, decision }) {
-      const state = stateOf(mustProject(projectId));
-      if (state.fileState === "deleted" && hash === DELETED_FILE_HASH) {
-        writeRow(
-          projectId,
-          decision === "approve"
-            ? {
-                ...state.row,
-                approvedHash: null,
-                approvedFile: null,
-                dismissedHash: null,
-                seenHash: null,
-              }
-            : { ...state.row, dismissedHash: hash, seenHash: hash },
-        );
+    decide(projectId, { hash, decision, expectedRevision }) {
+      return transaction(db, () => {
+        const state = stateOf(mustProject(projectId));
+        if (state.fileState === "deleted" && hash === DELETED_FILE_HASH) {
+          requireRevision(state.row.revision, expectedRevision);
+          writeRow(
+            projectId,
+            decision === "approve"
+              ? {
+                  ...state.row,
+                  approvedHash: null,
+                  approvedFile: null,
+                  dismissedHash: null,
+                  seenHash: null,
+                }
+              : { ...state.row, dismissedHash: hash, seenHash: hash },
+          );
+          changed(projectId);
+          return service.view(projectId);
+        }
+        if (state.disk.state !== "present" || state.disk.hash !== hash) {
+          throw conflict("The project file changed since this review. Look at the new version.");
+        }
+        requireRevision(state.row.revision, expectedRevision);
+        if (decision === "approve") {
+          if (!state.disk.file) {
+            throw conflict(
+              `This file cannot be approved: ${state.disk.problem ?? "it is invalid"}`,
+            );
+          }
+          writeRow(projectId, {
+            ...state.row,
+            approvedHash: hash,
+            approvedFile: state.disk.file,
+            dismissedHash: null,
+            seenHash: hash,
+          });
+        } else {
+          writeRow(projectId, { ...state.row, dismissedHash: hash, seenHash: hash });
+        }
         changed(projectId);
         return service.view(projectId);
-      }
-      if (state.disk.state !== "present" || state.disk.hash !== hash) {
-        throw conflict("The project file changed since this review. Look at the new version.");
-      }
-      if (decision === "approve") {
-        if (!state.disk.file) {
-          throw conflict(`This file cannot be approved: ${state.disk.problem ?? "it is invalid"}`);
-        }
-        writeRow(projectId, {
-          ...state.row,
-          approvedHash: hash,
-          approvedFile: state.disk.file,
-          dismissedHash: null,
-          seenHash: hash,
-        });
-      } else {
-        writeRow(projectId, { ...state.row, dismissedHash: hash, seenHash: hash });
-      }
-      changed(projectId);
-      return service.view(projectId);
+      });
     },
 
     saveToRepository(projectId, expectedRevision) {
