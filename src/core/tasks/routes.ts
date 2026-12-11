@@ -9,11 +9,15 @@ import {
   sendMessageSchema,
   type Task,
   taskPatchSchema,
+  taskSearchQuerySchema,
+  taskSeenSchema,
 } from "@shared/contracts";
+import { revisionInputSchema } from "@shared/revision";
 import type { Db } from "../db/db";
 import { getTask, listTaskSessionIds, listTasks } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
 import type { ItemPager } from "../sessions/types";
+import { searchTaskHistory, taskItemContext } from "./history";
 import type { TaskRuntime } from "./types";
 
 export function taskRoutes(deps: {
@@ -31,6 +35,54 @@ export function taskRoutes(deps: {
   const inBackground = (done: Promise<void>) => done.catch(() => {});
 
   return [
+    {
+      method: "GET",
+      path: "/api/tasks/:id/search",
+      handler: async ({ req, params, url }) =>
+        json(
+          await searchTaskHistory(
+            db,
+            current(params.id).id,
+            readQuery(url, taskSearchQuerySchema),
+            deps.pageItems,
+            req.signal,
+          ),
+        ),
+    },
+    {
+      method: "GET",
+      path: "/api/tasks/:id/items/:itemId/context",
+      handler: ({ params }) =>
+        json(taskItemContext(db, current(params.id).id, params.itemId ?? "", deps.pageItems)),
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/restore",
+      waits: true,
+      handler: async ({ req, params }) => {
+        const id = current(params.id).id;
+        const { expectedRevision } = await readBody(req, revisionInputSchema);
+        return json(await tasks.restore(id, expectedRevision));
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/seen",
+      handler: async ({ req, params }) => {
+        const id = current(params.id).id;
+        const { throughSeq } = await readBody(req, taskSeenSchema);
+        return json(tasks.markSeen(id, throughSeq));
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/unread",
+      handler: async ({ req, params }) => {
+        const id = current(params.id).id;
+        const { expectedRevision } = await readBody(req, revisionInputSchema);
+        return json(tasks.markUnread(id, expectedRevision));
+      },
+    },
     { method: "GET", path: "/api/tasks", handler: () => json(listTasks(db)) },
     {
       method: "POST",

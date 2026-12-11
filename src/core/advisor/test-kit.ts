@@ -117,6 +117,8 @@ export function seeder(db: Db) {
         createdAt,
         updatedAt: createdAt,
         archivedAt: null,
+        readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+        revision: 0,
         ...fields,
       };
       insertRow(db, "tasks", taskToRow(task));

@@ -192,6 +192,46 @@ export async function ensureWorktree(
   return true;
 }
 
+/** Restore only the retained branch: recreating a missing branch would disguise lost work. */
+export async function reattachWorktree(
+  repo: string,
+  path: string,
+  branch: string,
+): Promise<boolean> {
+  const worktrees = await listWorktrees(repo);
+  const registered = worktrees.find((worktree) => samePath(worktree.path, path));
+  if (existsSync(path)) {
+    if (!registered || registered.branch !== branch) {
+      throw new GitError(
+        "The saved folder is no longer this task's worktree. Restore its original folder and branch, then try again.",
+      );
+    }
+    const commonDir = async (folder: string) =>
+      resolve(folder, (await gitOk(folder, ["rev-parse", "--git-common-dir"])).trim());
+    if (!samePath(await commonDir(repo), await commonDir(path))) {
+      throw new GitError(
+        "The saved folder belongs to another repository. Restore this task's original worktree, then try again.",
+      );
+    }
+    return false;
+  }
+  if (!(await branchExists(repo, branch))) {
+    throw new GitError(
+      "The task's branch is gone. Recover that branch before restoring the task; its conversation is still available.",
+    );
+  }
+  if (worktrees.some((worktree) => worktree.branch === branch && !samePath(worktree.path, path))) {
+    throw new GitError(
+      "The task's branch is checked out in another folder. Release it there, then try restoring again.",
+    );
+  }
+  if (registered) await gitOk(repo, ["worktree", "remove", registered.path]);
+  mkdirSync(dirname(path), { recursive: true });
+  // No -b: a branch deleted during validation must fail rather than start from the old base.
+  await gitOk(repo, ["worktree", "add", path, branch]);
+  return true;
+}
+
 /**
  * Deletes a worktree folder Vataha owns. `ownedRoot` is the folder every task worktree lives
  * in; anything outside it is refused. `repo` is null when the repository is gone.

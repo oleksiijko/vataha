@@ -253,6 +253,7 @@ function taskUsage(db: Db, taskId?: string): Map<string, Usage | null> {
 
 export interface TaskRow {
   id: string;
+  revision: number;
   kind: string;
   parent_task_id: string | null;
   project_id: string;
@@ -276,6 +277,9 @@ export interface TaskRow {
   created_at: number;
   updated_at: number;
   archived_at: number | null;
+  last_output_seq: number;
+  last_seen_seq: number;
+  read_revision: number;
 }
 
 /** `usage` is not a column: it is summed from the task's turns. */
@@ -284,6 +288,7 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
     taskSchema,
     {
       id: row.id,
+      revision: row.revision,
       kind: row.kind,
       parentTaskId: row.parent_task_id,
       projectId: row.project_id,
@@ -308,13 +313,20 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       archivedAt: row.archived_at,
+      readState: {
+        outputSeq: row.last_output_seq,
+        seenSeq: row.last_seen_seq,
+        revision: row.read_revision,
+      },
     },
     "tasks",
     row.id,
   );
 }
 
-export function taskToRow(t: Task): TaskRow {
+export function taskToRow(
+  t: Task,
+): Omit<TaskRow, "last_output_seq" | "last_seen_seq" | "read_revision" | "revision"> {
   return {
     id: t.id,
     kind: t.kind,

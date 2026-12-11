@@ -66,6 +66,8 @@ export function baseTask(overrides: Partial<Task> = {}): Task {
     createdAt: now - 3_600_000,
     updatedAt: now - 30_000,
     archivedAt: null,
+    readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+    revision: 0,
     ...overrides,
   };
 }

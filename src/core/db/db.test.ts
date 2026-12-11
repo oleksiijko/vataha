@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { newId } from "@shared/ids";
+import { seeder } from "../advisor/test-kit";
 import { makeTempDir } from "../testing";
 import {
   type Db,
@@ -11,6 +13,7 @@ import {
   resolveDataDir,
   transaction,
 } from "./db";
+import { getTask, insertRow, itemToRow } from "./rows";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -88,6 +91,46 @@ describe("migrations", () => {
       .all()
       .map((row) => row.pause_kind);
     expect(kinds).toEqual(["wake-limit", "wake-limit", "user", null]);
+  });
+
+  test("095–097 initialize old conversations as read and remove unsafe legacy triage text", () => {
+    const before = join(tempDir(), "migrations");
+    mkdirSync(before);
+    for (const { name } of readMigrations(MIGRATIONS_DIR).filter(
+      (migration) => migration.id < 95,
+    )) {
+      copyFileSync(join(MIGRATIONS_DIR, name), join(before, name));
+    }
+    const db = open(tempDir(), before);
+    const seed = seeder(db);
+    const task = seed.task(seed.project(), seed.agent(), {
+      status: "needs_you",
+      attention: { kind: "failed", detail: "arbitrary-secret-in-an-old-error" },
+    });
+    const turn = seed.turn(task, { startedAt: 1 });
+    insertRow(
+      db,
+      "items",
+      itemToRow({
+        id: newId(),
+        sessionId: turn.sessionId,
+        turnId: turn.id,
+        kind: "agent_message",
+        seq: 42,
+        text: "Old output",
+        createdAt: 2,
+        updatedAt: 2,
+      }),
+    );
+    migrate(db, MIGRATIONS_DIR);
+    const saved = getTask(db, task.id);
+    expect(saved?.readState).toEqual({ outputSeq: 42, seenSeq: 42, revision: 0 });
+    expect(saved?.attention).toEqual({
+      kind: "failed",
+      detail: "The earlier turn failed. Open the task for details, then retry.",
+    });
+    expect(saved?.updatedAt).toBe(task.updatedAt);
+    expect(migrate(db)).toEqual([]);
   });
 
   test("reopening applies nothing new", () => {

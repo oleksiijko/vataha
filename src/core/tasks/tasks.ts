@@ -34,7 +34,9 @@ import {
   getSetting,
   getTask,
   getTaskSession,
+  type ItemRow,
   insertRow,
+  itemFromRow,
   listAgents,
   listPendingRequests,
   listProjects,
@@ -45,8 +47,10 @@ import {
   taskEventToRow,
   taskToRow,
 } from "../db/rows";
+import { failureSummary } from "../engines/engine-session";
 import type { EngineRegistry } from "../engines/types";
 import { cleanLine } from "../git/clean";
+import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { isInside, isSameOrInside, pathKey, realPath } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
@@ -57,6 +61,7 @@ import {
   deleteOwnBranch,
   ensureWorktree,
   headOf,
+  reattachWorktree,
   removeWorktree,
   repoOf,
   resolveCommit,
@@ -162,8 +167,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const haltWaitMs = deps.haltWaitMs ?? L.HALT_WAIT_MS;
   /** Tasks a delete is working on: nothing may start or reach their agent meanwhile. */
   const removing = new Set<string>();
-  const refuseIfRemoving = (taskId: string) => {
+  const archiving = new Set<string>();
+  const restoring = new Set<string>();
+  const refuseIfLifecycleBusy = (taskId: string) => {
     if (removing.has(taskId)) throw conflict("The task is being deleted.");
+    if (archiving.has(taskId)) throw conflict("The task is being archived.");
+    if (restoring.has(taskId)) throw conflict("The task is being restored.");
   };
   const worktreesDir = join(realPath(deps.dataDir), "worktrees");
   const lives = new Map<string, Live>();
@@ -213,6 +222,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   ): Task {
     const current = mustTask(taskId);
     const next: Task = { ...current, ...change };
+    if (change.attention?.kind === "failed") {
+      const detail = change.attention.detail;
+      const knownStop = Object.values(FAILED_DETAIL).includes(detail);
+      next.attention = { kind: "failed", detail: knownStop ? detail : failureSummary(detail) };
+    }
     const unchanged = JSON.stringify(next) === JSON.stringify(current);
     if (unchanged && !options.force && !options.check) return current;
     next.updatedAt = Date.now();
@@ -785,7 +799,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     mode: "start" | "resume",
     options: { overrideBudget?: boolean } = {},
   ): { task: Task; done: Promise<void> } {
-    refuseIfRemoving(taskId);
+    refuseIfLifecycleBusy(taskId);
     const task = mustTask(taskId);
     if (task.archivedAt !== null) throw conflict("The task is archived.");
     if (task.kind === "flow") throw conflict("A flow card runs through its flow.");
@@ -1025,6 +1039,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     });
   }
 
+  function turnFailure(turn: Turn): string {
+    const row = db
+      .query<ItemRow, [string]>(`SELECT * FROM items WHERE turn_id = ?1 AND kind = 'notice'
+      AND json_extract(data, '$.level') = 'error' ORDER BY seq DESC LIMIT 1`)
+      .get(turn.id);
+    const failure = row ? itemFromRow(row) : null;
+    return failure?.kind === "notice" ? failure.text : "The turn failed.";
+  }
+
   function onTurn(turn: Turn) {
     const taskId = taskOfSession(turn.sessionId);
     if (!taskId || !getTask(db, taskId)) return;
@@ -1094,9 +1117,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
             status: "needs_you",
             attention: {
               kind: "failed",
-              detail:
-                (turn.stopReason && FAILED_DETAIL[turn.stopReason]) ??
-                "The turn failed. The chat shows why.",
+              detail: (turn.stopReason && FAILED_DETAIL[turn.stopReason]) ?? turnFailure(turn),
             },
             activity: null,
           },
@@ -1119,6 +1140,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   function onItem(item: Item) {
     const taskId = taskOfSession(item.sessionId);
     if (!taskId || !getTask(db, taskId)) return;
+    if (item.kind === "agent_message" && item.text.trim() !== "") {
+      // Only message starts and completed text: never token deltas or duplicate upserts.
+      // A completion after the user left is new output even though its item seq is unchanged.
+      const result = db
+        .query(`UPDATE tasks SET last_output_seq = MAX(last_output_seq + 1, ?2),
+        last_output_item_seq = ?2, last_output_fingerprint = ?3, read_revision = read_revision + 1
+        WHERE id = ?1 AND (last_output_item_seq < ?2 OR
+          (last_output_item_seq = ?2 AND last_output_fingerprint != ?3))`)
+        .run(taskId, item.seq, Bun.hash(item.text).toString());
+      if (result.changes) {
+        bus.emit("task.read", { taskId, readState: mustTask(taskId).readState });
+      }
+    }
     const live = liveOf(taskId);
     if (item.kind === "tool_call") {
       live.toolTitles.set(item.toolCallId, item.title);
@@ -1272,7 +1306,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   }
 
   async function deliver(taskId: string, input: PromptInput): Promise<void> {
-    refuseIfRemoving(taskId);
+    refuseIfLifecycleBusy(taskId);
     const task = mustTask(taskId);
     if (task.archivedAt !== null) throw conflict("The task is archived.");
     if (liveOf(taskId).run) throw conflict("The task is still starting. Try again in a moment.");
@@ -1406,7 +1440,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (parent && parent.projectId !== project.id) {
         throw badRequest("A block task must use its flow card's project.");
       }
-      if (parent) refuseIfRemoving(parent.id);
+      if (parent) refuseIfLifecycleBusy(parent.id);
       if (input.ownWorktreeFrom !== undefined && parent?.isolation !== "worktree") {
         throw badRequest("Only a block task of a flow card with a worktree can have its own.");
       }
@@ -1467,6 +1501,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
+        readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+        revision: 0,
       };
       transaction(db, () => {
         insertRow(db, "tasks", {
@@ -1515,6 +1551,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (patch.agentId !== undefined) change.agentId = patch.agentId;
       if (patch.position !== undefined) change.position = patch.position;
       return write(taskId, change);
+    },
+
+    markSeen(taskId, throughSeq) {
+      const current = mustTask(taskId).readState;
+      const seen = Math.min(throughSeq, current.outputSeq);
+      if (seen <= current.seenSeq) return current;
+      db.query(`UPDATE tasks SET last_seen_seq = ?2, read_revision = read_revision + 1
+        WHERE id = ?1`).run(taskId, seen);
+      const readState = mustTask(taskId).readState;
+      bus.emit("task.read", { taskId, readState });
+      return readState;
+    },
+
+    markUnread(taskId, expectedRevision) {
+      const readState = transaction(db, () => {
+        const current = mustTask(taskId).readState;
+        requireRevision(current.revision, expectedRevision);
+        if (current.outputSeq === 0) throw conflict("The agent has not written a message yet.");
+        if (current.seenSeq < current.outputSeq) return current;
+        db.query(`UPDATE tasks SET last_seen_seq = last_output_seq - 1,
+          read_revision = read_revision + 1 WHERE id = ?1`).run(taskId);
+        return mustTask(taskId).readState;
+      });
+      bus.emit("task.read", { taskId, readState });
+      return readState;
     },
 
     begin: (taskId) => begin(taskId, "start"),
@@ -1588,22 +1649,92 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
     async archive(taskId) {
       const task = mustTask(taskId);
+      refuseIfLifecycleBusy(taskId);
       if (task.archivedAt !== null) return;
       const family = [taskId, ...childIds(taskId)];
-      for (const id of family) await halt(id);
-      // Archiving changes no status of its own: stopping the work above follows the stop
-      // rules (a cancelled turn ends in review, a start stopped early goes back to todo).
-      const now = Date.now();
-      for (const id of family) {
-        setSlotRequest(id, null);
-        write(id, { archivedAt: now, activity: null });
+      for (const id of family) refuseIfLifecycleBusy(id);
+      for (const id of family) archiving.add(id);
+      try {
+        for (const id of family) await halt(id);
+        // Archiving changes no status of its own: stopping the work above follows the stop
+        // rules (a cancelled turn ends in review, a start stopped early goes back to todo).
+        const now = Date.now();
+        for (const id of family) {
+          setSlotRequest(id, null);
+          write(id, { archivedAt: now, activity: null });
+        }
+        scheduleRelease(task.projectId);
+      } finally {
+        for (const id of family) archiving.delete(id);
       }
-      scheduleRelease(task.projectId);
+    },
+
+    async restore(taskId, expectedRevision) {
+      const task = mustTask(taskId);
+      refuseIfLifecycleBusy(taskId);
+      requireRevision(task.revision, expectedRevision);
+      if (task.archivedAt === null) throw conflict("The task is already on the board.");
+      if (task.parentTaskId)
+        throw conflict("Restore the parent task to bring back this conversation.");
+      const family = [taskId, ...childIds(taskId)].map(mustTask);
+      for (const member of family) refuseIfLifecycleBusy(member.id);
+      for (const member of family) restoring.add(member.id);
+      const recreated = new Set<string>();
+      try {
+        const project = mustProject(task);
+        if (!existsSync(project.path)) {
+          throw conflict(
+            "The project folder is missing. Put it back at its saved location, then try restoring again.",
+          );
+        }
+        await withWorkspaceLock(workspaceKey(task), async () => {
+          for (const member of family) {
+            if (member.parentTaskId && !ownsWorktree(member.id)) continue;
+            if (!member.worktreePath) continue;
+            if (!member.branch || !isInside(member.worktreePath, worktreesDir)) {
+              throw conflict(
+                "The saved worktree cannot be reattached safely. Recover its original folder and branch before restoring.",
+              );
+            }
+            const repo = await repoOf(project.path);
+            if (!repo)
+              throw conflict(
+                "The project is no longer a Git repository. Recover it before restoring this task.",
+              );
+            if (await reattachWorktree(repo.root, member.worktreePath, member.branch))
+              recreated.add(member.id);
+          }
+        });
+        const restored = transaction(db, () => {
+          for (const member of family)
+            requireRevision(mustTask(member.id).revision, member.revision);
+          for (const member of family) {
+            db.query(
+              "UPDATE tasks SET archived_at = NULL, updated_at = ?2, setup_done = CASE WHEN ?3 THEN 0 ELSE setup_done END WHERE id = ?1",
+            ).run(
+              member.id,
+              Math.max(Date.now(), member.updatedAt + 1),
+              recreated.has(member.id) ? 1 : 0,
+            );
+          }
+          return family.map((member) => mustTask(member.id));
+        });
+        for (const member of restored) bus.emit("task.updated", { task: member });
+        return mustTask(taskId);
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw conflict(
+          `The task could not be restored: ${cleanLine(messageOf(error), DETAIL_MAX)}`,
+        );
+      } finally {
+        for (const member of family) restoring.delete(member.id);
+      }
     },
 
     async remove(taskId, options = {}) {
       const task = mustTask(taskId);
       const family = [taskId, ...childIds(taskId)];
+      for (const id of family) refuseIfLifecycleBusy(id);
       if (family.some((id) => removing.has(id))) {
         throw conflict("The task is already being deleted.");
       }
@@ -1678,7 +1809,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     sendFromFlow: (taskId, text, origin) => deliver(taskId, { text, origin }),
 
     async ensureWorkspace(taskId) {
-      refuseIfRemoving(taskId);
+      refuseIfLifecycleBusy(taskId);
       const task = mustTask(taskId);
       const project = mustProject(task);
       const settings = settingsFor(project);
@@ -1693,7 +1824,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     },
 
     async setUpWorkspace(taskId, signal) {
-      refuseIfRemoving(taskId);
+      refuseIfLifecycleBusy(taskId);
       const task = mustTask(taskId);
       if (task.kind !== "flow") throw badRequest("Only a flow card's setup runs for its flow.");
       const project = mustProject(task);
