@@ -2709,3 +2709,7 @@ Performance measurements and the unmet 25 ms target are in `docs/HARDENING.md`.
   reads or writes shared drafts; the legacy localStorage copy is discarded.
   Clearing updates memory and tab storage; creation clears it. Failed storage
   warns while retaining the in-memory draft. No new draft service.
+
+Lost import answers retain the attempted document, mapping and fingerprint for
+reconciliation. Only an identical, still-importable preview permits a retry; a
+changed plan keeps a visible warning and confirmation blocked across edits.

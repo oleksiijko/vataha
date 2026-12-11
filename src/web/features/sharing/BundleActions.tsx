@@ -1,5 +1,6 @@
 import { Download, Share2, Upload } from "lucide-react";
 import { useRef, useState } from "react";
+import { toast } from "sonner";
 import { useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
@@ -18,8 +19,14 @@ export function BundleActions() {
   const [mode, setMode] = useState<"export" | "import" | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const dirty = useRef(false);
+  const uncertain = useRef(false);
   const guard = useGuardedAction();
   const close = () => {
+    if (uncertain.current)
+      toast.warning(
+        "This import may have completed. Check Agents and Flows before importing again.",
+      );
+    uncertain.current = false;
     dirty.current = false;
     setMode(null);
   };
@@ -54,6 +61,9 @@ export function BundleActions() {
         {mode === "export" && <ExportBundle onClose={close} />}
         {mode === "import" && (
           <ImportBundle
+            onUncertainChange={(next) => {
+              uncertain.current = next;
+            }}
             guard={guard}
             onClose={close}
             onDirtyChange={(next) => {
@@ -72,7 +82,7 @@ export function BundleActions() {
           close();
         }}
       >
-        <p>Nothing has been imported. The pasted or selected bundle will be discarded.</p>
+        <p>The pasted or selected bundle will be discarded. Any completed import stays saved.</p>
       </ConfirmDialog>
     </>
   );

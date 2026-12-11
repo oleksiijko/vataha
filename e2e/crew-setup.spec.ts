@@ -422,3 +422,68 @@ test("launch review shows the engine's negotiated settings", async ({ page, requ
   await expect(dialog).toContainText("Requested ultra — the engine is using default");
   await shoot(page, "crew-negotiated-launch");
 });
+
+for (const landed of [true, false]) {
+  test(`a lost import answer is reconciled before retrying (committed: ${landed})`, async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const name = `Lost import ${unique()}`;
+    const agent = await api.agent(name);
+    const document = await api.call<ExportDocument>("POST", "/api/export", {
+      agentIds: [agent.id],
+      flowIds: [],
+    });
+    const first = document.agents[0];
+    if (!first) throw new Error("Missing exported Agent");
+    first.instructions = "Imported instructions differ.";
+    let dropped = false;
+    await page.route("**/api/import", async (route) => {
+      const body: unknown = route.request().postDataJSON();
+      if (
+        body &&
+        typeof body === "object" &&
+        "dryRun" in body &&
+        body.dryRun === false &&
+        !dropped
+      ) {
+        dropped = true;
+        if (landed) expect((await route.fetch()).status()).toBe(201);
+        await route.abort("failed");
+      } else await route.continue();
+    });
+    await openApp(page, "/agents", { sample: false, theme: "auto" });
+    await share(page, "Import…");
+    const dialog = page.getByTestId("import-bundle");
+    await dialog.getByLabel("Paste a bundle").fill(JSON.stringify(document));
+    await expect(dialog.getByRole("button", { name: "Confirm import" })).toBeEnabled();
+    await dialog.getByRole("button", { name: "Confirm import" }).click();
+    await expect(
+      dialog.getByText("This import may have completed.", { exact: true }),
+    ).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Confirm import" })).toBeDisabled();
+    await dialog.getByRole("button", { name: "Preview again" }).click();
+    if (landed) {
+      await expect(dialog.getByText(/The refreshed plan changed/)).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Confirm import" })).toBeDisabled();
+      first.name = `${name} edited`;
+      await dialog.getByLabel("Paste a bundle").fill(JSON.stringify(document));
+      await expect(
+        dialog.getByText("This import may have completed.", { exact: true }),
+      ).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Confirm import" })).toBeDisabled();
+    } else {
+      await expect(dialog.getByText(/Nothing was created/)).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Confirm import" })).toBeEnabled();
+      await dialog.getByRole("button", { name: "Confirm import" }).click();
+      await expect(dialog).toHaveCount(0);
+    }
+    expect(
+      (await api.call<Agent[]>("GET", "/api/agents")).filter((entry) =>
+        entry.name.startsWith(name),
+      ),
+    ).toHaveLength(2);
+    if (landed) await shoot(page, "crew-import-uncertain");
+  });
+}

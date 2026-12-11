@@ -1,3 +1,4 @@
+// Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import type { ImportResult } from "@shared/config";
 import { BUNDLE_MAX_BYTES } from "@shared/limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -29,10 +30,12 @@ export function ImportBundle({
   guard,
   onClose,
   onDirtyChange,
+  onUncertainChange,
 }: {
   guard: GuardedAction;
   onClose: () => void;
   onDirtyChange: (dirty: boolean) => void;
+  onUncertainChange: (uncertain: boolean) => void;
 }) {
   const engines = useEngines();
   const client = useQueryClient();
@@ -42,6 +45,12 @@ export function ImportBundle({
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState<unknown>(null);
   const [mustReview, setMustReview] = useState(false);
+  const [lost, setLost] = useState<{
+    request: { document: unknown; engineMapping: Record<string, string>; fingerprint: string };
+    changed: boolean;
+  } | null>(null);
+  const [safeRetry, setSafeRetry] = useState(false);
+  useEffect(() => onUncertainChange(lost !== null), [lost, onUncertainChange]);
   useEffect(() => {
     onDirtyChange(raw.length > 0);
   }, [raw, onDirtyChange]);
@@ -107,6 +116,7 @@ export function ImportBundle({
     !current.plan.problems.length &&
     current.plan.agents.length + current.plan.flows.length > 0 &&
     !mustReview &&
+    !lost &&
     !failure &&
     !guard.busy;
   const confirm = () => {
@@ -130,18 +140,48 @@ export function ImportBundle({
         );
         onClose();
       },
-      (error) => {
+      async (error) => {
         setMustReview(true);
-        if (error instanceof ApiError && error.status === 409) setFailure(error);
-        else
-          setFailure(
-            new Error(
-              `${describeFailure(error).message} The import may have completed. Preview again to check before retrying.`,
-            ),
-          );
+        setFailure(error);
+        if (!(error instanceof ApiError && error.status >= 400)) {
+          setLost({
+            request: {
+              document: parsed.document,
+              engineMapping: mapping,
+              fingerprint: current.fingerprint,
+            },
+            changed: false,
+          });
+          setSafeRetry(false);
+        }
+        try {
+          await readAgain(client, { queryKey: STATE_KEY });
+        } catch (refreshError) {
+          setFailure(refreshError);
+        }
       },
     );
   };
+  const previewAgain = () =>
+    void guard.run(async () => {
+      if (lost) {
+        const next = await api.sharing.import({ ...lost.request, dryRun: true });
+        const changed =
+          next.fingerprint !== lost.request.fingerprint || next.plan.problems.length > 0;
+        if (changed) {
+          setLost({ ...lost, changed: true });
+          setFailure(null);
+          await readAgain(client, { queryKey: STATE_KEY });
+          return;
+        }
+        setLost(null);
+        setSafeRetry(true);
+      }
+      const fresh = await preview.refetch();
+      if (fresh.isError) throw fresh.error;
+      setMustReview(false);
+      setFailure(null);
+    }, setFailure);
   return (
     <DialogContent
       className="flex max-h-[90dvh] max-w-2xl flex-col overflow-hidden"
@@ -266,26 +306,34 @@ export function ImportBundle({
               {current && <ImportPreview result={current} />}
             </>
           )}
+          {lost && (
+            <div
+              role="status"
+              className="space-y-2 rounded-lg bg-warning-tint p-3 text-ui text-warning-foreground"
+            >
+              <p className="font-medium">This import may have completed.</p>
+              <p>
+                {lost.changed
+                  ? "The refreshed plan changed. Check Agents and Flows before starting another import."
+                  : "Preview again to check the attempted import before retrying."}
+              </p>
+            </div>
+          )}
+          {safeRetry && (
+            <p role="status" className="text-ui">
+              Nothing was created: the same plan is still importable. Review it before confirming
+              again.
+            </p>
+          )}
           {failure !== null && (
             <div role="alert" className="space-y-2">
               <FailureMessage failure={describeFailure(failure)} />
-              {mustReview && (
-                <Button
-                  variant="outline"
-                  onClick={() =>
-                    void guard.run(async () => {
-                      const fresh = await preview.refetch();
-                      if (!fresh.isError) {
-                        setMustReview(false);
-                        setFailure(null);
-                      }
-                    }, setFailure)
-                  }
-                >
-                  Preview again
-                </Button>
-              )}
             </div>
+          )}
+          {(mustReview || lost) && !lost?.changed && (
+            <Button variant="outline" onClick={previewAgain}>
+              Preview again
+            </Button>
           )}
         </fieldset>
       </div>
