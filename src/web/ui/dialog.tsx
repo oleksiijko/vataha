@@ -30,7 +30,7 @@ function DialogContent({
         {...returnFocus}
         className={cn(
           dialogSurface,
-          "top-1/2 left-1/2 grid w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 p-5",
+          "top-1/2 left-1/2 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] min-w-0 grid-cols-[minmax(0,1fr)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto p-5 [overflow-wrap:anywhere]",
           className,
         )}
         {...props}
@@ -54,11 +54,19 @@ function DialogContent({
 }
 
 function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return <div className={cn("flex flex-col gap-1 pr-8", className)} {...props} />;
+  return <div className={cn("flex min-w-0 flex-col gap-1 pr-8", className)} {...props} />;
 }
 
 function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
-  return <div className={cn("flex justify-end gap-2 pt-1", className)} {...props} />;
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 flex-wrap justify-end gap-2 pt-1 [&>button]:max-w-full [&>button]:whitespace-normal",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 function DialogTitle({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Title>) {
