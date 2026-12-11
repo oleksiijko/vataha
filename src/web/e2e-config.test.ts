@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 
-// A fixed folder, so importing the config creates none.
-process.env.VATAHA_E2E_DATA_DIR = "/nonexistent/vataha-e2e";
+// A fixed folder, so importing the config creates none. The data folders are real paths
+// (the cores' VATAHA_DATA_DIR), built with node:path, so Windows gets backslashes.
+const root = "/nonexistent/vataha-e2e";
+process.env.VATAHA_E2E_DATA_DIR = root;
 process.env.VATAHA_E2E_PORT = "4900";
 
 test("each real-core group has its own core and never waits on another project", async () => {
@@ -11,12 +14,12 @@ test("each real-core group has its own core and never waits on another project",
   expect(
     projects.map((project) => [project.name, project.use?.baseURL, project.metadata?.dataDir]),
   ).toEqual([
-    ["chromium", "http://127.0.0.1:4900", "/nonexistent/vataha-e2e/chromium"],
-    ["core-board", "http://127.0.0.1:5000", "/nonexistent/vataha-e2e/board"],
-    ["core-task", "http://127.0.0.1:5100", "/nonexistent/vataha-e2e/task"],
-    ["core-rooms", "http://127.0.0.1:5200", "/nonexistent/vataha-e2e/rooms"],
-    ["core-agents", "http://127.0.0.1:5300", "/nonexistent/vataha-e2e/agents"],
-    ["core-settings", "http://127.0.0.1:5400", "/nonexistent/vataha-e2e/settings"],
+    ["chromium", "http://127.0.0.1:4900", join(root, "chromium")],
+    ["core-board", "http://127.0.0.1:5000", join(root, "board")],
+    ["core-task", "http://127.0.0.1:5100", join(root, "task")],
+    ["core-rooms", "http://127.0.0.1:5200", join(root, "rooms")],
+    ["core-agents", "http://127.0.0.1:5300", join(root, "agents")],
+    ["core-settings", "http://127.0.0.1:5400", join(root, "settings")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
