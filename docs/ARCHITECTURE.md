@@ -1038,10 +1038,11 @@ refuses a moved commit with 409, and fast-forwards to the reviewed commit id.
 Uncommitted contender files still prevent a Pick. Ordinary task Changes keep
 their working-tree diff.
 
-Flow PATCH and DELETE require `expectedRevision`, checked and bumped in the store's
-SQLite transaction. A mismatch answers 409: "This changed since you opened
+Flow PATCH and DELETE require `expectedRevision`, checked in the store's
+SQLite transaction. PATCH increments the saved flow's revision. A mismatch answers 409: "This changed since you opened
 it. Reload to see the latest." The UI retains the draft, reloads the current
-flow and offers explicit Reload flow; it never retries a write silently.
+flow, shows its changed blocks and current prompts, and offers explicit Reload
+flow; it never retries a write silently.
 
 **As built** (`src/core/flows/`). `src/shared/flow-graph.ts` checks a graph beyond its zod
 schema (start block, edge ends, labels where a block branches, one writer per
@@ -1096,7 +1097,8 @@ run routes load lazily. All requests still go through `lib/api.ts`; ordered
 run snapshots and event merges live in `lib/store.ts` and `lib/data.ts`.
 Flow and run snapshots are ordered by `revision`, including older HTTP reads,
 list answers and socket frames. `updatedAt` remains monotonic on runs only to
-order replay events, not to authorize consent or order cached snapshots. `blocked` flow events retain their optional `kind` so replay
+order replay events, not to authorize consent or order cached snapshots.
+`blocked` flow events retain their optional `kind` so replay
 distinguishes failures, debate objections and step limits.
 
 A run never waits on something that cannot happen. A job started by an event

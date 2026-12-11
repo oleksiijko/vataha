@@ -3,7 +3,7 @@ import type { Changes, FlowRun, FlowRunView, PickFlow, Task } from "@shared/cont
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { ReactFlowProvider, useEdgesState, useNodesState } from "@xyflow/react";
 import { ArrowLeft, PanelRight } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { ChangesTab } from "@/features/task/Inspector";
 import { api } from "@/lib/api";
@@ -16,6 +16,7 @@ import {
   useFlowRun,
 } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useKeepFocus } from "@/lib/keep-focus";
 import { useMediaQuery } from "@/lib/media";
 import { Button } from "@/ui/button";
 import { FailureMessage } from "@/ui/failure";
@@ -65,6 +66,8 @@ export function FlowRunPage() {
 }
 function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
   const { run, events } = view;
+  const container = useRef<HTMLDivElement>(null);
+  useKeepFocus(container);
   const flow = useFlow(run.flowId ?? undefined).data;
   const agents = useAgents().data ?? [];
   const tasks = useAllTasks().data ?? [];
@@ -98,7 +101,8 @@ function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
   const replayReady = finished && replay.isSuccess && !replay.hasNextPage;
   const [moment, setMoment] = useState<number | null>(null);
   const at = replayReady ? Math.min(moment ?? run.updatedAt, run.updatedAt) : null;
-  const state = at === null ? liveState(run, events) : stateAt(run.snapshot, entries, at, tasks);
+  const state =
+    at === null ? liveState(run, events, tasks) : stateAt(run.snapshot, entries, at, tasks);
   const [selected, select] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [panelTab, setPanelTab] = useState("timeline");
@@ -123,19 +127,25 @@ function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
       ? run.state.active.find((active) => active.race)
       : undefined;
   return (
-    <div className="flex min-h-0 flex-1 flex-col" aria-busy={stale}>
+    <div ref={container} className="flex min-h-0 flex-1 flex-col" aria-busy={stale}>
       <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border p-3 md:px-4">
         <IconButton label={run.flowId ? "Back to flow" : "Back to flows"} asChild>
           <Link to={run.flowId ? `/flows/${run.flowId}?tab=runs` : "/flows"}>
             <ArrowLeft />
           </Link>
         </IconButton>
-        <h1 className="min-w-0 flex-1 text-title-sm">
+        <h1
+          tabIndex={-1}
+          className="min-w-0 flex-1 rounded-sm text-title-sm focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+        >
           <Truncated>{flow?.name ?? "Flow run"}</Truncated>
         </h1>
         <CanvasFloorSwitch flowId={run.flowId} />
         <div className="flex w-full items-center justify-end gap-2 md:w-auto">
-          <RunStatus run={run} />
+          {at !== null && at < run.updatedAt && (
+            <span className="text-meta text-muted-foreground">Final result</span>
+          )}
+          <RunStatus run={run} attention={Object.values(state.attention)[0]} />
           {!wide && (
             <IconButton label="Timeline and room" onClick={() => setPanelOpen(true)}>
               <PanelRight />
@@ -222,7 +232,7 @@ function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
                 </span>
               )
             ) : (
-              <RunControls run={run} actions={actions} disabled={stale} />
+              <RunControls key={run.revision} run={run} actions={actions} disabled={stale} />
             )}
             {actions.failure !== null && (
               <div role="alert" className="w-full max-w-lg text-danger-foreground">
@@ -263,13 +273,23 @@ function useRunActions(run: FlowRun) {
   const client = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   const pending = useRef(false);
+  const [readyRevision, setReadyRevision] = useState<number | null>(null);
+  const ready = readyRevision === run.revision;
+  useEffect(() => {
+    const timer = setTimeout(() => setReadyRevision(run.revision), 600);
+    return () => clearTimeout(timer);
+  }, [run.revision]);
   const [failure, setFailure] = useState<unknown>(null);
   async function perform(
     action: "approve" | "retry" | "skip" | "stop" | "pick",
+    event: MouseEvent<HTMLButtonElement>,
     choice?: Omit<PickFlow, "expectedRevision">,
     note?: string,
   ) {
-    if (pending.current) return;
+    // A second click belongs to the previous gesture even if its request has finished.
+    if (pending.current || (action !== "stop" && (!ready || event.detail > 1))) return;
+    // Pointer clicks do not focus buttons in every browser. KeepFocus needs a real origin.
+    event.currentTarget.focus({ preventScroll: true });
     pending.current = true;
     setBusy(action);
     setFailure(null);
@@ -305,7 +325,7 @@ function useRunActions(run: FlowRun) {
       setBusy(null);
     }
   }
-  return { busy, failure, perform };
+  return { busy, failure, perform, ready };
 }
 function RunControls({
   run,
@@ -319,48 +339,74 @@ function RunControls({
   const [note, setNote] = useState("");
   const waiting = run.state.waiting;
   const gate = run.status === "waiting" && (waiting?.kind ?? "gate") === "gate";
-  const busy = actions.busy !== null || disabled;
+  const busy = actions.busy !== null || disabled || !actions.ready;
   return (
     <div className="grid w-full max-w-lg gap-3">
-      {(run.state.blocked?.reason ?? waiting?.reason) && (
-        <p className="text-ui whitespace-pre-wrap break-words">
-          {run.state.blocked?.reason ?? waiting?.reason}
-        </p>
-      )}
-      {run.state.blocked?.objections?.map((text, i) => (
-        <p
-          // biome-ignore lint/suspicious/noArrayIndexKey: the contract has positional entries without ids
-          key={`${i}-${text}`}
-          className="rounded-md bg-warning-tint p-2 text-ui text-warning-foreground"
-        >
-          {text}
-        </p>
-      ))}
-      {gate && (
-        <details className="text-meta text-muted-foreground">
-          <summary className="cursor-pointer">Add a note</summary>
-          <Field id="approval-note" label="Note">
-            <Textarea
-              id="approval-note"
-              value={note}
-              rows={2}
-              onChange={(event) => setNote(event.target.value)}
-            />
-          </Field>
-        </details>
-      )}
-      <div className="flex flex-wrap items-center justify-center gap-2">
+      <section
+        aria-label="Decision details"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: the bounded prompt must scroll from the keyboard
+        tabIndex={0}
+        className="grid max-h-[min(35dvh,16rem)] gap-3 overflow-y-auto overscroll-contain rounded-sm focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+      >
+        {(run.state.blocked?.reason ?? waiting?.reason) && (
+          <p className="text-ui whitespace-pre-wrap break-words">
+            {run.state.blocked?.reason ?? waiting?.reason}
+          </p>
+        )}
+        {run.state.blocked?.objections?.map((text, i) => (
+          <p
+            // biome-ignore lint/suspicious/noArrayIndexKey: the contract has positional entries without ids
+            key={`${i}-${text}`}
+            className="rounded-md bg-warning-tint p-2 text-ui text-warning-foreground whitespace-pre-wrap break-words"
+          >
+            {text}
+          </p>
+        ))}
         {gate && (
-          <Button disabled={busy} onClick={() => void actions.perform("approve", undefined, note)}>
+          <details className="text-meta text-muted-foreground">
+            <summary className="cursor-pointer">Add a note</summary>
+            <Field id="approval-note" label="Note">
+              <Textarea
+                id="approval-note"
+                value={note}
+                rows={2}
+                onChange={(event) => setNote(event.target.value)}
+              />
+            </Field>
+          </details>
+        )}
+      </section>
+      <div className="flex shrink-0 flex-wrap items-center justify-center gap-2">
+        {gate && (
+          <Button
+            data-focus-row="approve"
+            aria-disabled={busy}
+            onClick={(event) => {
+              if (!busy) void actions.perform("approve", event, undefined, note);
+            }}
+          >
             {actions.busy === "approve" ? "Approving…" : "Approve"}
           </Button>
         )}
         {run.status === "blocked" && (
           <>
-            <Button disabled={busy} onClick={() => void actions.perform("retry")}>
+            <Button
+              data-focus-row="retry"
+              aria-disabled={busy}
+              onClick={(event) => {
+                if (!busy) void actions.perform("retry", event);
+              }}
+            >
               {actions.busy === "retry" ? "Retrying…" : "Retry"}
             </Button>
-            <Button variant="outline" disabled={busy} onClick={() => void actions.perform("skip")}>
+            <Button
+              data-focus-row="skip"
+              variant="outline"
+              aria-disabled={busy}
+              onClick={(event) => {
+                if (!busy) void actions.perform("skip", event);
+              }}
+            >
               Skip
             </Button>
           </>
@@ -371,16 +417,22 @@ function RunControls({
             <Button
               key={branch}
               variant="outline"
-              disabled={busy}
-              onClick={() => void actions.perform("pick", { branch })}
+              data-focus-row={`pick-${branch}`}
+              aria-disabled={busy}
+              onClick={(event) => {
+                if (!busy) void actions.perform("pick", event, { branch });
+              }}
             >
               {branch}
             </Button>
           ))}
         <Button
           variant={run.status === "running" ? "default" : "outline"}
-          disabled={busy}
-          onClick={() => void actions.perform("stop")}
+          data-focus-row="stop"
+          aria-disabled={actions.busy !== null || disabled}
+          onClick={(event) => {
+            if (!disabled) void actions.perform("stop", event);
+          }}
         >
           {actions.busy === "stop" ? "Stopping…" : "Stop"}
         </Button>
@@ -404,10 +456,13 @@ function ContenderChanges({
       <ChangesTab task={task} onReviewChange={setReview} />
       <Button
         variant="outline"
-        disabled={actions.busy !== null || disabled || !review?.headSha || !review.baseSha}
-        onClick={() => {
-          if (review?.headSha && review.baseSha)
-            void actions.perform("pick", {
+        data-focus-row={`pick-${task.id}`}
+        aria-disabled={
+          actions.busy !== null || disabled || !actions.ready || !review?.headSha || !review.baseSha
+        }
+        onClick={(event) => {
+          if (!disabled && review?.headSha && review.baseSha)
+            void actions.perform("pick", event, {
               taskId: task.id,
               headSha: review.headSha,
               baseSha: review.baseSha,

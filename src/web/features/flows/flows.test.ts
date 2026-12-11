@@ -38,6 +38,7 @@ function event(
               | "retried"
               | "skipped"
               | "decided"
+              | "picked"
               | "completed"
               | "stopped";
           }
@@ -233,6 +234,9 @@ test("replay rewinds gates, retries, cycles, branch decisions and task identity"
   };
   expect(liveState(run, []).blocks.plan).toBe("failed");
   expect(liveState(run, []).tasks.plan).toEqual(["live"]);
+  // The runner retains active entries after stopping; replay may be unavailable.
+  expect(liveState({ ...run, status: "stopped" }, []).blocks.plan).toBe("stopped");
+  expect(liveState({ ...run, status: "completed" }, []).blocks.plan).toBe("done");
   const skipped: FlowRun = {
     ...run,
     state: {
@@ -302,4 +306,61 @@ test("replay includes a late critic and distinguishes a blocked debate from a fa
   expect(stateAt(graph, entries, 19, tasks).tasks.plan).toEqual(["author"]);
   expect(stateAt(graph, entries, 20, tasks).tasks.plan).toEqual(["author", "critic"]);
   expect(stateAt(graph, entries, 30, tasks).blocks.plan).toBe("blocked");
+});
+
+test("replay follows the recorded port when multiple labels reach one target", () => {
+  const parallel = {
+    ...graph,
+    edges: [
+      { id: "failed-first", from: "plan", to: "build", label: "failed" },
+      { id: "ok-second", from: "plan", to: "build", label: "ok" },
+    ],
+  };
+  const entries = [
+    event(1, 10, { kind: "decided", data: { blockId: "plan", label: "ok", detail: "exit 0" } }),
+    event(2, 11, { kind: "gate_waiting", data: { blockId: "build" } }),
+  ];
+  expect(Object.keys(stateAt(parallel, entries, 11).edges)).toEqual(["ok-second"]);
+  const picked = [
+    event(1, 10, { kind: "picked", data: { blockId: "plan", choice: "ok", by: "user" } }),
+    entries[1] as FlowReplayEntry,
+  ];
+  expect(Object.keys(stateAt(parallel, picked, 11).edges)).toEqual(["ok-second"]);
+});
+
+test("live permission and question attention block the run until the child can continue", () => {
+  const task = sampleState(1).tasks[0];
+  if (!task) throw new Error("Missing sample task");
+  const run: FlowRun = {
+    revision: 1,
+    id: "run",
+    flowId: "flow",
+    taskId: "parent",
+    snapshot: graph,
+    createdAt: 1,
+    updatedAt: 2,
+    status: "running",
+    state: {
+      goal: "Work",
+      projectId: "project",
+      steps: 1,
+      active: [{ blockId: "plan", taskIds: [task.id], startedAt: 2 }],
+      handoffs: [],
+      waiting: null,
+      blocked: null,
+    },
+  };
+  for (const kind of ["permission", "question"] as const) {
+    const child = {
+      ...task,
+      status: "needs_you" as const,
+      attention: { kind, detail: "Answer first" },
+    };
+    expect(liveState(run, [], [child]).blocks.plan).toBe("blocked");
+    expect(liveState(run, [], [child]).attention.plan).toEqual(child.attention);
+    expect(liveState({ ...run, status: "stopped" }, [], [child]).blocks.plan).toBe("stopped");
+  }
+  expect(liveState(run, [], [{ ...task, status: "working", attention: null }]).blocks.plan).toBe(
+    "active",
+  );
 });

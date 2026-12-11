@@ -15,6 +15,7 @@ import {
   Position,
   ReactFlow,
   type ReactFlowInstance,
+  type ReactFlowProps,
   useNodesInitialized,
   useReactFlow,
 } from "@xyflow/react";
@@ -36,6 +37,7 @@ import { createContext, memo, type ReactNode, useContext, useEffect, useRef } fr
 import { cn } from "@/lib/utils";
 import { toastFailure } from "@/ui/failure";
 import { Truncated } from "@/ui/layout";
+import { statusLabel } from "@/ui/status";
 import type { ReplayState } from "../replay";
 import { type BlockEdge, type BlockNode, blockSummary } from "./model";
 import "@xyflow/react/dist/style.css";
@@ -96,7 +98,9 @@ const BlockNodeView = memo(function BlockNodeView({ data, selected }: NodeProps<
       <div className="min-w-0 flex-1">
         <Truncated className="font-medium text-ui">{block.name}</Truncated>
         <Truncated className="text-meta text-muted-foreground">
-          {blockSummary(block, context.agents)}
+          {context.state?.attention[block.id]
+            ? statusLabel("needs_you", context.state.attention[block.id])
+            : blockSummary(block, context.agents)}
         </Truncated>
       </div>
       {context.state ? (
@@ -162,6 +166,7 @@ interface FlowCanvasProps extends Omit<CanvasContext, "readOnly" | "problems"> {
   onEdgesChange: OnEdgesChange<BlockEdge>;
   onSelect: (id: string | null) => void;
   onConnect?: OnConnect;
+  onNodeDragStart?: ReactFlowProps<BlockNode, BlockEdge>["onNodeDragStart"];
   onInit?: (instance: ReactFlowInstance<BlockNode, BlockEdge>) => void;
   readOnly?: boolean;
   problems?: readonly string[];

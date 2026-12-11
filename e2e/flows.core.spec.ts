@@ -4,14 +4,17 @@ import { join } from "node:path";
 import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 import type {
   Agent,
+  Changes,
   Flow,
   FlowGraph,
   FlowRun,
   FlowRunView,
   Project,
+  Task,
 } from "../src/shared/contracts";
 import { planBuildReview, raceTwoModels } from "../src/shared/flow-templates";
 import { core, shoot } from "./crew";
+import { saveFlow } from "./flow-support";
 import { openApp, tempDir } from "./support";
 
 let agent: Agent;
@@ -129,11 +132,7 @@ test("create from a template, edit, save, reload, and inspect runs", async ({ pa
   await page.getByLabel("Instructions", { exact: true }).fill("Make the requested changes.");
   await page.getByLabel("Name", { exact: true }).fill("Implement");
   await shoot(page, "05-block-settings");
-  await page.getByRole("button", { name: "Save flow", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Save flow", exact: true })).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
+  await saveFlow(page);
   await page.reload();
   await expect(page.getByRole("textbox", { name: "Flow name" })).toHaveValue(renamed);
   await page.getByTestId("flow-block").filter({ hasText: "Implement" }).click();
@@ -295,11 +294,7 @@ test("control and crew settings save, validate, and keep their labelled ways on"
   await page.getByLabel("Connect to", { exact: true }).selectOption({ label: "Condition" });
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.locator(".flow-edge-label").filter({ hasText: "ok" })).toBeVisible();
-  await page.getByRole("button", { name: "Save flow", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Save flow", exact: true })).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
+  await saveFlow(page);
   await page.reload();
   await expect(page.getByTestId("flow-block")).toHaveCount(6);
   await page.getByTestId("flow-block").filter({ hasText: "Condition" }).click();
@@ -467,7 +462,7 @@ test("an edged run survives 20 frames and stale HTTP polls without update-depth 
     socket.send(
       JSON.stringify({
         t: "flow_run.updated",
-        run: { ...waiting, updatedAt: waiting.updatedAt + n },
+        run: { ...waiting, revision: waiting.revision + n, updatedAt: waiting.updatedAt + n },
       }),
     );
     await response;
@@ -524,4 +519,61 @@ test("390 px editing, running and replay keep controls in view in both themes", 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
+});
+
+test("race Pick refuses a commit added after Changes, refreshes the review, and preserves focus", async ({
+  page,
+  request,
+}) => {
+  const graph = raceTwoModels({ first: agent.id, second: other.id });
+  graph.blocks = graph.blocks.map((block) =>
+    block.type === "race" ? { ...block, instructions: finish } : block,
+  );
+  const { run } = await saveAndRun(request, graph, gitProject);
+  const waiting = await runState(request, run.id, "waiting");
+  const id = waiting.state.waiting?.options?.[0];
+  if (!id) throw new Error("Missing contender");
+  const api = core(request);
+  const tasks = await api.call<Task[]>("GET", "/api/tasks");
+  const contender = tasks.find((task) => task.id === id);
+  const parent = tasks.find((task) => task.id === run.taskId);
+  if (!contender?.worktreePath || !parent?.worktreePath) throw new Error("Missing worktree");
+  const reviewed = await api.call<Changes>("GET", `/api/tasks/${id}/changes`);
+  await openApp(page, `/flow-runs/${run.id}`, { sample: false });
+  const pick = page.getByRole("button", { name: "Pick this one", exact: true }).first();
+  await expect(pick).toBeEnabled();
+  await expect(page.getByText("No changes", { exact: true })).toHaveCount(2);
+  writeFileSync(
+    join(contender.worktreePath, "unseen.txt"),
+    "A commit that was not in the displayed Changes.\n",
+  );
+  execFileSync("git", ["-C", contender.worktreePath, "add", "unseen.txt"]);
+  execFileSync("git", ["-C", contender.worktreePath, "commit", "-m", "Unreviewed change"]);
+  const before = await api.call<FlowRunView>("GET", `/api/flow-runs/${run.id}`);
+  const sent = page.waitForRequest(
+    (r) => r.method() === "POST" && r.url().endsWith(`/flow-runs/${run.id}/pick`),
+  );
+  await pick.focus();
+  await page.keyboard.press("Enter");
+  expect((await sent).postDataJSON()).toMatchObject({
+    expectedRevision: waiting.revision,
+    taskId: id,
+    headSha: reviewed.headSha,
+    baseSha: reviewed.baseSha,
+  });
+  await expect(page.getByRole("alert")).toContainText("This contender changed since it was shown.");
+  expect(await api.call<FlowRunView>("GET", `/api/flow-runs/${run.id}`)).toEqual(before);
+  expect(
+    execFileSync("git", ["-C", parent.worktreePath, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim(),
+  ).toBe(reviewed.baseSha);
+  await expect(pick).toBeFocused();
+  await page.getByRole("button", { name: /Added:unseen.txt|Added: unseen.txt/ }).click();
+  await expect(page.getByRole("figure", { name: "Changes to unseen.txt" })).toContainText(
+    "A commit that was not in the displayed Changes.",
+  );
+  await shoot(page, "36-race-refreshed-review");
+  await pick.click();
+  await expect(page.getByRole("slider", { name: "Replay time" })).toBeVisible();
 });

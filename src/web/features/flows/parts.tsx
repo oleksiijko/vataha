@@ -1,9 +1,10 @@
-import type { Agent, FlowRun } from "@shared/contracts";
+import type { Agent, Attention, FlowRun } from "@shared/contracts";
 import { Link, matchRoutes } from "react-router";
 import { routes } from "@/app/routes";
 import { Badge } from "@/ui/badge";
 import { Field } from "@/ui/field";
 import { fieldClass } from "@/ui/input";
+import { statusLabel } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 
 export function AgentPicker({
@@ -41,7 +42,9 @@ export function AgentPicker({
   );
 }
 
-export function RunStatus({ run }: { run: FlowRun }) {
+export function RunStatus({ run, attention }: { run: FlowRun; attention?: Attention }) {
+  if (run.status === "running" && attention)
+    return <Badge variant="warning">{statusLabel("needs_you", attention)}</Badge>;
   switch (run.status) {
     case "running":
       return <Badge variant="info">Working</Badge>;

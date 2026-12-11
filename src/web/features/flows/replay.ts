@@ -1,4 +1,13 @@
-import type { FlowEvent, FlowGraph, FlowReplayEntry, FlowRun, Item, Task } from "@shared/contracts";
+import type {
+  Attention,
+  FlowEvent,
+  FlowGraph,
+  FlowReplayEntry,
+  FlowRun,
+  Item,
+  Task,
+} from "@shared/contracts";
+import { edgeFor } from "@shared/flow-graph";
 
 export type BlockState =
   | "pending"
@@ -10,6 +19,7 @@ export type BlockState =
   | "stopped";
 export interface ReplayState {
   blocks: Record<string, BlockState>;
+  attention: Record<string, Attention>;
   tasks: Record<string, string[]>;
   edges: Record<string, number>;
 }
@@ -21,14 +31,23 @@ export function stateAt(
   at: number,
   tasks: readonly Pick<Task, "id" | "flowBlockId">[] = [],
 ): ReplayState {
-  const state: ReplayState = { blocks: {}, tasks: {}, edges: {} };
+  const state: ReplayState = { blocks: {}, attention: {}, tasks: {}, edges: {} };
   const blockForTask = new Map(tasks.map((task) => [task.id, task.flowBlockId]));
   let previous: string | null = null;
+  const resolved = new Set<string>();
+  const choose = (id: string, choice: string, eventId: number) => {
+    const edge = edgeFor(graph, id, choice);
+    if (edge) state.edges[edge.id] = eventId;
+    resolved.add(id);
+  };
   const enter = (id: string, eventId: number) => {
-    if (previous && previous !== id) {
-      const edge = graph.edges.find((edge) => edge.from === previous && edge.to === id);
+    if (previous && previous !== id && !resolved.has(previous)) {
+      // A destination alone cannot distinguish two ports leading to the same block.
+      const matches = graph.edges.filter((edge) => edge.from === previous && edge.to === id);
+      const edge = matches.length === 1 ? matches[0] : undefined;
       if (edge) state.edges[edge.id] = eventId;
     }
+    resolved.delete(id);
     previous = id;
   };
   const ordered = entries
@@ -85,21 +104,23 @@ export function stateAt(
         break;
       case "block_finished":
         state.blocks[id] = "done";
+        if (event.data.next) choose(id, event.data.next, event.id);
         if (event.data.taskId && !state.tasks[id]?.includes(event.data.taskId)) {
           state.tasks[id] = [...(state.tasks[id] ?? []), event.data.taskId];
         }
         break;
       case "approved":
+        state.blocks[id] = "done";
+        break;
       case "picked":
         state.blocks[id] = "done";
+        if (graph.blocks.find((block) => block.id === id)?.type !== "race")
+          choose(id, event.data.choice, event.id);
         break;
       case "decided": {
         enter(id, event.id);
         state.blocks[id] = "done";
-        const edge = graph.edges.find(
-          (edge) => edge.from === id && edge.label === event.data.label,
-        );
-        if (edge) state.edges[edge.id] = event.id;
+        choose(id, event.data.label, event.id);
         break;
       }
       default:
@@ -110,7 +131,11 @@ export function stateAt(
 }
 
 /** The live snapshot wins while its matching event read is still in flight. */
-export function liveState(run: FlowRun, events: readonly FlowEvent[]): ReplayState {
+export function liveState(
+  run: FlowRun,
+  events: readonly FlowEvent[],
+  tasks: readonly Pick<Task, "id" | "status" | "attention">[] = [],
+): ReplayState {
   const state = stateAt(
     run.snapshot,
     events.map((event) => ({ source: "flow", at: event.createdAt, event })),
@@ -131,6 +156,16 @@ export function liveState(run: FlowRun, events: readonly FlowEvent[]): ReplaySta
   for (const active of run.state.active) {
     state.blocks[active.blockId] = "active";
     state.tasks[active.blockId] = active.taskIds;
+    const attention = tasks.find(
+      (task) =>
+        active.taskIds.includes(task.id) &&
+        task.status === "needs_you" &&
+        (task.attention?.kind === "permission" || task.attention?.kind === "question"),
+    )?.attention;
+    if (attention) {
+      state.blocks[active.blockId] = "blocked";
+      state.attention[active.blockId] = attention;
+    }
   }
   if (run.state.waiting) state.blocks[run.state.waiting.blockId] = "blocked";
   if (run.state.blocked)
@@ -138,6 +173,15 @@ export function liveState(run: FlowRun, events: readonly FlowEvent[]): ReplaySta
       run.state.blocked.kind === "debate" || run.state.blocked.kind === "max_steps"
         ? "blocked"
         : "failed";
+  // Stopped runs deliberately retain active tasks for inspection. A failed replay fetch
+  // must not turn that historical bookkeeping back into live work.
+  if (run.status === "stopped" || run.status === "completed") {
+    state.attention = {};
+    for (const [id, value] of Object.entries(state.blocks)) {
+      if (value === "active" || value === "blocked" || value === "failed")
+        state.blocks[id] = run.status === "stopped" ? "stopped" : "done";
+    }
+  }
   return state;
 }
 

@@ -51,6 +51,7 @@ import {
   autoLayout,
   type BlockEdge,
   type BlockNode,
+  blockSummary,
   fromCanvas,
   mergeEdges,
   mergeNodes,
@@ -110,6 +111,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [runOpen, setRunOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
   const [failure, setFailure] = useState<unknown>(null);
   const [serverProblems, setServerProblems] = useState<string[]>([]);
   const [reloadOpen, setReloadOpen] = useState(false);
@@ -125,6 +127,10 @@ function FlowEditor({ flow }: { flow: Flow }) {
     [nodes, edges, startBlockId, maxSteps],
   );
   const serialized = JSON.stringify({ name, graph });
+  const dragging = nodes.some((node) => node.dragging);
+  let editLockReason: string | undefined;
+  if (saving) editLockReason = "Saving…";
+  else if (dragging) editLockReason = "Finish moving the block first";
   // Native validity must follow fields removed by a graph edit or remounted by a resize.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these values identify the rendered form
   useLayoutEffect(() => {
@@ -133,6 +139,11 @@ function FlowEditor({ flow }: { flow: Flow }) {
   const dirty =
     invalidInputs || serialized !== JSON.stringify({ name: saved.name, graph: saved.graph });
   const conflict = flow.revision > saved.revision;
+  let saveReason: string | undefined;
+  if (invalidInputs) saveReason = "Correct the highlighted field first";
+  else if (conflict) saveReason = "Reload the changed flow first";
+  else if (!dirty) saveReason = "All changes saved";
+  else if (!name.trim()) saveReason = "Name the flow first";
   const [history, setHistory] = useState<GraphHistory>({
     past: [],
     current: serialized,
@@ -172,12 +183,13 @@ function FlowEditor({ flow }: { flow: Flow }) {
     }
   });
   useEffect(() => {
+    if (dragging) return;
     const timer = setTimeout(
       () => setHistory((current) => recordGraph(current, serialized)),
       HISTORY_SETTLE_MS,
     );
     return () => clearTimeout(timer);
-  }, [serialized]);
+  }, [serialized, dragging]);
 
   function restore(next: { name: string; graph: FlowGraph }) {
     setInvalidInputs(false);
@@ -192,12 +204,14 @@ function FlowEditor({ flow }: { flow: Flow }) {
     select((id) => (next.graph.blocks.some((block) => block.id === id) ? id : null));
   }
   function travel(direction: "undo" | "redo") {
+    if (savingNow.current || dragging) return;
     const next = travelHistory(recordGraph(history, serialized), direction);
     setHistory(next);
     // History only contains states serialized by this editor, never external input.
     restore(JSON.parse(next.current) as { name: string; graph: FlowGraph });
   }
   function removeSelected() {
+    if (savingNow.current) return;
     setHistory((current) => recordGraph(current, serialized));
     setInvalidInputs(false);
     const removed = new Set(
@@ -247,6 +261,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
         .catch((error: unknown) => toastFailure("Could not fit the canvas", error));
   }
   function add(type: Block["type"]) {
+    if (savingNow.current) return;
     if (!validPanel()) return;
     setHistory((current) => recordGraph(current, serialized));
     const block = newBlock(type, newId(), graph, agents[0]?.id ?? "unassigned");
@@ -258,7 +273,8 @@ function FlowEditor({ flow }: { flow: Flow }) {
     requestAnimationFrame(fit);
   }
   async function save() {
-    if (saving || conflict || !validPanel()) return;
+    if (savingNow.current || dragging || conflict || !validPanel()) return;
+    savingNow.current = true;
     setSaving(true);
     setFailure(null);
     setServerProblems([]);
@@ -277,6 +293,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
       if (parsed.success) setServerProblems(parsed.data.problems);
       await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
     } finally {
+      savingNow.current = false;
       setSaving(false);
     }
   }
@@ -303,6 +320,8 @@ function FlowEditor({ flow }: { flow: Flow }) {
       key={draftRevision}
       ref={panelFields}
       disabled={saving}
+      aria-disabled={saving}
+      aria-description={saving ? "Saving…" : undefined}
       className="min-w-0"
       onChange={() => setInvalidInputs(Boolean(panelFields.current?.querySelector(":invalid")))}
     >
@@ -313,17 +332,21 @@ function FlowEditor({ flow }: { flow: Flow }) {
           graph={graph}
           agents={agents}
           onChange={(block) => {
+            if (savingNow.current) return;
             setNodes((current) =>
               current.map((node) => (node.id === block.id ? { ...node, data: { block } } : node)),
             );
             setServerProblems([]);
           }}
           onEdges={(next) => {
+            if (savingNow.current) return;
             setHistory((current) => recordGraph(current, serialized));
             setEdges((current) => mergeEdges(current, { ...graph, edges: next }));
             setServerProblems([]);
           }}
-          onStart={() => setStartBlockId(selected.id)}
+          onStart={() => {
+            if (!savingNow.current) setStartBlockId(selected.id);
+          }}
           onDelete={removeSelected}
           onBack={() => selectBlock(null)}
         />
@@ -332,7 +355,9 @@ function FlowEditor({ flow }: { flow: Flow }) {
           onAdd={add}
           count={nodes.length}
           maxSteps={maxSteps}
-          onMaxSteps={setMaxSteps}
+          onMaxSteps={(value) => {
+            if (!savingNow.current) setMaxSteps(value);
+          }}
         />
       )}
     </fieldset>
@@ -351,6 +376,8 @@ function FlowEditor({ flow }: { flow: Flow }) {
           value={name}
           maxLength={NAME_MAX}
           disabled={saving}
+          aria-disabled={saving}
+          aria-description={saving ? "Saving…" : undefined}
           onChange={(event) => setName(event.target.value)}
         />
         <CanvasFloorSwitch flowId={flow.id} />
@@ -379,10 +406,12 @@ function FlowEditor({ flow }: { flow: Flow }) {
             <>
               <IconButton
                 label="Undo"
+                aria-description={saving ? "Saving…" : undefined}
                 disabledReason={
-                  !history.past.length && history.current === serialized
+                  editLockReason ??
+                  (!history.past.length && history.current === serialized
                     ? "Nothing to undo"
-                    : undefined
+                    : undefined)
                 }
                 onClick={() => travel("undo")}
               >
@@ -390,15 +419,20 @@ function FlowEditor({ flow }: { flow: Flow }) {
               </IconButton>
               <IconButton
                 label="Redo"
-                disabledReason={!history.future.length ? "Nothing to redo" : undefined}
+                aria-description={saving ? "Saving…" : undefined}
+                disabledReason={
+                  editLockReason ?? (!history.future.length ? "Nothing to redo" : undefined)
+                }
                 onClick={() => travel("redo")}
               >
                 <Redo2 />
               </IconButton>
               <IconButton
                 label="Auto layout"
-                disabledReason={!nodes.length ? "Add a block first" : undefined}
+                aria-description={saving ? "Saving…" : undefined}
+                disabledReason={editLockReason ?? (!nodes.length ? "Add a block first" : undefined)}
                 onClick={() => {
+                  if (savingNow.current) return;
                   setHistory((current) => recordGraph(current, serialized));
                   const measured = new Map(
                     nodes.flatMap((node) =>
@@ -420,19 +454,8 @@ function FlowEditor({ flow }: { flow: Flow }) {
               </IconButton>
               <IconButton
                 label="Save flow"
-                disabledReason={
-                  saving
-                    ? "Saving…"
-                    : invalidInputs
-                      ? "Correct the highlighted field first"
-                      : conflict
-                        ? "Reload the changed flow first"
-                        : !dirty
-                          ? "All changes saved"
-                          : !name.trim()
-                            ? "Name the flow first"
-                            : undefined
-                }
+                data-save-state={saving ? "saving" : dirty ? "unsaved" : "saved"}
+                disabledReason={editLockReason ?? saveReason}
                 onClick={() => void save()}
               >
                 {dirty ? <Save /> : <Check />}
@@ -452,6 +475,49 @@ function FlowEditor({ flow }: { flow: Flow }) {
           className="flex flex-wrap items-center gap-2 border-b border-border bg-warning-tint px-4 py-2 text-meta"
         >
           Changed in another window.
+          <details className="w-full">
+            <summary className="cursor-pointer">Review current flow</summary>
+            <div className="mt-2 grid max-h-48 gap-2 overflow-y-auto rounded-md border border-border bg-surface p-3">
+              <h2 className="font-medium text-ui">{flow.name}</h2>
+              {flow.graph.blocks
+                .filter(
+                  (block) =>
+                    JSON.stringify(block) !==
+                    JSON.stringify(saved.graph.blocks.find((before) => before.id === block.id)),
+                )
+                .map((block) => (
+                  <div key={block.id}>
+                    <h3 className="font-medium">{block.name}</h3>
+                    <p>{blockSummary(block, agents)}</p>
+                    {"prompt" in block && (
+                      <p className="whitespace-pre-wrap break-words">{block.prompt}</p>
+                    )}
+                    {"instructions" in block && (
+                      <p className="whitespace-pre-wrap break-words">{block.instructions}</p>
+                    )}
+                  </div>
+                ))}
+              {saved.graph.blocks
+                .filter((block) => !flow.graph.blocks.some((current) => current.id === block.id))
+                .map((block) => (
+                  <p key={block.id}>Removed {block.name}</p>
+                ))}
+              {JSON.stringify(flow.graph.edges) !== JSON.stringify(saved.graph.edges) && (
+                <p>Connections changed.</p>
+              )}
+              {flow.graph.startBlockId !== saved.graph.startBlockId && (
+                <p>
+                  Starts at{" "}
+                  {flow.graph.blocks.find((block) => block.id === flow.graph.startBlockId)?.name ??
+                    "no block"}
+                  .
+                </p>
+              )}
+              {flow.graph.maxSteps !== saved.graph.maxSteps && (
+                <p>At most {flow.graph.maxSteps} steps.</p>
+              )}
+            </div>
+          </details>
           <Button variant="outline" size="sm" onClick={() => setReloadOpen(true)}>
             Reload flow
           </Button>
@@ -473,6 +539,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
               nodes={nodes}
               edges={edges}
               onNodesChange={onNodesChange}
+              onNodeDragStart={() => setHistory((current) => recordGraph(current, serialized))}
               onEdgesChange={onEdgesChange}
               problems={problems}
               readOnly={saving}
@@ -481,6 +548,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
               }}
               onSelect={selectBlock}
               onConnect={({ source, target }) => {
+                if (savingNow.current) return;
                 setHistory((current) => recordGraph(current, serialized));
                 const block = graph.blocks.find((block) => block.id === source);
                 const ports =

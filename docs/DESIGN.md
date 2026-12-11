@@ -601,11 +601,14 @@ editor, run history, live run, race picker and replay are implemented.
 - **Save flow** is a secondary toolbar icon. Run names the problem while a
   draft is unsaved or invalid. Navigation and browser unload guard edits;
   changes from another window offer **Reload flow** instead of overwriting the
-  local draft. Native field validity keeps an invalid numeric draft visible
+  local draft. A rejected save keeps the draft and offers **Review current flow**
+  with the changed blocks and current prompts. Save locks fields, Undo, Redo,
+  Auto layout and canvas mutations until the write finishes. Native field validity keeps an invalid numeric draft visible
   until it is corrected or explicitly discarded by undo or navigation.
 - Undo/redo stores serialized graphs after 350 ms without changes and adds
   checkpoints before structural edits, so a quick Delete can be undone by
-  itself. Auto layout handles branches, cycles and disconnected blocks.
+  itself. Recording pauses during a drag; one completed move is one undo step.
+  Auto layout handles branches, cycles and disconnected blocks.
   Keyboard connections use **Connect to** and **Label** in block settings.
   Enter/Space opens a focused block; Delete/Backspace ignore fields and layers.
 - Templates ask only for role assignments. Research starts with two researchers;
@@ -618,13 +621,25 @@ editor, run history, live run, race picker and replay are implemented.
   navigates to `/?prompt=Create%20a%20flow%20that%20`; Home displays that draft.
   The setup-chat stream still owns sending and generating a flow; the draft
   does not claim that chat is available.
+- Consent actions ignore repeated clicks from the same gesture and remain inert
+  for 600 ms after a new decision arrives. Pending requests also guard against
+  duplicates. Refusals preserve keyboard focus; transitions focus the next action
+  or the run heading. Long approval prompts and objections scroll above the
+  actions, including at 390 px.
+- Child permissions and questions show **Needs an answer** on the block and run,
+  using the board's status language. Retained active entries in a stopped run
+  never pulse, even when replay fails to load. Race Picks carry the head and
+  comparison base shown in Changes; a refusal refreshes the review before another
+  pick is possible.
 - Replay loads the paged event history before enabling its scrubber. It uses
   task creation events to include late judges and critics and filters room
   messages by time. The core stores only the latest version of each transcript
   item, so items changed after the selected moment are hidden with a short
   notice. Exact partial-message playback requires timestamped item revisions
   or persisted deltas from the core. Existing events without a blocked `kind`
-  retain the older failure presentation.
+  retain the older failure presentation. Edges follow recorded port decisions;
+  parallel edges to one block do not imply both were taken. The badge says
+  **Final result** while the scrubber shows an earlier moment.
 
 Verified with the real core and fake engines: template creation, save/reload,
 all settings, validation, approval, race pick, retry/skip/stop and refusal text,
