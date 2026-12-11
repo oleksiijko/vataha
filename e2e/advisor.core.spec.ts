@@ -40,6 +40,31 @@ async function noOverflow(page: Page) {
   );
 }
 
+for (const decision of ["Approve", "Reject"] as const) {
+  test(`keyboard ${decision} returns focus to Project file`, async ({ page, request }) => {
+    const api = core(request);
+    const scope = projectSchema.parse(
+      await api.call("POST", "/api/projects", {
+        name: `Focus ${decision}`,
+        path: tempDir("review-focus-"),
+      }),
+    );
+    mkdirSync(join(scope.path, ".vataha"));
+    writeFileSync(
+      join(scope.path, ".vataha/project.json"),
+      JSON.stringify({ checkCommand: "bun test" }),
+    );
+    await openApp(page, `/projects/${scope.id}?view=settings`, { sample: false });
+    const card = page.getByTestId("config-review");
+    await card.getByRole("button", { name: decision, exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(card).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Project file", exact: true })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "About the project file" })).toBeFocused();
+  });
+}
+
 for (const target of ["note", "rule"] as const) {
   test(`${target} deletion keeps the core's 502 details and permits a retry`, async ({
     page,

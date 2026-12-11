@@ -6,12 +6,13 @@ import {
 } from "@shared/config";
 import { describeRule, formatLimit } from "@shared/config-display";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { readAgain } from "@/lib/data";
 import { describeFailure, type Failure } from "@/lib/failure";
 import type { GuardedAction } from "@/lib/guarded-action";
+import { useKeepFocus } from "@/lib/keep-focus";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { CopyButton } from "@/ui/copy-button";
@@ -38,6 +39,8 @@ export function ProjectFileSection({
   onRefresh: () => void;
   actionGuard: GuardedAction;
 }) {
+  const section = useRef<HTMLElement>(null);
+  useKeepFocus(section);
   const client = useQueryClient();
   const [failure, setFailure] = useState<Failure | null>(null);
   const save = () =>
@@ -70,7 +73,7 @@ export function ProjectFileSection({
   for (const [index, rule] of (file.rules ?? []).entries())
     entries.push({ label: `Rule ${index + 1}`, value: describeRule(rule) });
   return (
-    <section aria-labelledby="project-file-title" className="grid gap-4">
+    <section ref={section} aria-labelledby="project-file-title" className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="project-file-title" className="text-title-sm">
           Project file
@@ -107,7 +110,11 @@ export function ProjectFileSection({
       ) : (
         <p className="text-ui text-muted-foreground">Using default settings.</p>
       )}
-      {config.review && <ConfigReviewCard review={config.review} actionGuard={guard} />}
+      {config.review && (
+        <div data-focus-row={`config-review-${config.projectId}`}>
+          <ConfigReviewCard review={config.review} actionGuard={guard} />
+        </div>
+      )}
       {failure && (
         <div role="alert" className="text-ui text-danger-foreground">
           <FailureMessage failure={failure} />
