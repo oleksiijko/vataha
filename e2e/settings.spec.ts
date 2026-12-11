@@ -1036,7 +1036,7 @@ test.describe("settings screenshots", () => {
         await shot("project-detail");
         await page.getByRole("button", { name: "More for Acme web" }).click();
         await page.getByRole("menuitem", { name: "Remove project…" }).click();
-        await shot("dialog-remove-project", page.getByRole("dialog"));
+        await shot("dialog-remove-project", page.getByRole("alertdialog"));
       });
     }
   }
