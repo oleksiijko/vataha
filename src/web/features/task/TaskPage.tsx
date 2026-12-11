@@ -37,6 +37,7 @@ import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Conversation, type ConversationHandle } from "./Conversation";
 import { Inspector, type InspectorTab, useMediaQuery } from "./Inspector";
+import { PullRequestDialog } from "./PullRequestDialog";
 import { ConversationSkeleton, TaskSkeleton } from "./skeletons";
 import { INSPECTOR_SHORTCUT, STOP_SHORTCUT, TaskHeader } from "./TaskHeader";
 import {
@@ -178,6 +179,13 @@ function TaskView({ task }: { task: Task }) {
     }
   }, [statusKey, task, wide]);
   const toggleInspector = useCallback(() => setInspectorOpen((open) => !open), []);
+  // The pull request dialog lives here: the inspector remounts when the window crosses WIDE.
+  const [pullRequestFrom, setPullRequestFrom] = useState<HTMLElement | null>(null);
+  const [pullRequestOpen, setPullRequestOpen] = useState(false);
+  const openPullRequest = useCallback((from: HTMLElement) => {
+    setPullRequestFrom(from);
+    setPullRequestOpen(true);
+  }, []);
 
   // ─── Keyboard ───────────────────────────────────────────────────────────────────────────
   const composer = useRef<ComposerHandle>(null);
@@ -307,6 +315,8 @@ function TaskView({ task }: { task: Task }) {
       partial={session.hasMore}
       tab={tab === "room" && !task.roomId ? "changes" : tab}
       onTabChange={setTab}
+      actions={actions}
+      onOpenPullRequest={openPullRequest}
     />
   );
 
@@ -424,6 +434,14 @@ function TaskView({ task }: { task: Task }) {
             <div className="flex min-h-0 flex-1 flex-col pr-10">{inspector}</div>
           </SheetContent>
         </Sheet>
+      )}
+      {task.branch && (
+        <PullRequestDialog
+          task={task}
+          open={pullRequestOpen}
+          onOpenChange={setPullRequestOpen}
+          opener={pullRequestFrom}
+        />
       )}
       <div role="status" aria-live="polite" className="sr-only" data-testid="announcer">
         {announcement}

@@ -23,6 +23,8 @@ import { graphProblems } from "./flows/graph";
 import { flowRoutes, registerFlowTools } from "./flows/routes";
 import { createFlowRunner, type FlowRunner } from "./flows/runner";
 import { createFlowStore, type FlowStore } from "./flows/store";
+import { gitRoutes } from "./git/routes";
+import { createGitService, type GitService } from "./git/service";
 import { loadOrCreateToken } from "./http/auth";
 import { metaRoutes } from "./http/meta";
 import { startServer } from "./http/server";
@@ -37,6 +39,7 @@ import { registerCrewTools } from "./mcp/tools-crew";
 import { createNoteService } from "./notes/notes";
 import { noteRoutes, registerNoteTools } from "./notes/routes";
 import { bunChildArgs } from "./platform/bun-child";
+import { envFileRefusal } from "./platform/env-files";
 import { onStopSignal } from "./platform/process";
 import { createPermissionPolicy } from "./policy/policy";
 import { createRoomService, type Rooms } from "./rooms/rooms";
@@ -66,6 +69,12 @@ export interface CoreConfig {
   uiDir: string | null;
   /** The Vite dev server's origin (VATAHA_DEV_UI); allowed to call the core in development. */
   devUiOrigin: string | null;
+  /**
+   * VATAHA_GITHUB_API_URL: a GitHub REST API on this computer called instead of
+   * api.github.com (tests point it at a fake). With it set, the GitHub CLI's token is never
+   * read.
+   */
+  githubApiUrl?: string | null;
 }
 
 export interface Core {
@@ -95,6 +104,8 @@ export interface CoreRuntime {
   /** Running flows (section 10). */
   flowRuns: FlowRunner;
   assemblies: AssemblyService;
+  /** Commit, push, pull requests and git status (section 21). */
+  git: GitService;
 }
 
 export interface ServiceContext {
@@ -131,13 +142,32 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
       `VATAHA_DEV_UI must be an origin like http://127.0.0.1:5174, got "${devUiOrigin}"`,
     );
   }
+  const githubApiUrl = env.VATAHA_GITHUB_API_URL?.trim() || null;
+  if (githubApiUrl !== null && !isLoopbackUrl(githubApiUrl)) {
+    throw new Error(
+      `VATAHA_GITHUB_API_URL is for tests and must point at this computer (http or https on 127.0.0.1, localhost or [::1]), got "${githubApiUrl}"`,
+    );
+  }
   return {
     // Development keeps its own data so an unfinished migration never touches ~/.vataha.
     dataDir: resolveDataDir(env, join(homedir(), devUiOrigin ? ".vataha-dev" : ".vataha")),
     port,
     uiDir: devUiOrigin ? null : BUILT_UI_DIR,
     devUiOrigin: devUiOrigin ? new URL(devUiOrigin).origin : null,
+    githubApiUrl,
   };
+}
+
+/** The token travels to this URL: a test API on this computer, never another host. */
+function isLoopbackUrl(raw: string): boolean {
+  if (!URL.canParse(raw)) return false;
+  const url = new URL(raw);
+  return (
+    !url.username &&
+    !url.password &&
+    ["http:", "https:"].includes(url.protocol) &&
+    ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+  );
 }
 
 /** Opens the database, applies migrations, starts every service and serves HTTP and the WebSocket. */
@@ -149,6 +179,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let advisor: Advisor | null = null;
   let flowRuns: FlowRunner | null = null;
   let assemblies: AssemblyService | null = null;
+  let gitService: GitService | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
     // Writes the empty config every Bun child reads instead of its task folder's; each
@@ -219,6 +250,15 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       engines,
     });
     tasks = taskRuntime;
+    const git = createGitService({
+      db,
+      bus,
+      tasks: taskRuntime,
+      githubApiUrl: config.githubApiUrl ?? null,
+      appOpen: () => hub.clients() > 0,
+      followsRules: (engineId) => engines.get(engineId)?.followsRules ?? true,
+    });
+    gitService = git;
     // A raised limit of working tasks starts waiting tasks at once.
     projectConfig.onChange((projectId) => taskRuntime.releaseSlots(projectId));
     const roomService = createRoomService({
@@ -279,6 +319,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       rooms: roomService,
       engines,
       settingsFor: projectConfig.settingsFor,
+      pullRequests: git,
     });
     assemblies = assemblyService;
     taskRuntime.attachAssembly(assemblyService);
@@ -298,6 +339,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
       ...assemblyRoutes({ db, assemblies: assemblyService }),
+      ...gitRoutes({ git }),
       ...roomRoutes({ rooms: roomService }),
       ...flowRoutes({ store: flows, runner: flowRunner }),
       ...connectionRoutes({ connections }),
@@ -349,10 +391,12 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         flows,
         flowRuns: flowRunner,
         assemblies: assemblyService,
+        git,
       },
       async stop() {
         try {
           setup.dispose();
+          git.dispose();
           flowRunner.dispose();
           advisorService.dispose();
           roomService.dispose();
@@ -366,6 +410,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       },
     };
   } catch (error) {
+    gitService?.dispose();
     flowRuns?.dispose();
     advisor?.dispose();
     await assemblies?.dispose();
@@ -399,6 +444,8 @@ export async function serveUntilSignal(config: CoreConfig): Promise<Core> {
 
 if (import.meta.main) {
   try {
+    const refusal = envFileRefusal(process.cwd(), process.execArgv);
+    if (refusal) throw new Error(refusal);
     const core = await serveUntilSignal(configFromEnv());
     console.log(`Vataha core on ${core.url} (data in ${core.config.dataDir})`);
     console.log(`Open ${core.uiUrl}`);

@@ -22,7 +22,7 @@
   },
   "scripts": {
     "dev": "bun run --parallel dev:core dev:web",
-    "dev:core": "VATAHA_DEV_UI=http://127.0.0.1:5174 bun --watch src/core/main.ts",
+    "dev:core": "VATAHA_DEV_UI=http://127.0.0.1:5174 bun --no-env-file --watch src/core/main.ts",
     "dev:web": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",

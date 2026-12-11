@@ -15,11 +15,7 @@ import type {
   Session,
   Task,
 } from "@shared/contracts";
-import {
-  ASSEMBLY_PULL_REQUEST_BODY_MAX,
-  CHECK_OUTPUT_TAIL_BYTES,
-  LANDING_ATTEMPTS,
-} from "@shared/limits";
+import { CHECK_OUTPUT_TAIL_BYTES, LANDING_ATTEMPTS, PULL_REQUEST_BODY_MAX } from "@shared/limits";
 import { overlapMetric } from "../advisor/metrics";
 import type { Bus } from "../bus";
 import { planCopies } from "../config/copy-files";
@@ -36,6 +32,7 @@ import {
   listTasks,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
+import type { GitService } from "../git/service";
 import { HttpError } from "../http/server";
 import { isInside, isSameOrInside } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
@@ -64,8 +61,8 @@ export interface AssemblyDeps {
   dataDir: string;
   engines: Pick<EngineRegistry, "get">;
   settingsFor?: (project: Project) => ProjectSettings;
-  /** The git stream supplies this when it is available; no token or CLI lookup here. */
-  openPullRequest?: (taskId: string, draft: { title: string; body: string }) => Promise<Task>;
+  /** The git service owns remote validation, credentials, pushing and PR metadata. */
+  pullRequests?: Pick<GitService, "draft" | "openPullRequest">;
 }
 
 const refusal = (message: string) => new HttpError(409, message);
@@ -987,6 +984,18 @@ export function createAssemblyService(deps: AssemblyDeps) {
     )
       blocked = text.CAS_TEXT;
     const allPartsProblem = blocked;
+    let pullRequestProblem = allPartsProblem;
+    if (!pullRequestProblem) {
+      if (!deps.pullRequests) pullRequestProblem = "The pull request service is unavailable.";
+      else {
+        try {
+          await deps.pullRequests.draft(assemblyId);
+        } catch (error) {
+          if (!(error instanceof HttpError)) throw error;
+          pullRequestProblem = error.message;
+        }
+      }
+    }
     if (!blocked && (!base || !(await git.isAncestor(repo.root, base, assembly.verifiedTip))))
       blocked = "Update from base first.";
     if (!blocked && (await git.currentBranch(repo.root)) !== assembly.baseBranch)
@@ -1011,13 +1020,11 @@ export function createAssemblyService(deps: AssemblyDeps) {
       commits,
       merge: { blocked },
       pullRequest: {
-        blocked:
-          allPartsProblem ??
-          (deps.openPullRequest ? null : "Pull requests come with the git stream"),
+        blocked: pullRequestProblem,
         title: task.title,
         body: [assembly.contract, "Landed work", ...logLines]
           .join("\n\n")
-          .slice(0, ASSEMBLY_PULL_REQUEST_BODY_MAX),
+          .slice(0, PULL_REQUEST_BODY_MAX),
       },
     };
   }
@@ -1411,8 +1418,9 @@ export function createAssemblyService(deps: AssemblyDeps) {
           const preview = await finishPreview(assemblyId);
           if (input.way === "pull_request") {
             if (preview.pullRequest.blocked) throw refusal(preview.pullRequest.blocked);
-            if (!deps.openPullRequest) throw refusal("Pull requests come with the git stream");
-            return await deps.openPullRequest(assemblyId, {
+            if (!deps.pullRequests) throw refusal("The pull request service is unavailable.");
+            return await deps.pullRequests.openPullRequest(assemblyId, {
+              base: get(assemblyId).baseBranch,
               title: input.title ?? preview.pullRequest.title,
               body: input.body ?? preview.pullRequest.body,
             });

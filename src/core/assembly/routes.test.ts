@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Agent, Assembly, Project, Task } from "@shared/contracts";
@@ -62,6 +62,59 @@ test("both Finish ways require the verified tip the user reviewed", async () => 
     expect(rejected.error).toContain("changed");
   }
   expect(await headOf(h.repo)).toBe(assembly.verifiedTip);
+});
+
+test("PR Finish delegates the reviewed draft and base to git and returns current Task metadata", async () => {
+  const h = await harness();
+  const assembly = await h.create();
+  for (const part of assembly.parts)
+    await h.core.services.assemblies.exclude(assembly.taskId, part.taskId);
+  const draft = spyOn(h.core.services.git, "draft").mockResolvedValue({
+    title: "Git draft",
+    body: "Git body",
+    base: "main",
+  });
+  const open = spyOn(h.core.services.git, "openPullRequest").mockImplementation(async (id) =>
+    h.core.services.tasks.setGit(id, {
+      git: {
+        state: "pr_open",
+        uncommitted: 0,
+        unpushed: 0,
+        behind: 0,
+        pushed: true,
+        remote: { host: "github.com", provider: "github" },
+      },
+      pullRequest: {
+        provider: "github",
+        number: 23,
+        url: "https://github.com/test/app/pull/23",
+        repo: "test/app",
+        base: "main",
+        title: "Reviewed title",
+        state: "open",
+      },
+    }),
+  );
+  try {
+    const result = await h.call<Task>("POST", `/api/assemblies/${assembly.taskId}/finish`, {
+      way: "pull_request",
+      expectedTip: assembly.verifiedTip,
+      title: "Reviewed title",
+      body: "Reviewed body",
+    });
+    expect(open).toHaveBeenCalledWith(assembly.taskId, {
+      base: "main",
+      title: "Reviewed title",
+      body: "Reviewed body",
+    });
+    expect(result.pullRequest?.number).toBe(23);
+    expect(result.git?.state).toBe("pr_open");
+    expect(result.status).toBe("review");
+    expect(await headOf(h.repo)).toBe(assembly.verifiedTip);
+  } finally {
+    draft.mockRestore();
+    open.mockRestore();
+  }
 });
 
 async function harness(realSessions = false) {
@@ -296,7 +349,7 @@ test("creation refuses nonlocal bases and dependency cycles before making a card
   expect(listTasks(h.core.db)).toEqual([h.source]);
 });
 
-test("approved action routes expose dependencies, pause, pagination and the PR seam", async () => {
+test("approved action routes expose dependencies, pause, pagination and the git service refusal", async () => {
   const h = await harness();
   const a = await h.create();
   await h.call("PATCH", `/api/assemblies/${a.taskId}`, {
@@ -326,7 +379,7 @@ test("approved action routes expose dependencies, pause, pagination and the PR s
     { way: "pull_request", expectedTip: h.core.services.assemblies.get(a.taskId).verifiedTip },
     409,
   );
-  expect(result.error).toBe("Pull requests come with the git stream");
+  expect(result.error).toContain("no remote named origin");
   await h.call("DELETE", `/api/tasks/${a.taskId}?force=true`, undefined, 204);
   expect(await h.call("GET", "/api/assemblies")).toEqual([]);
   expect(getTask(h.core.db, h.source.id)?.archivedAt).toBeNull();

@@ -105,6 +105,8 @@ afterAll(() => {
 
 function task(over: Partial<Task>): Task {
   return {
+    git: null,
+    pullRequest: null,
     id: newId(),
     kind: "single",
     parentTaskId: null,

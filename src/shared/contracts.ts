@@ -209,6 +209,71 @@ export const taskEventSchema = z.discriminatedUnion("kind", [
 ]);
 export type TaskEvent = z.infer<typeof taskEventSchema>;
 
+// ─── Git and pull requests (section 21) ──────────────────────────────────────────────────
+
+/** The hosts whose pull requests Vataha opens; others come later (section 14). */
+export const gitProviderSchema = z.enum(["github"]);
+export type GitProvider = z.infer<typeof gitProviderSchema>;
+
+/** The repository's `origin`. */
+export const gitRemoteSchema = z.object({
+  /** origin's host, ssh aliases resolved; null when origin is a local path. */
+  host: z.string().nullable(),
+  /** null: pull requests for this host are not offered yet. */
+  provider: gitProviderSchema.nullable(),
+});
+export type GitRemote = z.infer<typeof gitRemoteSchema>;
+
+/**
+ * Where a task's branch stands. A merged or closed pull request comes first, then work not
+ * committed, then commits origin lacks, then an open pull request, then a pushed branch.
+ */
+export const taskGitStateSchema = z.enum([
+  "no_changes",
+  "uncommitted",
+  "committed",
+  /** origin's copy of the branch has commits the branch lost: history rewritten after a push. */
+  "diverged",
+  "pushed",
+  "pr_open",
+  "pr_merged",
+  "pr_closed",
+]);
+export type TaskGitState = z.infer<typeof taskGitStateSchema>;
+
+/** Read from git, never on every render: when a turn ends, after an action, on refresh. */
+export const taskGitSchema = z.object({
+  state: taskGitStateSchema,
+  /** Changed or new (not ignored) files in the worktree. */
+  uncommitted: count,
+  /** Commits on the branch that origin lacks, as far as this clone knows (no fetch). */
+  unpushed: count,
+  /** Commits origin's copy of the branch has that the branch lacks (`diverged` when > 0). */
+  behind: count,
+  /** Whether origin has the branch, as far as this clone knows. */
+  pushed: z.boolean(),
+  /** null without an `origin` remote. */
+  remote: gitRemoteSchema.nullable(),
+});
+export type TaskGit = z.infer<typeof taskGitSchema>;
+
+export const pullRequestStateSchema = z.enum(["open", "merged", "closed"]);
+export type PullRequestState = z.infer<typeof pullRequestStateSchema>;
+
+/** The pull request opened from a task; its state is read from the host while it is open. */
+export const pullRequestSchema = z.object({
+  provider: gitProviderSchema,
+  number: z.number().int().positive(),
+  url: z.url({ protocol: /^https$/ }),
+  /** "owner/name" on the host. */
+  repo: z.string().regex(/^(?!\.\.?\/)[\w.-]+\/(?!\.\.?$)[\w.-]+$/, "Not owner/name"),
+  /** The branch it merges into. */
+  base: z.string(),
+  title: z.string(),
+  state: pullRequestStateSchema,
+});
+export type PullRequest = z.infer<typeof pullRequestSchema>;
+
 export const taskSchema = z.object({
   id: idSchema,
   kind: taskKindSchema,
@@ -231,6 +296,9 @@ export const taskSchema = z.object({
   worktreePath: z.string().nullable(),
   roomId: idSchema.nullable(),
   flowBlockId: z.string().nullable(),
+  /** null until read for a task with a branch, and when the branch is gone. */
+  git: taskGitSchema.nullable(),
+  pullRequest: pullRequestSchema.nullable(),
   /** Summed over every turn of the task's sessions; null when the engine reports none. Not a column. */
   usage: usageSchema.nullable(),
   createdAt: timestampSchema,
@@ -1636,6 +1704,55 @@ export const sendMessageSchema = z.object({
 });
 export type SendMessage = z.infer<typeof sendMessageSchema>;
 
+/**
+ * Body of `POST /api/tasks/:id/pull-request`. Omitted fields take `pullRequestDraft(task)`
+ * (`src/shared/pull-request.ts`), which the dialog also shows.
+ */
+export const newPullRequestSchema = z.object({
+  title: titleInput.optional(),
+  body: z.string().trim().max(L.PULL_REQUEST_BODY_MAX).superRefine(visibleAs("text")).optional(),
+  /** The branch to merge into; the draft's base when left out. */
+  base: gitRefInput.optional(),
+});
+export type NewPullRequest = z.infer<typeof newPullRequestSchema>;
+
+/** `GET /api/tasks/:id/pull-request/draft`: what the pull request dialog starts from. */
+export const pullRequestDraftSchema = z.object({
+  title: z.string(),
+  body: z.string(),
+  base: z.string(),
+});
+export type PullRequestDraft = z.infer<typeof pullRequestDraftSchema>;
+
+/**
+ * `POST /api/tasks/:id/git/refresh`: the task as saved, and why its pull request could not be
+ * read from GitHub (null when it was, or when there is none). Local state is saved either way.
+ */
+export const gitRefreshSchema = taskSchema.extend({ github: z.string().nullable() });
+export type GitRefresh = z.infer<typeof gitRefreshSchema>;
+
+/** Body of `PUT /api/github/token`. Write-only: no route returns it. */
+export const githubTokenInputSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .min(1, "Required")
+    .max(L.GITHUB_TOKEN_MAX)
+    .regex(/^[\x21-\x7e]+$/, "A token is printable ASCII without spaces"),
+});
+export type GitHubTokenInput = z.infer<typeof githubTokenInputSchema>;
+
+/** `GET /api/github`, and what the token routes answer. Never the token itself. */
+export const githubAuthSchema = z.object({
+  /** Where the next GitHub call takes its token from; null when there is none. */
+  source: z.enum(["gh", "saved"]).nullable(),
+  /** Whether a token is saved in Settings. */
+  saved: z.boolean(),
+  /** Whether the GitHub CLI is installed. */
+  ghInstalled: z.boolean(),
+});
+export type GitHubAuth = z.infer<typeof githubAuthSchema>;
+
 /** `before` is an item seq; pages go backwards from the newest item. */
 export const itemsQuerySchema = pageQuery(z.coerce.number().int().nonnegative());
 export type ItemsQuery = z.infer<typeof itemsQuerySchema>;
@@ -1952,12 +2069,7 @@ export const finishAssemblySchema = z.discriminatedUnion("way", [
     way: z.literal("pull_request"),
     expectedTip: z.string().min(1),
     title: titleInput.optional(),
-    body: z
-      .string()
-      .trim()
-      .max(L.ASSEMBLY_PULL_REQUEST_BODY_MAX)
-      .superRefine(visibleAs("text"))
-      .optional(),
+    body: z.string().trim().max(L.PULL_REQUEST_BODY_MAX).superRefine(visibleAs("text")).optional(),
   }),
 ]);
 export type FinishAssembly = z.infer<typeof finishAssemblySchema>;

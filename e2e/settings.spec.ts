@@ -292,7 +292,8 @@ test.describe("settings, from injected state", () => {
     await expect(limits).toContainText(
       "Every agent whose engine can use connections gets every connection that is on (see above).",
     );
-    const github = page.getByRole("listitem").filter({ hasText: "GitHub" });
+    // The connection's row, not the GitHub section in the list of sections.
+    const github = page.getByRole("listitem").filter({ hasText: "server-github" });
     await expect(github).toContainText("npx -y @modelcontextprotocol/server-github");
     await expect(github).toContainText(
       "Agents whose engine can use connections · Secret set: GITHUB_TOKEN",
@@ -1033,7 +1034,9 @@ test.describe("settings screenshots", () => {
         await page.keyboard.press("Escape");
 
         await page.goto("/settings?section=connections");
-        await expect(page.getByText("GitHub", { exact: true })).toBeVisible();
+        await expect(
+          page.getByRole("list", { name: "Connections" }).getByText("GitHub", { exact: true }),
+        ).toBeVisible();
         await shot("connections");
         await page.getByRole("button", { name: "Add connection" }).click();
         await page.getByRole("button", { name: "Add variable" }).click();
