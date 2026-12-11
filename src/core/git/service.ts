@@ -225,6 +225,11 @@ export function createGitService(deps: GitServiceDeps): GitService {
     );
   }
 
+  /** An archived task is done with: nothing of it goes to origin or GitHub any more. */
+  function refuseArchived(task: Task): void {
+    if (task.archivedAt !== null) throw conflict("The task is archived.");
+  }
+
   /** An agent that cannot write files cannot commit: say so instead of sending the request. */
   function refuseReadOnlyAgent(task: Task): void {
     const access = db
@@ -584,7 +589,9 @@ export function createGitService(deps: GitServiceDeps): GitService {
 
     push(taskId) {
       return act(taskId, async () => {
-        const workspace = await mustWorkspace(mustTask(taskId));
+        const task = mustTask(taskId);
+        refuseArchived(task);
+        const workspace = await mustWorkspace(task);
         await pushIfNeeded(workspace, false);
         return savedOrGone(taskId, readLocal(taskId));
       });
@@ -592,6 +599,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
 
     async draft(taskId) {
       const task = mustTask(taskId);
+      refuseArchived(task);
       const workspace = await mustWorkspace(task);
       const repo = await mustGitHubRemote(workspace);
       try {
@@ -605,6 +613,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
     openPullRequest(taskId, input) {
       return act(taskId, async () => {
         const task = mustTask(taskId);
+        refuseArchived(task);
         const workspace = await mustWorkspace(task);
         if (task.pullRequest?.state === "open") {
           throw conflict(`The task already has pull request #${task.pullRequest.number}.`);

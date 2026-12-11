@@ -420,6 +420,23 @@ describe("push refusals", () => {
     expect(await resolveCommit(bare, `refs/heads/${task.branch}`)).toBe(onOrigin);
   });
 
+  test("an archived task refuses push, the draft and the pull request", async () => {
+    const { task, worktree } = await startedTask("Archived before pushing");
+    await commitAll(worktree, "work");
+    await call("PUT", "/api/github/token", { token: fake.token });
+    expect((await call("POST", `/api/tasks/${task.id}/archive`)).status).toBe(200);
+    for (const [method, action] of [
+      ["POST", "push"],
+      ["GET", "pull-request/draft"],
+      ["POST", "pull-request"],
+    ] as const) {
+      const body = method === "POST" ? {} : undefined;
+      const res = await call<{ error: string }>(method, `/api/tasks/${task.id}/${action}`, body);
+      expect([action, res.status, res.body.error]).toEqual([action, 409, "The task is archived."]);
+    }
+    expect(await resolveCommit(bare, `refs/heads/${task.branch}`)).toBeNull();
+  });
+
   test("a merge or rebase in progress in the worktree refuses push and pull request", async () => {
     const { task, worktree } = await startedTask("Conflicted");
     writeFiles(worktree, { "README.md": "task side\n" });
