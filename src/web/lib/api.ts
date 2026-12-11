@@ -333,7 +333,10 @@ export const api = {
     create: (body: NewFlow) => request("POST", "/api/flows", flowSchema, { body }),
     update: (flowId: string, body: FlowPatch) =>
       request("PATCH", `/api/flows/${id(flowId)}`, flowSchema, { body }),
-    remove: (flowId: string) => request("DELETE", `/api/flows/${id(flowId)}`, noContentSchema),
+    remove: (flowId: string, expectedRevision: number) =>
+      request("DELETE", `/api/flows/${id(flowId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
     run: (flowId: string, body: RunFlow) =>
       request("POST", `/api/flows/${id(flowId)}/run`, flowRunSchema, { body }),
   },
@@ -357,14 +360,20 @@ export const api = {
       request("POST", `/api/flow-runs/${id(runId)}/pick`, flowRunSchema, { body }),
     get: (runId: string, signal?: AbortSignal) =>
       request("GET", `/api/flow-runs/${id(runId)}`, flowRunViewSchema, { signal }),
-    approve: (runId: string, body: ApproveGate = {}) =>
+    approve: (runId: string, body: ApproveGate) =>
       request("POST", `/api/flow-runs/${id(runId)}/approve`, flowRunSchema, { body }),
-    retry: (runId: string) =>
-      request("POST", `/api/flow-runs/${id(runId)}/retry`, flowRunSchema, { body: {} }),
-    skip: (runId: string) =>
-      request("POST", `/api/flow-runs/${id(runId)}/skip`, flowRunSchema, { body: {} }),
-    stop: (runId: string) =>
-      request("POST", `/api/flow-runs/${id(runId)}/stop`, flowRunSchema, { body: {} }),
+    retry: (runId: string, expectedRevision: number) =>
+      request("POST", `/api/flow-runs/${id(runId)}/retry`, flowRunSchema, {
+        body: { expectedRevision },
+      }),
+    skip: (runId: string, expectedRevision: number) =>
+      request("POST", `/api/flow-runs/${id(runId)}/skip`, flowRunSchema, {
+        body: { expectedRevision },
+      }),
+    stop: (runId: string, expectedRevision: number) =>
+      request("POST", `/api/flow-runs/${id(runId)}/stop`, flowRunSchema, {
+        body: { expectedRevision },
+      }),
   },
 
   setup: {

@@ -935,6 +935,7 @@ export type RoomMessage = z.infer<typeof roomMessageSchema>;
 // ─── Flows ───────────────────────────────────────────────────────────────────────────────
 
 export const flowSchema = z.object({
+  revision: z.number().int().positive(),
   id: idSchema,
   name: z.string(),
   graph: flowGraphSchema,
@@ -1080,6 +1081,7 @@ export const flowRunStateSchema = z.object({
 export type FlowRunState = z.infer<typeof flowRunStateSchema>;
 
 export const flowRunSchema = z.object({
+  revision: z.number().int().positive(),
   id: idSchema,
   /** null once the flow it came from is deleted; the snapshot keeps the run readable. */
   flowId: idSchema.nullable(),
@@ -1565,6 +1567,8 @@ export const changedFileSchema = z.object({
 export type ChangedFile = z.infer<typeof changedFileSchema>;
 
 export const changesSchema = z.object({
+  /** The commit displayed; null before a workspace exists. Race diffs use this exact commit. */
+  headSha: z.string().nullable(),
   /** false outside git or with isolation "none": there is nothing to compare against. */
   comparable: z.boolean(),
   baseSha: z.string().nullable(),
@@ -1655,8 +1659,12 @@ export const newFlowSchema = z.object({ name: nameInput, graph: flowGraphInputSc
 export type NewFlow = z.infer<typeof newFlowSchema>;
 
 export const flowPatchSchema = z
-  .object({ name: nameInput.optional(), graph: flowGraphInputSchema.optional() })
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+  .object({
+    name: nameInput.optional(),
+    graph: flowGraphInputSchema.optional(),
+    expectedRevision: z.number().int().positive(),
+  })
+  .refine((patch) => patch.name !== undefined || patch.graph !== undefined, NOTHING_TO_UPDATE);
 export type FlowPatch = z.infer<typeof flowPatchSchema>;
 
 export const runFlowSchema = z.object({
@@ -1666,8 +1674,11 @@ export const runFlowSchema = z.object({
 });
 export type RunFlow = z.infer<typeof runFlowSchema>;
 
+export const expectedRevisionSchema = z.object({ expectedRevision: z.number().int().positive() });
+export type ExpectedRevision = z.infer<typeof expectedRevisionSchema>;
+
 /** Approving a gate; the note is passed to the next block. */
-export const approveGateSchema = z.object({
+export const approveGateSchema = expectedRevisionSchema.extend({
   note: z.string().trim().max(L.SUMMARY_MAX).optional(),
 });
 export type ApproveGate = z.infer<typeof approveGateSchema>;
@@ -1692,12 +1703,24 @@ export type FlowRunList = z.infer<typeof flowRunListSchema>;
 export const flowProblemsSchema = z.object({ problems: z.array(z.string()) });
 
 /** A race's winner (a contender task id), or the way on (an edge label or block name). */
-export const pickFlowSchema = z
-  .object({
+export const pickFlowSchema = expectedRevisionSchema
+  .extend({
     taskId: idSchema.optional(),
+    headSha: z
+      .string()
+      .regex(/^[a-f0-9]{40,64}$/)
+      .optional(),
+    baseSha: z
+      .string()
+      .regex(/^[a-f0-9]{40,64}$/)
+      .optional(),
     branch: z.string().trim().min(1).max(L.NAME_MAX).optional(),
   })
-  .refine((p) => (p.taskId === undefined) !== (p.branch === undefined), "Give taskId or branch");
+  .refine((p) => (p.taskId === undefined) !== (p.branch === undefined), "Give taskId or branch")
+  .refine(
+    (p) => p.taskId === undefined || (p.headSha !== undefined && p.baseSha !== undefined),
+    "A contender needs the head and comparison base shown in Changes",
+  );
 export type PickFlow = z.infer<typeof pickFlowSchema>;
 
 /**

@@ -1,5 +1,6 @@
 import {
   approveGateSchema,
+  expectedRevisionSchema,
   finishInputSchema,
   flowPatchSchema,
   flowReplayQuerySchema,
@@ -54,8 +55,10 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
     {
       method: "DELETE",
       path: "/api/flows/:id",
-      handler: (ctx) => {
-        store.remove(flowId(ctx));
+      handler: async (ctx) => {
+        const id = flowId(ctx);
+        const { expectedRevision } = await readBody(ctx.req, expectedRevisionSchema);
+        store.remove(id, expectedRevision);
         return new Response(null, { status: 204 });
       },
     },
@@ -85,27 +88,39 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
       waits: true,
       handler: async (ctx) => {
         const id = runId(ctx);
-        const { note } = await readBody(ctx.req, approveGateSchema);
-        return json(await runner.approve(id, note));
+        const input = await readBody(ctx.req, approveGateSchema);
+        return json(await runner.approve(id, input));
       },
     },
     {
       method: "POST",
       path: "/api/flow-runs/:id/retry",
       waits: true,
-      handler: async (ctx) => json(await runner.retry(runId(ctx))),
+      handler: async (ctx) => {
+        const id = runId(ctx);
+        const { expectedRevision } = await readBody(ctx.req, expectedRevisionSchema);
+        return json(await runner.retry(id, expectedRevision));
+      },
     },
     {
       method: "POST",
       path: "/api/flow-runs/:id/skip",
       waits: true,
-      handler: async (ctx) => json(await runner.skip(runId(ctx))),
+      handler: async (ctx) => {
+        const id = runId(ctx);
+        const { expectedRevision } = await readBody(ctx.req, expectedRevisionSchema);
+        return json(await runner.skip(id, expectedRevision));
+      },
     },
     {
       method: "POST",
       path: "/api/flow-runs/:id/stop",
       waits: true,
-      handler: async (ctx) => json(await runner.stop(runId(ctx))),
+      handler: async (ctx) => {
+        const id = runId(ctx);
+        const { expectedRevision } = await readBody(ctx.req, expectedRevisionSchema);
+        return json(await runner.stop(id, expectedRevision));
+      },
     },
     {
       method: "POST",

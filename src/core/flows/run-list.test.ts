@@ -50,9 +50,21 @@ test("run history is filtered, paged and retained when a flow is deleted", async
       400,
     );
     expect((await core.api("/api/flow-runs?limit=100000")).status).toBe(400);
-    expect((await core.api(`/api/flows/${flow.id}`, { method: "DELETE" })).status).toBe(204);
+    const beforeDelete = flowRunListSchema.parse(await (await core.api("/api/flow-runs")).json());
+    expect(
+      (
+        await core.api(`/api/flows/${flow.id}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expectedRevision: flow.revision }),
+        })
+      ).status,
+    ).toBe(204);
     const all = flowRunListSchema.parse(await (await core.api("/api/flow-runs")).json());
     expect(all.runs.find((run) => run.id === first.id)?.flowId).toBeNull();
+    const retained = all.runs.find((run) => run.id === first.id);
+    const prior = beforeDelete.runs.find((run) => run.id === first.id);
+    expect(retained?.revision).toBe((prior?.revision ?? 0) + 1);
   } finally {
     await core.dispose();
     rmSync(dir, { recursive: true, force: true });

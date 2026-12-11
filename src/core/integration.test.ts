@@ -1204,7 +1204,7 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
     const blocked = await viewWhen("blocked");
     expect(blocked.run.state.blocked).toMatchObject({ kind: "max_steps", blockId: "Second" });
     expect(blocked.run.state.blocked?.reason).toContain("Retry to allow 1 more.");
-    await api.post(`/api/flow-runs/${run.id}/retry`, {});
+    await api.post(`/api/flow-runs/${run.id}/retry`, { expectedRevision: blocked.run.revision });
     const done = await viewWhen("completed");
     expect(done.run.state.steps).toBe(2);
   });

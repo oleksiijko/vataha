@@ -213,6 +213,7 @@ test("replay rewinds gates, retries, cycles, branch decisions and task identity"
   const stopped = [...entries, event(8, 60, { kind: "stopped", data: { reason: null } })];
   expect(stateAt(graph, stopped, 60).blocks.review).toBe("stopped");
   const run: FlowRun = {
+    revision: 1,
     id: "run",
     flowId: "flow",
     taskId: "task",

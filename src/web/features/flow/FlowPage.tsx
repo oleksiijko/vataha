@@ -20,7 +20,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useBeforeUnload, useBlocker, useParams, useSearchParams } from "react-router";
 import { insideLayer, isTyping } from "@/app/shortcuts";
 import { ApiError, api } from "@/lib/api";
-import { applyLocally, useAgents, useEngines, useFlow } from "@/lib/data";
+import {
+  applyLocally,
+  queryClient,
+  reloadAfterConflict,
+  STATE_KEY,
+  useAgents,
+  useEngines,
+  useFlow,
+} from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useMediaQuery } from "@/lib/media";
 import { Button } from "@/ui/button";
@@ -124,7 +132,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
   }, [serialized, selection, wide, panelOpen, tab, draftRevision]);
   const dirty =
     invalidInputs || serialized !== JSON.stringify({ name: saved.name, graph: saved.graph });
-  const conflict = flow.updatedAt > saved.updatedAt;
+  const conflict = flow.revision > saved.revision;
   const [history, setHistory] = useState<GraphHistory>({
     past: [],
     current: serialized,
@@ -255,7 +263,11 @@ function FlowEditor({ flow }: { flow: Flow }) {
     setFailure(null);
     setServerProblems([]);
     try {
-      const next = await api.flows.update(flow.id, { name, graph });
+      const next = await api.flows.update(flow.id, {
+        name,
+        graph,
+        expectedRevision: saved.revision,
+      });
       setSaved(next);
       restore({ name: next.name, graph: next.graph });
       applyLocally({ t: "flow.updated", flow: next });
@@ -263,6 +275,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
       setFailure(error);
       const parsed = flowProblemsSchema.safeParse(error instanceof ApiError ? error.body : null);
       if (parsed.success) setServerProblems(parsed.data.problems);
+      await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
     } finally {
       setSaving(false);
     }

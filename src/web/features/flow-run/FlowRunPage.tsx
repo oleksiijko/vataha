@@ -1,5 +1,5 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
-import type { FlowRun, FlowRunView, PickFlow } from "@shared/contracts";
+import type { Changes, FlowRun, FlowRunView, PickFlow, Task } from "@shared/contracts";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { ReactFlowProvider, useEdgesState, useNodesState } from "@xyflow/react";
 import { ArrowLeft, PanelRight } from "lucide-react";
@@ -7,7 +7,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { ChangesTab } from "@/features/task/Inspector";
 import { api } from "@/lib/api";
-import { applyLocally, useAgents, useAllTasks, useFlow, useFlowRun } from "@/lib/data";
+import {
+  applyLocally,
+  reloadAfterConflict,
+  useAgents,
+  useAllTasks,
+  useFlow,
+  useFlowRun,
+} from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useMediaQuery } from "@/lib/media";
 import { Button } from "@/ui/button";
@@ -74,7 +81,7 @@ function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
   }, [signature, setNodes, setEdges]);
   const finished = run.status === "completed" || run.status === "stopped";
   const replay = useInfiniteQuery({
-    queryKey: ["flow-replay", run.id, run.updatedAt],
+    queryKey: ["flow-replay", run.id, run.revision],
     enabled: finished,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => api.flowRuns.replay(run.id, pageParam, signal),
@@ -165,19 +172,16 @@ function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
                     </p>
                     <h3 className="text-label text-muted-foreground">Changes</h3>
                     {task ? (
-                      <ChangesTab task={task} />
+                      <ContenderChanges
+                        task={task}
+                        actions={actions}
+                        disabled={stale || !eligible}
+                      />
                     ) : (
                       <p className="text-meta text-muted-foreground">
                         The task is no longer available.
                       </p>
                     )}
-                    <Button
-                      variant="outline"
-                      disabled={actions.busy !== null || stale || !eligible}
-                      onClick={() => void actions.perform("pick", { taskId: id })}
-                    >
-                      Pick this one
-                    </Button>
                   </article>
                 );
               })}
@@ -262,7 +266,7 @@ function useRunActions(run: FlowRun) {
   const [failure, setFailure] = useState<unknown>(null);
   async function perform(
     action: "approve" | "retry" | "skip" | "stop" | "pick",
-    choice?: PickFlow,
+    choice?: Omit<PickFlow, "expectedRevision">,
     note?: string,
   ) {
     if (pending.current) return;
@@ -274,25 +278,28 @@ function useRunActions(run: FlowRun) {
       switch (action) {
         case "pick":
           if (!choice) throw new Error("Choose a contender or a way on first.");
-          next = await api.flowRuns.pick(run.id, choice);
+          next = await api.flowRuns.pick(run.id, { ...choice, expectedRevision: run.revision });
           break;
         case "approve":
-          next = await api.flowRuns.approve(run.id, { note });
+          next = await api.flowRuns.approve(run.id, { note, expectedRevision: run.revision });
           break;
         case "retry":
-          next = await api.flowRuns.retry(run.id);
+          next = await api.flowRuns.retry(run.id, run.revision);
           break;
         case "skip":
-          next = await api.flowRuns.skip(run.id);
+          next = await api.flowRuns.skip(run.id, run.revision);
           break;
         case "stop":
-          next = await api.flowRuns.stop(run.id);
+          next = await api.flowRuns.stop(run.id, run.revision);
           break;
       }
       applyLocally({ t: "flow_run.updated", run: next });
       await client.invalidateQueries({ queryKey: ["flow-run", run.id] });
     } catch (error) {
       setFailure(error);
+      await reloadAfterConflict(error, client, {
+        predicate: (query) => query.queryKey[0] === "flow-run" || query.queryKey[2] === "changes",
+      });
     } finally {
       pending.current = false;
       setBusy(null);
@@ -379,5 +386,36 @@ function RunControls({
         </Button>
       </div>
     </div>
+  );
+}
+
+function ContenderChanges({
+  task,
+  actions,
+  disabled,
+}: {
+  task: Task;
+  actions: ReturnType<typeof useRunActions>;
+  disabled: boolean;
+}) {
+  const [review, setReview] = useState<Changes | null>(null);
+  return (
+    <>
+      <ChangesTab task={task} onReviewChange={setReview} />
+      <Button
+        variant="outline"
+        disabled={actions.busy !== null || disabled || !review?.headSha || !review.baseSha}
+        onClick={() => {
+          if (review?.headSha && review.baseSha)
+            void actions.perform("pick", {
+              taskId: task.id,
+              headSha: review.headSha,
+              baseSha: review.baseSha,
+            });
+        }}
+      >
+        Pick this one
+      </Button>
+    </>
   );
 }

@@ -72,9 +72,13 @@ function upsert<T extends { id: string }>(list: T[], next: T): T[] {
 }
 
 /** Like `upsert`, but an older copy (a replayed frame) never overwrites a newer one. */
-export function upsertNewer<T extends { id: string; updatedAt: number }>(list: T[], next: T): T[] {
+export function upsertNewer<T extends { id: string; updatedAt: number; revision?: number }>(
+  list: T[],
+  next: T,
+): T[] {
   const current = list.find((entry) => entry.id === next.id);
-  if (current && current.updatedAt > next.updatedAt) return list;
+  if (current && (current.revision ?? current.updatedAt) > (next.revision ?? next.updatedAt))
+    return list;
   return upsert(list, next);
 }
 
@@ -117,7 +121,7 @@ export function mergeFlowRunView(
   const events = new Map(current.events.map((event) => [event.id, event]));
   for (const event of incoming.events) events.set(event.id, event);
   return {
-    run: current.run.updatedAt > incoming.run.updatedAt ? current.run : incoming.run,
+    run: current.run.revision > incoming.run.revision ? current.run : incoming.run,
     events: [...events.values()].sort((a, b) => a.id - b.id),
   };
 }

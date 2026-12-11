@@ -8,6 +8,7 @@
 // result from the `finish` tool or, for engines without MCP, a `<finish>` block.
 
 import type {
+  ApproveGate,
   Attention,
   Block,
   FinishInput,
@@ -112,10 +113,10 @@ export interface FlowRunner {
   run(flowId: string, input: RunFlow): Promise<FlowRun>;
   view(runId: string): FlowRunView;
   list(query: FlowRunListQuery): FlowRunList;
-  approve(runId: string, note: string | undefined): Promise<FlowRun>;
-  retry(runId: string): Promise<FlowRun>;
-  skip(runId: string): Promise<FlowRun>;
-  stop(runId: string): Promise<FlowRun>;
+  approve(runId: string, input: ApproveGate): Promise<FlowRun>;
+  retry(runId: string, expectedRevision: number): Promise<FlowRun>;
+  skip(runId: string, expectedRevision: number): Promise<FlowRun>;
+  stop(runId: string, expectedRevision: number): Promise<FlowRun>;
   pick(runId: string, choice: PickFlow): Promise<FlowRun>;
   /** One page of the replay of section 17, newest first back to the start. */
   replay(runId: string, query: FlowReplayQuery): FlowReplayPage;
@@ -192,12 +193,9 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     run.updatedAt = Math.max(Date.now(), run.updatedAt + 1);
     const row = flowRunToRow(run);
     transaction(db, () => {
-      db.query("UPDATE flow_runs SET state = ?2, status = ?3, updated_at = ?4 WHERE id = ?1").run(
-        row.id,
-        row.state,
-        row.status,
-        row.updated_at,
-      );
+      db.query(
+        "UPDATE flow_runs SET state = ?2, status = ?3, updated_at = ?4, revision = revision + 1 WHERE id = ?1",
+      ).run(row.id, row.state, row.status, row.updated_at);
       for (const event of job.events) {
         insertRow(
           db,
@@ -209,7 +207,10 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     job.events = [];
     job.dirty = false;
     const saved = getFlowRun(db, run.id);
-    if (saved) bus.emit("flow_run.updated", { run: saved });
+    if (saved) {
+      run.revision = saved.revision;
+      bus.emit("flow_run.updated", { run: saved });
+    }
   }
 
   /**
@@ -218,10 +219,18 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
    * refusal met by a job an event started (a turn ending, a command ending, a restart),
    * blocks the run with its message, so retry, skip and stop work.
    */
-  function job<T>(runId: string, fn: (job: Job) => Promise<T>, fromEvent = false): Promise<T> {
+  function job<T>(
+    runId: string,
+    fn: (job: Job) => Promise<T>,
+    fromEvent = false,
+    expectedRevision?: number,
+  ): Promise<T> {
     return exclusive(runId, async () => {
       if (disposed) throw new HttpError(503, "Vataha is stopping.");
       const ctx: Job = { run: mustRun(runId), events: [], dirty: false };
+      if (expectedRevision !== undefined && ctx.run.revision !== expectedRevision) {
+        throw conflict("This run moved on since you looked. Here is where it is now.");
+      }
       try {
         const result = await fn(ctx);
         if (ctx.events.length > 0 || ctx.dirty) save(ctx);
@@ -1313,7 +1322,11 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
   }
 
   /** Fast-forwards the flow's branch to the winner; returns why it could not, or null. */
-  async function fastForward(ctx: Job, winnerId: string): Promise<string | null> {
+  async function fastForward(
+    ctx: Job,
+    winnerId: string,
+    review?: { headSha: string; baseSha: string },
+  ): Promise<string | null> {
     const winner = getTask(db, winnerId);
     const card = mustCard(ctx.run);
     if (!winner?.worktreePath || !winner.branch || !card.worktreePath) {
@@ -1328,8 +1341,18 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     if (!repo) return "the project is no longer a git repository.";
     const tip = await resolveCommit(repo.root, `refs/heads/${winner.branch}`);
     if (!tip) return `its branch ${winner.branch} is gone.`;
+    if (
+      review &&
+      (tip !== review.headSha ||
+        (await headOf(winner.worktreePath)) !== review.headSha ||
+        (await headOf(card.worktreePath)) !== review.baseSha)
+    ) {
+      throw conflict(
+        "This contender changed since it was shown. Read its Changes again before picking it.",
+      );
+    }
     try {
-      await gitOk(card.worktreePath, ["merge", "--ff-only", "--quiet", tip]);
+      await gitOk(card.worktreePath, ["merge", "--ff-only", "--quiet", review?.headSha ?? tip]);
     } catch (error) {
       return `the flow's branch could not be fast-forwarded to it: ${messageOf(error)}.`;
     }
@@ -1550,8 +1573,12 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     }
   }
 
-  async function action(runId: string, fn: (ctx: Job) => Promise<void>): Promise<FlowRun> {
-    await job(runId, fn);
+  async function action(
+    runId: string,
+    expectedRevision: number,
+    fn: (ctx: Job) => Promise<void>,
+  ): Promise<FlowRun> {
+    await job(runId, fn, false, expectedRevision);
     return mustRun(runId);
   }
 
@@ -1570,6 +1597,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
       });
       const now = Date.now();
       const run: FlowRun = {
+        revision: 1,
         id: newId(),
         flowId: flow.id,
         taskId: card.id,
@@ -1645,8 +1673,8 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
       return { run: mustRun(runId), events: listFlowEvents(db, runId) };
     },
 
-    approve: (runId, note) =>
-      action(runId, async (ctx) => {
+    approve: (runId, { note, expectedRevision }) =>
+      action(runId, expectedRevision, async (ctx) => {
         const waiting = ctx.run.state.waiting;
         if (ctx.run.status !== "waiting" || (waiting?.kind ?? "gate") !== "gate" || !waiting) {
           throw conflict("The run is not waiting at a gate.");
@@ -1670,8 +1698,8 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         await follow(ctx, block, null);
       }),
 
-    retry: (runId) =>
-      action(runId, async (ctx) => {
+    retry: (runId, expectedRevision) =>
+      action(runId, expectedRevision, async (ctx) => {
         const blocked = ctx.run.state.blocked;
         if (ctx.run.status !== "blocked" || !blocked)
           throw conflict("Only a blocked run can retry.");
@@ -1692,8 +1720,8 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         await enterBlock(ctx, blocked.blockId, false);
       }),
 
-    skip: (runId) =>
-      action(runId, async (ctx) => {
+    skip: (runId, expectedRevision) =>
+      action(runId, expectedRevision, async (ctx) => {
         const blocked = ctx.run.state.blocked;
         if (ctx.run.status !== "blocked" || !blocked)
           throw conflict("Only a blocked run can skip.");
@@ -1717,14 +1745,14 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         await skipPast(ctx, block);
       }),
 
-    stop: (runId) =>
-      action(runId, async (ctx) => {
+    stop: (runId, expectedRevision) =>
+      action(runId, expectedRevision, async (ctx) => {
         if (!LIVE.has(ctx.run.status)) throw conflict("The run has already ended.");
         await stopRun(ctx, null);
       }),
 
     pick: (runId, choice) =>
-      action(runId, async (ctx) => {
+      action(runId, choice.expectedRevision, async (ctx) => {
         const waiting = ctx.run.state.waiting;
         if (ctx.run.status !== "waiting" || !waiting || (waiting.kind ?? "gate") === "gate") {
           throw conflict("The run is not waiting for a pick.");
@@ -1738,7 +1766,12 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
             throw badRequest("That task is not one of the contenders.");
           const active = activeOf(ctx.run);
           if (!active) throw conflict("The race is no longer running.");
-          const refusal = await fastForward(ctx, winner);
+          if (!choice.headSha || !choice.baseSha)
+            throw badRequest("Read the contender's Changes before picking it.");
+          const refusal = await fastForward(ctx, winner, {
+            headSha: choice.headSha,
+            baseSha: choice.baseSha,
+          });
           if (refusal) throw conflict(`That contender cannot win: ${refusal}`);
           ctx.run.state.waiting = null;
           ctx.run.status = "running";

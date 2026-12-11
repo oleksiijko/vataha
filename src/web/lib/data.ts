@@ -44,6 +44,15 @@ export async function readAgain(client: QueryClient, filters: QueryFilters = {})
   await client.invalidateQueries(filters);
 }
 
+/** Reconcile a refused write without retrying it or discarding the caller's draft. */
+export async function reloadAfterConflict(
+  error: unknown,
+  client: QueryClient,
+  filters: QueryFilters,
+): Promise<void> {
+  if (error instanceof ApiError && error.status === 409) await readAgain(client, filters);
+}
+
 /** How long requests wait for the live connection before going out anyway. */
 const LIVE_WAIT_MS = 2_000;
 
@@ -191,7 +200,7 @@ export function useFlowRuns(flowId: string, limit = 20) {
         ...page,
         runs: page.runs.map((run) => {
           const known = client.getQueryData<FlowRunView>(["flow-run", run.id])?.run;
-          return known && known.updatedAt > run.updatedAt ? known : run;
+          return known && known.revision > run.revision ? known : run;
         }),
       };
     },

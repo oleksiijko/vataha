@@ -1020,7 +1020,28 @@ parallel" — each a function from the agents chosen for its roles to a
 Every runner decision is appended to `flow_events` in the same transaction as
 the state change; the run view's timeline reads from it. All changes to one
 run's state go through one queue so two blocks finishing together cannot
-corrupt it.
+corrupt it. Flows and flow runs carry an integer `revision` starting at 1
+(migrations 085–086), increased in the same transaction as each write. A run
+whose source flow is deleted also increases its revision when the foreign key
+becomes null.
+
+Approve, Pick, Retry, Skip and Stop require `expectedRevision`. The runner
+checks it inside that queue, before any effect. A mismatch answers 409:
+"This run moved on since you looked. Here is where it is now." No decision,
+task or Git change is made. A block id alone cannot identify a loop visit.
+
+A race contender's Changes answer includes `headSha` and `baseSha`. Its diff
+is between those immutable commits; `baseSha` is the flow workspace's head at
+review time. Pick requires both alongside `taskId` and `expectedRevision`.
+The runner checks the contender's worktree head, branch tip and flow head,
+refuses a moved commit with 409, and fast-forwards to the reviewed commit id.
+Uncommitted contender files still prevent a Pick. Ordinary task Changes keep
+their working-tree diff.
+
+Flow PATCH and DELETE require `expectedRevision`, checked and bumped in the store's
+SQLite transaction. A mismatch answers 409: "This changed since you opened
+it. Reload to see the latest." The UI retains the draft, reloads the current
+flow and offers explicit Reload flow; it never retries a write silently.
 
 **As built** (`src/core/flows/`). `src/shared/flow-graph.ts` checks a graph beyond its zod
 schema (start block, edge ends, labels where a block branches, one writer per
@@ -1073,9 +1094,9 @@ replay) and `Composer`; race columns reuse `ChangesTab` from its `Inspector`.
 The existing responsive hook is shared at `src/web/lib/media.ts`. Editor and
 run routes load lazily. All requests still go through `lib/api.ts`; ordered
 run snapshots and event merges live in `lib/store.ts` and `lib/data.ts`.
-Run `updatedAt` increases on every saved revision, including two saves in the
-same millisecond. Older HTTP reads and socket frames cannot replace newer
-cached runs. `blocked` flow events retain their optional `kind` so replay
+Flow and run snapshots are ordered by `revision`, including older HTTP reads,
+list answers and socket frames. `updatedAt` remains monotonic on runs only to
+order replay events, not to authorize consent or order cached snapshots. `blocked` flow events retain their optional `kind` so replay
 distinguishes failures, debate objections and step limits.
 
 A run never waits on something that cannot happen. A job started by an event
@@ -1267,6 +1288,11 @@ before it goes unseen.
 
 ### Security
 
+- Flow writes and run decisions are conditional on the revision shown to the
+  user (section 10). A stale request is refused before effects, including one
+  waiting in a run's action queue. Race Picks also name the immutable head
+  and comparison-base commits displayed in Changes; a moved commit requires
+  a fresh review. The core never silently applies an unreviewed contender tip.
 - The core binds `127.0.0.1` only.
 - A random token is created on first launch and stored in
   `<dataDir>/token` with mode 600 (on Windows the file is protected by
