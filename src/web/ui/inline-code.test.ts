@@ -34,3 +34,25 @@ describe("codeSpans", () => {
     expect(codeSpans("` `")).toEqual(["", " ", ""]);
   });
 });
+
+test("literal executable text retains shell syntax, newlines and long values", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { InlineCode } = await import("./inline-code");
+  for (const text of [
+    'echo "`printf hidden`"',
+    'echo "$(printf hidden)"',
+    "first\nsecond",
+    "x".repeat(5000),
+  ]) {
+    const html = renderToStaticMarkup(createElement(InlineCode, { text, literal: true }));
+    const escaped = text
+      .replaceAll("&", "&amp;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#x27;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;");
+    expect(html).toContain(`>${escaped}</code>`);
+    expect(html).toContain("whitespace-pre-wrap");
+  }
+});

@@ -7,15 +7,7 @@ import {
   type Task,
 } from "@shared/contracts";
 import { ArrowUpIcon, ChevronRightIcon, ListChecksIcon, SquareIcon } from "lucide-react";
-import {
-  type RefObject,
-  useEffect,
-  useId,
-  useImperativeHandle,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { insideLayer, isTyping } from "@/app/shortcuts";
 import { AgentPicker } from "@/features/agents/AgentPicker";
 import { api } from "@/lib/api";
@@ -27,6 +19,7 @@ import { toastFailure } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
 import { Kbd } from "@/ui/kbd";
 import { Truncated } from "@/ui/layout";
+import { useAutoGrow } from "@/ui/textarea";
 import type { TaskActions } from "./actions";
 import { PlanList } from "./blocks";
 import { browserStorage, loadDraft, saveDraft } from "./draft";
@@ -331,14 +324,7 @@ function MessageBox({
   const latest = useRef(text);
   latest.current = text;
 
-  // Browsers without `field-sizing` (Firefox) grow the box here; CSS caps it at 8 lines.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the text is the trigger; the height is read from the element
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el || CSS.supports("field-sizing", "content")) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  }, [text]);
+  useAutoGrow(textareaRef, text);
   const hintId = useId();
 
   useImperativeHandle(handle, () => ({ focus: () => textareaRef.current?.focus() }), []);

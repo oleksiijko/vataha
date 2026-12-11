@@ -6,10 +6,11 @@ import {
   EllipsisIcon,
   PanelRightIcon,
   PlayIcon,
+  SearchIcon,
   SquareIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { MOD } from "@/app/nav";
@@ -51,6 +52,8 @@ type TaskHeaderProps = {
   actions: TaskActions;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  onBack?: () => void;
+  onSearch: () => void;
 };
 
 /** Back, the title (click to rename), what state the task is in, its one action, a menu. */
@@ -61,8 +64,11 @@ export function TaskHeader({
   actions,
   inspectorOpen,
   onToggleInspector,
+  onBack,
+  onSearch,
 }: TaskHeaderProps) {
   const navigate = useNavigate();
+  const findAfterMenu = useRef(false);
   const archived = task.archivedAt !== null;
   const canStop = task.status === "needs_you" && !archived && hasRunningTurn(task);
 
@@ -71,6 +77,10 @@ export function TaskHeader({
       <IconButton
         label="Back"
         onClick={() => {
+          if (onBack) {
+            onBack();
+            return;
+          }
           // Opened from a link or a fresh tab there is no page to go back to.
           const index: unknown = window.history.state?.idx;
           if (typeof index === "number" && index > 0) navigate(-1);
@@ -101,7 +111,24 @@ export function TaskHeader({
           </TooltipTrigger>
           <TooltipContent>More actions</TooltipContent>
         </Tooltip>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent
+          align="end"
+          onCloseAutoFocus={(event) => {
+            if (!findAfterMenu.current) return;
+            event.preventDefault();
+            findAfterMenu.current = false;
+            onSearch();
+          }}
+        >
+          <DropdownMenuItem
+            onSelect={() => {
+              findAfterMenu.current = true;
+            }}
+          >
+            <SearchIcon />
+            Find in conversation{" "}
+            <span className="ml-auto text-meta text-muted-foreground">{MOD}F</span>
+          </DropdownMenuItem>
           {canStop && (
             <DropdownMenuItem onSelect={() => void actions.stop()}>
               <SquareIcon />

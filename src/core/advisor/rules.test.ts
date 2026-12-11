@@ -25,9 +25,9 @@ import {
 import { DAY, HOUR, MINUTE, NOW } from "./test-kit";
 
 const agent = (fields: Partial<Agent> = {}): Agent => ({
+  revision: 0,
   id: newId(),
   name: "Mira",
-  revision: 1,
   engineId: "fake",
   model: null,
   engineMode: null,

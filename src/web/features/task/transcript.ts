@@ -19,6 +19,7 @@ export type Block =
   | { kind: "user"; key: string; item: UserMessage; queue: QueueState }
   | { kind: "check_sent"; key: string; item: UserMessage; check: CheckRound }
   | { kind: "continued"; key: string; item: UserMessage }
+  | { kind: "outcome"; key: string; item: UserMessage }
   | { kind: "text"; key: string; item: ItemOfKind<"agent_message">; streaming: boolean }
   | { kind: "work"; key: string; entries: WorkEntry[] }
   | { kind: "plan"; key: string; item: ItemOfKind<"plan"> }
@@ -225,6 +226,10 @@ export function buildBlocks(
     const key = item.id;
     switch (item.kind) {
       case "user_message": {
+        if (item.origin === "outcome") {
+          blocks.push({ kind: "outcome", key, item });
+          break;
+        }
         const check = checkFromMessage(item);
         if (check) blocks.push({ kind: "check_sent", key, item, check });
         else if (item.text.trim() === CONTINUE_PROMPT)

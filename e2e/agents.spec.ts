@@ -45,7 +45,7 @@ test.describe("agents, injected states", () => {
     );
     await expect(sheet.getByText("Waits for your answer")).toBeVisible();
 
-    await sheet.getByLabel("Model").click();
+    await sheet.getByLabel("Model", { exact: true }).click();
     await expect(page.getByRole("option", { name: "Opus" })).toBeVisible();
     await page.getByRole("option", { name: "Sonnet" }).click();
     await expect(sheet.getByLabel("Mode", { exact: true })).toBeVisible();
@@ -57,7 +57,7 @@ test.describe("agents, injected states", () => {
     await expect(sheet.getByText("npm install -g @openai/codex")).toBeVisible();
     await expect(sheet.getByRole("button", { name: "Check again" })).toBeVisible();
     await expect(sheet.getByLabel("Mode", { exact: true })).toHaveCount(0);
-    await expect(sheet.getByText("Codex lists its models after it has run a task")).toBeVisible();
+    await expect(sheet.getByText("Models not known yet")).toBeVisible();
     await shoot(page, "agent-editor-not-installed");
 
     await page.keyboard.press("Escape");
@@ -188,13 +188,13 @@ test.describe("agents, injected states", () => {
     ).toBeVisible();
     await expect(sheet.getByText("codex login")).toBeVisible();
 
-    await sheet.getByLabel("Model").click();
+    await sheet.getByLabel("Model", { exact: true }).click();
     await page.getByRole("option", { name: "Fast" }).click();
     await sheet.getByLabel("Effort", { exact: true }).click();
     await expect(page.getByRole("option", { name: "Low" })).toBeVisible();
     await expect(page.getByRole("option", { name: "High" })).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await sheet.getByLabel("Model").click();
+    await sheet.getByLabel("Model", { exact: true }).click();
     await page.getByRole("option", { name: "Deep" }).click();
     await sheet.getByLabel("Effort", { exact: true }).click();
     await expect(page.getByRole("option", { name: "High" })).toBeVisible();
@@ -398,6 +398,30 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
     await api.call("PATCH", `/api/agents/${made.id}`, { name: `${name} Prime`, autonomy: "free" });
     await expect(mine.getByRole("status")).toContainText("This agent changed.");
     await mine.getByLabel("Instructions").fill("only this");
+    const refused = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/agents/${made.id}`) &&
+        response.request().method() === "PATCH",
+    );
+    await mine.getByRole("button", { name: "Save changes" }).click();
+    expect((await refused).status()).toBe(409);
+    await expect(mine).toBeVisible();
+    await expect(
+      mine.getByText("This changed since you opened it. Reload to see the latest."),
+    ).toBeVisible();
+    await expect(mine.getByLabel("Instructions")).toHaveValue("only this");
+    const beforeReload = await api.call<{ id: string; revision: number; instructions: string }[]>(
+      "GET",
+      "/api/agents",
+    );
+    expect(beforeReload.find((agent) => agent.id === made.id)).toMatchObject({
+      revision: 1,
+      instructions: "",
+    });
+    await shoot(page, "agent-stale-save");
+    await mine.getByRole("button", { name: "Reload" }).click();
+    await expect(mine.getByLabel("Name", { exact: true })).toHaveValue(`${name} Prime`);
+    await expect(mine.getByLabel("Instructions")).toHaveValue("only this");
     await mine.getByRole("button", { name: "Save changes" }).click();
     await expect(mine.getByRole("alert")).toContainText("This changed since you opened it");
     expect(
@@ -419,6 +443,7 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
       name: `${name} Prime`,
       autonomy: "free",
       instructions: "only this",
+      revision: 2,
     });
   });
 

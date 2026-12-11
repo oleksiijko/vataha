@@ -1,6 +1,7 @@
 import type * as React from "react";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
+import { CopyButton } from "@/ui/copy-button";
 import { Input } from "@/ui/input";
 
 type FieldProps = {
@@ -59,39 +60,59 @@ const hasInnerLineBreak = (text: string) => /[\r\n]/.test(text.replace(/^[\r\n]+
 
 type CommandFieldProps = Omit<FieldProps, "children"> & {
   value: string;
-  onChange: (value: string) => void;
   placeholder?: string;
-};
+} & (
+    | { readOnly: true; onChange?: never }
+    | { readOnly?: false; onChange: (value: string) => void }
+  );
 
 /**
- * A shell command the core runs (setup, check). It never joins what the user put in: a
+ * An editable command (setup, check), or read-only instructions with a copy button.
+ * It never joins what the user put in: a
  * browser input would silently join pasted lines into one, so a paste or drop with a line
  * break inside it is refused instead, and the field says how to write it on one line.
  */
-export function CommandField({ value, onChange, placeholder, error, ...field }: CommandFieldProps) {
+export function CommandField({
+  value,
+  onChange,
+  placeholder,
+  error,
+  readOnly,
+  ...field
+}: CommandFieldProps) {
   const [refused, setRefused] = useState(false);
   const shown = refused ? ONE_LINE_COMMAND : error;
   const refuse = (event: React.SyntheticEvent, text: string) => {
+    if (readOnly) return;
     if (!hasInnerLineBreak(text)) return;
     event.preventDefault();
     setRefused(true);
   };
   return (
     <Field {...field} error={shown}>
-      <Input
-        {...fieldControlProps(field.id, shown, field.hint)}
-        spellCheck={false}
-        autoComplete="off"
-        placeholder={placeholder}
-        className="font-mono text-mono"
-        value={value}
-        onPaste={(event) => refuse(event, event.clipboardData.getData("text"))}
-        onDrop={(event) => refuse(event, event.dataTransfer.getData("text"))}
-        onChange={(event) => {
-          setRefused(false);
-          onChange(event.target.value);
-        }}
-      />
+      <div className="flex min-w-0 items-center gap-1">
+        <Input
+          {...fieldControlProps(field.id, shown, field.hint)}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder={placeholder}
+          className="font-mono text-mono"
+          value={value}
+          readOnly={readOnly}
+          onPaste={(event) => refuse(event, event.clipboardData.getData("text"))}
+          onDrop={(event) => refuse(event, event.dataTransfer.getData("text"))}
+          onChange={(event) => {
+            setRefused(false);
+            onChange?.(event.target.value);
+          }}
+        />
+        {readOnly && (
+          <CopyButton
+            text={value}
+            label={`Copy ${typeof field.label === "string" ? field.label.toLowerCase() : "command"}`}
+          />
+        )}
+      </div>
     </Field>
   );
 }

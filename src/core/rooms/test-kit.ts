@@ -149,9 +149,9 @@ export function openKit(): Kit {
           db,
           "agents",
           agentToRow({
+            revision: 0,
             id: agentId,
             name: agentName,
-            revision: 1,
             engineId: "fake",
             model: null,
             engineMode: null,
@@ -175,6 +175,7 @@ export function openKit(): Kit {
         status: "working",
         attention: null,
         activity: null,
+        activityAt: now,
         checks: null,
         position: 1,
         isolation: "none",
@@ -190,6 +191,8 @@ export function openKit(): Kit {
         createdAt: now,
         updatedAt: now,
         archivedAt: options.archived ? now : null,
+        readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+        revision: 0,
       };
       insertRow(db, "tasks", taskToRow(task));
       if (options.session !== false) sessions.set(task.id, addSession("task", task.id));

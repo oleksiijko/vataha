@@ -2,7 +2,7 @@
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { ExportDocument, ImportResult } from "@shared/config";
-import type { Agent, Block, Flow, FlowGraph } from "@shared/contracts";
+import type { Agent, Block, Engine, Flow, FlowGraph } from "@shared/contracts";
 import { listFlows } from "../db/rows";
 import { fakeEngine, fakeTwoDriverEngine } from "../engines/registry";
 import { startTestCore, type TestCore } from "../testing";
@@ -485,7 +485,14 @@ describe("bundle consent and engine mapping", () => {
     first.engineId = "fake-two-drivers";
     bundle.engines = [{ id: "fake-two-drivers", kind: "codex", label: "Fake two drivers" }];
     const shown = await preview(bundle);
-    await api.put("/api/engines/fake-two-drivers/driver", { driver: "acp" });
+    const engine = (await api.get<Engine[]>("/api/engines")).find(
+      (entry) => entry.id === first.engineId,
+    );
+    if (!engine) throw new Error("Missing fixture engine");
+    const changed = await api.put<Engine>("/api/engines/fake-two-drivers/driver", {
+      driver: "acp",
+      expectedRevision: engine.revision,
+    });
     try {
       await api.refused(
         "POST",
@@ -494,7 +501,10 @@ describe("bundle consent and engine mapping", () => {
         409,
       );
     } finally {
-      await api.put("/api/engines/fake-two-drivers/driver", { driver: "exec" });
+      await api.put("/api/engines/fake-two-drivers/driver", {
+        driver: "exec",
+        expectedRevision: changed.revision,
+      });
     }
   });
 

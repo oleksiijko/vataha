@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
-import type { BusEventFrame, EngineDefinition, EngineStatus } from "@shared/contracts";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  agentSchema,
+  type BusEventFrame,
+  type EngineDefinition,
+  type EngineStatus,
+  projectSchema,
+  taskSchema,
+} from "@shared/contracts";
 import { ENGINE_DETECT_CACHE_MS } from "@shared/limits";
 import { createBus } from "../bus";
 import { type Db, openDatabase } from "../db/db";
@@ -54,6 +62,36 @@ describe("detectEngine", () => {
     ]);
     expect(status.installed).toBe(true);
     expect(status.problem).toContain("exited with code 1");
+  });
+
+  test("Claude sign-in checks use the account environment and keep unknown responses distinct", async () => {
+    const dir = makeTempDir();
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const account = {
+      ...definition("account-claude", process.execPath),
+      account: { engineId: "claude-code", name: "Test", directory: dir, command: null },
+      launch: { command: process.execPath, args: [], env: { CLAUDE_CONFIG_DIR: dir } },
+    };
+    for (const [auth, loggedIn] of [
+      [{ code: 0, out: '{"authMethod":"claude.ai","email":"fixture"}' }, true],
+      [{ code: 1, out: '{"authMethod":"none"}' }, false],
+      [{ code: 1, out: '{"authMethod":"claude.ai"}' }, null],
+      [{ code: 0, out: "Old CLI help" }, null],
+      [null, null],
+    ] as const) {
+      const status = await detectEngine(account, ["--version"], {
+        runAuthStatus: async (argv, env) => {
+          expect(argv.slice(1)).toEqual(["auth", "status"]);
+          expect(env.CLAUDE_CONFIG_DIR).toBe(dir);
+          return auth;
+        },
+      });
+      expect(status.loggedIn).toBe(loggedIn);
+      expect(status.notice).toEqual(
+        loggedIn === null ? expect.stringContaining("could not be checked") : null,
+      );
+      expect(JSON.stringify(status)).not.toContain("fixture");
+    }
   });
 
   test("gives up on a version command that hangs", async () => {
@@ -161,9 +199,9 @@ describe("engine registry", () => {
     const again = createEngineRegistry({ db, bus, builtins: [builtin("one")], detect });
     expect(again.get("mine")?.models).toEqual([{ id: "m", name: "M", description: null }]);
 
-    expect(() => again.removeCustom("one")).toThrow("built-in");
-    expect(() => again.removeCustom("other")).toThrow("No custom engine");
-    again.removeCustom("mine");
+    expect(() => again.removeCustom("one", 1)).toThrow("built-in");
+    expect(() => again.removeCustom("other", 1)).toThrow("No custom engine");
+    again.removeCustom("mine", 1);
     expect(again.get("mine")).toBeNull();
     expect(removed).toEqual(["mine"]);
   });
@@ -178,7 +216,14 @@ describe("engine registry", () => {
       "grok-build",
     ]);
     const ids = builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).map((e) => e.definition.id);
-    expect(ids).toContain("fake");
+    expect(ids).toEqual([
+      "fake",
+      "fake-codex",
+      "fake-gemini",
+      "fake-cursor",
+      "fake-antigravity",
+      "fake-two-drivers",
+    ]);
     // The fake engine with both drivers, so specs never switch a real engine's driver.
     const two = builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).find(
       (e) => e.definition.id === "fake-two-drivers",
@@ -271,12 +316,12 @@ describe("engine registry", () => {
     expect(exec?.status).toMatchObject({ loggedIn: false, notice: "checked codex" });
     expect(exec?.models[0]?.id).toBe("gpt-7");
 
-    expect(registry.setDriver("codex", "acp").driver).toBe("acp");
+    expect(registry.setDriver("codex", "acp", 1).driver).toBe("acp");
     await registry.refresh("codex");
     expect(launched.at(-1)).toContain("codex-acp");
     expect(make().get("codex")?.driver).toBe("acp");
-    expect(() => registry.setDriver("codex", "exec")).not.toThrow();
-    expect(() => make().setDriver("nope", "exec")).toThrow("Unknown engine");
+    expect(() => registry.setDriver("codex", "exec", 2)).not.toThrow();
+    expect(() => make().setDriver("nope", "exec", 1)).toThrow("Unknown engine");
   });
 
   test("refuses a driver the engine lacks", () => {
@@ -285,7 +330,7 @@ describe("engine registry", () => {
       bus: createBus(),
       builtins: [fakeEngine()],
     });
-    expect(() => registry.setDriver("fake", "exec")).toThrow("has no exec driver");
+    expect(() => registry.setDriver("fake", "exec", 1)).toThrow("has no exec driver");
   });
 });
 
@@ -318,6 +363,137 @@ describe("execReadiness", () => {
 
 describe("engine routes", () => {
   let core: TestCore;
+
+  test("fake mode refuses real engines, saved custom commands and stale task launches", async () => {
+    const previous = process.env.VATAHA_FAKE_ENGINE;
+    const dataDir = makeTempDir();
+    const projectDir = makeTempDir();
+    const marker = join(dataDir, "real-engine-launched");
+    const script = join(dataDir, "sentinel.ts");
+    writeFileSync(script, `await Bun.write(${JSON.stringify(marker)}, "launched");`);
+    const db = openDatabase(dataDir);
+    db.query("INSERT INTO settings (key, value) VALUES (?1, ?2)").run(
+      "engines.custom",
+      JSON.stringify([
+        { id: "saved-real", label: "Real", command: process.execPath, args: [script], env: {} },
+      ]),
+    );
+    db.close();
+    process.env.VATAHA_FAKE_ENGINE = "1";
+    let isolated: TestCore | undefined;
+    try {
+      isolated = await startTestCore({ dataDir }, { engines: builtinEngines({}) });
+      const response = await isolated.api("/api/engines/refresh", { method: "POST" });
+      const engines: { id: string }[] = await response.json();
+      expect(engines.map((engine) => engine.id)).toEqual(
+        builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).map((entry) => entry.definition.id),
+      );
+      for (const engineId of ["claude-code", "codex", "saved-real"]) {
+        expect(
+          (await isolated.api(`/api/engines/refresh?engineId=${engineId}`, { method: "POST" }))
+            .status,
+        ).toBe(404);
+        expect(
+          (
+            await isolated.api("/api/agents", {
+              method: "POST",
+              body: JSON.stringify({ name: engineId, engineId }),
+            })
+          ).status,
+        ).toBe(400);
+      }
+      expect(
+        (
+          await isolated.api("/api/engines/custom", {
+            method: "POST",
+            body: JSON.stringify({
+              id: "new-real",
+              label: "Real",
+              command: process.execPath,
+              args: [script],
+            }),
+          })
+        ).status,
+      ).toBe(409);
+      const project = projectSchema.parse(
+        await (
+          await isolated.api("/api/projects", {
+            method: "POST",
+            body: JSON.stringify({ path: projectDir }),
+          })
+        ).json(),
+      );
+      const agent = agentSchema.parse(
+        await (
+          await isolated.api("/api/agents", {
+            method: "POST",
+            body: JSON.stringify({ name: "Old agent", engineId: "fake" }),
+          })
+        ).json(),
+      );
+      const task = taskSchema.parse(
+        await (
+          await isolated.api("/api/tasks", {
+            method: "POST",
+            body: JSON.stringify({
+              projectId: project.id,
+              agentId: agent.id,
+              prompt: "Reply",
+              isolation: "none",
+            }),
+          })
+        ).json(),
+      );
+      // Simulate a task retained from a previous launch outside fake mode.
+      isolated.db
+        .query("UPDATE agents SET engine_id = ?1 WHERE id = ?2")
+        .run("saved-real", agent.id);
+      const failure = Promise.withResolvers<void>();
+      const unlisten = isolated.bus.on("task.updated", ({ task: changed }) => {
+        if (changed.id === task.id && changed.status === "needs_you") failure.resolve();
+      });
+      try {
+        const started = await isolated.api(`/api/tasks/${task.id}/start`, { method: "POST" });
+        expect(started.ok).toBe(true);
+        await failure.promise;
+      } finally {
+        unlisten();
+      }
+      const items = await isolated.api(`/api/tasks/${task.id}/items`);
+      expect(await items.text()).toContain('The engine \\"saved-real\\" no longer exists');
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      if (isolated) await isolated.dispose();
+      else rmSync(dataDir, { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
+      if (previous === undefined) delete process.env.VATAHA_FAKE_ENGINE;
+      else process.env.VATAHA_FAKE_ENGINE = previous;
+    }
+  });
+
+  test("fake mode preserves an explicitly empty engine registry", async () => {
+    const previous = process.env.VATAHA_FAKE_ENGINE;
+    process.env.VATAHA_FAKE_ENGINE = "1";
+    let isolated: TestCore | undefined;
+    try {
+      isolated = await startTestCore({}, { engines: [] });
+      const response = await isolated.api("/api/engines/refresh", { method: "POST" });
+      expect(response.ok).toBe(true);
+      expect(await response.json()).toEqual([]);
+      expect(
+        (
+          await isolated.api("/api/setup/send", {
+            method: "POST",
+            body: JSON.stringify({ text: "This cannot launch an engine" }),
+          })
+        ).status,
+      ).toBe(409);
+    } finally {
+      if (isolated) await isolated.dispose();
+      if (previous === undefined) delete process.env.VATAHA_FAKE_ENGINE;
+      else process.env.VATAHA_FAKE_ENGINE = previous;
+    }
+  });
 
   test("a new engine's arguments are checked as commands; a saved one still loads", async () => {
     const zwsp = "--a\u200bcp";
@@ -386,12 +562,29 @@ describe("engine routes", () => {
     const state = await (await core.api("/api/state")).json();
     expect(state.engines.map((e: { id: string }) => e.id)).toContain("custom-one");
 
-    expect((await core.api("/api/engines/custom/fake", { method: "DELETE" })).status).toBe(400);
-    expect((await core.api("/api/engines/custom/custom-one", { method: "DELETE" })).status).toBe(
-      204,
-    );
-    expect((await core.api("/api/engines/custom/custom-one", { method: "DELETE" })).status).toBe(
-      404,
-    );
+    expect(
+      (
+        await core.api("/api/engines/custom/fake", {
+          method: "DELETE",
+          body: JSON.stringify({ expectedRevision: 1 }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await core.api("/api/engines/custom/custom-one", {
+          method: "DELETE",
+          body: JSON.stringify({ expectedRevision: 1 }),
+        })
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await core.api("/api/engines/custom/custom-one", {
+          method: "DELETE",
+          body: JSON.stringify({ expectedRevision: 1 }),
+        })
+      ).status,
+    ).toBe(404);
   });
 });

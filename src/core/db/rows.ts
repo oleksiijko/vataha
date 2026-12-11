@@ -17,6 +17,7 @@ import {
   type ItemOfKind,
   type ItemsPage,
   itemSchema,
+  launchSnapshotSchema,
   type Project,
   projectSchema,
   type Room,
@@ -171,9 +172,9 @@ export function agentFromRow(row: AgentRow): Agent {
     agentSchema,
     {
       id: row.id,
+      revision: row.revision,
       name: row.name,
       engineId: row.engine_id,
-      revision: row.revision,
       model: row.model,
       engineMode: row.engine_mode,
       autonomy: row.autonomy,
@@ -257,12 +258,13 @@ function taskUsage(db: Db, taskId?: string): Map<string, Usage | null> {
 
 // ─── Tasks ───────────────────────────────────────────────────────────────────────────────
 
-const TASK_LAUNCH = `(SELECT s.launch_snapshot FROM sessions s
+const TASK_LAUNCH = `(SELECT json_set(s.launch_snapshot, '$.agentRevision', s.agent_revision) FROM sessions s
   WHERE s.task_id = tasks.id AND EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id)
   ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS launch_snapshot`;
 
 export interface TaskRow {
   id: string;
+  revision: number;
   kind: string;
   parent_task_id: string | null;
   project_id: string;
@@ -272,6 +274,7 @@ export interface TaskRow {
   status: string;
   attention: string | null;
   activity: string | null;
+  activity_at: number;
   checks: string | null;
   position: number;
   isolation: string;
@@ -289,6 +292,9 @@ export interface TaskRow {
   refresh_launch?: number;
   /** Selected from the latest prompted session; never written into the task row. */
   launch_snapshot?: string | null;
+  last_output_seq: number;
+  last_seen_seq: number;
+  read_revision: number;
 }
 
 /** `usage` is not a column: it is summed from the task's turns. */
@@ -297,6 +303,7 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
     taskSchema,
     {
       id: row.id,
+      revision: row.revision,
       kind: row.kind,
       parentTaskId: row.parent_task_id,
       projectId: row.project_id,
@@ -306,6 +313,7 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
       status: row.status,
       attention: json(row.attention, "tasks", row.id),
       activity: row.activity,
+      activityAt: row.activity_at,
       checks: json(row.checks, "tasks", row.id),
       position: row.position,
       isolation: row.isolation,
@@ -323,13 +331,20 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
       archivedAt: row.archived_at,
       launch: json(row.launch_snapshot ?? null, "sessions", row.id),
       refreshLaunch: row.refresh_launch === 1,
+      readState: {
+        outputSeq: row.last_output_seq,
+        seenSeq: row.last_seen_seq,
+        revision: row.read_revision,
+      },
     },
     "tasks",
     row.id,
   );
 }
 
-export function taskToRow(t: Task): TaskRow {
+export function taskToRow(
+  t: Task,
+): Omit<TaskRow, "last_output_seq" | "last_seen_seq" | "read_revision" | "revision"> {
   return {
     id: t.id,
     kind: t.kind,
@@ -341,6 +356,7 @@ export function taskToRow(t: Task): TaskRow {
     status: t.status,
     attention: toJson(t.attention),
     activity: t.activity,
+    activity_at: t.activityAt,
     checks: toJson(t.checks),
     position: t.position,
     isolation: t.isolation,
@@ -390,6 +406,7 @@ export interface SessionRow {
   mcp_key: string;
   created_at: number;
   launch_snapshot?: string | null;
+  agent_revision?: number | null;
 }
 
 export function sessionFromRow(row: SessionRow): Session {
@@ -403,7 +420,13 @@ export function sessionFromRow(row: SessionRow): Session {
       engineSessionId: row.engine_session_id,
       cwd: row.cwd,
       createdAt: row.created_at,
-      launch: json(row.launch_snapshot ?? null, "sessions", row.id),
+      launch:
+        row.launch_snapshot == null
+          ? null
+          : {
+              ...launchSnapshotSchema.parse(json(row.launch_snapshot, "sessions", row.id)),
+              agentRevision: row.agent_revision ?? null,
+            },
     },
     "sessions",
     row.id,
@@ -412,6 +435,7 @@ export function sessionFromRow(row: SessionRow): Session {
 
 /** The MCP key is a secret kept out of the Session entity, so it is passed separately. */
 export function sessionToRow(s: Session, mcpKey: string): SessionRow {
+  const { agentRevision = null, ...snapshot } = s.launch ?? {};
   return {
     id: s.id,
     kind: s.kind,
@@ -421,7 +445,8 @@ export function sessionToRow(s: Session, mcpKey: string): SessionRow {
     cwd: s.cwd,
     mcp_key: mcpKey,
     created_at: s.createdAt,
-    launch_snapshot: toJson(s.launch ?? null),
+    agent_revision: agentRevision,
+    launch_snapshot: toJson(s.launch ? snapshot : null),
   };
 }
 
@@ -448,6 +473,17 @@ export function listTaskSessionIds(db: Db, taskId: string): string[] {
     )
     .all(taskId)
     .map((row) => row.id);
+}
+
+/** Setup consent and ordinary project writes share the configuration's revision. */
+export function getProjectRevision(db: Db, projectId: string): number {
+  return (
+    db
+      .query<{ revision: number }, [string]>(
+        "SELECT revision FROM project_config WHERE project_id = ?1",
+      )
+      .get(projectId)?.revision ?? 0
+  );
 }
 
 /** The newest setup-chat session. */
@@ -632,6 +668,7 @@ export function listItems(
 // ─── Rooms ───────────────────────────────────────────────────────────────────────────────
 
 export interface RoomRow {
+  revision: number;
   id: string;
   name: string;
   paused: number;
@@ -644,6 +681,7 @@ export function roomFromRow(row: RoomRow): Room {
   return parse(
     roomSchema,
     {
+      revision: row.revision,
       id: row.id,
       name: row.name,
       paused: bool(row.paused),
@@ -658,6 +696,7 @@ export function roomFromRow(row: RoomRow): Room {
 
 export function roomToRow(r: Room): RoomRow {
   return {
+    revision: r.revision,
     id: r.id,
     name: r.name,
     paused: bit(r.paused),

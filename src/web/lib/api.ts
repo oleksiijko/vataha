@@ -26,6 +26,7 @@ import {
   changesSchema,
   discoveredSkillsSchema,
   dismissTipResultSchema,
+  type EngineAccountPatch,
   type EngineDriverInput,
   engineSchema,
   errorBodySchema,
@@ -40,9 +41,11 @@ import {
   githubAuthSchema,
   gitRefreshSchema,
   healthSchema,
+  itemContextSchema,
   itemsPageSchema,
   type NewAgent,
   type NewConnection,
+  type NewEngineAccount,
   type NewFlow,
   type NewProject,
   type NewPullRequest,
@@ -60,6 +63,7 @@ import {
   type ProjectPatch,
   type ProposalAnswer,
   projectSchema,
+  proposalItemSchema,
   proposalOutcomeSchema,
   publicConnectionSchema,
   pullRequestDraftSchema,
@@ -75,7 +79,9 @@ import {
   setupViewSchema,
   stateSchema,
   type TaskPatch,
+  taskReadStateSchema,
   taskSchema,
+  taskSearchPageSchema,
   type UnsavedWork,
   unsavedWorkSchema,
 } from "@shared/contracts";
@@ -196,12 +202,6 @@ const taskAction = (taskId: string, action: string, body?: unknown) =>
   request("POST", `/api/tasks/${id(taskId)}/${action}`, taskSchema, { body });
 const roomAction = (roomId: string, action: string, body?: unknown) =>
   request("POST", `/api/rooms/${id(roomId)}/${action}`, roomWithMembersSchema, { body });
-/** For Wave 2 actions whose answers are not specified yet. */
-const ignore = async (promise: Promise<unknown>): Promise<void> => {
-  await promise;
-};
-const done = z.unknown();
-
 export const api = {
   sharing: {
     export: (body: ExportSelection, signal?: AbortSignal) =>
@@ -294,8 +294,20 @@ export const api = {
       ),
     addCustom: (body: CustomEngineInput) =>
       request("POST", "/api/engines/custom", engineSchema, { body }),
-    removeCustom: (engineId: string) =>
-      request("DELETE", `/api/engines/custom/${id(engineId)}`, noContentSchema),
+    removeCustom: (engineId: string, expectedRevision: number) =>
+      request("DELETE", `/api/engines/custom/${id(engineId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
+    refreshModels: (engineId: string) =>
+      request("POST", `/api/engines/${id(engineId)}/models/refresh`, engineSchema),
+    addAccount: (body: NewEngineAccount) =>
+      request("POST", "/api/engines/accounts", engineSchema, { body }),
+    updateAccount: (engineId: string, body: EngineAccountPatch) =>
+      request("PATCH", `/api/engines/accounts/${id(engineId)}`, engineSchema, { body }),
+    removeAccount: (engineId: string, expectedRevision: number) =>
+      request("DELETE", `/api/engines/accounts/${id(engineId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
     /** Picks how Vataha runs the engine; only for one of `engine.drivers`. Answers the engine. */
     setDriver: (engineId: string, body: EngineDriverInput) =>
       request("PUT", `/api/engines/${id(engineId)}/driver`, engineSchema, { body }),
@@ -313,6 +325,17 @@ export const api = {
   },
 
   tasks: {
+    search: (taskId: string, query: string, before: number | undefined, signal?: AbortSignal) => {
+      const params = new URLSearchParams({ query });
+      if (before !== undefined) params.set("before", String(before));
+      return request("GET", `/api/tasks/${id(taskId)}/search?${params}`, taskSearchPageSchema, {
+        signal,
+      });
+    },
+    context: (taskId: string, itemId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/items/${id(itemId)}/context`, itemContextSchema, {
+        signal,
+      }),
     list: (signal?: AbortSignal) => request("GET", "/api/tasks", z.array(taskSchema), { signal }),
     create: (body: NewTask) => request("POST", "/api/tasks", taskSchema, { body }),
     update: (taskId: string, body: TaskPatch) =>
@@ -333,6 +356,16 @@ export const api = {
     send: (taskId: string, body: SendMessage) => taskAction(taskId, "send", body),
     markDone: (taskId: string) => taskAction(taskId, "done"),
     archive: (taskId: string) => taskAction(taskId, "archive"),
+    restore: (taskId: string, expectedRevision: number) =>
+      taskAction(taskId, "restore", { expectedRevision }),
+    seen: (taskId: string, throughSeq: number, expectedRevision: number) =>
+      request("POST", `/api/tasks/${id(taskId)}/seen`, taskReadStateSchema, {
+        body: { throughSeq, expectedRevision },
+      }),
+    unread: (taskId: string, expectedRevision: number) =>
+      request("POST", `/api/tasks/${id(taskId)}/unread`, taskReadStateSchema, {
+        body: { expectedRevision },
+      }),
     resume: (taskId: string) => taskAction(taskId, "continue"),
     items: (taskId: string, page: { before?: number; limit?: number } = {}, signal?: AbortSignal) =>
       request("GET", `/api/tasks/${id(taskId)}/items${pageQuery(page)}`, itemsPageSchema, {
@@ -391,8 +424,9 @@ export const api = {
     post: (roomId: string, body: PostRoomMessage) =>
       request("POST", `/api/rooms/${id(roomId)}/messages`, roomMessageSchema, { body }),
     addMember: (roomId: string, body: AddRoomMember) => roomAction(roomId, "members", body),
-    pause: (roomId: string, body: PauseRoom = {}) => roomAction(roomId, "pause", body),
-    resume: (roomId: string) => roomAction(roomId, "resume"),
+    pause: (roomId: string, body: PauseRoom) => roomAction(roomId, "pause", body),
+    resume: (roomId: string, expectedRevision: number) =>
+      roomAction(roomId, "resume", { expectedRevision }),
   },
 
   flows: {
@@ -412,6 +446,7 @@ export const api = {
     list: (query: Partial<FlowRunListQuery> = {}, signal?: AbortSignal) => {
       const search = new URLSearchParams();
       if (query.flowId) search.set("flowId", query.flowId);
+      if (query.taskId) search.set("taskId", query.taskId);
       if (query.before) search.set("before", query.before);
       if (query.limit) search.set("limit", String(query.limit));
       return request("GET", `/api/flow-runs?${search}`, flowRunListSchema, { signal });
@@ -444,9 +479,17 @@ export const api = {
   },
 
   setup: {
-    get: (signal?: AbortSignal) => request("GET", "/api/setup", setupViewSchema, { signal }),
-    send: (body: SendMessage) => ignore(request("POST", "/api/setup/send", done, { body })),
-    reset: () => ignore(request("POST", "/api/setup/reset", done)),
+    proposals: (signal?: AbortSignal) =>
+      request("GET", "/api/setup/proposals", z.array(proposalItemSchema), { signal }),
+    get: (signal?: AbortSignal, before?: number) =>
+      request(
+        "GET",
+        `/api/setup${before === undefined ? "" : `?before=${before}`}`,
+        setupViewSchema,
+        { signal },
+      ),
+    send: (body: SendMessage) => request("POST", "/api/setup/send", setupViewSchema, { body }),
+    reset: () => request("POST", "/api/setup/reset", setupViewSchema),
   },
 
   connections: {

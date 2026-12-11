@@ -444,7 +444,7 @@ export function importDocument(
         ...fields,
         id: newId(),
         name,
-        revision: 1,
+        revision: 0,
         createdAt: now,
         updatedAt: now,
       };

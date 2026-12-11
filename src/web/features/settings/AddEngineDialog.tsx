@@ -3,6 +3,7 @@ import { ApiError, api } from "@/lib/api";
 import { useEngines } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { sortErrors } from "@/lib/form-errors";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -37,7 +38,8 @@ export function AddEngineDialog({ open, onOpenChange }: AddEngineDialogProps) {
   const [form, setForm] = useState<EngineForm>(EMPTY);
   const [errors, setErrors] = useState<EngineErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const action = useGuardedAction();
+  const busy = action.busy;
   const engines = useEngines();
 
   const set = (field: keyof EngineForm, value: string) => {
@@ -46,7 +48,7 @@ export function AddEngineDialog({ open, onOpenChange }: AddEngineDialogProps) {
   };
 
   const close = (next: boolean) => {
-    if (busy) return;
+    if (action.isRunning()) return;
     if (!next) {
       setForm(EMPTY);
       setErrors({});
@@ -60,22 +62,28 @@ export function AddEngineDialog({ open, onOpenChange }: AddEngineDialogProps) {
     setErrors(found);
     setFormError(null);
     if (Object.values(found).some(Boolean)) return;
-    setBusy(true);
     const input = toCustomEngine(form);
-    try {
-      await api.engines.addCustom(input);
-      setBusy(false);
-      close(false);
-    } catch (error) {
-      setBusy(false);
-      if (error instanceof ApiError && error.status === 409) {
-        setErrors({ name: engineClashError(input.id, engines.data ?? []) });
-        return;
-      }
-      const sorted = sortErrors(describeFailure(error).message, engineFieldOf);
-      setErrors(sorted.fields);
-      setFormError(sorted.form);
-    }
+    await action.run(
+      async () => {
+        await api.engines.addCustom(input);
+        setForm(EMPTY);
+        setErrors({});
+        onOpenChange(false);
+      },
+      (error) => {
+        if (
+          error instanceof ApiError &&
+          error.status === 409 &&
+          error.message.includes("already exists")
+        ) {
+          setErrors({ name: engineClashError(input.id, engines.data ?? []) });
+          return;
+        }
+        const sorted = sortErrors(describeFailure(error).message, engineFieldOf);
+        setErrors(sorted.fields);
+        setFormError(sorted.form);
+      },
+    );
   };
 
   return (

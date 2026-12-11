@@ -24,9 +24,9 @@ const AGENT_NAMES = ["Ada", "Bohdan", "Chen", "Dara", "Emeka", "Freya", "Gus", "
 
 function agent(n: number, now: number): Agent {
   return {
+    revision: 0,
     id: id("agt", n),
     name: AGENT_NAMES[n] ?? `Agent ${n}`,
-    revision: 1,
     engineId: n % 2 === 0 ? "claude-code" : "codex",
     model: null,
     engineMode: null,
@@ -105,6 +105,7 @@ function task(seed: TaskSeed, n: number, now: number): Task {
     status: seed.status,
     attention: seed.attention ?? null,
     activity: seed.activity ?? null,
+    activityAt: at,
     checks: null,
     position: n,
     isolation: "worktree",
@@ -120,6 +121,8 @@ function task(seed: TaskSeed, n: number, now: number): Task {
     createdAt: at - 3_600_000,
     updatedAt: at,
     archivedAt: null,
+    readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+    revision: 0,
   };
 }
 
@@ -149,6 +152,7 @@ export function sampleState(now = Date.now()): State {
     rooms: [
       {
         id: id("rom", 1),
+        revision: 1,
         name: "API change",
         paused: false,
         pauseReason: null,
@@ -186,6 +190,7 @@ export function sampleEngine(
   return {
     id,
     label: id,
+    revision: 1,
     launch: { command: id, args: [] },
     exec: null,
     drivers: ["acp"],

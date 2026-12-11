@@ -7,8 +7,8 @@ import { AGENT_ENV_MAX } from "@shared/limits";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import { getAgent } from "../db/rows";
-import { requireRevision } from "../http/revision";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 
 const argsSchema = z.array(z.string());

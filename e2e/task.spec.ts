@@ -83,13 +83,17 @@ test.describe("task page: every item kind", () => {
 
     // A proposal card answers through its own route.
     let proposal: unknown = null;
+    const card = sampleTranscript(Date.now()).find((i) => i.kind === "proposal");
+    if (!card) throw new Error("No proposal in the transcript fixture");
     await page.route("**/api/setup/proposals/*/answer", async (route) => {
       proposal = route.request().postDataJSON();
-      const card = sampleTranscript(Date.now()).find((i) => i.kind === "proposal");
+      expect(route.request().url()).toContain(card.proposalId);
       await route.fulfill({ json: { ok: true, proposal: { ...card, status: "applied" } } });
     });
     await log.getByRole("button", { name: "Create 2 items" }).click();
-    await expect.poll(() => proposal).toEqual({ decision: "apply" });
+    await expect.poll(() => proposal).toEqual({ decision: "apply", items: card.items });
+    await expect(log.locator('[data-item-kind="proposal"]')).toContainText("Created");
+    await expect(log.getByRole("button", { name: "Create 2 items" })).toHaveCount(0);
 
     // The plan is pinned above the composer.
     await expect(page.getByTestId("plan-dock")).toContainText("Plan2 of 4 done");

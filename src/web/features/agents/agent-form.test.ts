@@ -22,6 +22,7 @@ function engine(id: string, patch: Partial<Engine> = {}): Engine {
   return {
     id,
     label: id,
+    revision: 1,
     launch: { command: id, args: [] },
     exec: null,
     drivers: ["acp"],
@@ -53,9 +54,9 @@ function engine(id: string, patch: Partial<Engine> = {}): Engine {
 
 function agent(id: string, patch: Partial<Agent> = {}): Agent {
   return {
+    revision: 0,
     id,
     name: `Agent ${id}`,
-    revision: 1,
     engineId: "fake",
     model: null,
     engineMode: null,

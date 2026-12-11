@@ -181,7 +181,15 @@ async function openWithSample(
   await openApp(page, path, { sample: false });
 }
 
-const card = (page: Page, label: string) => page.getByRole("article", { name: label });
+const card = (page: Page, label: string) =>
+  page.getByRole("article", { name: label, includeHidden: true });
+
+async function details(page: Page, label: string): Promise<Locator> {
+  await card(page, label)
+    .getByRole("button", { name: /Manage|Set up/ })
+    .click();
+  return page.getByRole("dialog", { name: label, exact: true });
+}
 
 /** The core's answer to `path`, with the token. */
 async function coreGet<T>(page: Page, path: string): Promise<T> {
@@ -227,52 +235,55 @@ test.describe("settings, from injected state", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
   });
 
-  test("each engine state says what it is and how to fix it", async ({ page }) => {
+  test("each engine state has one action and setup is opt-in", async ({ page }) => {
     await openWithSample(page, "/settings?section=engines");
     await expect(page.getByRole("heading", { level: 2, name: "Engines" })).toBeVisible();
-
-    const missing = card(page, "Missing CLI");
-    await expect(missing.getByTestId("engine-health")).toHaveText("Not installed");
-    await expect(missing.locator("code", { hasText: "npm install -g missing-cli" })).toBeVisible();
-    await expect(
-      missing.getByRole("button", { name: "Copy “npm install -g missing-cli”" }),
-    ).toBeVisible();
-
-    const signedOut = card(page, "Signed-out CLI");
-    await expect(signedOut.getByTestId("engine-health")).toHaveText("Not signed in");
-    await expect(signedOut.getByText("Not signed in", { exact: true }).last()).toBeVisible();
+    for (const [name, status] of [
+      ["Missing CLI", "Not installed"],
+      ["Signed-out CLI", "Not signed in"],
+      ["Old CLI", "Needs attention"],
+      ["Checking CLI", "Checking…"],
+      ["No-MCP CLI", "Installed"],
+      ["Broken tool", "Not answering"],
+    ]) {
+      if (!name || !status) throw new Error("Missing fixture");
+      await expect(card(page, name).getByTestId("engine-health")).toHaveText(status);
+      await expect(card(page, name).getByRole("button")).toHaveCount(1);
+    }
+    const missing = await details(page, "Missing CLI");
+    await expect(missing.getByLabel("Install command", { exact: true })).toBeHidden();
+    await missing.getByText("Install instructions", { exact: true }).click();
+    await expect(missing.getByLabel("Install command", { exact: true })).toHaveValue(
+      "npm install -g missing-cli",
+    );
+    await expect(missing.getByRole("button", { name: "Copy install command" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    const signedOut = await details(page, "Signed-out CLI");
     await expect(signedOut.getByText(/no longer served by Gemini CLI/)).toBeVisible();
     await expect(signedOut.getByText(WORK_FREELY)).toBeVisible();
-
-    const old = card(page, "Old CLI");
-    await expect(old.getByTestId("engine-health")).toHaveText("Needs attention");
+    await page.keyboard.press("Escape");
+    const old = await details(page, "Old CLI");
     await expect(old.locator("code", { hasText: "npm install -g old-cli" })).toBeVisible();
-
-    const checking = card(page, "Checking CLI");
-    await expect(checking.getByTestId("engine-health")).toHaveText("Checking…");
-
-    // "Signed in" only when the engine itself said so.
-    const noMcp = card(page, "No-MCP CLI");
-    await expect(noMcp.getByTestId("engine-health")).toHaveText("Installed");
+    await page.keyboard.press("Escape");
+    const noMcp = await details(page, "No-MCP CLI");
     await expect(noMcp.getByText("Not checked — this engine doesn't say")).toBeVisible();
     await expect(noMcp.getByText(NO_MCP)).toBeVisible();
-    // Installed: no install step.
-    await expect(noMcp.getByText(/Setup|npm install/)).toHaveCount(0);
-
-    // A broken engine you added: the core's message with its command as code, and where to look.
-    const broken = card(page, "Broken tool");
-    await expect(broken.getByTestId("engine-health")).toHaveText("Not answering");
+    await expect(noMcp.getByText("Install instructions")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    const broken = await details(page, "Broken tool");
     await expect(broken.locator("code", { hasText: "/usr/bin/false --version" })).toBeVisible();
+    await broken.getByText("Install instructions", { exact: true }).click();
+    await expect(broken.getByLabel("Engine command", { exact: true })).toHaveValue(
+      "/usr/bin/false --acp",
+    );
     await expect(broken).not.toContainText("`");
-    await expect(broken.getByText("Check the command below.")).toBeVisible();
-    await expect(broken.locator("code", { hasText: "/usr/bin/false --acp" })).toBeVisible();
     await expect(broken).not.toContainText("Settings → Engines");
   });
 
   test("Claude Code says how it is billed, unless a notice says otherwise", async ({ page }) => {
     // With a notice (API-key billing, or the adapter's own Claude Code), the notice replaces the line.
     await openWithSample(page, "/settings?section=engines");
-    const claude = card(page, "Claude Code");
+    const claude = await details(page, "Claude Code");
     const notice = claude.getByTestId("engine-notice");
     await expect(notice).toContainText("bills that key at API rates instead of your Claude plan");
     await expect(notice).toHaveClass(/bg-warning-tint/);
@@ -286,7 +297,7 @@ test.describe("settings, from injected state", () => {
     // A page of its own: the same address again would only change the hash, not reload.
     const second = await page.context().newPage();
     await openWithSample(second, "/settings?section=engines", { engines: plain });
-    const billing = card(second, "Claude Code").getByTestId("claude-billing");
+    const billing = (await details(second, "Claude Code")).getByTestId("claude-billing");
     await expect(billing).toContainText(
       "Runs through the Claude Agent SDK. Today this counts against your Claude plan's usage limits.",
     );
@@ -303,7 +314,8 @@ test.describe("settings, from injected state", () => {
 
   test("an engine with two drivers offers both, each with what it means", async ({ page }) => {
     await openWithSample(page, "/settings?section=engines");
-    const two = card(page, "Two-driver CLI");
+    const two = await details(page, "Two-driver CLI");
+    await two.getByText("What each driver supports").click();
     const group = two.getByRole("radiogroup", { name: "Two-driver CLI driver" });
     await expect(group.getByRole("radio", { name: "Command line" })).toBeChecked();
     await expect(group.getByRole("radio", { name: "Agent protocol" })).not.toBeChecked();
@@ -312,7 +324,8 @@ test.describe("settings, from injected state", () => {
     ).toBeVisible();
     await expect(two.getByText(WORK_FREELY)).toBeVisible();
     await expect(two.getByText(/can stop to ask you before it acts/)).toBeVisible();
-    await expect(two.getByText("Experimental")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(card(page, "Two-driver CLI").getByText("Experimental")).toBeVisible();
     // A one-driver engine has no choice to make.
     await expect(card(page, "Old CLI").getByRole("radiogroup")).toHaveCount(0);
   });
@@ -370,10 +383,10 @@ test.describe("settings, from injected state", () => {
     await expect(page.getByRole("alert")).toContainText("Not saved: The core broke");
 
     await page.getByRole("link", { name: "Engines", exact: true }).click();
-    await card(page, "Two-driver CLI").getByRole("radio", { name: "Agent protocol" }).click();
-    await expect(card(page, "Two-driver CLI").getByRole("alert")).toContainText(
-      "Not changed: The core broke",
-    );
+    const two = await details(page, "Two-driver CLI");
+    await two.getByRole("radio", { name: "Agent protocol" }).click();
+    await expect(two.getByRole("alert")).toContainText("The core broke");
+    await page.keyboard.press("Escape");
 
     await page.getByRole("link", { name: "Connections", exact: true }).click();
     await page.getByRole("button", { name: "Add connection" }).first().click();
@@ -480,7 +493,9 @@ test.describe("settings, from injected state", () => {
       launch: { command: "old-agent", args: ["--acp", "--mo\u200bde"] },
     });
     await openWithSample(page, "/settings?section=engines", { engines: [...ENGINES, old] });
-    await expect(card(page, "Old agent").getByTestId("engine-args-warning")).toContainText(
+    await expect(
+      (await details(page, "Old agent")).getByTestId("engine-args-warning"),
+    ).toContainText(
       "Argument 2: Remove the invisible character U+200B (zero width space) at position 5.",
     );
     await expect(card(page, "Two-driver CLI").getByTestId("engine-args-warning")).toHaveCount(0);
@@ -613,27 +628,22 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
   test("a driver choice is saved and kept after a reload", async ({ page }) => {
     await untilChecked(page, "fake-two-drivers");
     await openApp(page, "/settings?section=engines", { sample: false });
-    const fake = card(page, "Fake two drivers");
+    const fake = await details(page, "Fake two drivers");
     const group = fake.getByRole("radiogroup", { name: "Fake two drivers driver" });
     await expect(group.getByRole("radio", { name: "Command line" })).toBeChecked();
-    await expect(
-      fake.getByText(
-        "A change applies to tasks and chats started after it; sessions already started keep the driver they began with.",
-      ),
-    ).toBeVisible();
+    await fake.getByRole("button", { name: "About drivers" }).click();
+    await expect(page.getByText(/existing Sessions keep their driver/)).toBeVisible();
+    await page.keyboard.press("Escape");
 
     await group.getByRole("radio", { name: "Agent protocol" }).click();
     await expect(
       fake.getByText(/Sessions already started keep the Command line driver/),
     ).toBeVisible();
     await page.reload();
-    await expect(
-      card(page, "Fake two drivers").getByRole("radio", { name: "Agent protocol" }),
-    ).toBeChecked();
-    await card(page, "Fake two drivers").getByRole("radio", { name: "Command line" }).click();
-    await expect(
-      card(page, "Fake two drivers").getByRole("radio", { name: "Command line" }),
-    ).toBeChecked();
+    const reloaded = await details(page, "Fake two drivers");
+    await expect(reloaded.getByRole("radio", { name: "Agent protocol" })).toBeChecked();
+    await reloaded.getByRole("radio", { name: "Command line" }).click();
+    await expect(reloaded.getByRole("radio", { name: "Command line" })).toBeChecked();
   });
 
   test("a late driver answer neither hides the live check nor lets a second click through", async ({
@@ -641,7 +651,7 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
   }) => {
     await untilChecked(page, "fake-two-drivers");
     await openApp(page, "/settings?section=engines", { sample: false });
-    const fake = card(page, "Fake two drivers");
+    const fake = await details(page, "Fake two drivers");
     // On the command line the fake reports its sign-in; on the agent protocol it says nothing.
     await expect(fake.getByTestId("engine-health")).toHaveText("Not signed in");
     let release = () => {};
@@ -658,7 +668,7 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
     await group.getByRole("radio", { name: "Agent protocol" }).click();
     // While the change is pending the control is locked, and says why.
     await expect(group.getByRole("radio", { name: "Command line" })).toBeDisabled();
-    await expect(fake.getByText("Saving the driver…")).toBeVisible();
+    await expect(fake.getByRole("button", { name: "Check again" })).toBeDisabled();
     // The live update with the new driver's check arrives before the answer.
     await expect(fake.getByTestId("engine-health")).toHaveText("Installed");
     release();
@@ -673,6 +683,10 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
   });
 
   test("an added engine shows its check even when the answer comes late", async ({ page }) => {
+    const fixture = (await coreGet<Engine[]>(page, "/api/engines")).find(
+      (engine) => engine.id === "fake",
+    );
+    if (!fixture) throw new Error("The core must register the fake engine.");
     await openApp(page, "/settings?section=engines", { sample: false });
     let release = () => {};
     const released = new Promise<void>((resolve) => {
@@ -684,18 +698,22 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
       await route.fulfill({ response });
     });
     await page.getByRole("button", { name: "Add engine" }).click();
+    await page.getByRole("menuitem", { name: "Custom engine…" }).click();
     const dialog = page.getByRole("dialog", { name: "Add engine" });
     await dialog.getByLabel("Name", { exact: true }).fill("Late answer");
-    await dialog.getByLabel("Command", { exact: true }).fill("/nonexistent/late-answer-acp");
+    await dialog.getByLabel("Command", { exact: true }).fill(fixture.launch.command);
+    await dialog.getByLabel("Arguments").fill(fixture.launch.args.join("\n"));
     await dialog.getByRole("button", { name: "Add engine" }).click();
     const late = card(page, "Late answer");
-    await expect(late.getByTestId("engine-health")).toHaveText("Not installed");
+    await expect(late.getByTestId("engine-health")).toHaveText("Installed");
     release();
     await expect(dialog).toBeHidden();
-    await expect(late.getByTestId("engine-health")).toHaveText("Not installed");
+    await expect(late.getByTestId("engine-health")).toHaveText("Installed");
 
     await page.unroute("**/api/engines/custom");
-    await late.getByRole("button", { name: "More for Late answer" }).click();
+    await (await details(page, "Late answer"))
+      .getByRole("button", { name: "More for Late answer" })
+      .click();
     await page.getByRole("menuitem", { name: "Remove engine…" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Remove engine" }).click();
     await expect(late).toBeHidden();
@@ -1069,6 +1087,7 @@ test.describe("settings screenshots", () => {
         await expect(page.getByRole("article").first()).toBeVisible();
         await shot("engines");
         await page.getByRole("button", { name: "Add engine" }).click();
+        await page.getByRole("menuitem", { name: "Custom engine…" }).click();
         await shot("dialog-add-engine", page.getByRole("dialog"));
         await page.keyboard.press("Escape");
 

@@ -10,6 +10,7 @@ import type {
   Task,
   TaskStatus,
 } from "../src/shared/contracts";
+import { roomWithMembersSchema } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
 import { openApp, tempDir, token } from "./support";
 
@@ -31,6 +32,7 @@ function engine(id: string, label: string, patch: Partial<Engine> = {}): Engine 
   return {
     id,
     label,
+    revision: 1,
     launch: { command: id, args: [] },
     exec: null,
     drivers: ["acp"],
@@ -126,7 +128,7 @@ export function crewState(): State {
     }
   }
   // A fresh event, so the working member's live line reads as live, not "quiet for 1m".
-  for (const task of live) if (task.status === "working") task.updatedAt = now;
+  for (const task of live) if (task.status === "working") task.activityAt = now;
   for (const task of paused) task.roomId = PAUSED_ROOM;
   state.agents = state.agents.map((agent, n) =>
     n === 1
@@ -135,6 +137,7 @@ export function crewState(): State {
   );
   state.rooms = [
     {
+      revision: 1,
       id: ROOM,
       name: "API change",
       paused: false,
@@ -144,6 +147,7 @@ export function crewState(): State {
       members: live.map((task, n) => member(ROOM, task, n === 0 ? 205 : 0)),
     },
     {
+      revision: 1,
       id: PAUSED_ROOM,
       name: "Release prep",
       paused: true,
@@ -313,6 +317,17 @@ export function core(request: APIRequestContext) {
     path: string,
     data?: unknown,
   ) => {
+    const roomTarget = /^\/api\/rooms\/([^/]+)\/(members|messages|pause|resume)$/.exec(path);
+    if (method === "POST" && roomTarget) {
+      const fields = (data ?? {}) as Record<string, unknown>;
+      if (!("expectedRevision" in fields)) {
+        const room = roomWithMembersSchema
+          .array()
+          .parse(await call("GET", "/api/rooms"))
+          .find((room) => room.id === roomTarget[1]);
+        data = { ...fields, expectedRevision: room?.revision ?? 1 };
+      }
+    }
     const target = /^\/api\/projects\/([^/]+)\/(config(?:\/(?:save|approve))?|rules)$/.exec(path);
     if (
       target &&
@@ -396,7 +411,12 @@ export function core(request: APIRequestContext) {
  * `<name>-<width>-<theme>.png`. An optional anchor is scrolled into view at each size. Restores 1440 × 900 and the system
  * theme afterwards.
  */
-export async function shoot(page: Page, name: string, anchor?: Locator): Promise<void> {
+export async function shoot(
+  page: Page,
+  name: string,
+  anchor?: Locator,
+  prepare?: () => Promise<void>,
+): Promise<void> {
   const dir = process.env.VATAHA_SHOTS_DIR;
   if (!dir) return;
   for (const colorScheme of ["light", "dark"] as const) {
@@ -404,6 +424,7 @@ export async function shoot(page: Page, name: string, anchor?: Locator): Promise
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
       if (anchor) await anchor.scrollIntoViewIfNeeded();
+      if (prepare) await prepare();
       await page.waitForTimeout(200);
       await page.screenshot({
         path: join(dir, `${name}-${width}-${colorScheme}.png`),

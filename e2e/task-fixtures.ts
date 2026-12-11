@@ -10,6 +10,7 @@ export const ROOM_ID = "rom000000001";
 const now = Date.now();
 
 export const ENGINE: Engine = {
+  revision: 1,
   id: "claude-code",
   label: "Claude Code",
   launch: { command: "claude-code-acp", args: [] },
@@ -51,6 +52,7 @@ export function baseTask(overrides: Partial<Task> = {}): Task {
     status: "review",
     attention: null,
     activity: null,
+    activityAt: now - 30_000,
     checks: { status: "passed", rounds: 1 },
     position: 99,
     isolation: "worktree",
@@ -66,6 +68,8 @@ export function baseTask(overrides: Partial<Task> = {}): Task {
     createdAt: now - 3_600_000,
     updatedAt: now - 30_000,
     archivedAt: null,
+    readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+    revision: 0,
     ...overrides,
   };
 }

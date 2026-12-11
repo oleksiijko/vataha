@@ -7,6 +7,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 import { Link } from "react-router";
 import { AgentRecordSection } from "@/features/advisor/AgentRecordSection";
 import { autonomyHelp, driverChoices } from "@/features/settings/engine-status";
+import { ModelDiscovery } from "@/features/settings/ModelDiscovery";
 import { ApiError, api } from "@/lib/api";
 import { useCurrentProject } from "@/lib/current-project";
 import { applyLocally, reloadAfterConflict, STATE_KEY } from "@/lib/data";
@@ -522,7 +523,7 @@ function EngineField({
           {engines.map((e) => (
             <SelectItem key={e.id} value={e.id}>
               <span className="flex items-center gap-2">
-                <EngineGlyph engineId={e.id} size="sm" />
+                <EngineGlyph engineId={e.account?.engineId ?? e.id} size="sm" />
                 {e.label}
                 <span className="text-muted-foreground">
                   {READINESS_SUFFIX[engineReadiness(e).kind]}
@@ -630,9 +631,7 @@ function ModelField({
       <div className="grid gap-1">
         <span className="font-medium text-ui">Model</span>
         <p className="text-ui">{draft.model ?? "The engine's default"}</p>
-        <p className="text-meta text-muted-foreground">
-          {engine.label} lists its models after it has run a task; then you can choose one here.
-        </p>
+        <ModelDiscovery engine={engine} />
       </div>
     );
   }
@@ -644,6 +643,7 @@ function ModelField({
         choices={engine.models}
         onChange={(model) => onChange(withModel(draft, engine, model))}
       />
+      <ModelDiscovery engine={engine} />
     </Field>
   );
 }

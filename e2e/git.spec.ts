@@ -129,7 +129,12 @@ test("Push from the keyboard keeps focus in the Git section", async ({ page }) =
   const task = await openTask(page, { task: { git: git({ unpushed: 1 }) } });
   await page.route(`**/api/tasks/${TASK_ID}/push`, (route) =>
     route.fulfill({
-      json: { ...task, git: git({ state: "pushed", unpushed: 0, pushed: true }) },
+      json: {
+        ...task,
+        revision: task.revision + 1,
+        updatedAt: task.updatedAt + 1,
+        git: git({ state: "pushed", unpushed: 0, pushed: true }),
+      },
     }),
   );
   await gitButton(page, "push").focus();
@@ -169,7 +174,12 @@ async function servePullRequest(
   await page.route(`**/api/tasks/${TASK_ID}/push`, async (route) => {
     await pushGate;
     await route.fulfill({
-      json: { ...task, git: git({ state: "pushed", unpushed: 0, pushed: true }) },
+      json: {
+        ...task,
+        revision: task.revision + 1,
+        updatedAt: task.updatedAt + 1,
+        git: git({ state: "pushed", unpushed: 0, pushed: true }),
+      },
     });
   });
   await page.route(`**/api/tasks/${TASK_ID}/pull-request`, (route) =>
@@ -177,6 +187,8 @@ async function servePullRequest(
       status: 201,
       json: {
         ...task,
+        revision: task.revision + 2,
+        updatedAt: task.updatedAt + 2,
         git: git({ state: "pr_open", unpushed: 0, pushed: true }),
         pullRequest: pullRequest(7, "open"),
       },
@@ -567,7 +579,12 @@ test.describe("refusals and late changes", () => {
     await page.route(`**/api/tasks/${TASK_ID}/push`, async (route) => {
       await push.held;
       await route.fulfill({
-        json: { ...task, git: git({ state: "pushed", unpushed: 0, pushed: true }) },
+        json: {
+          ...task,
+          revision: task.revision + 1,
+          updatedAt: task.updatedAt + 1,
+          git: git({ state: "pushed", unpushed: 0, pushed: true }),
+        },
       });
     });
     await gitButton(page, "push").click();

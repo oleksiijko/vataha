@@ -10,6 +10,7 @@ import type {
 import pkg from "../../../package.json" with { type: "json" };
 import { isInside } from "../platform/paths";
 import { resolveExecutable, runFor } from "../platform/process";
+import { engineEnvironment } from "./environment";
 import { isRecord, str } from "./exec/common";
 
 /** How long model discovery may take before the curated list is used. */
@@ -389,24 +390,27 @@ export function parseAntigravityModels(text: string): CatalogModel[] {
   });
 }
 
-/** What the signed-in account can run, read from the CLI; empty when it cannot say. */
+/** Reported models; null on failure, empty only when this CLI has no discovery command. */
 export async function discoverModels(
   adapter: ExecAdapterId,
   binary: string,
   env: Record<string, string | undefined>,
   timeoutMs = DISCOVERY_TIMEOUT_MS,
-): Promise<CatalogModel[]> {
+): Promise<CatalogModel[] | null> {
   try {
     if (adapter === "codex") {
       const run = await runFor([binary, "app-server"], env, timeoutMs, codexAppServer);
-      return run ? parseCodexModels(run.out) : [];
+      const models = run ? parseCodexModels(run.out) : [];
+      return models.length ? models : null;
     }
     if (adapter === "antigravity") {
       const run = await runFor([binary, "models"], env, timeoutMs);
-      return run?.code === 0 ? parseAntigravityModels(run.out) : [];
+      const models = run?.code === 0 ? parseAntigravityModels(run.out) : [];
+      return models.length ? models : null;
     }
-  } catch (error) {
-    console.error(`[engines] discovering ${adapter} models failed:`, error);
+  } catch {
+    // The registry reports a retryable failure without exposing CLI output or credentials.
+    return null;
   }
   return [];
 }
@@ -431,19 +435,24 @@ export async function execReadiness(
     checkLogin,
     discoverModels,
   },
-): Promise<{ status: EngineStatus; discovered: CatalogModel[] }> {
+): Promise<{ status: EngineStatus; discovered: CatalogModel[] | null }> {
   const exec = definition.exec;
-  if (!exec || !status.installed) return { status, discovered: [] };
+  if (!exec || !status.installed) return { status, discovered: null };
   const catalog = EXEC_CATALOGS[exec.adapter];
-  const env = { ...process.env, ...exec.env };
+  const env = engineEnvironment(exec);
   const binary = resolveExecutable(exec.command, env);
-  if (!binary) return { status, discovered: [] };
+  if (!binary) return { status, discovered: null };
   const [loggedIn, discovered] = await Promise.all([
     probe.checkLogin(catalog, binary, env),
-    probe.discoverModels(exec.adapter, binary, env),
+    probe.discoverModels(exec.adapter, binary, env).catch(() => null),
   ]);
   const notices: string[] = [];
-  if (loggedIn === false) notices.push(`Not signed in. ${catalog.loginHint}`);
+  if (loggedIn === false)
+    notices.push(
+      definition.account
+        ? "Not signed in. Use this account's sign-in command in Settings → Engines."
+        : `Not signed in. ${catalog.loginHint}`,
+    );
   // Against the curated default: an older CLI does not even list it.
   const model = catalog.models.find((m) => m.id === catalog.defaultModel);
   if (model?.minVersion && !versionSatisfies(status.version, model.minVersion)) {

@@ -72,9 +72,9 @@ export function seeder(db: Db) {
 
     agent(fields: Partial<Agent> = {}): Agent {
       const agent: Agent = {
+        revision: 0,
         id: newId(),
         name: `Agent ${newId()}`,
-        revision: 1,
         engineId: "fake",
         model: null,
         engineMode: null,
@@ -104,6 +104,7 @@ export function seeder(db: Db) {
         status: "todo",
         attention: null,
         activity: null,
+        activityAt: createdAt,
         checks: null,
         position: 1,
         isolation: "none",
@@ -119,6 +120,8 @@ export function seeder(db: Db) {
         createdAt,
         updatedAt: createdAt,
         archivedAt: null,
+        readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+        revision: 0,
         ...fields,
       };
       insertRow(db, "tasks", taskToRow(task));

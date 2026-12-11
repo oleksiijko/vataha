@@ -13,8 +13,9 @@ import { newId } from "@shared/ids";
 import { revisionInputSchema } from "@shared/revision";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import { agentToRow, getAgent, getTask, insertRow, listAgents } from "../db/rows";
-import { requireRevision } from "../http/revision";
+import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 
 /** The colour fewest agents wear, in the design system's order. */
@@ -35,13 +36,27 @@ function assertNameFree(db: Db, name: string, exceptId: string | null): void {
   }
 }
 
+function requireEngine(engines: Pick<EngineRegistry, "get"> | undefined, engineId: string): void {
+  if (!engines?.get(engineId)) {
+    throw new HttpError(
+      400,
+      "Choose an available engine or account in Settings → Engines, then try again.",
+    );
+  }
+}
+
 /** Saves a change to an agent and announces it: every edit goes through here (the Advisor's too). */
-export function updateAgent(deps: { db: Db; bus: Bus }, agent: Agent, patch: AgentPatch): Agent {
+export function updateAgent(
+  deps: { db: Db; bus: Bus; engines?: Pick<EngineRegistry, "get"> },
+  agent: Agent,
+  patch: AgentPatch,
+): Agent {
   const { db, bus } = deps;
   const next = transaction(db, () => {
     const current = getAgent(db, agent.id);
     if (!current) throw new HttpError(404, "No such agent.");
     requireRevision(current.revision, patch.expectedRevision);
+    if (patch.engineId !== undefined) requireEngine(deps.engines, patch.engineId);
     if (patch.name !== undefined) assertNameFree(db, patch.name, agent.id);
     const { expectedRevision: _revision, ...fields } = patch;
     const updated: Agent = {
@@ -64,24 +79,31 @@ export function updateAgent(deps: { db: Db; bus: Bus }, agent: Agent, patch: Age
 }
 
 /** `POST /api/agents`; the setup chat creates agents through it too. */
-export function createAgent(deps: { db: Db; bus: Bus }, body: NewAgent): Agent {
+export function createAgent(
+  deps: { db: Db; bus: Bus; engines: Pick<EngineRegistry, "get"> },
+  body: NewAgent,
+): Agent {
   const { db, bus } = deps;
-  assertNameFree(db, body.name, null);
   const now = Date.now();
   const agent: Agent = {
     ...body,
     id: newId(),
-    revision: 1,
+    revision: 0,
     color: body.color ?? freeColor(listAgents(db)),
     createdAt: now,
     updatedAt: now,
   };
-  insertRow(db, "agents", agentToRow(agent));
+  // No await between validation and the write: account deletion uses the same core/database.
+  transaction(db, () => {
+    requireEngine(deps.engines, body.engineId);
+    assertNameFree(db, body.name, null);
+    insertRow(db, "agents", agentToRow(agent));
+  });
   bus.emit("agent.updated", { agent });
   return agent;
 }
 
-export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
+export function agentRoutes(deps: { db: Db; bus: Bus; engines: EngineRegistry }): RouteModule {
   const { db, bus } = deps;
   const mustAgent = (id: string | undefined): Agent => {
     const agent = id ? getAgent(db, id) : null;
@@ -94,7 +116,10 @@ export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
     {
       method: "POST",
       path: "/api/agents",
-      handler: async ({ req }) => json(createAgent(deps, await readBody(req, newAgentSchema)), 201),
+      handler: async ({ req }) => {
+        const body = await readBody(req, newAgentSchema);
+        return json(createAgent(deps, body), 201);
+      },
     },
     {
       method: "PATCH",
@@ -117,7 +142,7 @@ export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
           .map((r) => r.id);
         // The tasks keep their history; the foreign key clears their agent.
         transaction(db, () => {
-          requireRevision(mustAgent(params.id).revision, expectedRevision);
+          requireRevision(mustAgent(agent.id).revision, expectedRevision);
           db.query("DELETE FROM agents WHERE id = ?1").run(agent.id);
         });
         db.query("DELETE FROM settings WHERE key = 'defaultAgentId' AND value = ?1").run(

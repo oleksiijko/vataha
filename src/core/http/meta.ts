@@ -27,7 +27,7 @@ export function metaRoutes(deps: {
           dataDir: deps.dataDir,
           projects: listProjects(deps.db),
           agents: listAgents(deps.db),
-          tasks: listTasks(deps.db),
+          tasks: listTasks(deps.db, { includeArchived: true }),
           rooms: listRoomsWithMembers(deps.db),
           flows: listFlows(deps.db),
           engines: deps.engines(),

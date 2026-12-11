@@ -92,7 +92,7 @@ export interface GitService {
   forgetToken(): void;
   /** One pass over the open pull requests; the timer runs it while the app is open. */
   poll(): Promise<void>;
-  dispose(): void;
+  dispose(): Promise<void>;
 }
 
 const conflict = (message: string) => new HttpError(409, message);
@@ -696,11 +696,14 @@ export function createGitService(deps: GitServiceDeps): GitService {
 
     poll,
 
-    dispose() {
+    async dispose() {
       disposed = true;
       clearInterval(timer);
       queue.length = 0;
       for (const off of unsubscribe) off();
+      // A background read still holds files in the worktree. Windows cannot remove them
+      // until git exits, so shutdown must join the reads before disposing their folders.
+      await Promise.all(locks.values());
     },
   };
 }

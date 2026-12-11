@@ -361,18 +361,23 @@ describe("the integrated core", () => {
       201,
     );
     await parse(
-      post(`/api/rooms/${room.id}/members`, { taskId: other.id }),
+      post(`/api/rooms/${room.id}/members`, { taskId: other.id, expectedRevision: room.revision }),
       roomWithMembersSchema,
       201,
     );
-    await parse(post(`/api/rooms/${room.id}/pause`), roomWithMembersSchema);
-    await parse(post(`/api/rooms/${room.id}/resume`), roomWithMembersSchema);
-    const removable = await newAgent("free");
     await parse(
-      core.api(`/api/agents/${removable.id}`, {
+      post(`/api/rooms/${room.id}/pause`, { expectedRevision: room.revision + 1 }),
+      roomWithMembersSchema,
+    );
+    await parse(
+      post(`/api/rooms/${room.id}/resume`, { expectedRevision: room.revision + 2 }),
+      roomWithMembersSchema,
+    );
+    await parse(
+      core.api(`/api/agents/${(await newAgent("free")).id}`, {
         method: "DELETE",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ expectedRevision: removable.revision }),
+        body: JSON.stringify({ expectedRevision: 0 }),
       }),
       noContentSchema,
       204,
@@ -642,7 +647,7 @@ describe("(g) a core restart", () => {
           (await api2.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
         const waiting = await taskOf();
         expect(waiting?.status).toBe("needs_you");
-        expect(waiting?.attention).toEqual({ kind: "question", detail: "Which colour?" });
+        expect(waiting?.attention?.kind).toBe("interrupted");
         expect((await itemsOf(second)).find((i) => i.kind === "question")).toMatchObject({
           status: "pending",
           agentWaiting: false,
@@ -727,10 +732,10 @@ describe("(g) a core restart", () => {
         const api2 = client(second);
         const tasks = await api2.get<Task[]>("/api/tasks");
         const stopped = tasks.find((t) => t.id === task.id);
-        expect(stopped?.status).toBe("review");
-        expect(stopped?.attention).toBeNull();
+        expect(stopped?.status).toBe("needs_you");
+        expect(stopped?.attention?.kind).toBe("interrupted");
         // The Inbox lists the tasks that need the user.
-        expect(tasks.filter((t) => t.status === "needs_you")).toEqual([]);
+        expect(tasks.filter((t) => t.status === "needs_you").map((t) => t.id)).toContain(task.id);
         const after = await itemsOf(second);
         expect(after.find((i) => i.kind === "permission")).toMatchObject({
           status: "cancelled",
@@ -1102,10 +1107,12 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
     });
     expect(view.session?.engineId).toBe("fake");
     const texts = await eventually(async () => {
-      const found = (await api.get<SetupView>("/api/setup")).items.flatMap((i) =>
+      // A permission result streams in chunks; its prefix is not a finished reply.
+      if (!view.session || listTurns(core.db, view.session.id).at(-1)?.status !== "completed")
+        return undefined;
+      return (await api.get<SetupView>("/api/setup")).items.flatMap((i) =>
         i.kind === "agent_message" ? [i.text] : [],
       );
-      return found.some((t) => t.startsWith("permission:")) ? found : undefined;
     });
     const echo =
       texts.find((t) => t.endsWith(" | echo-prompt\nmcp-permission: crew list_projects")) ?? "";

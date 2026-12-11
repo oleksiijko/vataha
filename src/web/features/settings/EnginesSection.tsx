@@ -1,28 +1,38 @@
 import type { Engine, EngineDriver } from "@shared/contracts";
-import { useMutation } from "@tanstack/react-query";
+import { REVISION_CONFLICT } from "@shared/revision";
 import { MoreHorizontalIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { useRef, useState } from "react";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { applyLocally, useEngines } from "@/lib/data";
-import { describeFailure } from "@/lib/failure";
+import { describeFailure, type Failure } from "@/lib/failure";
+import { type GuardedAction, useGuardedAction } from "@/lib/guarded-action";
 import { useKeepFocus } from "@/lib/keep-focus";
-import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
-import { toastFailure } from "@/ui/failure";
+import { FailureMessage, toastFailure } from "@/ui/failure";
+import { CommandField } from "@/ui/field";
 import { Hint } from "@/ui/help";
 import { IconButton } from "@/ui/icon-button";
 import { EngineGlyph } from "@/ui/identity";
+import { codeSpans, InlineCode } from "@/ui/inline-code";
 import { Segmented } from "@/ui/segmented";
-import { ErrorState, ListSkeleton } from "@/ui/states";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
+import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
+import { AccountDialog } from "./AccountDialog";
 import { AddEngineDialog } from "./AddEngineDialog";
 import { argsWarning } from "./engine-form";
 import {
@@ -33,6 +43,7 @@ import {
   NO_MCP_SENTENCE,
   WORK_FREELY_SENTENCE,
 } from "./engine-status";
+import { ModelDiscovery } from "./ModelDiscovery";
 import { Callout, CommandText, SectionHeader } from "./parts";
 import { SETTINGS_SECTIONS } from "./sections";
 
@@ -49,13 +60,17 @@ export function EnginesSection() {
   useKeepFocus(section);
   const engines = useEngines();
   const [adding, setAdding] = useState(false);
+  const [addingAccount, setAddingAccount] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const current = engines.data?.find((engine) => engine.id === selected);
+  const edited = engines.data?.find((engine) => engine.id === editing);
 
   return (
     <section ref={section} aria-labelledby="settings-engines">
       <SectionHeader
         id="settings-engines"
         title={SECTION.label}
-        description={SECTION.description}
         help={
           <Hint label="About engines">
             An engine is a coding-agent program such as Claude Code or Codex. Each agent runs on one
@@ -63,10 +78,19 @@ export function EnginesSection() {
           </Hint>
         }
         action={
-          <Button variant="outline" onClick={() => setAdding(true)}>
-            <PlusIcon />
-            Add engine
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline">
+                <PlusIcon /> Add engine
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => setAddingAccount(true)}>
+                Another account…
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setAdding(true)}>Custom engine…</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         }
       />
       {engines.isPending ? (
@@ -81,122 +105,238 @@ export function EnginesSection() {
             </Button>
           }
         />
+      ) : engines.data.length === 0 ? (
+        <EmptyState headline="No engines yet" description="Add an engine to start your crew." />
       ) : (
-        <ul className="grid gap-3">
+        <ul className="grid gap-2">
           {engines.data.map((engine) => (
             <li key={engine.id} data-focus-row={engine.id}>
-              <EngineCard engine={engine} />
+              <EngineCard engine={engine} onManage={() => setSelected(engine.id)} />
             </li>
           ))}
         </ul>
       )}
       <AddEngineDialog open={adding} onOpenChange={setAdding} />
+      {current && (
+        <EngineDetails
+          engine={current}
+          onClose={() => setSelected(null)}
+          onEdit={() => {
+            setEditing(current.id);
+            setSelected(null);
+          }}
+        />
+      )}
+      {(addingAccount || edited) && (
+        <AccountDialog
+          engines={engines.data ?? []}
+          {...(edited ? { engine: edited } : {})}
+          onClose={() => {
+            setAddingAccount(false);
+            setEditing(null);
+          }}
+          onSaved={(saved) => {
+            setAddingAccount(false);
+            setEditing(null);
+            setSelected(saved.id);
+          }}
+        />
+      )}
     </section>
   );
 }
 
-function EngineCard({ engine }: { engine: Engine }) {
+function EngineCard({ engine, onManage }: { engine: Engine; onManage: () => void }) {
   const health = engineHealth(engine);
-  const status = engine.status;
-  const titleId = `engine-${engine.id}`;
-  const argsProblem = argsWarning(engine);
-  const refresh = useMutation({
-    mutationFn: () => api.engines.refresh(engine.id),
-    onSuccess: store,
-    onError: (error) => toastFailure(`Couldn't check ${engine.label}`, error),
-  });
-
   return (
     <article
-      aria-labelledby={titleId}
+      aria-labelledby={`engine-${engine.id}`}
       data-testid="engine-card"
-      className="grid gap-3 rounded-lg border border-border bg-surface p-4"
+      className="flex items-center gap-3 rounded-lg border border-border bg-surface p-4"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <EngineGlyph engineId={engine.id} />
-        <h3 id={titleId} className="min-w-0 break-words font-medium text-ui">
+      <EngineGlyph engineId={engine.account?.engineId ?? engine.id} />
+      <div className="min-w-0 flex-1">
+        <h3 id={`engine-${engine.id}`} className="break-words font-medium text-ui">
           {engine.label}
         </h3>
-        {engine.experimental && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Badge variant="outline" tabIndex={0} className="cursor-help">
-                Experimental
-              </Badge>
-            </TooltipTrigger>
-            <TooltipContent className="max-w-60">
-              How Vataha starts this engine hasn't been tested on a real install yet, so it may not
-              work.
-            </TooltipContent>
-          </Tooltip>
-        )}
-        {!engine.builtin && <Badge variant="outline">Added by you</Badge>}
-        <Badge variant={health.badge} data-testid="engine-health">
-          {health.label}
-        </Badge>
-        <div className="ml-auto flex items-center gap-1">
-          <IconButton
-            label={`Check ${engine.label} again`}
-            size="icon-sm"
-            {...(refresh.isPending ? { disabledReason: "Checking…" } : {})}
-            onClick={() => refresh.mutate()}
-          >
-            <RefreshCwIcon className={cn(refresh.isPending && "motion-safe:animate-spin")} />
-          </IconButton>
-          {!engine.builtin && <CustomEngineMenu engine={engine} />}
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <Badge variant={health.badge} data-testid="engine-health">
+            {health.label}
+          </Badge>
+          <span className="text-meta text-muted-foreground">
+            {engine.account
+              ? "Separate account"
+              : engine.builtin
+                ? "Default account"
+                : "Custom engine"}
+          </span>
+          {engine.experimental && <Badge variant="outline">Experimental</Badge>}
         </div>
       </div>
-
-      {status && !status.installed ? (
-        <Callout tone="neutral">
-          {status.problem && (
-            <CommandText text={`${status.problem}.`} className="text-muted-foreground" />
-          )}
-          <EngineFix engine={engine} />
-        </Callout>
-      ) : (
-        <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-ui">
-          <dt className="text-muted-foreground">Version</dt>
-          <dd className="font-mono text-mono">{status ? (status.version ?? "Unknown") : "…"}</dd>
-          <dt className="text-muted-foreground">Sign-in</dt>
-          <dd>{signInText(engine)}</dd>
-          <dt className="text-muted-foreground">Models</dt>
-          <dd>
-            <ModelList engine={engine} />
-          </dd>
-        </dl>
-      )}
-
-      {/* A notice (API-key billing, the adapter's own Claude Code) replaces the usual billing line. */}
-      {engine.id === "claude-code" && !status?.notice && <ClaudeBilling />}
-      {status?.notice && (
-        <Callout tone="warning" data-testid="engine-notice">
-          <CommandText text={status.notice} />
-        </Callout>
-      )}
-      {argsProblem && (
-        <Callout tone="warning" data-testid="engine-args-warning">
-          <p>
-            {argsProblem} Its arguments were saved before Vataha checked them; remove the engine and
-            add it again without that character.
-          </p>
-        </Callout>
-      )}
-      {status?.installed && status.problem && (
-        <Callout tone="warning">
-          <CommandText
-            text={`Vataha found ${engine.label} but it didn't answer: ${status.problem}.`}
-          />
-          <EngineFix engine={engine} />
-        </Callout>
-      )}
-
-      {engine.drivers.length > 1 ? (
-        <DriverChoice engine={engine} />
-      ) : (
-        <ConnectionNote engine={engine} />
-      )}
+      <Button variant="outline" onClick={onManage}>
+        {engine.status?.installed && engine.status.loggedIn !== false && !engine.status.problem
+          ? "Manage"
+          : "Set up"}
+      </Button>
     </article>
+  );
+}
+
+function EngineDetails({
+  engine,
+  onClose,
+  onEdit,
+}: {
+  engine: Engine;
+  onClose: () => void;
+  onEdit: () => void;
+}) {
+  const action = useGuardedAction();
+  const status = engine.status;
+  const argsProblem = argsWarning(engine);
+  const health = engineHealth(engine);
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !action.isRunning()) onClose();
+      }}
+    >
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{engine.label}</DialogTitle>
+          <DialogDescription>
+            {engine.account
+              ? "Separate account"
+              : engine.builtin
+                ? "Default account"
+                : "Custom engine"}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex items-center justify-between gap-3">
+          <Badge variant={health.badge} data-testid="engine-health">
+            {health.label}
+          </Badge>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={action.busy}
+            onClick={() =>
+              void action.run(
+                async () => store(await api.engines.refresh(engine.id)),
+                (error) => toastFailure(`Couldn't check ${engine.label}`, error),
+              )
+            }
+          >
+            <RefreshCwIcon /> Check again
+          </Button>
+        </div>
+        {status && !status.installed ? (
+          <Callout tone="neutral">
+            {status.problem && (
+              <CommandText text={`${status.problem}.`} className="text-muted-foreground" />
+            )}
+            <EngineFix engine={engine} />
+          </Callout>
+        ) : (
+          <dl className="grid grid-cols-[7rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-ui">
+            <dt className="text-muted-foreground">Version</dt>
+            <dd className="break-all font-mono text-mono">
+              {status ? (status.version ?? "Unknown") : "…"}
+            </dd>
+            <dt className="text-muted-foreground">Sign-in</dt>
+            <dd>{signInText(engine)}</dd>
+            <dt className="text-muted-foreground">Models</dt>
+            <dd>
+              <ModelList engine={engine} />
+            </dd>
+          </dl>
+        )}
+
+        {/* A notice (API-key billing, the adapter's own Claude Code) replaces the usual billing line. */}
+        {(engine.account?.engineId ?? engine.id) === "claude-code" && !status?.notice && (
+          <ClaudeBilling />
+        )}
+        {status?.notice && (
+          <Callout tone="warning" data-testid="engine-notice">
+            <p className="text-ui leading-6">
+              <InlineCode text={status.notice} />
+            </p>
+          </Callout>
+        )}
+        {argsProblem && (
+          <Callout tone="warning" data-testid="engine-args-warning">
+            <p>
+              {argsProblem} Its arguments were saved before Vataha checked them; remove the engine
+              and add it again without that character.
+            </p>
+          </Callout>
+        )}
+        {status?.installed && status.problem && (
+          <Callout tone="warning">
+            <CommandText
+              text={`Vataha found ${engine.label} but it didn't answer: ${status.problem}.`}
+            />
+            <EngineFix engine={engine} />
+          </Callout>
+        )}
+
+        {engine.drivers.length > 1 ? (
+          <DriverChoice engine={engine} action={action} />
+        ) : (
+          <ConnectionNote engine={engine} />
+        )}
+
+        {engine.account && (
+          <div className="grid gap-3 border-t border-border pt-3">
+            <CommandField
+              id={`folder-${engine.id}`}
+              label="Configuration folder"
+              value={engine.account.directory}
+              readOnly
+            />
+            {engine.setup?.loginCommand && (
+              <CommandField
+                id={`login-${engine.id}`}
+                label="Sign-in command"
+                value={engine.setup.loginCommand}
+                readOnly
+                hint={
+                  engine.setup.shell === "powershell"
+                    ? "Run in PowerShell, then check again."
+                    : "Run in your terminal, then check again."
+                }
+              />
+            )}
+            <Button variant="outline" onClick={onEdit} disabled={action.busy}>
+              Edit account
+            </Button>
+          </div>
+        )}
+        {!engine.account && engine.setup?.loginCommand && (
+          <details className="text-ui">
+            <summary className="w-fit cursor-pointer text-muted-foreground">
+              Sign-in instructions
+            </summary>
+            <div className="mt-3">
+              <CommandField
+                id={`login-${engine.id}`}
+                label="Sign-in command"
+                value={engine.setup.loginCommand}
+                readOnly
+                hint="Run in your terminal, then check again."
+              />
+            </div>
+          </details>
+        )}
+        {!engine.builtin && !engine.account && <CustomEngineMenu engine={engine} action={action} />}
+        <DialogFooter>
+          <Button variant="outline" disabled={action.busy} onClick={onClose}>
+            Done
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -205,17 +345,36 @@ function EngineCard({ engine }: { engine: Engine }) {
  * built-in engine; for one you added, its command, which is what to check.
  */
 function EngineFix({ engine }: { engine: Engine }) {
-  if (engine.builtin) return <CommandText text={engine.installHint} />;
-  const command = [engine.launch.command, ...engine.launch.args].join(" ");
+  const install = codeSpans(engine.installHint)[1];
   return (
-    <>
-      <p>Check the command below.</p>
-      <p>
-        <code className="break-all rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-mono text-foreground">
-          {command}
-        </code>
-      </p>
-    </>
+    <details className="text-ui">
+      <summary className="w-fit cursor-pointer">Install instructions</summary>
+      <div className="mt-3 grid gap-3">
+        {install ? (
+          <CommandField
+            id={`install-${engine.id}`}
+            label="Install command"
+            value={install}
+            readOnly
+          />
+        ) : engine.builtin ? (
+          <InlineCode text={engine.installHint} />
+        ) : (
+          <CommandField
+            id={`command-${engine.id}`}
+            label="Engine command"
+            value={[engine.launch.command, ...engine.launch.args].join(" ")}
+            readOnly
+          />
+        )}
+        {engine.account && (
+          <span className="text-meta text-muted-foreground">
+            Install the engine or set its executable in Edit account, then use this account's
+            sign-in command.
+          </span>
+        )}
+      </div>
+    </details>
   );
 }
 
@@ -260,92 +419,111 @@ function signInText(engine: Engine): string {
 }
 
 function ModelList({ engine }: { engine: Engine }) {
-  if (engine.models.length === 0) {
-    return (
-      <span className="text-muted-foreground">
-        {engine.driver === "acp" ? "Listed after its first task" : "None reported"}
-      </span>
-    );
-  }
   return (
-    <ul className="flex flex-wrap gap-1" aria-label={`${engine.label} models`}>
-      {engine.models.map((model) => (
-        <li key={model.id}>
-          <Badge variant="default" title={model.description ?? undefined}>
-            {model.name}
-          </Badge>
-        </li>
-      ))}
-    </ul>
+    <div className="grid gap-3">
+      {engine.models.length > 0 && (
+        <ul className="flex flex-wrap gap-1" aria-label={`${engine.label} models`}>
+          {engine.models.map((model) => (
+            <li key={model.id}>
+              <Badge variant="default" title={model.description ?? undefined}>
+                {model.name}
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+      <ModelDiscovery engine={engine} />
+    </div>
   );
 }
 
-function DriverChoice({ engine }: { engine: Engine }) {
+function DriverChoice({ engine, action }: { engine: Engine; action: GuardedAction }) {
   const [changedFrom, setChangedFrom] = useState<EngineDriver | null>(null);
-  const change = useMutation({
-    mutationFn: (driver: EngineDriver) => api.engines.setDriver(engine.id, { driver }),
-    // The driver in use when the user picked, before the live frame of the change arrives.
-    onMutate: () => {
-      setChangedFrom(null);
-      return { from: engine.driver };
-    },
-    // The answer is not stored: it can be older than the live update with the new check.
-    onSuccess: (_updated, _driver, context) => setChangedFrom(context.from),
-  });
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [conflict, setConflict] = useState(false);
   const choices = driverChoices(engine);
   const [first, second] = choices;
   if (!first || !second) return null;
-  const value = change.isPending ? change.variables : engine.driver;
-  const labelId = `driver-${engine.id}`;
-  const noteId = `driver-note-${engine.id}`;
-
   return (
     <div className="grid gap-2 border-t border-border pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <span id={labelId} className="font-medium text-ui">
-            Driver
-          </span>
+        <span className="flex items-center gap-1.5 font-medium text-ui">
+          Driver
           <Hint label="About drivers">
-            A driver is how Vataha talks to {engine.label}. Both run the same program with your
-            account; they differ in what the agent can do while it works.
+            A driver is how Vataha talks to {engine.label}. A change applies to new tasks and chats;
+            existing Sessions keep their driver.
           </Hint>
-        </div>
+        </span>
         <Segmented
           label={`${engine.label} driver`}
           options={[
             { value: first.driver, label: first.label },
             { value: second.driver, label: second.label },
           ]}
-          value={value}
-          disabled={change.isPending}
-          aria-describedby={noteId}
+          value={engine.driver}
+          disabled={action.busy || conflict}
           onValueChange={(driver) => {
-            if (driver !== engine.driver && !change.isPending) change.mutate(driver);
+            if (driver === engine.driver) return;
+            void action.run(
+              async () => {
+                setFailure(null);
+                const from = engine.driver;
+                const updated = await api.engines.setDriver(engine.id, {
+                  driver,
+                  expectedRevision: engine.revision,
+                });
+                applyLocally({ t: "engine.updated", engine: updated });
+                setChangedFrom(from);
+              },
+              (error) => {
+                setFailure(describeFailure(error));
+                setConflict(
+                  error instanceof ApiError &&
+                    error.status === 409 &&
+                    error.message === REVISION_CONFLICT,
+                );
+              },
+            );
           }}
         />
       </div>
-      <p id={noteId} className="text-meta text-muted-foreground">
-        {change.isPending
-          ? "Saving the driver…"
-          : "A change applies to tasks and chats started after it; sessions already started keep the driver they began with."}
-      </p>
-      <ul className="grid gap-1 text-meta text-muted-foreground">
-        {choices.map((choice) => (
-          <li key={choice.driver}>
-            <span className="font-medium text-foreground">{choice.label}:</span> {choice.sentence}
-          </li>
-        ))}
-      </ul>
+      <details className="text-meta text-muted-foreground">
+        <summary className="w-fit cursor-pointer">What each driver supports</summary>
+        <ul className="mt-2 grid gap-2">
+          {choices.map((choice) => (
+            <li key={choice.driver}>
+              <span className="font-medium text-foreground">{choice.label}:</span> {choice.sentence}
+            </li>
+          ))}
+        </ul>
+      </details>
       <div aria-live="polite" className="text-meta">
-        {change.isError ? (
-          <p role="alert" className="text-danger-foreground">
-            Not changed: {describeFailure(change.error).message}
-          </p>
+        {failure ? (
+          <div role="alert" className="grid gap-2 text-danger-foreground">
+            <FailureMessage failure={failure} />
+            {conflict && (
+              <Button
+                variant="outline"
+                disabled={action.busy}
+                onClick={() =>
+                  void action.run(
+                    async () => {
+                      store(await api.engines.list());
+                      setConflict(false);
+                      setFailure(null);
+                    },
+                    (error) => setFailure(describeFailure(error)),
+                  )
+                }
+              >
+                Reload latest
+              </Button>
+            )}
+          </div>
         ) : changedFrom && changedFrom !== engine.driver ? (
           <p className="text-muted-foreground">
-            Saved. Sessions already started keep the {DRIVER_LABEL[changedFrom]} driver; tasks and
-            chats started from now on use {DRIVER_LABEL[engine.driver]}.
+            Saved. Sessions already started keep the {DRIVER_LABEL[changedFrom]} driver; new tasks
+            and chats use {DRIVER_LABEL[engine.driver]}.
           </p>
         ) : null}
       </div>
@@ -353,7 +531,7 @@ function DriverChoice({ engine }: { engine: Engine }) {
   );
 }
 
-function CustomEngineMenu({ engine }: { engine: Engine }) {
+function CustomEngineMenu({ engine, action }: { engine: Engine; action: GuardedAction }) {
   const [confirming, setConfirming] = useState(false);
   return (
     <>
@@ -370,12 +548,13 @@ function CustomEngineMenu({ engine }: { engine: Engine }) {
         </DropdownMenuContent>
       </DropdownMenu>
       <ConfirmDialog
+        actionGuard={action}
         open={confirming}
         onOpenChange={setConfirming}
         title={`Remove ${engine.label}?`}
         confirmLabel="Remove engine"
         onConfirm={async () => {
-          await api.engines.removeCustom(engine.id);
+          await api.engines.removeCustom(engine.id, engine.revision);
           applyLocally({ t: "engine.removed", engineId: engine.id });
         }}
       >

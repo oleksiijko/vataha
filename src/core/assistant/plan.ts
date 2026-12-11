@@ -3,6 +3,7 @@
 // route's schema and is carried out by the same service the UI uses.
 
 import {
+  type Agent,
   type Autonomy,
   type BreakDown,
   type FlowGraph,
@@ -30,7 +31,14 @@ import { z } from "zod";
 import type { Bus } from "../bus";
 import type { Connections } from "../connections/connections";
 import type { Db } from "../db/db";
-import { getAgent, getProject, getSetting, getTask, listAgents } from "../db/rows";
+import {
+  getAgent,
+  getProject,
+  getProjectRevision,
+  getSetting,
+  getTask,
+  listAgents,
+} from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError } from "../http/server";
 import type { Rooms } from "../rooms/rooms";
@@ -125,7 +133,7 @@ interface Reference {
   where: string;
 }
 
-function references(item: SetupOperation): Reference[] {
+export function references(item: SetupOperation): Reference[] {
   switch (item.op) {
     case "create_task":
       return [
@@ -219,7 +227,7 @@ function connectionBody(item: Extract<SetupOperation, { op: "add_connection" }>)
       };
 }
 
-function flowGraph(
+export function flowGraph(
   item: Extract<SetupOperation, { op: "create_flow" }>,
   resolve: Resolve,
   flows: SetupFlows,
@@ -543,7 +551,13 @@ async function createFlow(deps: PlanDeps, name: string, graph: FlowGraph): Promi
   return (await flows.createFlow(body.graph, body.name)).id;
 }
 
-async function applyItem(item: SetupOperation, resolve: Resolve, deps: PlanDeps): Promise<Done> {
+async function applyItem(
+  item: SetupOperation,
+  resolve: Resolve,
+  deps: PlanDeps,
+  revisions: Map<string, number>,
+  approvedAgents: Map<string, Agent>,
+): Promise<Done> {
   switch (item.op) {
     case "add_project":
       return {
@@ -552,20 +566,38 @@ async function applyItem(item: SetupOperation, resolve: Resolve, deps: PlanDeps)
       };
     case "set_project_commands": {
       const id = resolve(item.project);
-      updateProject(deps, id, projectPatchSchema.parse(commandsBody(item)));
+      updateProject(
+        deps,
+        id,
+        projectPatchSchema.parse({
+          ...commandsBody(item),
+          expectedRevision: revisions.get(id) ?? 0,
+        }),
+      );
+      // A later operation may change the same project's other command. Carry only our own write forward.
+      revisions.set(id, getProjectRevision(deps.db, id));
       return { id, target: "project", status: "updated" };
     }
-    case "create_agent":
+    case "create_agent": {
       if (!deps.engines.get(item.engineId)) {
         throw new HttpError(400, `There is no engine "${item.engineId}".`);
       }
-      return { id: createAgent(deps, newAgentSchema.parse(agentBody(item))).id, target: "agent" };
+      const agent = createAgent(deps, newAgentSchema.parse(agentBody(item)));
+      approvedAgents.set(agent.id, agent);
+      return { id: agent.id, target: "agent" };
+    }
     case "create_task": {
       const task = await deps.tasks.create(newTaskSchema.parse(taskBody(item, resolve)));
       if (!item.start) return { id: task.id, target: "task" };
       try {
         // A start that fails later is recorded on the task, which is what the board shows.
-        deps.tasks.begin(task.id).done.catch(() => {});
+        const agent = task.agentId ? approvedAgents.get(task.agentId) : undefined;
+        if (!agent)
+          throw new HttpError(
+            409,
+            "The approved agent configuration is missing. Ask for a new plan.",
+          );
+        deps.tasks.begin(task.id, { agent }).done.catch(() => {});
         return { id: task.id, target: "task" };
       } catch (error) {
         return {
@@ -603,6 +635,8 @@ export async function applyPlan(
   flowName: string,
   /** Called after each item with the results so far, so a stop part way leaves a record. */
   onResult: (results: SetupResult[]) => void = () => {},
+  revisions: Map<string, number> = new Map(),
+  approvedAgents: Map<string, Agent> = new Map(),
 ): Promise<Applied> {
   const results: SetupResult[] = [];
   const result = (item: SetupOperation, fields: Partial<SetupResult>): SetupResult => ({
@@ -645,7 +679,7 @@ export async function applyPlan(
       continue;
     }
     try {
-      const done = await applyItem(item, resolve, deps);
+      const done = await applyItem(item, resolve, deps, revisions, approvedAgents);
       created.set(item.ref, done.id);
       results.push(
         result(item, {

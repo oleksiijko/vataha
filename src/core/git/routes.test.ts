@@ -390,13 +390,54 @@ describe("pull requests on GitHub", () => {
     expect(fake.requests.length).toBe(before);
     open = true;
     await until(() => (fake.requests.length > before ? true : null), "a poll");
-    service.dispose();
+    await service.dispose();
   });
+});
+
+test("disposing git waits for an in-flight workspace read before cleanup", async () => {
+  const dir = await makeRepo();
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  await gitOk(dir, ["remote", "add", "origin", "git@waiting:acme/widgets.git"]);
+  const project = (await call<Project>("POST", "/api/projects", { path: dir })).body;
+  const { task } = await startedTask("Wait for the read", project.id);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<string | null>();
+  const service = createGitService({
+    db: core.db,
+    bus: core.bus,
+    tasks: core.services.tasks,
+    githubApiUrl: fake.url,
+    appOpen: () => false,
+    sshHostname: async () => {
+      entered.resolve();
+      return release.promise;
+    },
+  });
+  const reading = service.refresh(task.id);
+  try {
+    await entered.promise;
+    let stopped = false;
+    const stopping = service.dispose().then(() => {
+      stopped = true;
+    });
+    await Bun.sleep(0);
+    expect(stopped).toBe(false);
+    release.resolve("github.com");
+    await stopping;
+    expect(stopped).toBe(true);
+    await reading;
+  } finally {
+    release.resolve("github.com");
+    await reading;
+    await service.dispose();
+  }
 });
 
 describe("push refusals", () => {
   test("history rewritten after a push: diverged, and push and pull request refuse", async () => {
     const { task, worktree } = await startedTask("Rewrite later");
+    // Empty commits on sibling branches can have the same SHA within one second.
+    writeFiles(worktree, { "rewrite.txt": task.id });
     await commitAll(worktree, "first");
     expect((await call("POST", `/api/tasks/${task.id}/push`)).status).toBe(200);
     const onOrigin = await resolveCommit(bare, `refs/heads/${task.branch}`);

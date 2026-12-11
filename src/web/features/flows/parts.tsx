@@ -32,19 +32,40 @@ export function RunStatus({ run, attention }: { run: FlowRun; attention?: Attent
   }
 }
 
-export function CanvasFloorSwitch({ flowId }: { flowId: string | null }) {
+export function CanvasFloorSwitch({
+  flowId,
+  runId,
+  view = "canvas",
+}: {
+  flowId: string | null;
+  runId?: string;
+  view?: "canvas" | "floor";
+}) {
   const floorExists =
     matchRoutes(routes, "/floor")?.some((match) => match.route.path === "floor") ?? false;
-  const available = floorExists && flowId !== null;
+  const available = floorExists && (runId !== undefined || flowId !== null);
+  const floorPath = runId ? `/floor?run=${runId}` : `/floor?flow=${flowId}`;
+  const canvasPath = runId ? `/flow-runs/${runId}` : `/flows/${flowId}`;
   return (
     <fieldset
       className="flex shrink-0 items-center rounded-lg border border-border bg-surface-2 p-0.5 text-meta"
       aria-label="Flow view"
     >
-      <span className="rounded-md bg-raised px-2 py-1 font-medium">Canvas</span>
-      {available ? (
+      {view === "canvas" ? (
+        <span className="rounded-md bg-raised px-2 py-1 font-medium">Canvas</span>
+      ) : (
         <Link
-          to={`/floor?flow=${flowId}`}
+          to={canvasPath}
+          className="rounded-md px-2 py-1 text-muted-foreground hover:text-foreground"
+        >
+          Canvas
+        </Link>
+      )}
+      {view === "floor" ? (
+        <span className="rounded-md bg-raised px-2 py-1 font-medium">Floor</span>
+      ) : available ? (
+        <Link
+          to={floorPath}
           className="rounded-md px-2 py-1 text-muted-foreground hover:text-foreground"
         >
           Floor

@@ -1,7 +1,8 @@
 import { newTaskSchema, type State } from "@shared/contracts";
+import { PROMPT_MAX } from "@shared/limits";
 import { useQuery } from "@tanstack/react-query";
 import type * as React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
 import { getNewTaskDraft, openAddProject, saveNewTaskDraft } from "@/app/dialog-store";
@@ -130,7 +131,22 @@ function NewTaskForm({
   const navigate = useNavigate();
   const { pathname } = useLocation();
 
-  const [draft] = useState(getNewTaskDraft);
+  const [restoredDraft] = useState(() => {
+    try {
+      return { draft: getNewTaskDraft(), failed: false };
+    } catch {
+      return { draft: null, failed: true };
+    }
+  });
+  const draft = restoredDraft.draft;
+  const storageWarningShown = useRef(false);
+  const warnDraftStorage = useCallback(() => {
+    if (storageWarningShown.current) return;
+    storageWarningShown.current = true;
+    toast.error("The draft cannot be kept across reloads", {
+      description: "Keep this tab open or copy your prompt before reloading.",
+    });
+  }, []);
   const [prompt, setPrompt] = useState(draft?.prompt ?? "");
   const [projectId, setProjectId] = useState(preselected ?? draft?.projectId ?? current?.id ?? "");
   const [agentId, setAgentId] = useState(() => draft?.agentId || defaultAgent(state));
@@ -141,8 +157,13 @@ function NewTaskForm({
 
   // Closing by any means keeps the draft; creating the task drops it.
   useEffect(() => {
-    saveNewTaskDraft({ prompt, projectId, agentId, isolate, startNow });
-  }, [prompt, projectId, agentId, isolate, startNow]);
+    if (restoredDraft.failed) warnDraftStorage();
+    try {
+      saveNewTaskDraft({ prompt, projectId, agentId, isolate, startNow });
+    } catch {
+      warnDraftStorage();
+    }
+  }, [prompt, projectId, agentId, isolate, startNow, restoredDraft.failed, warnDraftStorage]);
   // A project added from here (stacked "Add project") comes back preselected.
   useEffect(() => {
     if (preselected) setProjectId(preselected);
@@ -211,7 +232,13 @@ function NewTaskForm({
           toastFailure("The task was created but did not start", error);
         }
       }
-      saveNewTaskDraft(null);
+      try {
+        saveNewTaskDraft(null);
+      } catch {
+        toast.error(
+          "The task was created, but its saved draft could not be cleared. Clear it before creating another task.",
+        );
+      }
       const onBoard = pathname === "/board" && task.projectId === current?.id;
       onCreated(onBoard ? task.id : null);
       onClose();
@@ -248,6 +275,7 @@ function NewTaskForm({
           {...fieldControlProps("task-prompt", errors.prompt)}
           autoFocus
           rows={4}
+          maxLength={PROMPT_MAX}
           className="max-h-60 min-h-24"
           placeholder="Add pagination to the audit log"
           value={prompt}

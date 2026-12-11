@@ -7,6 +7,8 @@ import { subscribe, watch } from "./live";
 /** A session's items as loaded so far: ascending by seq; `hasMore` means older pages exist. */
 export type ItemsView = { items: Item[]; hasMore: boolean };
 
+const SEARCH_REFRESH_MS = 200;
+
 const bySeq = (a: Item, b: Item) => a.seq - b.seq || a.createdAt - b.createdAt;
 
 /** Upserts items by id, keeping seq order. */
@@ -105,6 +107,8 @@ export function useSessionItems({
       return mergeNewestPage(queryClient.getQueryData<ItemsView>(queryKey), page);
     },
     placeholderData: (previous) => previous,
+    // A closed chat watches no session; even a cached empty chat may now have requests.
+    refetchOnMount: "always",
   });
 
   const view = query.isPlaceholderData ? undefined : query.data;
@@ -124,6 +128,7 @@ export function useSessionItems({
     // Items written between the page fetch and the watch never arrive as frames: fetch the
     // newest page once more now that they flow.
     void readAgain(queryClient, { queryKey: keyRef.current, exact: true });
+    let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = subscribe((frame) => {
       const sessionId =
         frame.t === "item.upsert"
@@ -132,12 +137,26 @@ export function useSessionItems({
             ? frame.sessionId
             : null;
       if (!sessionId || !ids.has(sessionId)) return;
+      const [kind, owner, taskId] = keyRef.current;
+      if (kind === "items" && owner === "task" && !searchRefresh) {
+        // Coalesce streamed deltas without postponing refresh until the stream stops.
+        searchRefresh = setTimeout(() => {
+          searchRefresh = undefined;
+          void readAgain(queryClient, {
+            predicate: (query) =>
+              (query.queryKey[0] === "task-search" ||
+                query.queryKey[0] === "task-search-context") &&
+              query.queryKey[1] === taskId,
+          });
+        }, SEARCH_REFRESH_MS);
+      }
       queryClient.setQueryData<ItemsView>(keyRef.current, (current) =>
         current ? foldItemFrame(current, frame) : current,
       );
     });
     return () => {
       unsubscribe();
+      clearTimeout(searchRefresh);
       for (const stop of unwatch) stop();
     };
   }, [enabled, watchedKey, queryClient]);
@@ -184,6 +203,8 @@ export function useSessionItems({
     isPlaceholder: query.isPlaceholderData,
     /** True only on a first load with nothing to show. */
     isLoading: query.isLoading,
+    /** The current mount has successfully fetched its tail, including changes made away. */
+    hasLoaded: query.isFetchedAfterMount && !query.isFetching,
     error: query.error,
     loadOlder,
     loadingOlder,

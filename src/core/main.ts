@@ -17,8 +17,10 @@ import { configRoutes } from "./config/routes";
 import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
 import { getProject, getTask, listItems } from "./db/rows";
+import { discoverAcpChoices } from "./engines/model-discovery";
 import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
 import { skillRoutes } from "./engines/skills";
+import type { EngineRegistry } from "./engines/types";
 import { flowRoutes, registerFlowTools } from "./flows/routes";
 import { createFlowRunner, type FlowRunner } from "./flows/runner";
 import { createFlowStore, type FlowStore } from "./flows/store";
@@ -116,7 +118,7 @@ export interface ServiceContext {
 export interface CoreServices {
   /** Replaces the session manager; items are then paged straight from the database. */
   sessions?: (ctx: ServiceContext) => SessionManager;
-  /** The built-in engines; by default every supported engine (plus the fake one with VATAHA_FAKE_ENGINE=1). */
+  /** Fake mode replaces nonempty definitions with fake engines; an empty list stays empty. */
   engines?: BuiltinEngine[];
   /**
    * Section 19: where export and import read and write flows. The flows service passes its
@@ -177,6 +179,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let advisor: Advisor | null = null;
   let flowRuns: FlowRunner | null = null;
   let gitService: GitService | null = null;
+  let engineRegistry: EngineRegistry | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
     // Writes the empty config every Bun child reads instead of its task folder's; each
@@ -189,8 +192,11 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const engines = createEngineRegistry({
       db,
       bus,
+      dataDir: config.dataDir,
+      discoverChoices: (engine) => discoverAcpChoices(engine, config.dataDir),
       ...(services.engines ? { builtins: services.engines } : {}),
     });
+    engineRegistry = engines;
     const connections = createConnections(db);
     // Section 19: project configuration, per-agent launch settings, connection access.
     const projectConfig = createProjectConfig({ db, bus });
@@ -321,7 +327,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         dataDir: config.dataDir,
         commandsLocked: projectConfig.commandsLocked,
       }),
-      ...agentRoutes({ db, bus }),
+      ...agentRoutes({ db, bus, engines }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
       ...gitRoutes({ git }),
@@ -380,7 +386,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       async stop() {
         try {
           setup.dispose();
-          git.dispose();
+          await git.dispose();
           flowRunner.dispose();
           advisorService.dispose();
           roomService.dispose();
@@ -389,17 +395,19 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         } finally {
           hub.close();
           await running.stop(true);
+          await engines.dispose();
           db.close();
         }
       },
     };
   } catch (error) {
-    gitService?.dispose();
+    await gitService?.dispose();
     flowRuns?.dispose();
     advisor?.dispose();
     rooms?.dispose();
     await tasks?.dispose();
     await server?.stop(true);
+    await engineRegistry?.dispose();
     db.close();
     throw error;
   }

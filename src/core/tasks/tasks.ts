@@ -21,6 +21,7 @@ import type {
   Turn,
   UnsavedWork,
 } from "@shared/contracts";
+import { agentSchema } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { composeLaunchPrompt } from "@shared/launch-prompt";
 import * as L from "@shared/limits";
@@ -28,28 +29,31 @@ import type { Bus } from "../bus";
 import { ALREADY_IN_WORKTREE, copyMatchingFiles } from "../config/copy-files";
 import { defaultSettings } from "../config/project-file";
 import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import {
   getAgent,
   getProject,
   getRoom,
+  getRoomWithMembers,
   getSession,
   getSetting,
   getTask,
   getTaskSession,
+  type ItemRow,
   insertRow,
+  itemFromRow,
   listAgents,
   listPendingRequests,
   listProjects,
   listRoomMembers,
   listTasks,
   listTurns,
-  listTurnsByStatus,
   taskEventToRow,
   taskToRow,
 } from "../db/rows";
+import { failureSummary } from "../engines/engine-session";
 import type { EngineRegistry } from "../engines/types";
 import { cleanLine } from "../git/clean";
-import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { isInside, isSameOrInside, pathKey, realPath } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
@@ -61,6 +65,7 @@ import {
   deleteOwnBranch,
   ensureWorktree,
   headOf,
+  reattachWorktree,
   removeWorktree,
   repoOf,
   resolveCommit,
@@ -119,6 +124,8 @@ interface Live {
   /** The running turn, and the last one whose end was handled (events may repeat). */
   turnId: string | null;
   endedTurnId: string | null;
+  /** High-rate engine activity is remembered without writing each delta. */
+  activity: { at: number; writtenAt: number; timer: ReturnType<typeof setTimeout> | null } | null;
 }
 
 const conflict = (message: string) => new HttpError(409, message);
@@ -140,6 +147,9 @@ interface WriteOptions {
   /** A check gate result to record with the change. */
   check?: CheckResult;
 }
+
+const CHECKS_COULD_NOT_RUN =
+  "Checks could not run: Open the task for details, fix the check command or folder, then retry.";
 
 const FAILED_DETAIL: Partial<Record<NonNullable<Turn["stopReason"]>, string>> = {
   refusal: "The engine refused to continue.",
@@ -166,8 +176,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const haltWaitMs = deps.haltWaitMs ?? L.HALT_WAIT_MS;
   /** Tasks a delete is working on: nothing may start or reach their agent meanwhile. */
   const removing = new Set<string>();
-  const refuseIfRemoving = (taskId: string) => {
+  const archiving = new Set<string>();
+  const restoring = new Set<string>();
+  const refuseIfLifecycleBusy = (taskId: string) => {
     if (removing.has(taskId)) throw conflict("The task is being deleted.");
+    if (archiving.has(taskId)) throw conflict("The task is being archived.");
+    if (restoring.has(taskId)) throw conflict("The task is being restored.");
   };
   const worktreesDir = join(realPath(deps.dataDir), "worktrees");
   const lives = new Map<string, Live>();
@@ -217,6 +231,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   ): Task {
     const current = mustTask(taskId);
     const next: Task = { ...current, ...change };
+    if (change.status === "working" && current.status !== "working") next.activityAt = Date.now();
+    const pendingActivity = next.status !== current.status ? lives.get(taskId)?.activity : null;
+    if (pendingActivity) next.activityAt = Math.max(next.activityAt, pendingActivity.at);
+    if (change.attention?.kind === "failed") {
+      const detail = change.attention.detail;
+      const knownDetail =
+        detail === CHECKS_COULD_NOT_RUN || Object.values(FAILED_DETAIL).includes(detail);
+      next.attention = { kind: "failed", detail: knownDetail ? detail : failureSummary(detail) };
+    }
     const unchanged = JSON.stringify(next) === JSON.stringify(current);
     if (unchanged && !options.force && !options.check) return current;
     next.updatedAt = Date.now();
@@ -236,6 +259,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         appendEvent(taskId, next.updatedAt, { kind: "check", data: options.check });
     });
     const saved = mustTask(taskId);
+    // A status write carries the latest activity; a later heartbeat must not reorder Review.
+    if (pendingActivity) {
+      if (pendingActivity.timer) clearTimeout(pendingActivity.timer);
+      pendingActivity.timer = null;
+      pendingActivity.writtenAt = Date.now();
+    }
     bus.emit("task.updated", { task: saved });
     // A slot freed up (section 19): a waiting task may start.
     if (current.status === "working" && saved.status !== "working" && saved.parentTaskId === null) {
@@ -395,6 +424,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         toolTitles: new Map(),
         turnId: null,
         endedTurnId: null,
+        activity: null,
       };
       lives.set(taskId, live);
     }
@@ -653,9 +683,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   /** Whether the session was made for this agent, after the agent's last edit. */
   function launchedAsAgent(session: Session, agent: Agent): boolean {
-    return (
-      sessionAgentId(session.id) === agent.id && session.launch?.agentRevision === agent.revision
-    );
+    const saved = db
+      .query<{ agent_revision: number | null }, [string]>(
+        "SELECT agent_revision FROM sessions WHERE id = ?1",
+      )
+      .get(session.id);
+    return sessionAgentId(session.id) === agent.id && saved?.agent_revision === agent.revision;
   }
 
   function createTaskSession(task: Task, agent: Agent, cwd: string): Session {
@@ -777,11 +810,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   async function runFirstPrompt(taskId: string, signal: AbortSignal): Promise<void> {
     const task = mustTask(taskId);
     const project = mustProject(task);
+    const approved = db
+      .query<{ agent: string }, [string]>("SELECT agent FROM task_start_agents WHERE task_id = ?1")
+      .get(taskId);
+    const approvedAgent = approved
+      ? agentSchema.parse(JSON.parse(approved.agent))
+      : task.agentId
+        ? getAgent(db, task.agentId)
+        : null;
+    if (approved && approvedAgent?.id !== task.agentId)
+      throw conflict("The task's agent changed after approval.");
     const settings = settingsFor(project);
     const sessionId = await withWorkspaceLock(workspaceKey(task), async () => {
       const workspace = await prepareWorkspace(task, project, settings);
       if (signal.aborted) return null;
-      const agent = task.agentId ? getAgent(db, task.agentId) : null;
+      const launchAgent = approved
+        ? approvedAgent
+        : task.agentId
+          ? getAgent(db, task.agentId)
+          : null;
+      const agent = launchAgent;
       let session = getTaskSession(db, taskId);
       // A session that never got its prompt is reused only while it would launch exactly as
       // the task's agent says now: same agent, not edited since the session was made.
@@ -800,7 +848,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     });
     if (sessionId === null || signal.aborted) return;
     const current = mustTask(taskId);
-    const agent = current.agentId ? getAgent(db, current.agentId) : null;
+    const agent = approved ? approvedAgent : current.agentId ? getAgent(db, current.agentId) : null;
     if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
     let session = getTaskSession(db, taskId);
     if (!session) throw new Error("The task session is missing. Try starting it again.");
@@ -815,6 +863,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       ),
       origin: task.flowBlockId ? "flow" : "user",
     });
+    db.query("DELETE FROM task_start_agents WHERE task_id = ?1").run(taskId);
     if (signal.aborted) await sessions.cancel(session.id);
   }
 
@@ -835,9 +884,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   function begin(
     taskId: string,
     mode: "start" | "resume",
-    options: { overrideBudget?: boolean } = {},
+    options: { overrideBudget?: boolean; agent?: Agent } = {},
   ): { task: Task; done: Promise<void> } {
-    refuseIfRemoving(taskId);
+    refuseIfLifecycleBusy(taskId);
     const task = mustTask(taskId);
     if (task.archivedAt !== null) throw conflict("The task is archived.");
     if (task.kind === "flow") throw conflict("A flow card runs through its flow.");
@@ -848,14 +897,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
     const session = getTaskSession(db, taskId);
     const resumable =
-      (task.status === "needs_you" &&
-        (task.attention?.kind === "failed" ||
-          task.attention?.kind === "interrupted" ||
-          task.attention?.kind === "budget")) ||
-      // Stopped by a restart that cancelled the permission its turn waited on.
-      (task.status === "review" &&
-        session !== null &&
-        listTurns(db, session.id).at(-1)?.status === "interrupted");
+      task.status === "needs_you" &&
+      (task.attention?.kind === "failed" ||
+        task.attention?.kind === "interrupted" ||
+        task.attention?.kind === "budget");
     if (mode === "resume" && !resumable) {
       throw conflict("Only a failed or interrupted task, or one past its budget, can continue.");
     }
@@ -881,6 +926,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       !task.refreshLaunch
     ) {
       return continueAfterBudget(taskId, session.id, live);
+    }
+    if (options.agent) {
+      if (options.agent.id !== task.agentId)
+        throw conflict("The task's agent changed after approval.");
+      db.query(
+        "INSERT INTO task_start_agents (task_id, agent) VALUES (?1, ?2) ON CONFLICT(task_id) DO UPDATE SET agent = excluded.agent",
+      ).run(taskId, JSON.stringify(options.agent));
     }
     // Section 19: past the project's limit of working tasks, a start waits in To do.
     if (mode === "start" && task.parentTaskId === null) {
@@ -995,7 +1047,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         status: "needs_you",
         attention: {
           kind: "failed",
-          detail: oneLine(`Checks could not run: ${reason}`, DETAIL_MAX) ?? "Checks could not run.",
+          detail: CHECKS_COULD_NOT_RUN,
         },
         activity: null,
       });
@@ -1083,6 +1135,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     });
   }
 
+  function turnFailure(turn: Turn): string {
+    const row = db
+      .query<ItemRow, [string]>(`SELECT * FROM items WHERE turn_id = ?1 AND kind = 'notice'
+      AND json_extract(data, '$.level') = 'error' ORDER BY seq DESC LIMIT 1`)
+      .get(turn.id);
+    const failure = row ? itemFromRow(row) : null;
+    return failure?.kind === "notice" ? failure.text : "The turn failed.";
+  }
+
   function onTurn(turn: Turn) {
     const taskId = taskOfSession(turn.sessionId);
     if (!taskId || !getTask(db, taskId)) return;
@@ -1127,6 +1188,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       );
       return;
     }
+    // A saved question can still be busy, but cannot make an interrupted turn live again.
+    if (turn.status === "interrupted") {
+      write(
+        taskId,
+        {
+          status: "needs_you",
+          attention: {
+            kind: "interrupted",
+            detail: "The turn was interrupted. Continue when ready.",
+          },
+          activity: null,
+        },
+        { force: true },
+      );
+      return;
+    }
     // Forced writes: the turn's usage changed the task payload even when its status did not.
     if (sessions.isBusy(turn.sessionId)) {
       const waiting = firstPending(live);
@@ -1153,31 +1230,61 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
             status: "needs_you",
             attention: {
               kind: "failed",
-              detail:
-                (turn.stopReason && FAILED_DETAIL[turn.stopReason]) ??
-                "The turn failed. The chat shows why.",
+              detail: (turn.stopReason && FAILED_DETAIL[turn.stopReason]) ?? turnFailure(turn),
             },
             activity: null,
           },
           { force: true },
         );
         return;
-      case "interrupted":
-        write(
-          taskId,
-          {
-            status: "needs_you",
-            attention: { kind: "interrupted", detail: "The turn was interrupted." },
-            activity: null,
-          },
-          { force: true },
-        );
+    }
+  }
+
+  function recordActivity(taskId: string) {
+    if (!lives.has(taskId) && !getTask(db, taskId)) return;
+    const live = liveOf(taskId);
+    const activity = live.activity ?? { at: 0, writtenAt: 0, timer: null };
+    live.activity = activity;
+    activity.at = Date.now();
+    const flush = () => {
+      activity.timer = null;
+      const task = getTask(db, taskId);
+      if (!task || disposed) return;
+      write(taskId, { activityAt: Math.max(task.activityAt, activity.at) });
+      activity.writtenAt = Date.now();
+    };
+    const remaining = 5_000 - (Date.now() - activity.writtenAt);
+    if (remaining <= 0) {
+      if (activity.timer) clearTimeout(activity.timer);
+      flush();
+    } else if (!activity.timer) {
+      activity.timer = setTimeout(() => {
+        try {
+          flush();
+        } catch (error) {
+          console.error(`[tasks] could not persist activity for ${taskId}:`, error);
+        }
+      }, remaining);
     }
   }
 
   function onItem(item: Item) {
     const taskId = taskOfSession(item.sessionId);
     if (!taskId || !getTask(db, taskId)) return;
+    recordActivity(taskId);
+    if (item.kind === "agent_message" && item.text.trim() !== "") {
+      // Only message starts and completed text: never token deltas or duplicate upserts.
+      // A completion after the user left is new output even though its item seq is unchanged.
+      const result = db
+        .query(`UPDATE tasks SET last_output_seq = MAX(last_output_seq + 1, ?2),
+        last_output_item_seq = ?2, last_output_fingerprint = ?3, read_revision = read_revision + 1
+        WHERE id = ?1 AND (last_output_item_seq < ?2 OR
+          (last_output_item_seq = ?2 AND last_output_fingerprint != ?3))`)
+        .run(taskId, item.seq, Bun.hash(item.text).toString());
+      if (result.changes) {
+        bus.emit("task.read", { taskId, readState: mustTask(taskId).readState });
+      }
+    }
     const live = liveOf(taskId);
     if (item.kind === "tool_call") {
       live.toolTitles.set(item.toolCallId, item.title);
@@ -1232,37 +1339,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   // ─── Boot ──────────────────────────────────────────────────────────────────────────────
 
-  // A question survives a restart; its answer goes to the agent as a message.
+  // Questions remain answerable, but work whose last turn was cut short needs Continue.
   const questions = listPendingRequests(db, "question");
-  const runningTurns = listTurnsByStatus(db, "running");
-  // No engine child survives a restart: work that was running, or waiting on an answer, ended.
   for (const task of listTasks(db, { includeArchived: true })) {
-    if (task.kind === "flow") continue;
+    if (task.kind === "flow" || task.status === "done") continue;
     const sessionId = getTaskSession(db, task.id)?.id;
     const asked = questions.filter((q) => q.sessionId === sessionId);
-    if (asked.length > 0) {
-      const live = liveOf(task.id);
-      for (const q of asked) live.pending.set(q.requestId, questionAttention(q.text));
-      write(task.id, { status: "needs_you", attention: firstPending(live), activity: null });
-      continue;
-    }
-    if (task.status === "needs_you" && task.attention?.kind === "permission") {
-      // The session manager cancelled the request and left a notice: the task stops as after
-      // Stop, and the boot announcement of the turn the restart interrupted changes nothing.
-      const turn = runningTurns.find((t) => t.sessionId === sessionId);
-      if (turn) liveOf(task.id).endedTurnId = turn.id;
-      finalize(task.id);
-      continue;
-    }
+    const live = liveOf(task.id);
+    for (const q of asked) live.pending.set(q.requestId, questionAttention(q.text));
+    const lastTurn = sessionId ? listTurns(db, sessionId).at(-1) : null;
     if (
+      lastTurn?.status === "running" ||
+      lastTurn?.status === "interrupted" ||
       task.status === "working" ||
-      (task.status === "needs_you" && task.attention?.kind === "question")
+      (task.status === "needs_you" && task.attention?.kind === "permission")
     ) {
       write(task.id, {
         status: "needs_you",
-        attention: { kind: "interrupted", detail: "Vataha stopped while this task was running." },
+        attention: {
+          kind: "interrupted",
+          detail: "Vataha stopped while this task was running. Continue when ready.",
+        },
         activity: null,
       });
+    } else if (asked.length > 0) {
+      write(task.id, { status: "needs_you", attention: firstPending(live), activity: null });
     }
   }
   booted = true;
@@ -1270,6 +1371,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const unsubscribe = [
     bus.on("turn.updated", ({ turn }) => onTurn(turn)),
     bus.on("item.upsert", ({ item }) => onItem(item)),
+    bus.on("item.delta", ({ sessionId }) => {
+      const taskId = taskOfSession(sessionId);
+      if (taskId) recordActivity(taskId);
+    }),
     bus.on("room.updated", ({ room }) => onRoom(room)),
   ];
 
@@ -1331,7 +1436,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   }
 
   async function deliver(taskId: string, input: PromptInput): Promise<void> {
-    refuseIfRemoving(taskId);
+    refuseIfLifecycleBusy(taskId);
     const task = mustTask(taskId);
     if (task.archivedAt !== null) throw conflict("The task is archived.");
     if (liveOf(taskId).run) throw conflict("The task is still starting. Try again in a moment.");
@@ -1470,7 +1575,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (parent && parent.projectId !== project.id) {
         throw badRequest("A block task must use its flow card's project.");
       }
-      if (parent) refuseIfRemoving(parent.id);
+      if (parent) refuseIfLifecycleBusy(parent.id);
       if (input.ownWorktreeFrom !== undefined && parent?.isolation !== "worktree") {
         throw badRequest("Only a block task of a flow card with a worktree can have its own.");
       }
@@ -1516,6 +1621,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         status: "todo",
         attention: null,
         activity: null,
+        activityAt: now,
         checks: null,
         position,
         isolation: workspace.isolation,
@@ -1531,6 +1637,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
+        readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+        revision: 0,
       };
       transaction(db, () => {
         insertRow(db, "tasks", {
@@ -1576,13 +1684,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const change: Partial<Task> = {};
       if (patch.title !== undefined) change.title = patch.title;
       if (patch.prompt !== undefined) change.prompt = patch.prompt;
-      if (patch.agentId !== undefined) change.agentId = patch.agentId;
+      if (patch.agentId !== undefined) {
+        change.agentId = patch.agentId;
+        db.query("DELETE FROM task_start_agents WHERE task_id = ?1").run(taskId);
+      }
       if (patch.position !== undefined) change.position = patch.position;
       return write(taskId, change);
     },
 
     refreshLaunch(taskId, input) {
-      refuseIfRemoving(taskId);
+      refuseIfLifecycleBusy(taskId);
       const task = mustTask(taskId);
       if (task.archivedAt !== null) throw conflict("The task is archived.");
       if (task.refreshLaunch)
@@ -1604,7 +1715,34 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return write(taskId, { agentId: agent.id, refreshLaunch: true });
     },
 
-    begin: (taskId) => begin(taskId, "start"),
+    markSeen(taskId, throughSeq, expectedRevision) {
+      const current = mustTask(taskId).readState;
+      // A delayed read receipt must not undo a later explicit Mark as unread.
+      if (current.revision !== expectedRevision) return current;
+      const seen = Math.min(throughSeq, current.outputSeq);
+      if (seen <= current.seenSeq) return current;
+      db.query(`UPDATE tasks SET last_seen_seq = ?2, read_revision = read_revision + 1
+        WHERE id = ?1`).run(taskId, seen);
+      const readState = mustTask(taskId).readState;
+      bus.emit("task.read", { taskId, readState });
+      return readState;
+    },
+
+    markUnread(taskId, expectedRevision) {
+      const readState = transaction(db, () => {
+        const current = mustTask(taskId).readState;
+        requireRevision(current.revision, expectedRevision);
+        if (current.outputSeq === 0) throw conflict("The agent has not written a message yet.");
+        if (current.seenSeq < current.outputSeq) return current;
+        db.query(`UPDATE tasks SET last_seen_seq = last_output_seq - 1,
+          read_revision = read_revision + 1 WHERE id = ?1`).run(taskId);
+        return mustTask(taskId).readState;
+      });
+      bus.emit("task.read", { taskId, readState });
+      return readState;
+    },
+
+    begin: (taskId, approved) => begin(taskId, "start", approved),
     beginResume: (taskId, options) => begin(taskId, "resume", options),
     // Async, so a refusal arrives as a rejection like every other failure.
     start: async (taskId) => begin(taskId, "start").done,
@@ -1631,6 +1769,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     setStatus(taskId, text) {
       mustTask(taskId);
       if (!turnBusy(taskId)) throw conflict("set_status works only while a turn runs.");
+      recordActivity(taskId);
       write(taskId, { activity: oneLine(text, L.STATUS_TEXT_MAX) });
     },
 
@@ -1675,22 +1814,104 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
     async archive(taskId) {
       const task = mustTask(taskId);
+      refuseIfLifecycleBusy(taskId);
       if (task.archivedAt !== null) return;
       const family = [taskId, ...childIds(taskId)];
-      for (const id of family) await halt(id);
-      // Archiving changes no status of its own: stopping the work above follows the stop
-      // rules (a cancelled turn ends in review, a start stopped early goes back to todo).
-      const now = Date.now();
-      for (const id of family) {
-        setSlotRequest(id, null);
-        write(id, { archivedAt: now, activity: null });
+      for (const id of family) refuseIfLifecycleBusy(id);
+      for (const id of family) archiving.add(id);
+      try {
+        for (const id of family) await halt(id);
+        // Archiving changes no status of its own: stopping the work above follows the stop
+        // rules (a cancelled turn ends in review, a start stopped early goes back to todo).
+        const now = Date.now();
+        for (const id of family) {
+          setSlotRequest(id, null);
+          write(id, { archivedAt: now, activity: null });
+        }
+        scheduleRelease(task.projectId);
+      } finally {
+        for (const id of family) archiving.delete(id);
       }
-      scheduleRelease(task.projectId);
+    },
+
+    async restore(taskId, expectedRevision) {
+      const task = mustTask(taskId);
+      refuseIfLifecycleBusy(taskId);
+      requireRevision(task.revision, expectedRevision);
+      if (task.archivedAt === null) throw conflict("The task is already on the board.");
+      if (task.parentTaskId)
+        throw conflict("Restore the parent task to bring back this conversation.");
+      const family = [taskId, ...childIds(taskId)].map(mustTask);
+      for (const member of family) refuseIfLifecycleBusy(member.id);
+      for (const member of family) restoring.add(member.id);
+      const recreated = new Set<string>();
+      try {
+        const project = mustProject(task);
+        if (!existsSync(project.path)) {
+          throw conflict(
+            "The project folder is missing. Put it back at its saved location, then try restoring again.",
+          );
+        }
+        await withWorkspaceLock(workspaceKey(task), async () => {
+          for (const member of family) {
+            if (member.parentTaskId && !ownsWorktree(member.id)) continue;
+            if (!member.worktreePath) continue;
+            if (!member.branch || !isInside(member.worktreePath, worktreesDir)) {
+              throw conflict(
+                "The saved worktree cannot be reattached safely. Recover its original folder and branch before restoring.",
+              );
+            }
+            const repo = await repoOf(project.path);
+            if (!repo)
+              throw conflict(
+                "The project is no longer a Git repository. Recover it before restoring this task.",
+              );
+            if (await reattachWorktree(repo.root, member.worktreePath, member.branch))
+              recreated.add(member.id);
+          }
+        });
+        const restored = transaction(db, () => {
+          for (const member of family)
+            requireRevision(mustTask(member.id).revision, member.revision);
+          for (const member of family) {
+            db.query(
+              "UPDATE tasks SET archived_at = NULL, updated_at = ?2, setup_done = CASE WHEN ?3 THEN 0 ELSE setup_done END WHERE id = ?1",
+            ).run(
+              member.id,
+              Math.max(Date.now(), member.updatedAt + 1),
+              recreated.has(member.id) ? 1 : 0,
+            );
+          }
+          return family.map((member) => mustTask(member.id));
+        });
+        for (const member of restored) bus.emit("task.updated", { task: member });
+        return mustTask(taskId);
+      } catch (error) {
+        // Git recreation survives a refused restore; setup must reflect that folder too.
+        const reset = transaction(db, () => {
+          const changed: Task[] = [];
+          for (const id of recreated) {
+            const result = db
+              .query("UPDATE tasks SET setup_done = 0 WHERE id = ?1 AND setup_done <> 0")
+              .run(id);
+            if (result.changes > 0) changed.push(mustTask(id));
+          }
+          return changed;
+        });
+        for (const member of reset) bus.emit("task.updated", { task: member });
+        if (error instanceof HttpError) throw error;
+        throw conflict(
+          `The task could not be restored: ${cleanLine(messageOf(error), DETAIL_MAX)}`,
+        );
+      } finally {
+        for (const member of family) restoring.delete(member.id);
+      }
     },
 
     async remove(taskId, options = {}) {
       const task = mustTask(taskId);
       const family = [taskId, ...childIds(taskId)];
+      for (const id of family) refuseIfLifecycleBusy(id);
       if (family.some((id) => removing.has(id))) {
         throw conflict("The task is already being deleted.");
       }
@@ -1727,13 +1948,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         if (task.parentTaskId === null || ownsWorktree(taskId)) {
           await removeWorkspace(mustTask(taskId), new Set(family));
         }
+        const memberRooms = new Set(
+          family.map((id) => getTask(db, id)?.roomId).filter((id): id is string => !!id),
+        );
         db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
         // A flow card's room is its run's; it goes with the card.
         const room = task.kind === "flow" ? task.roomId : null;
         if (room !== null) db.query("DELETE FROM rooms WHERE id = ?1").run(room);
         for (const id of family) {
+          const timer = lives.get(id)?.activity?.timer;
+          if (timer) clearTimeout(timer);
           lives.delete(id);
           bus.emit("task.removed", { taskId: id });
+        }
+        for (const roomId of memberRooms) {
+          const changed = getRoomWithMembers(db, roomId);
+          if (changed) bus.emit("room.updated", { room: changed });
         }
         scheduleRelease(task.projectId);
         if (room !== null) bus.emit("room.removed", { roomId: room });
@@ -1774,7 +2004,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     sendFromFlow: (taskId, text, origin) => deliver(taskId, { text, origin }),
 
     async ensureWorkspace(taskId) {
-      refuseIfRemoving(taskId);
+      refuseIfLifecycleBusy(taskId);
       const task = mustTask(taskId);
       const project = mustProject(task);
       const settings = settingsFor(project);
@@ -1789,7 +2019,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     },
 
     async setUpWorkspace(taskId, signal) {
-      refuseIfRemoving(taskId);
+      refuseIfLifecycleBusy(taskId);
       const task = mustTask(taskId);
       if (task.kind !== "flow") throw badRequest("Only a flow card's setup runs for its flow.");
       const project = mustProject(task);
@@ -1844,6 +2074,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       disposed = true;
       for (const off of unsubscribe) off();
       for (const live of lives.values()) {
+        if (live.activity?.timer) clearTimeout(live.activity.timer);
         live.run?.abort();
         live.check?.abort();
         live.setup?.abort();

@@ -375,7 +375,7 @@ test("Describe it opens the Home draft and template agent failures can be retrie
   });
   await openApp(page, `/flows/${flow.id}`, { sample: false });
   await page.getByRole("link", { name: "Describe it", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "Message the setup chat" })).toHaveValue(
+  await expect(page.getByRole("textbox", { name: "Message the setup assistant" })).toHaveValue(
     "Create a flow that ",
   );
   await shoot(page, "29-describe-draft");
@@ -515,8 +515,10 @@ test("390 px editing, running and replay keep controls in view in both themes", 
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
   }
-  await page.getByRole("button", { name: "Floor", exact: true }).focus();
-  await expect(page.getByRole("tooltip", { name: "Floor is not built yet" })).toBeVisible();
+  const floor = page.getByRole("link", { name: "Floor", exact: true });
+  await floor.focus();
+  await expect(floor).toHaveAttribute("href", `/floor?flow=${flow.id}`);
+  await expect(floor).toBeInViewport();
   const { run } = await saveAndRun(request, approvalGraph());
   await runState(request, run.id, "waiting");
   await page.goto(`/flow-runs/${run.id}`);

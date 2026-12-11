@@ -1,5 +1,6 @@
 import type { Figure } from "@shared/contracts";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 import { openAddProject } from "@/app/dialog-store";
 import { RuleCoverage } from "@/features/project/RuleCoverage";
 import { useCurrentProject } from "@/lib/current-project";
@@ -21,6 +22,18 @@ export function AdvisorPage() {
   const [period, setPeriod] = useState<"7" | "30">("7");
   const query = useAdvisor(project?.id, period === "7" ? 7 : 30);
   const page = useRef<HTMLDivElement>(null);
+  const [params] = useSearchParams();
+  const tipId = params.get("tip");
+  const focusedTip = useRef<string | null>(null);
+  useEffect(() => {
+    if (!tipId || focusedTip.current === tipId || !query.data) return;
+    const tip = document.getElementById(`advisor-tip-${tipId}`);
+    if (tip) {
+      tip.focus();
+      tip.scrollIntoView({ block: "center" });
+      focusedTip.current = tipId;
+    }
+  }, [tipId, query.data]);
   useKeepFocus(page);
   const error = state.error ?? query.error;
   return (
@@ -113,7 +126,13 @@ export function AdvisorPage() {
                     )}
                     <ul>
                       {query.data.tips.map((tip) => (
-                        <li key={tip.id} data-focus-row={tip.id}>
+                        <li
+                          key={tip.id}
+                          id={`advisor-tip-${tip.id}`}
+                          tabIndex={-1}
+                          data-focus-row={tip.id}
+                          className="rounded-sm"
+                        >
                           <TipRow
                             tip={tip}
                             subject={state.data ? tipSubject(tip, state.data) : project.name}
