@@ -1,5 +1,5 @@
 import type { BusEventFrame, Item, ItemsPage } from "@shared/contracts";
-import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readAgain } from "./data";
 import { subscribe, watch } from "./live";
@@ -13,7 +13,7 @@ const bySeq = (a: Item, b: Item) => a.seq - b.seq || a.createdAt - b.createdAt;
 export function upsertItems(items: Item[], incoming: Item[]): Item[] {
   if (incoming.length === 0) return items;
   const byId = new Map(items.map((item) => [item.id, item]));
-  for (const item of incoming) byId.set(item.id, item);
+  for (const item of incoming) byId.set(item.id, replaceEqualDeep(byId.get(item.id), item));
   return [...byId.values()].sort(bySeq);
 }
 
@@ -97,6 +97,8 @@ export function useSessionItems({
   const query = useQuery({
     queryKey,
     enabled,
+    // Items already share by id. Query's positional sharing clones shifted rows on prepend.
+    structuralSharing: false,
     queryFn: async ({ signal }) => {
       const page = await fetchPage(undefined, signal);
       // The cache as it is now: frames folded in while the page loaded must stay.

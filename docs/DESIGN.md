@@ -396,6 +396,10 @@ As built (ui-board), and why it differs:
 **As built — where the task page differs from the above, and why** (ui-task,
 December 2026):
 
+- Long chats load 100 items at a time. Fixed sequence ranges form separate
+  render and layout boundaries, so loading history stays responsive without
+  unmounting messages or closing open tool details. The task page and flow
+  chat sheet share this behavior and preserve the visible scroll position.
 - **Inspector tabs are Changes, Checks, Details and Room.** Checks lists each
   round (command, result, output tail) and has its own "Checks could not run"
   state; Room shows the latest messages and links to the room. Both were asked
