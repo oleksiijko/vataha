@@ -404,3 +404,21 @@ test("duplicate keeps a maximum-length Unicode name valid", async ({ page, reque
     true,
   );
 });
+
+test("launch review shows the engine's negotiated settings", async ({ page, request }) => {
+  const api = core(request);
+  const agent = await api.call<Agent>("POST", "/api/agents", {
+    name: `Negotiated settings ${unique()}`,
+    engineId: "fake",
+    model: "does-not-exist",
+    engineMode: "ultra",
+  });
+  const task = await api.task(agent, "Review applied settings", "echo-session");
+  await api.start(task);
+  await openApp(page, `/tasks/${task.id}`, { sample: false, theme: "auto" });
+  await page.getByRole("button", { name: "Launch settings", exact: true }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Launch settings", exact: true });
+  await expect(dialog).toContainText("Requested does-not-exist — the engine is using fake-small");
+  await expect(dialog).toContainText("Requested ultra — the engine is using default");
+  await shoot(page, "crew-negotiated-launch");
+});

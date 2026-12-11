@@ -38,11 +38,25 @@ export function AgentSummary({ settings, engine }: AgentSummaryProps) {
         </PropertyRow>
       )}
       <PropertyRow wrap label="Model">
-        {settings.model ?? "Engine default"}
+        {frozen ? (
+          <>
+            Requested {settings.model ?? "engine default"} — the engine is using{" "}
+            {settings.effectiveModel ?? "unknown"}
+          </>
+        ) : (
+          (settings.model ?? "Engine default")
+        )}
       </PropertyRow>
-      {(settings.engineMode !== null || (!frozen && (engine?.modes.length ?? 0) > 0)) && (
+      {(frozen || settings.engineMode !== null || (engine?.modes.length ?? 0) > 0) && (
         <PropertyRow wrap label={driver === "exec" ? "Effort" : "Mode"}>
-          {settings.engineMode ?? "Engine default"}
+          {frozen ? (
+            <>
+              Requested {settings.engineMode ?? "engine default"} — the engine is using{" "}
+              {settings.effectiveMode ?? "unknown"}
+            </>
+          ) : (
+            (settings.engineMode ?? "Engine default")
+          )}
         </PropertyRow>
       )}
       <PropertyRow wrap label="Autonomy">

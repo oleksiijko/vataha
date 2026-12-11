@@ -49,6 +49,8 @@ export interface OpenEngineOptions {
 }
 
 export interface OpenedEngineSession {
+  effectiveModel: string | null;
+  effectiveMode: string | null;
   session: EngineSession;
   /** null until the engine names its session. */
   engineSessionId: string | null;

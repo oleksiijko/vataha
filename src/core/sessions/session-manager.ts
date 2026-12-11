@@ -26,6 +26,7 @@ import type { Db } from "../db/db";
 import {
   getItem,
   getSession,
+  getTask,
   type ItemRow,
   insertRow,
   itemFromRow,
@@ -628,6 +629,21 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       throw new Error("The session was stopped while its engine started");
     }
     if (opened.engineSessionId !== null) saveEngineSessionId(live, opened.engineSessionId);
+    if (session.launch) {
+      db.query(
+        "UPDATE sessions SET launch_snapshot = json_set(launch_snapshot, '$.effectiveModel', ?2, '$.effectiveMode', ?3) WHERE id = ?1",
+      ).run(session.id, opened.effectiveModel, opened.effectiveMode);
+      live.session = {
+        ...session,
+        launch: {
+          ...session.launch,
+          effectiveModel: opened.effectiveModel,
+          effectiveMode: opened.effectiveMode,
+        },
+      };
+      const task = session.taskId ? getTask(db, session.taskId) : null;
+      if (task) bus.emit("task.updated", { task });
+    }
     live.sendPreamble = opened.fresh;
     if (opened.choices)
       deps.engines.rememberChoices(session.engineId, opened.choices, engine.revision);

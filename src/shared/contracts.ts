@@ -171,6 +171,9 @@ export const launchSnapshotSchema = z.object({
   engineId: z.string(),
   engineLabel: z.string().nullable(),
   driver: z.enum(["acp", "exec"]).nullable(),
+  /** Requested values remain separate from what the engine reports after opening. */
+  effectiveModel: z.string().nullable().optional(),
+  effectiveMode: z.string().nullable().optional(),
   model: z.string().nullable(),
   engineMode: z.string().nullable(),
   autonomy: autonomySchema,

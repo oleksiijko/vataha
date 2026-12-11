@@ -692,6 +692,41 @@ describe("SessionManager", () => {
     expect(texts(h.items(custom.id)).at(-1)).toBe("Remember this. | echo-prompt");
   }, 30_000);
 
+  test("launch facts distinguish rejected requests from negotiated model and mode", async () => {
+    const h = setup();
+    const session = h.create({
+      model: "does-not-exist",
+      engineMode: "ultra",
+      launch: {
+        agentId: null,
+        agentRevision: 0,
+        skillsSupported: true,
+        name: "Requested settings",
+        color: "teal",
+        engineId: "fake",
+        engineLabel: "Fake",
+        driver: "acp",
+        model: "does-not-exist",
+        engineMode: "ultra",
+        autonomy: "ask",
+        instructions: "",
+        skills: [],
+      },
+    });
+    await promptTurn(h, session.id, "echo-session");
+    expect(getSession(h.db, session.id)?.launch).toMatchObject({
+      model: "does-not-exist",
+      engineMode: "ultra",
+      effectiveModel: "fake-small",
+      effectiveMode: "default",
+    });
+    await h.restart();
+    expect(getSession(h.db, session.id)?.launch).toMatchObject({
+      effectiveModel: "fake-small",
+      effectiveMode: "default",
+    });
+  });
+
   test("a reopened session keeps private launch arguments and environment", async () => {
     let extras = {
       args: ["--approved-extra"],

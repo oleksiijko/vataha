@@ -178,7 +178,9 @@ store ordering. Advisor actions and undo follow the same contract.
 Tasks follow the Agent until their first prompt. Each prompted Session retains
 its Agent identity/revision, engine/driver, model, mode, effective autonomy,
 instructions and skills. `Task.launch` exposes the latest prompted Session's
-snapshot; an unprompted replacement cannot rewrite the displayed history.
+snapshot, including separate requested and effective model/mode values. ACP
+negotiated values are recorded after opening; command-line engines that do not
+report them show unknown. An unprompted replacement cannot rewrite the displayed history.
 Private `sessions.launch_extras` freezes arguments and environment at creation.
 Approved starts also retain those values in `task_start_agents` through slot and
 workspace waits. Neither column is returned publicly. Sessions predating this

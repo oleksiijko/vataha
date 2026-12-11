@@ -30,8 +30,10 @@ export function TaskLaunchButton({ task, agent }: TaskLaunchProps) {
   const description = [
     settings.name ?? "Previous agent",
     engine,
-    settings.model ?? "Engine default",
-    settings.engineMode,
+    task.launch
+      ? `Model: ${task.launch.effectiveModel ?? "unknown"}`
+      : (settings.model ?? "Engine default"),
+    task.launch ? `Mode: ${task.launch.effectiveMode ?? "unknown"}` : settings.engineMode,
     settings.autonomy === "free" ? "Works freely" : "Asks first",
   ]
     .filter(Boolean)
