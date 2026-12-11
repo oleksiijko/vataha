@@ -1263,6 +1263,14 @@ before it goes unseen.
   (`127.0.0.1`, `localhost` or `[::1]`), and with it set gh's token is never
   read. git's and GitHub's words are shown with credentials and query strings
   in URLs masked and control characters removed.
+- A forgotten or replaced token leaves no bytes behind. SQLite keeps a deleted
+  row's bytes in free pages unless `secure_delete` is on, and Apple's build
+  has it on while Bun's own (Linux, Windows) does not. `openDatabase` sets
+  `PRAGMA secure_delete = ON` for the whole database, not only around the
+  token's writes: it is one line that also covers any secret stored later,
+  and zeroing freed space costs little at this size. Saving or forgetting the
+  token then checkpoints the write-ahead log, so neither `vataha.sqlite` nor
+  `vataha.sqlite-wal` keeps it.
 - The core never reads `.env` files. Bun loads `.env`, `.env.local` and
   `.env.<NODE_ENV>[.local]` from the folder it starts in, so a repository's
   `.env` could set `VATAHA_GITHUB_API_URL` (where the token goes), `GIT_*`
