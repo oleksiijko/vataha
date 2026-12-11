@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Page, test } from "@playwright/test";
 import type { State } from "../src/shared/contracts";
@@ -9,6 +9,16 @@ export function token(): string {
   const dir: unknown = test.info().project.metadata.dataDir;
   if (typeof dir !== "string") throw new Error("no data folder; run through playwright.config.ts");
   return readFileSync(join(dir, "token"), "utf8").trim();
+}
+
+/**
+ * A new folder inside the run's data folder, so it is removed with it once the cores, which
+ * may still use it (a project, its worktrees), have stopped.
+ */
+export function tempDir(prefix: string): string {
+  const root = process.env.VATAHA_E2E_DATA_DIR;
+  if (!root) throw new Error("no data folder; run through playwright.config.ts");
+  return mkdtempSync(join(root, prefix));
 }
 
 export const SAMPLE = sampleState(Date.now());
