@@ -889,11 +889,17 @@ export const ITEM_BASE_KEYS = [
 
 // ─── Rooms ───────────────────────────────────────────────────────────────────────────────
 
+/** Who paused a room: someone, the room itself at a wake limit, or anything else. */
+export const roomPauseKindSchema = z.enum(["user", "wake-limit", "other"]);
+export type RoomPauseKind = z.infer<typeof roomPauseKindSchema>;
+
 export const roomSchema = z.object({
   id: idSchema,
   name: z.string(),
   paused: z.boolean(),
   pauseReason: z.string().nullable(),
+  /** null while the room is not paused. */
+  pauseKind: roomPauseKindSchema.nullable(),
   createdAt: timestampSchema,
 });
 export type Room = z.infer<typeof roomSchema>;
@@ -1268,6 +1274,21 @@ export const engineChoiceSchema = z.object({
 });
 export type EngineChoice = z.infer<typeof engineChoiceSchema>;
 
+/**
+ * Which agents get the user's connections: every agent, only agents set to "Work freely"
+ * (the engine refuses their tools under "Ask first"), or none (Vataha can't hand it MCP).
+ */
+export const connectionReachSchema = z.enum(["always", "free-only", "never"]);
+export type ConnectionReach = z.infer<typeof connectionReachSchema>;
+
+/** What one driver of an engine does with project rules and the user's connections. */
+export const driverCapabilitiesSchema = z.object({
+  /** False when the driver never stops to ask, so project rules never reach the engine. */
+  followsRules: z.boolean(),
+  connections: connectionReachSchema,
+});
+export type DriverCapabilities = z.infer<typeof driverCapabilitiesSchema>;
+
 /** An engine as the UI sees it. */
 export const engineSchema = engineDefinitionSchema.extend({
   /** True when the launch line could not be verified on this machine's build. */
@@ -1287,6 +1308,8 @@ export const engineSchema = engineDefinitionSchema.extend({
   followsRules: z.boolean(),
   /** False when Vataha's built-in MCP server cannot be handed to the engine. */
   mcp: z.boolean(),
+  /** Each of `drivers` with what it does; the UI's sentences read these, never an adapter id. */
+  capabilities: z.partialRecord(engineDriverSchema, driverCapabilitiesSchema),
   /** Model id → the mode ids it accepts; a model not listed accepts every mode. */
   modeSupport: z.record(z.string(), z.array(z.string())),
 });
@@ -1322,6 +1345,8 @@ export const healthSchema = z.object({ name: z.literal("vataha"), version: z.str
 export type Health = z.infer<typeof healthSchema>;
 
 export const stateSchema = z.object({
+  /** The folder this core keeps its data in (VATAHA_DATA_DIR, or its default). */
+  dataDir: z.string(),
   projects: z.array(projectSchema),
   agents: z.array(agentSchema),
   tasks: z.array(taskSchema),
@@ -1364,14 +1389,35 @@ export type Branches = z.infer<typeof branchesSchema>;
 
 // ─── API: engines ────────────────────────────────────────────────────────────────────────
 
+const customEngineEnv = z
+  .record(z.string().min(1).max(200), z.string().max(L.COMMAND_MAX))
+  .default({});
+
+/** A new custom engine: each argument is checked like a command. */
 export const customEngineInputSchema = z.object({
   id: engineIdSchema,
   label: nameInput,
   command: commandInput,
-  args: z.array(z.string().max(L.COMMAND_MAX)).max(50).default([]),
-  env: z.record(z.string().min(1).max(200), z.string().max(L.COMMAND_MAX)).default({}),
+  args: z
+    .array(z.string().max(L.COMMAND_MAX).superRefine(visibleAs("command")))
+    .max(50)
+    .default([]),
+  env: customEngineEnv,
 });
 export type CustomEngineInput = z.infer<typeof customEngineInputSchema>;
+
+/**
+ * A custom engine as stored. It was checked when it was added, by the rules of that day:
+ * read back without the checks added since, so a saved engine is never dropped. Settings
+ * warns about an argument today's check would refuse.
+ */
+export const storedCustomEngineSchema = z.object({
+  id: engineIdSchema,
+  label: z.string().min(1),
+  command: z.string().min(1),
+  args: z.array(z.string()).default([]),
+  env: customEngineEnv,
+});
 
 // ─── API: agents ─────────────────────────────────────────────────────────────────────────
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { makeTempDir } from "../testing";
 import {
@@ -66,6 +66,28 @@ describe("migrations", () => {
         "030_room_wakes.sql",
       ]),
     );
+  });
+
+  test("065 gives rooms paused before it a pause kind from their reason", () => {
+    const before = join(tempDir(), "migrations");
+    mkdirSync(before);
+    for (const { name } of readMigrations(MIGRATIONS_DIR).filter((m) => m.name < "065")) {
+      copyFileSync(join(MIGRATIONS_DIR, name), join(before, name));
+    }
+    const db = open(tempDir(), before);
+    const room = db.query(
+      "INSERT INTO rooms (id, name, paused, pause_reason, created_at) VALUES (?1, ?1, ?2, ?3, 0)",
+    );
+    room.run("rom000000001", 1, "Agents woke each other 6 times in a row without you.");
+    room.run("rom000000002", 1, "@Wren-2 was woken 12 times in the last hour.");
+    room.run("rom000000003", 1, "Waiting for the release.");
+    room.run("rom000000004", 0, null);
+    migrate(db, MIGRATIONS_DIR);
+    const kinds = db
+      .query<{ pause_kind: string | null }, []>("SELECT pause_kind FROM rooms ORDER BY id")
+      .all()
+      .map((row) => row.pause_kind);
+    expect(kinds).toEqual(["wake-limit", "wake-limit", "user", null]);
   });
 
   test("reopening applies nothing new", () => {

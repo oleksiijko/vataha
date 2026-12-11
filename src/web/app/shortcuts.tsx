@@ -6,13 +6,13 @@ import { Kbd } from "@/ui/kbd";
 import { ALL_NAV, navShortcut, SHORTCUTS } from "./nav";
 
 /** True while the user is typing, so single-key shortcuts stay out of the way. */
-function isTyping(target: EventTarget | null): boolean {
+export function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName);
 }
 
 /** The key was pressed inside a dialog, menu or popover: that layer owns the keyboard. */
-const insideLayer = (target: EventTarget | null) =>
+export const insideLayer = (target: EventTarget | null) =>
   target instanceof Element &&
   target.closest(
     '[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]',
@@ -22,6 +22,7 @@ type GlobalShortcutHandlers = {
   togglePalette: () => void;
   toggleSidebar: () => void;
   showShortcuts: () => void;
+  newTask: () => void;
 };
 
 /**
@@ -32,6 +33,7 @@ export function useGlobalShortcuts({
   togglePalette,
   toggleSidebar,
   showShortcuts,
+  newTask,
 }: GlobalShortcutHandlers): void {
   const navigate = useNavigate();
   const pendingG = useRef<number | null>(null);
@@ -64,6 +66,9 @@ export function useGlobalShortcuts({
       if (event.key === "?") {
         event.preventDefault();
         showShortcuts();
+      } else if (event.key.toLowerCase() === "n" && !event.shiftKey) {
+        event.preventDefault();
+        newTask();
       } else if (event.key.toLowerCase() === "g") {
         pendingG.current = window.setTimeout(() => {
           pendingG.current = null;
@@ -72,14 +77,23 @@ export function useGlobalShortcuts({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [navigate, togglePalette, toggleSidebar, showShortcuts]);
+  }, [navigate, togglePalette, toggleSidebar, showShortcuts, newTask]);
 }
 
 const GENERAL: readonly [string, string][] = [
   ["Command palette", SHORTCUTS.palette],
+  ["New task", SHORTCUTS.newTask],
   ["Collapse or expand the sidebar", SHORTCUTS.sidebar],
   ["Keyboard shortcuts", SHORTCUTS.help],
   ["Close the topmost layer", "Esc"],
+];
+
+/** On a focused board card. */
+const BOARD: readonly [string, string][] = [
+  ["Open the task", "Enter"],
+  ["Card actions", "Shift F10 or ."],
+  ["Move between cards", "Arrows"],
+  ["Delete the task", "Del"],
 ];
 
 /** The list `?` opens. */
@@ -111,6 +125,7 @@ export function ShortcutsDialog({
           <DialogDescription className="sr-only">Every shortcut in Vataha.</DialogDescription>
         </DialogHeader>
         <ShortcutList title="General" rows={GENERAL} />
+        <ShortcutList title="Board" rows={BOARD} />
         <ShortcutList
           title="Go to"
           rows={ALL_NAV.map((entry) => [entry.label, navShortcut(entry)] as [string, string])}

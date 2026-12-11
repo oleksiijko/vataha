@@ -57,7 +57,11 @@ test("the rooms routes create, add, post, page, pause and resume", async () => {
   expect(page.messages.map((m) => m.text)).toEqual(["@Theo start please"]);
 
   const paused = (await (await send(`/api/rooms/${room.id}/pause`, {})).json()) as RoomWithMembers;
-  expect(paused).toMatchObject({ paused: true, pauseReason: "Paused by the user." });
+  expect(paused).toMatchObject({
+    paused: true,
+    pauseReason: "Paused by the user.",
+    pauseKind: "user",
+  });
   const resumed = (await (
     await send(`/api/rooms/${room.id}/resume`, {})
   ).json()) as RoomWithMembers;

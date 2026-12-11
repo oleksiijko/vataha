@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
+import { type Page, test } from "@playwright/test";
+import type { State } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
 
+/** The token of the core serving the running test's project (each has its own). */
 export function token(): string {
-  const dir = process.env.VATAHA_E2E_DATA_DIR;
-  if (!dir) throw new Error("VATAHA_E2E_DATA_DIR is not set; run through playwright.config.ts");
+  const dir: unknown = test.info().project.metadata.dataDir;
+  if (typeof dir !== "string") throw new Error("no data folder; run through playwright.config.ts");
   return readFileSync(join(dir, "token"), "utf8").trim();
 }
 
@@ -14,13 +16,15 @@ export const SAMPLE = sampleState(Date.now());
 type OpenOptions = {
   /** Serve the sample crew instead of the empty core (default true). */
   sample?: boolean;
+  /** Serve this state instead of the sample crew. */
+  state?: State;
   /** Stored theme choice, written before any page script runs. */
   theme?: "auto" | "dark" | "light";
 };
 
 /** Opens `path` signed in. Live frames still come from the real core. */
 export async function openApp(page: Page, path = "/", options: OpenOptions = {}): Promise<void> {
-  const { sample = true, theme } = options;
+  const { sample = true, state, theme } = options;
   if (theme) {
     await page.addInitScript((value) => {
       if (!sessionStorage.getItem("e2e.theme-set")) {
@@ -29,8 +33,8 @@ export async function openApp(page: Page, path = "/", options: OpenOptions = {})
       }
     }, theme);
   }
-  if (sample) {
-    const body = JSON.stringify(SAMPLE);
+  if (sample || state) {
+    const body = JSON.stringify(state ?? SAMPLE);
     await page.route("**/api/state", (route) =>
       route.fulfill({ contentType: "application/json", body }),
     );

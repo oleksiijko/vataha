@@ -303,7 +303,7 @@ export function versionProblem(
   binary: string | null,
 ): string | null {
   if (!model?.minVersion || versionSatisfies(installed, model.minVersion)) return null;
-  return `${model.name} needs ${label} ${model.minVersion} or newer; this one is ${installed}. Upgrade: ${upgradeHint(catalog, binary)}`;
+  return `${model.name} needs ${label} ${model.minVersion} or newer; this one is ${installed}. Upgrade: \`${upgradeHint(catalog, binary)}\`.`;
 }
 
 // ─── Discovery ───────────────────────────────────────────────────────────────────────────
@@ -448,7 +448,7 @@ export async function execReadiness(
   const model = catalog.models.find((m) => m.id === catalog.defaultModel);
   if (model?.minVersion && !versionSatisfies(status.version, model.minVersion)) {
     notices.push(
-      `${model.name} needs ${definition.label} ${model.minVersion} or newer; this one is ${status.version}. Upgrade: ${upgradeHint(catalog, binary)}`,
+      `${model.name} needs ${definition.label} ${model.minVersion} or newer; this one is ${status.version}. Upgrade: \`${upgradeHint(catalog, binary)}\`.`,
     );
   }
   return {

@@ -71,6 +71,7 @@ describe("applyFrame", () => {
       driver: "acp",
       followsRules: true,
       mcp: true,
+      capabilities: { acp: { followsRules: true, connections: "always" } },
       modeSupport: {},
     };
     const frames: BusEventFrame[] = [

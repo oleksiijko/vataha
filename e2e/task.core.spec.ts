@@ -1,0 +1,509 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import type { Agent, Project, Task } from "../src/shared/contracts";
+import { openApp, token } from "./support";
+
+/**
+ * The task page against the real core and the scripted fake engine (VATAHA_FAKE_ENGINE=1,
+ * set in playwright.config.ts). Each line of a prompt is a step of the engine's script; see
+ * src/core/engines/fake/agent.ts. This group has its own core (project "core-task"), so its
+ * live frames reach no other spec's pages. Names carry a suffix per run: projects and agents
+ * keep their names unique, and `--repeat-each` runs the file again on the same core.
+ */
+
+test.describe.configure({ mode: "serial" });
+
+const chat = (page: Page) => page.getByRole("region", { name: "Conversation" });
+const header = (page: Page) => page.locator("header").first();
+const userBubble = (page: Page, text: string) =>
+  chat(page).locator("[data-item-kind=user_message]").filter({ hasText: text });
+/** Every user bubble's text, in order, without the screen-reader prefix. */
+const bubbleTexts = (page: Page) =>
+  chat(page)
+    .locator("[data-item-kind=user_message]")
+    .evaluateAll((els) =>
+      els.map((el) => (el.textContent ?? "").replace(/^You said: /, "").trim()),
+    );
+const blockKinds = (page: Page) =>
+  chat(page)
+    .locator("[data-block]")
+    .evaluateAll((els) => els.map((el) => el.getAttribute("data-block")));
+const agentText = (page: Page, text: string) =>
+  chat(page).locator("[data-item-kind=agent_message]").filter({ hasText: text });
+
+let plain: Project;
+let checked: Project;
+let slow: Project;
+let agent: Agent;
+
+async function api<T>(
+  request: APIRequestContext,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  const response = await request.fetch(path, {
+    method,
+    headers: { Authorization: `Bearer ${token()}` },
+    data: body,
+  });
+  if (!response.ok())
+    throw new Error(`${method} ${path}: ${response.status()} ${await response.text()}`);
+  const text = await response.text();
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+function gitRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), "vataha-e2e-repo-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(dir, "a.ts"), "export const v = 1;\n");
+  git("add", ".");
+  git("-c", "user.email=e2e@example.com", "-c", "user.name=e2e", "commit", "-qm", "init");
+  return dir;
+}
+
+const newTask = (request: APIRequestContext, project: Project, prompt: string, title: string) =>
+  api<Task>(request, "POST", "/api/tasks", {
+    projectId: project.id,
+    agentId: agent.id,
+    prompt,
+    title,
+  });
+
+async function waitForStatus(request: APIRequestContext, taskId: string, status: Task["status"]) {
+  await expect
+    .poll(
+      async () =>
+        (await api<Task[]>(request, "GET", "/api/tasks")).find((t) => t.id === taskId)?.status,
+      { timeout: 30_000 },
+    )
+    .toBe(status);
+}
+
+/** Unique per run of this file. */
+const RUN = Date.now().toString(36).slice(-5);
+
+test.beforeAll(async ({ request }) => {
+  const flag = join(mkdtempSync(join(tmpdir(), "vataha-e2e-flag-")), "ran");
+  plain = await api<Project>(request, "POST", "/api/projects", {
+    path: gitRepo(),
+    name: `Live plain ${RUN}`,
+  });
+  checked = await api<Project>(request, "POST", "/api/projects", {
+    path: gitRepo(),
+    name: `Live checked ${RUN}`,
+    // Fails the first time, passes after: one fix round.
+    checkCommand: `test -f ${flag} || (touch ${flag} && echo '1 fail: pages' && exit 1)`,
+  });
+  // A setup command widens the window in which the task is starting.
+  slow = await api<Project>(request, "POST", "/api/projects", {
+    path: gitRepo(),
+    name: `Live slow setup ${RUN}`,
+    setupCommand: "sleep 2",
+  });
+  agent = await api<Agent>(request, "POST", "/api/agents", {
+    name: `Faye ${RUN}`,
+    engineId: "fake",
+    autonomy: "ask",
+    model: "fake-large",
+    engineMode: "default",
+  });
+});
+
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
+test("a turn streams to Review and opens the changes", async ({ page, request }) => {
+  const task = await newTask(
+    request,
+    plain,
+    [
+      "think: Looking at a.ts first",
+      "tool: Read a.ts",
+      "reply: Halfway there.",
+      "delay: 2000",
+      "reply: All set, the change is in.",
+    ].join("\n"),
+    "Stream a turn",
+  );
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await expect(page.getByTestId("first-prompt")).toContainText(
+    `Start sends this to ${agent.name}.`,
+  );
+  await header(page).getByRole("button", { name: "Start", exact: true }).click();
+  // The first reply shows while the turn still runs.
+  await expect(agentText(page, "Halfway there.")).toBeVisible({ timeout: 20_000 });
+  await expect(header(page).getByText("Working")).toBeVisible();
+  await expect(page.getByTestId("live-line")).toBeVisible();
+  await expect(agentText(page, "All set, the change is in.")).toBeVisible({ timeout: 20_000 });
+  await expect(header(page).getByText("Review")).toBeVisible();
+  await expect(
+    chat(page).getByRole("button", { name: /Thought for .* · read 1 file/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("inspector").getByRole("tab", { name: "Changes", selected: true }),
+  ).toBeVisible();
+  await expect(page.getByTestId("announcer")).toContainText(/Ready for review|The agent says/);
+});
+
+test("a slow items request loses nothing that arrived while it loaded", async ({
+  page,
+  request,
+}) => {
+  // A slow network: every items page is answered 800 ms after the core read it.
+  await page.route("**/api/tasks/*/items*", async (route) => {
+    const response = await route.fetch();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    await route.fulfill({ response });
+  });
+  const steps: string[] = [];
+  for (let i = 1; i <= 30; i++) steps.push(`notice: n${i}`, "delay: 100");
+  steps.push("delay: 20000", "reply: Finished.");
+  const task = await newTask(request, plain, steps.join("\n"), "Slow items request");
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await waitForStatus(request, task.id, "working");
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+
+  const held = async () =>
+    (
+      await api<{ items: { kind: string }[] }>(request, "GET", `/api/tasks/${task.id}/items`)
+    ).items.filter((item) => item.kind === "notice").length;
+  await expect.poll(held, { timeout: 15_000 }).toBe(30);
+  await expect(chat(page).locator("[data-block=notice]")).toHaveCount(30, { timeout: 10_000 });
+  await api(request, "POST", `/api/tasks/${task.id}/stop`);
+});
+
+test("a permission is answered in place", async ({ page, request }) => {
+  const task = await newTask(
+    request,
+    plain,
+    "permission: Edit notes.txt\nreply: Done after asking",
+    "Ask first",
+  );
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  const card = page.getByTestId("request-card");
+  await expect(card).toContainText("Edit notes.txt", { timeout: 20_000 });
+  await expect(header(page).getByText("Needs an answer")).toBeVisible();
+  await page.keyboard.press("1");
+  await expect(card).toHaveCount(0);
+  await expect(agentText(page, "Done after asking")).toBeVisible();
+  await expect(header(page).getByText("Review")).toBeVisible();
+});
+
+test("a question is answered from the composer", async ({ page, request }) => {
+  const task = await newTask(
+    request,
+    plain,
+    'mcp:ask_user {"question":"Which colour should the button be?","options":["Red","Blue"]}',
+    "Ask a question",
+  );
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await expect(page.getByTestId("request-card")).toContainText(
+    "Which colour should the button be?",
+    {
+      timeout: 20_000,
+    },
+  );
+  const box = page.getByPlaceholder("Answer the question above");
+  await box.fill("Green, to match the logo");
+  await box.press("Enter");
+  await expect(page.getByTestId("request-card")).toHaveCount(0);
+  await expect(agentText(page, "The user answered: Green, to match the logo")).toBeVisible({
+    timeout: 20_000,
+  });
+});
+
+test("a message sent during a turn is queued, then goes out", async ({ page, request }) => {
+  const task = await newTask(
+    request,
+    plain,
+    "delay: 2500\nreply: First turn done",
+    "Queue a message",
+  );
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await header(page).getByRole("button", { name: "Start", exact: true }).click();
+  await expect(header(page).getByText("Working")).toBeVisible();
+  // The core takes messages once the first prompt reached the agent.
+  await expect(userBubble(page, "delay:")).toBeVisible();
+  const box = page.getByPlaceholder("Queue a message for when this turn ends");
+  await box.fill("reply: Second turn done");
+  await box.press("Enter");
+  const bubble = userBubble(page, "reply: Second turn done");
+  await expect(bubble.getByText("Queued")).toBeVisible();
+  await expect(agentText(page, "Second turn done")).toBeVisible({ timeout: 20_000 });
+  await expect(bubble.getByText("Queued")).toHaveCount(0);
+  await expect(agentText(page, "First turn done")).toBeVisible();
+});
+
+test("a message sent while the task starts goes out when the first turn begins", async ({
+  page,
+  request,
+}) => {
+  const task = await newTask(
+    request,
+    slow,
+    "reply: First turn\ndelay: 1500\nreply: end",
+    "Send while starting",
+  );
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await header(page).getByRole("button", { name: "Start", exact: true }).click();
+  await expect(header(page).getByText("Working")).toBeVisible();
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("reply: typed while starting");
+  await box.press("Enter");
+  const pending = page.getByText("Sends when the task starts");
+  await expect(pending).toBeVisible();
+  await expect(box).toHaveValue("reply: typed while starting");
+  // Cancel keeps the text; Enter arms it again.
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(pending).toHaveCount(0);
+  await expect(box).toHaveValue("reply: typed while starting");
+  await box.press("Enter");
+  await expect(pending).toBeVisible();
+
+  await expect(agentText(page, "First turn")).toBeVisible({ timeout: 20_000 });
+  await expect(userBubble(page, "reply: typed while starting")).toBeVisible();
+  await expect(agentText(page, "typed while starting")).toBeVisible({ timeout: 20_000 });
+  await expect(box).toHaveValue("");
+  await expect(pending).toHaveCount(0);
+});
+
+test("a task whose agent was deleted chooses another one", async ({ page, request }) => {
+  const gone = await api<Agent>(request, "POST", "/api/agents", {
+    name: `Gus ${RUN}`,
+    engineId: "fake",
+    autonomy: "ask",
+    model: "fake-large",
+    engineMode: "default",
+  });
+  const task = await api<Task>(request, "POST", "/api/tasks", {
+    projectId: plain.id,
+    agentId: gone.id,
+    prompt: "reply: First answer.",
+    title: "Agent deleted",
+  });
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await waitForStatus(request, task.id, "review");
+  await api(request, "DELETE", `/api/agents/${gone.id}`);
+
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await page.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: agent.name }).click();
+  await expect
+    .poll(
+      async () =>
+        (await api<Task[]>(request, "GET", "/api/tasks")).find((t) => t.id === task.id)?.agentId,
+    )
+    .toBe(agent.id);
+  await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
+});
+
+test("a new agent takes over in a fresh session; the chat keeps the old one", async ({
+  page,
+  request,
+}) => {
+  const hal = await api<Agent>(request, "POST", "/api/agents", {
+    name: `Hal ${RUN}`,
+    engineId: "fake",
+    autonomy: "ask",
+    model: "fake-small",
+    engineMode: "default",
+  });
+  const task = await api<Task>(request, "POST", "/api/tasks", {
+    projectId: plain.id,
+    agentId: hal.id,
+    prompt: "reply: Old agent answer.",
+    title: "Taken over",
+  });
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await waitForStatus(request, task.id, "review");
+  await api(request, "DELETE", `/api/agents/${hal.id}`);
+
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await expect(agentText(page, "Old agent answer.")).toHaveCount(1);
+  await page.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: agent.name }).click();
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("echo-session");
+  await box.press("Enter");
+
+  // The new session runs Faye's model.
+  await expect(agentText(page, '"fake-large"')).toBeVisible({ timeout: 20_000 });
+  // Each message the user wrote shows once; one line says what else went to Faye.
+  expect(await bubbleTexts(page)).toEqual(["reply: Old agent answer.", "echo-session"]);
+  await expect(
+    chat(page).getByText(
+      `Sent to ${agent.name} with the task's prompt; ${agent.name} was told another agent worked here before.`,
+      { exact: true },
+    ),
+  ).toHaveCount(1);
+  // The whole history stays, in order: the old agent's turn, the line, the new message.
+  expect((await blockKinds(page)).slice(0, 4)).toEqual(["user", "text", "notice", "user"]);
+});
+
+test("messages held by the old agent go to the new one with the next message", async ({
+  page,
+  request,
+}) => {
+  const ivy = await api<Agent>(request, "POST", "/api/agents", {
+    name: `Ivy ${RUN}`,
+    engineId: "fake",
+    autonomy: "ask",
+    model: "fake-small",
+    engineMode: "default",
+  });
+  const task = await api<Task>(request, "POST", "/api/tasks", {
+    projectId: plain.id,
+    agentId: ivy.id,
+    prompt: "delay: 4000",
+    title: "Held across agents",
+  });
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await header(page).getByRole("button", { name: "Start", exact: true }).click();
+  await expect(userBubble(page, "delay: 4000")).toBeVisible();
+  const queued = page.getByPlaceholder("Queue a message for when this turn ends");
+  await queued.fill("reply: Held one.");
+  await queued.press("Enter");
+  await expect(chat(page).getByText("Queued", { exact: true })).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+Period");
+  await expect(chat(page).getByText("Held", { exact: true })).toBeVisible({ timeout: 20_000 });
+  await waitForStatus(request, task.id, "review");
+
+  await api(request, "DELETE", `/api/agents/${ivy.id}`);
+  await page.getByRole("combobox", { name: "Agent" }).click();
+  await page.getByRole("option", { name: agent.name }).click();
+  await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
+  const box = page.getByPlaceholder("Message the agent");
+  await box.fill("reply: Fresh one.");
+  await box.press("Enter");
+
+  // The first prompt carried the new message, then the held one: the replies say so.
+  await expect(agentText(page, "Held one.")).toBeVisible({ timeout: 20_000 });
+  // Each message shows once: the held one where it was written, now unmarked.
+  expect(await bubbleTexts(page)).toEqual(["delay: 4000", "reply: Held one.", "reply: Fresh one."]);
+  await expect(
+    chat(page).getByText(
+      `Sent to ${agent.name} with the task's prompt and 1 earlier message; ${agent.name} was told another agent worked here before.`,
+      { exact: true },
+    ),
+  ).toHaveCount(1);
+  const replies = await chat(page).locator("[data-item-kind=agent_message]").allInnerTexts();
+  expect(replies.map((text) => text.trim())).toEqual(["Fresh one.", "Held one."]);
+  await expect(chat(page).getByText("Held", { exact: true })).toHaveCount(0);
+  await expect(chat(page).getByText("Queued", { exact: true })).toHaveCount(0);
+});
+
+test("the first prompt shows at once while the task starts", async ({ page, request }) => {
+  const task = await newTask(request, slow, "reply: Started.", "Prompt while starting");
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await header(page).getByRole("button", { name: "Start", exact: true }).click();
+  const prompt = userBubble(page, "reply: Started.");
+  const waiting = chat(page).getByText("Waiting for the task to start");
+  // Setup takes 2 s: the prompt shows, marked, before the turn begins.
+  await expect(prompt.filter({ hasText: "Waiting for the task to start" })).toBeVisible({
+    timeout: 1_500,
+  });
+  await expect(agentText(page, "Started.")).toBeVisible({ timeout: 20_000 });
+  await expect(waiting).toHaveCount(0);
+  await expect(prompt).toHaveCount(1);
+});
+
+test("Stop holds the queue; the next message sends it first", async ({ page, request }) => {
+  const task = await newTask(request, plain, "delay: 30000\nreply: never", "Stop and go on");
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await header(page).getByRole("button", { name: "Start", exact: true }).click();
+  await expect(header(page).getByText("Working")).toBeVisible();
+  // The core takes messages once the first prompt reached the agent.
+  await expect(userBubble(page, "delay:")).toBeVisible();
+  const box = page.getByPlaceholder("Queue a message for when this turn ends");
+  await box.fill("reply: Held one");
+  await box.press("Enter");
+  await expect(chat(page).getByText("Queued")).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+Period");
+  await expect(header(page).getByText("Review")).toBeVisible({ timeout: 20_000 });
+  await expect(chat(page).getByText("Held", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("1 held message goes out first with your next message."),
+  ).toBeVisible();
+
+  const next = page.getByPlaceholder("Message the agent");
+  await next.fill("reply: After the stop");
+  await next.press("Enter");
+  await expect(agentText(page, "Held one")).toBeVisible({ timeout: 20_000 });
+  await expect(agentText(page, "After the stop")).toBeVisible({ timeout: 20_000 });
+  await expect(chat(page).getByText("Held", { exact: true })).toHaveCount(0);
+});
+
+test("a failed turn says what to do; Continue picks it up", async ({ page, request }) => {
+  const task = await newTask(request, plain, "fail: the model is offline", "Fail then continue");
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await waitForStatus(request, task.id, "needs_you");
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await expect(chat(page).getByText(/The turn failed: .*the model is offline/)).toBeVisible();
+  await expect(
+    chat(page).getByText("Continue to try again, or send a message that changes the approach."),
+  ).toBeVisible();
+  await header(page).getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(chat(page).getByText("You asked the agent to continue")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(header(page).getByText("Review")).toBeVisible({ timeout: 20_000 });
+});
+
+test("a check that fails, then passes after the fix round", async ({ page, request }) => {
+  const task = await newTask(request, checked, "reply: Implemented", "Check twice");
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await waitForStatus(request, task.id, "review");
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await expect(chat(page).getByText(/Check failed \(exit 1\)/)).toBeVisible();
+  await expect(chat(page).getByText(/Check passed/)).toBeVisible();
+  const inspector = page.getByTestId("inspector");
+  await inspector.getByRole("tab", { name: "Checks" }).click();
+  await expect(inspector.getByText("Checks passed after 1 fix round")).toBeVisible();
+  await expect(inspector.getByText("Run 1")).toBeVisible();
+  await expect(inspector.getByText("Run 2")).toBeVisible();
+  await expect(inspector.getByText("1 fail: pages").first()).toBeVisible();
+});
+
+test("a 2,000-item chat scrolls without a long frame", async ({ page, request }) => {
+  const lines: string[] = [];
+  for (let i = 0; i < 1000; i++)
+    lines.push(`tool: Read src/module-${i}.ts`, `reply: Module ${i} is tidy now.`);
+  const task = await newTask(request, plain, lines.join("\n"), "Long chat");
+  await api(request, "POST", `/api/tasks/${task.id}/start`);
+  await waitForStatus(request, task.id, "review");
+
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  const log = chat(page);
+  await expect(agentText(page, "Module 999 is tidy now.")).toBeVisible();
+  await page.evaluate(() => {
+    const frames: number[] = [];
+    Object.assign(window, { __longFrames: frames });
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) frames.push(entry.duration);
+    }).observe({ type: "long-animation-frame" });
+  });
+  await log.hover();
+  for (let i = 0; i < 120 && (await agentText(page, "Module 0 is tidy now.").count()) === 0; i++) {
+    await page.mouse.wheel(0, -2500);
+    await page.waitForTimeout(100);
+  }
+  await expect(agentText(page, "Module 0 is tidy now.")).toBeVisible();
+  for (let i = 0; i < 40; i++) {
+    await page.mouse.wheel(0, 3000);
+    await page.waitForTimeout(30);
+  }
+  const frames = await page.evaluate(
+    () => (window as unknown as { __longFrames: number[] }).__longFrames,
+  );
+  expect(await page.locator("[data-item-kind=agent_message]").count()).toBeGreaterThanOrEqual(1000);
+  expect(frames, `long frames (ms): ${frames.map(Math.round).join(", ")}`).toEqual([]);
+});

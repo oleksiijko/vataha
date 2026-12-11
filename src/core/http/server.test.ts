@@ -25,7 +25,9 @@ describe("core API", () => {
   test("GET /api/state is empty on a fresh database, apart from the built-in engines", async () => {
     const res = await core.api("/api/state");
     expect(res.status).toBe(200);
+    // The data folder is reported here, behind the token, and never by /api/health.
     expect(stateSchema.parse(await res.json())).toEqual({
+      dataDir: core.config.dataDir,
       projects: [],
       agents: [],
       tasks: [],

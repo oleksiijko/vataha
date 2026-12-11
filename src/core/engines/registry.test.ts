@@ -179,6 +179,12 @@ describe("engine registry", () => {
     ]);
     const ids = builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).map((e) => e.definition.id);
     expect(ids).toContain("fake");
+    // The fake engine with both drivers, so specs never switch a real engine's driver.
+    const two = builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).find(
+      (e) => e.definition.id === "fake-two-drivers",
+    );
+    expect(two?.definition.drivers).toEqual(["exec", "acp"]);
+    expect(builtinEngines({}).some((e) => e.definition.id === "fake-two-drivers")).toBe(false);
     expect(builtinEngines({}).find((e) => e.definition.id === "grok-build")?.experimental).toBe(
       true,
     );
@@ -218,6 +224,20 @@ describe("engine registry", () => {
     expect(registry.get("codex", "acp")?.followsRules).toBe(true);
     expect(registry.get("antigravity")?.followsRules).toBe(true);
     expect(registry.get("antigravity", "exec")?.followsRules).toBe(false);
+    // Each driver says what it does with rules and connections, so the UI never reads an
+    // adapter id: Codex's command line hands connections only to agents that work freely.
+    expect(registry.get("codex")?.capabilities).toEqual({
+      exec: { followsRules: false, connections: "free-only" },
+      acp: { followsRules: true, connections: "always" },
+    });
+    expect(registry.get("gemini")?.capabilities.exec).toEqual({
+      followsRules: false,
+      connections: "always",
+    });
+    expect(registry.get("cursor")?.capabilities.exec?.connections).toBe("never");
+    expect(registry.get("claude-code")?.capabilities).toEqual({
+      acp: { followsRules: true, connections: "always" },
+    });
   });
 
   test("switches the driver, stores it and detects the driver's launch line", async () => {
@@ -298,6 +318,39 @@ describe("execReadiness", () => {
 
 describe("engine routes", () => {
   let core: TestCore;
+
+  test("a new engine's arguments are checked as commands; a saved one still loads", async () => {
+    const zwsp = "--a\u200bcp";
+    const routes = await startTestCore();
+    cleanups.push(() => routes.dispose());
+    // Through the route, the input schema refuses it and names the character.
+    const response = await routes.api("/api/engines/custom", {
+      method: "POST",
+      body: JSON.stringify({ id: "hidden-arg", label: "Hidden", command: "x", args: [zwsp] }),
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain("U+200B (zero width space)");
+    // An engine saved before the check is read back, never dropped.
+    const db = tempDb();
+    db.query("INSERT INTO settings (key, value) VALUES (?1, ?2)").run(
+      "engines.custom",
+      JSON.stringify([{ id: "old", label: "Old", command: "old-agent", args: [zwsp], env: {} }]),
+    );
+    const registry = createEngineRegistry({
+      db,
+      bus: createBus(),
+      builtins: [],
+      detect: async () => ({
+        installed: false,
+        version: null,
+        problem: null,
+        loggedIn: null,
+        notice: null,
+        checkedAt: 0,
+      }),
+    });
+    expect(registry.get("old")?.launch.args).toEqual([zwsp]);
+  });
 
   test("serve the registry", async () => {
     core = await startTestCore();

@@ -38,6 +38,7 @@ import {
   type ProjectPatch,
   type ProposalAnswer,
   projectSchema,
+  proposalOutcomeSchema,
   publicConnectionSchema,
   type QuestionAnswer,
   type RunFlow,
@@ -211,7 +212,13 @@ export const api = {
   engines: {
     list: (signal?: AbortSignal) =>
       request("GET", "/api/engines", z.array(engineSchema), { signal }),
-    refresh: () => request("POST", "/api/engines/refresh", z.array(engineSchema)),
+    /** Runs detection again, for one engine or all; answers the whole engine list. */
+    refresh: (engineId?: string) =>
+      request(
+        "POST",
+        `/api/engines/refresh${engineId ? `?engineId=${id(engineId)}` : ""}`,
+        z.array(engineSchema),
+      ),
     addCustom: (body: CustomEngineInput) =>
       request("POST", "/api/engines/custom", engineSchema, { body }),
     removeCustom: (engineId: string) =>
@@ -264,7 +271,9 @@ export const api = {
     answerQuestion: (requestId: string, body: QuestionAnswer) =>
       request("POST", `/api/questions/${id(requestId)}/answer`, okSchema, { body }),
     answerProposal: (proposalId: string, body: ProposalAnswer) =>
-      request("POST", `/api/setup/proposals/${id(proposalId)}/answer`, okSchema, { body }),
+      request("POST", `/api/setup/proposals/${id(proposalId)}/answer`, proposalOutcomeSchema, {
+        body,
+      }),
   },
 
   rooms: {

@@ -417,6 +417,16 @@ export function getTaskSession(db: Db, taskId: string): Session | null {
   return row ? sessionFromRow(row) : null;
 }
 
+/** Every session of a task, oldest first. */
+export function listTaskSessionIds(db: Db, taskId: string): string[] {
+  return db
+    .query<{ id: string }, [string]>(
+      "SELECT id FROM sessions WHERE task_id = ?1 ORDER BY created_at, rowid",
+    )
+    .all(taskId)
+    .map((row) => row.id);
+}
+
 /** The newest setup-chat session. */
 export function getSetupSession(db: Db): Session | null {
   const row = db
@@ -603,6 +613,7 @@ export interface RoomRow {
   name: string;
   paused: number;
   pause_reason: string | null;
+  pause_kind: string | null;
   created_at: number;
 }
 
@@ -614,6 +625,7 @@ export function roomFromRow(row: RoomRow): Room {
       name: row.name,
       paused: bool(row.paused),
       pauseReason: row.pause_reason,
+      pauseKind: row.pause_kind,
       createdAt: row.created_at,
     },
     "rooms",
@@ -627,6 +639,7 @@ export function roomToRow(r: Room): RoomRow {
     name: r.name,
     paused: bit(r.paused),
     pause_reason: r.pauseReason,
+    pause_kind: r.pauseKind,
     created_at: r.createdAt,
   };
 }

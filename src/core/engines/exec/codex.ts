@@ -296,6 +296,8 @@ export function mapCodexEvent(event: unknown): ExecEvent[] {
 export const codexAdapter: ExecAdapter = {
   id: "codex",
   issuesSessionId: false,
+  // codexMcp approves a connection's tools only for an agent that works freely.
+  connections: "free-only",
   prepareMcp: (specs, _dir, autonomy, cmdShim) => codexMcp(specs, autonomy, cmdShim),
   buildTurn(input) {
     const outside = input.autonomy === "free" && gitMetadataOutside(input.cwd);

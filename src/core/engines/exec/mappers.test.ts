@@ -533,3 +533,11 @@ describe("commandLineProblem", () => {
     );
   });
 });
+
+describe("adapters' connection reach", () => {
+  test("an adapter reaches no connections exactly when it can't hand over MCP", () => {
+    for (const adapter of Object.values(EXEC_ADAPTERS)) {
+      expect(adapter.connections === "never", adapter.id).toBe(adapter.prepareMcp === undefined);
+    }
+  });
+});

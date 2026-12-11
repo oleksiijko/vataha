@@ -1,4 +1,4 @@
-import { Keyboard, Monitor, Moon, Sun } from "lucide-react";
+import { FolderPlus, Keyboard, Monitor, Moon, Plus, Sun } from "lucide-react";
 import { useNavigate } from "react-router";
 import { useAgents, useFlows, useRooms, useTasks } from "@/lib/data";
 import { THEME_LABELS, type ThemePreference, useTheme } from "@/lib/theme";
@@ -14,7 +14,9 @@ import {
 } from "@/ui/command";
 import { AgentAvatar } from "@/ui/identity";
 import { StatusGlyph } from "@/ui/status";
+import { openAddProject, openNewTask } from "./dialog-store";
 import { ALL_NAV, navShortcut, SHORTCUTS } from "./nav";
+import { useRegisteredPageCommands } from "./page-commands";
 
 const THEME_ICON = { auto: Monitor, dark: Moon, light: Sun } as const;
 
@@ -25,8 +27,8 @@ type CommandPaletteProps = {
 };
 
 /**
- * ⌘K: go anywhere, switch the theme, find a task, agent, flow or room. Actions such as
- * "New task" join the first group when their screens exist.
+ * ⌘K: create a task or project, go anywhere, switch the theme, find a task, agent, flow or
+ * room.
  */
 export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandPaletteProps) {
   const navigate = useNavigate();
@@ -35,6 +37,8 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
   const agents = useAgents().data ?? [];
   const flows = useFlows().data ?? [];
   const rooms = useRooms().data ?? [];
+  const pageCommands = useRegisteredPageCommands();
+  const pageGroups = [...new Set(pageCommands.map((command) => command.group))];
 
   const run = (action: () => void) => {
     onOpenChange(false);
@@ -48,6 +52,42 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
         <CommandInput placeholder="Search or jump to…" />
         <CommandList>
           <CommandEmpty>Nothing matches.</CommandEmpty>
+          {pageGroups.map((group) => (
+            <CommandGroup key={group} heading={group}>
+              {pageCommands
+                .filter((command) => command.group === group)
+                .map((command) => (
+                  <CommandItem
+                    key={command.id}
+                    value={`${group} ${command.label}`}
+                    onSelect={() => run(command.run)}
+                  >
+                    {command.icon && <command.icon />}
+                    {command.label}
+                    {command.shortcut && <CommandShortcut>{command.shortcut}</CommandShortcut>}
+                  </CommandItem>
+                ))}
+            </CommandGroup>
+          ))}
+          <CommandGroup heading="Actions">
+            <CommandItem value="New task" onSelect={() => run(() => openNewTask())}>
+              <Plus />
+              New task
+              <CommandShortcut>{SHORTCUTS.newTask}</CommandShortcut>
+            </CommandItem>
+            <CommandItem value="Add project" onSelect={() => run(openAddProject)}>
+              <FolderPlus />
+              Add project
+            </CommandItem>
+            <CommandItem value="New room" onSelect={() => go("/rooms?new=1")}>
+              <Plus />
+              New room
+            </CommandItem>
+            <CommandItem value="New agent" onSelect={() => go("/agents?new=1")}>
+              <Plus />
+              New agent
+            </CommandItem>
+          </CommandGroup>
           <CommandGroup heading="Go to">
             {ALL_NAV.map((entry) => (
               <CommandItem
@@ -81,7 +121,7 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
                 <CommandItem
                   key={agent.id}
                   value={`agent ${agent.id} ${agent.name}`}
-                  onSelect={() => go(`/agents#${agent.id}`)}
+                  onSelect={() => go(`/agents?agent=${agent.id}`)}
                 >
                   <AgentAvatar name={agent.name} color={agent.color} size="sm" />
                   <span className="truncate">{agent.name}</span>

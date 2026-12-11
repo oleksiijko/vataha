@@ -2,6 +2,7 @@ import type { Attention, TaskStatus } from "@shared/contracts";
 import type * as React from "react";
 import { quietLabel, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
+import { Truncated } from "@/ui/layout";
 
 /**
  * The status language of DESIGN.md section 3, in one place. Every surface (board, sidebar,
@@ -148,12 +149,11 @@ export function LiveLine({ text, lastEventAt, className }: LiveLineProps) {
   const now = useNow(10_000);
   const quiet = quietLabel(lastEventAt, now);
   return (
-    <span
+    <Truncated
       data-quiet={quiet ? "" : undefined}
-      className={cn("min-w-0 truncate text-meta text-muted-foreground", className)}
-      title={quiet ? undefined : (text ?? undefined)}
+      className={cn("min-w-0 text-meta text-muted-foreground", className)}
     >
       {quiet ?? text ?? "Working"}
-    </span>
+    </Truncated>
   );
 }

@@ -1,16 +1,218 @@
-import { useParams } from "react-router";
-import { useRoom } from "@/lib/data";
+import type { RoomWithMembers } from "@shared/contracts";
+import { PanelRightClose, PanelRightOpen, Pause, Play, Plus, X } from "lucide-react";
+import { useState } from "react";
+import { Link, useParams } from "react-router";
+import { CreateRoomDialog } from "@/features/rooms/CreateRoomDialog";
+import { useNewRoomFlag } from "@/features/rooms/RoomsPage";
+import { CompactRoomRow, sortRooms } from "@/features/rooms/room-list";
+import { api } from "@/lib/api";
+import { applyLocally, useRoom, useRooms, useStateQuery } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
+import { useRoomMessages } from "@/lib/room-messages";
+import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/icon-button";
 import { PageHeader } from "@/ui/layout";
-import { EmptyState } from "@/ui/states";
+import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
+import { Channel } from "./Channel";
+import { Composer } from "./Composer";
+import { MembersPanel } from "./MembersPanel";
+import { useDirectory } from "./members";
+import { pausedItself } from "./messages";
 
-/** One room's channel. Placeholder until the feature lands. */
+const MEMBERS_KEY = "vataha.room.members";
+
+/** The members panel's last state; open by default where there is room for it. */
+function useMembersPanel(): [boolean, () => void] {
+  const [open, setOpen] = useState(() => {
+    try {
+      const saved = localStorage.getItem(MEMBERS_KEY);
+      if (saved !== null) return saved === "1";
+    } catch {
+      // Storage can be blocked; fall back to the window width.
+    }
+    return window.matchMedia("(min-width: 1280px)").matches;
+  });
+  const toggle = () =>
+    setOpen((current) => {
+      try {
+        localStorage.setItem(MEMBERS_KEY, current ? "0" : "1");
+      } catch {
+        // The choice then lasts until the page is closed.
+      }
+      return !current;
+    });
+  return [open, toggle];
+}
+
+/** The room list beside the channel, the channel, and the members panel. */
 export function RoomPage() {
   const { roomId } = useParams();
-  const room = useRoom(roomId).data;
+  const state = useStateQuery();
+  const room = useRoom(roomId).data ?? null;
+  const rooms = useRooms().data ?? [];
+  const [creating, setCreating] = useNewRoomFlag();
+
+  return (
+    // Below md (a phone) the room list gives its width to the conversation; the sidebar's
+    // Rooms link is one tap away. The members panel opens over the conversation there.
+    <div className="relative flex min-h-0 flex-1">
+      <nav
+        aria-label="Rooms"
+        className="flex w-60 shrink-0 flex-col border-r border-border max-md:hidden"
+      >
+        <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border pr-3 pl-4">
+          <Link to="/rooms" className="text-title-sm hover:underline underline-offset-4">
+            Rooms
+          </Link>
+          <IconButton label="New room" size="icon-sm" onClick={() => setCreating(true)}>
+            <Plus />
+          </IconButton>
+        </div>
+        {state.isPending ? (
+          <ListSkeleton rows={4} withLeading={false} className="p-2" />
+        ) : (
+          <ul className="min-h-0 flex-1 overflow-y-auto p-2">
+            {sortRooms(rooms).map((r) => (
+              <CompactRoomRow key={r.id} room={r} active={r.id === roomId} />
+            ))}
+          </ul>
+        )}
+      </nav>
+      {state.isPending ? (
+        <div className="flex flex-1 flex-col">
+          <PageHeader title="Room" />
+          <ListSkeleton rows={6} className="p-6" />
+        </div>
+      ) : state.isError ? (
+        <ErrorState
+          title="Couldn't load the room"
+          description="Vataha didn't answer. Check that it is still running, then try again."
+          details={state.error.message}
+          action={<Button onClick={() => void state.refetch()}>Try again</Button>}
+        />
+      ) : room ? (
+        <RoomView key={room.id} room={room} />
+      ) : (
+        <div className="flex flex-1 flex-col">
+          <PageHeader title="Room" />
+          <EmptyState
+            headline="Room not found"
+            description="It may have been deleted, or the link is wrong."
+            actions={[
+              <Button key="rooms" asChild>
+                <Link to="/rooms">See all rooms</Link>
+              </Button>,
+            ]}
+          />
+        </div>
+      )}
+      <CreateRoomDialog open={creating} onOpenChange={setCreating} />
+    </div>
+  );
+}
+
+function RoomView({ room }: { room: RoomWithMembers }) {
+  const directory = useDirectory(room);
+  const feed = useRoomMessages(room.id);
+  const [membersOpen, toggleMembers] = useMembersPanel();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [sentId, setSentId] = useState<number | null>(null);
+
+  const setPaused = async (paused: boolean) => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      const next = paused ? await api.rooms.pause(room.id) : await api.rooms.resume(room.id);
+      applyLocally({ t: "room.updated", room: next });
+    } catch (error) {
+      setFailure(describeFailure(error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
-      <PageHeader title={room?.name ?? "Room"} />
-      <EmptyState headline={room ? "No messages yet" : "Room not found"} />
+      <section aria-labelledby="room-title" className="flex min-w-0 flex-1 flex-col">
+        <PageHeader
+          title={<span id="room-title">{room.name}</span>}
+          action={
+            <>
+              <IconButton
+                label={room.paused ? "Resume the room" : "Pause the room"}
+                disabledReason={busy ? (room.paused ? "Resuming…" : "Pausing…") : undefined}
+                onClick={() => void setPaused(!room.paused)}
+              >
+                {room.paused ? <Play /> : <Pause />}
+              </IconButton>
+              <IconButton
+                label={membersOpen ? "Hide members" : "Show members"}
+                aria-pressed={membersOpen}
+                onClick={toggleMembers}
+              >
+                {membersOpen ? <PanelRightClose /> : <PanelRightOpen />}
+              </IconButton>
+            </>
+          }
+        />
+        {room.paused && (
+          <PauseBanner room={room} resuming={busy} onResume={() => void setPaused(false)} />
+        )}
+        {failure && (
+          <div
+            role="alert"
+            className="flex items-center gap-3 border-b border-border bg-danger-tint px-6 py-2 text-ui text-danger-foreground"
+          >
+            <span className="min-w-0 flex-1">{failure}</span>
+            <IconButton label="Dismiss" size="icon-sm" onClick={() => setFailure(null)}>
+              <X />
+            </IconButton>
+          </div>
+        )}
+        <Channel room={room} directory={directory} feed={feed} sentId={sentId} />
+        <Composer key={room.id} room={room} directory={directory} onSent={setSentId} />
+      </section>
+      {membersOpen && <MembersPanel room={room} directory={directory} />}
     </>
+  );
+}
+
+/**
+ * Why the room is paused and what resuming does. The core posts "Room paused: <reason> …"
+ * when it stops the room itself, so that line tells a limit apart from someone's pause.
+ */
+function PauseBanner({
+  room,
+  resuming,
+  onResume,
+}: {
+  room: RoomWithMembers;
+  resuming: boolean;
+  onResume: () => void;
+}) {
+  const byItself = pausedItself(room);
+  return (
+    <div
+      data-testid="pause-banner"
+      className="flex items-start gap-3 border-b border-border bg-warning-tint px-6 py-3"
+    >
+      <Pause aria-hidden className="mt-0.5 size-4 shrink-0 stroke-2 text-warning-foreground" />
+      <div className="min-w-0 flex-1 text-ui">
+        <p className="font-medium text-foreground">
+          {byItself ? "The room paused itself" : "The room is paused"}
+        </p>
+        <p className="text-foreground/80">
+          {room.pauseReason && <>{room.pauseReason} </>}
+          {byItself
+            ? "Resuming lets the agents wake each other again, with the count starting from zero."
+            : "Messages still arrive, but naming a member wakes nobody until you resume."}
+        </p>
+      </div>
+      <Button onClick={onResume} disabled={resuming} className="shrink-0">
+        <Play />
+        {resuming ? "Resuming…" : "Resume"}
+      </Button>
+    </div>
   );
 }

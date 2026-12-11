@@ -1,0 +1,97 @@
+import type * as React from "react";
+import { useState } from "react";
+import { describeFailure } from "@/lib/failure";
+import { Button } from "@/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/ui/dialog";
+
+type ConfirmDialogProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: React.ReactNode;
+  /** What happens and what does not, in plain sentences. */
+  children: React.ReactNode;
+  /** The button's words, e.g. "Remove project". */
+  confirmLabel: string;
+  /** Does the thing; the dialog closes when it resolves and shows the error when it throws. */
+  onConfirm: () => Promise<void>;
+  /**
+   * For a dialog whose action removed the row that opened it: `useKeepFocus`'s restore,
+   * which puts focus back in the list. True when it moved focus.
+   */
+  onFocusLost?: () => boolean;
+};
+
+/** Asks before a destructive action; the core's refusal is shown under the button, not in a toast. */
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  title,
+  children,
+  confirmLabel,
+  onConfirm,
+  onFocusLost,
+}: ConfirmDialogProps) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const change = (next: boolean) => {
+    if (busy) return;
+    if (!next) setError(null);
+    onOpenChange(next);
+  };
+
+  const confirm = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onConfirm();
+      onOpenChange(false);
+    } catch (failure) {
+      setError(describeFailure(failure).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={change}>
+      <DialogContent
+        role="alertdialog"
+        onCloseAutoFocus={(event) => {
+          if (onFocusLost?.()) event.preventDefault();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription asChild>
+            <div className="grid gap-2">{children}</div>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" size="lg" disabled={busy} onClick={() => change(false)}>
+            Cancel
+          </Button>
+          <Button variant="destructive" size="lg" disabled={busy} onClick={() => void confirm()}>
+            {busy ? "Working…" : confirmLabel}
+          </Button>
+        </DialogFooter>
+        {/* The core's refusal, under the button that asked. */}
+        {error && (
+          <p
+            role="alert"
+            className="rounded-md bg-danger-tint px-3 py-2 text-ui text-danger-foreground"
+          >
+            {error}
+          </p>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

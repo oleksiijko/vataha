@@ -7,6 +7,7 @@
 
 import type { Limits } from "@shared/config";
 import type { RoomMessage } from "@shared/contracts";
+import { stripHiddenChars } from "@shared/hidden-chars";
 import { randomHex } from "@shared/ids";
 import { DEFAULT_LIMITS, ROOM_DIGEST_MAX_BYTES, ROOM_DIGEST_MAX_MESSAGES } from "@shared/limits";
 import type { Bus } from "../bus";
@@ -64,19 +65,20 @@ function looksLikeMarker(line: string, fence: Fence): boolean {
 
 /**
  * Text from elsewhere (a member, an agent, a command) as it may appear inside `fence`: one
- * kind of line break, no invisible characters, no line that looks like the fence's markers.
+ * kind of line break, nothing a `text` field would refuse (so a Persian half-space or an
+ * emoji's joiner stays), no line that looks like the fence's markers.
  */
 export function neutralizeFencedText(text: string, fence: Fence): string {
   return text
     .replace(LINE_BREAK, "\n")
-    .replace(/[\p{Cf}\p{Co}]/gu, "")
-    .replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
     .split("\n")
-    .map((line) =>
-      looksLikeMarker(line, fence)
+    .map((line) => {
+      const kept = stripHiddenChars(line, "text");
+      // Judged before and after the strip: a filler may split a marker's word or join one.
+      return looksLikeMarker(line, fence) || looksLikeMarker(kept, fence)
         ? `(line removed: it looked like a ${fence.label} marker)`
-        : line,
-    )
+        : kept;
+    })
     .join("\n");
 }
 
@@ -84,9 +86,9 @@ export function neutralizeFencedText(text: string, fence: Fence): string {
 export const neutralizeMessageText = (text: string): string =>
   neutralizeFencedText(text, ROOM_FENCE);
 
-/** A name shown on one line, quoted. */
+/** A name shown on one line, quoted, with nothing a `line` field would refuse. */
 const quotedName = (name: string) =>
-  JSON.stringify(name.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim());
+  JSON.stringify(stripHiddenChars(name.replace(/[\p{Cc}\s]+/gu, " "), "line").trim());
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const clock = (ms: number) => {

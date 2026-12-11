@@ -150,7 +150,7 @@ recorded in `_migrations`; an applied migration is never edited.
 | `items`           | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                          |
 | `task_events`     | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                         |
 | `notes`           | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked, CRLF read as LF                                                 |
-| `rooms`           | `id`, `name`, `paused`, `pause_reason`, `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                                                                                                                     |
+| `rooms`           | `id`, `name`, `paused`, `pause_reason`, `pause_kind` (`user`, `wake-limit` or `other`; the UI reads it, never the reason's words), `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                          |
 | `room_members`    | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                            |
 | `room_messages`   | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                          |
 | `room_wakes`      | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                               |
@@ -283,10 +283,15 @@ interface EngineDefinition {
 The engine as the UI sees it adds `driver` (the one in use), `followsRules`
 (false for `exec`: it never stops to ask, so project rules never reach it and
 "Ask first" runs it read-only; section 19), `mcp`
-(whether Vataha's MCP server reaches it) and
+(whether Vataha's MCP server reaches it), `capabilities` (for each of its
+drivers, `followsRules` and `connections`: `always`, `free-only` — only agents
+set to "Work freely", as Codex's command line does — or `never`; Settings' driver
+sentences read these, never an adapter id) and
 `modeSupport` (model id → mode ids it takes). Its status adds `loggedIn` and a
 `notice` (signed out, or the CLI is older than the default model needs, with the
-command that fixes it). Where an engine has both drivers the choice is a
+command that fixes it). A command inside a core message (a hint, notice,
+problem or refusal) is written between backticks, and every screen renders it
+as code. Where an engine has both drivers the choice is a
 setting, `engines.drivers` (`PUT /api/engines/:id/driver {driver}`).
 
 | Engine      | Drivers (default first) | `mcp` on exec | Notes                                                     |
@@ -597,7 +602,10 @@ Rules that keep the system predictable:
   the engine's message.
 - **Session manager extras.** `addNotice` adds a notice item outside a turn;
   `pageItems` pages a session's items including the text still streaming (the
-  database holds a streaming message's first chunk until it closes).
+  database holds a streaming message's first chunk until it closes). Item `seq`
+  numbers run across a task's sessions, and `GET /api/tasks/:id/items` pages
+  all of them: when a task's agent changes, the old session is stopped and the
+  next turn opens a fresh one for the new agent.
   `POST /api/permissions/:id/answer` and `POST /api/questions/:id/answer`
   answer `{ ok: true }`.
 - **Status is derived from session events in one place** (`tasks.ts`): turn
@@ -1203,7 +1211,7 @@ core on a free port with a fresh data folder and only the fake engine;
 
 | Area        | Routes                                                                                                                                                                                               |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Meta        | `GET /api/health` (no auth), `GET /api/state` (projects, agents, tasks, rooms, flows, engines in one call)                                                                                           |
+| Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, rooms, flows, engines in one call)                                                                              |
 | Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                         |
 | Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                                  |
 | Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                               |
@@ -1275,9 +1283,13 @@ Global frames go to every client. Item frames go only to clients that sent
   question, a room post by the user or by the `room_post` tool, all `text`),
   flows (section 10), the project file (`instructions` as
   `text`, globs `line`, branch templates, rule commands and agent launch
-  arguments `command`), imports and the `set_status` tool (`line`, after line
-  breaks fold to a space). Text shown to an engine inside a fence is also
-  stripped of format characters (`neutralizeFencedText`); that strips, it does
+  arguments `command`), a custom engine's command and each of its arguments
+  (`command`; an engine saved before the argument check still loads, and its
+  Settings card names the character), imports and the `set_status` tool
+  (`line`, after line breaks fold to a space). Text shown to an engine inside a fence is also
+  stripped of what a `text` field would refuse (`neutralizeFencedText`, through
+  `stripHiddenChars`, so a Persian half-space or an emoji's joiner stays, and a
+  quoted room name of what a `line` field would refuse); that strips, it does
   not refuse. Besides the default-ignorables, the blank Braille pattern
   (U+2800) is refused: it renders as a space.
 

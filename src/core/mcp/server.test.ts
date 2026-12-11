@@ -256,7 +256,7 @@ describe("room_post", () => {
 
   test("tells the agent when the room is paused", async () => {
     const { mira, room } = team();
-    rooms.pause(room.id, "Paused by the user.");
+    rooms.pause(room.id, "Paused by the user.", "user");
     const result = await call(await connect(keyOf(mira.id)), "room_post", {
       text: "hi",
       to: ["Theo"],

@@ -70,9 +70,10 @@ too close to either "working" blue or "needs you" amber.
 
 Agents carry an identity colour chosen from eight fixed muted hues. It appears
 only on the agent's avatar tile (tinted background, coloured initial), never on
-text, borders or buttons. The tile is the hue at 14% (light) or 20% (dark) over
+text, borders or buttons. The tile is the hue at 12% (light) or 14% (dark) over
 the surface; the initial is the hue itself, tuned per hue to reach 4.5:1 on its
-own tile:
+own tile over every surface, a selected row (`accent`) included
+(`src/web/agent-colors.test.ts` checks it):
 
 | Hue    | Light       | Dark        |
 | ------ | ----------- | ----------- |
@@ -218,6 +219,33 @@ place of its live line.
   Continue, Approve / Stop, Resume, Open.
 - Empty state: "Nothing needs you."
 
+As built (ui-board), and why it differs:
+
+- No "Ready for review" group: a finished task waits on the Board's Review
+  column, and the Inbox lists only what blocks work. Two groups were added in
+  its place: "Checks failed" (a task in Review whose checks still fail, with
+  Review and Mark done) and "Setup proposals" (the setup chat's open
+  proposals, with Create, Not now and a link to Home).
+- "Waiting for approval" rows offer Open only, not Approve / Stop: approving a
+  gate needs the flow run's id, which the task does not carry; the run view
+  approves.
+- A paused room is one row with Resume and Open room; the tasks it holds fold
+  into it ("2 tasks wait for it"). A task paused by a room that is not paused
+  any more keeps its own row.
+- A question row has its option buttons and a field for an answer in words.
+  Every row also links to its task.
+- The sidebar count is the number of Inbox rows, computed by the same
+  function, so the two never disagree.
+- Enter on an empty answer field shows "Write an answer first" under it.
+- An answer the core refuses with 409 (answered elsewhere while the live socket
+  missed it) reloads that task's items and the state, so the row leaves.
+- When a row leaves while it holds focus, focus moves to the row now in its
+  place, else the one before, else the page heading (`useKeepFocus`). When an
+  answered row stays (the task still waits) and only its buttons go, focus
+  moves to the row itself.
+- The checks line shows the core's backtick spans as inline code
+  (`InlineCode`).
+
 ### Board
 
 - Columns: To do, Working, Needs you, Review, Done. Archived tasks are reached
@@ -247,6 +275,71 @@ place of its live line.
   Create. Nothing is created before Create.
 - The page title is a two-way switch, Board | Floor. The choice is remembered
   per project; Board is the default and is never replaced.
+
+As built (ui-board), and why it differs:
+
+- Filters: search and an agent picker (shown when more than one agent has
+  tasks here). Search matches every word in the title or the prompt.
+- The card menu has Open; Start, Stop, Retry or Continue (whichever moves the
+  task on); Mark done; Archive; Delete. Not built: Add to room, drag and drop,
+  and the archived view in a column menu — the core has no route that lists or
+  restores archived tasks.
+- Unlike "a card carries no buttons", each card has one: a "Task actions" ⋯
+  icon button that opens the same menu, shown on hover and keyboard focus of
+  the card and always on devices without hover. It is not a Tab stop (the
+  cards move with the arrow keys and "." opens the menu); its tooltip names
+  ".". The right-click menu alone was hard to find. An action that cannot run
+  stays in the menu's arrow order, dimmed, with its reason linked by
+  `aria-describedby`.
+- The filter for an agent that no longer has tasks here resets to All agents;
+  the agent picker stays while a filter is set.
+- The hover card shows the branch row only when the task has a branch.
+- While the state loads: five column placeholders, and the project switcher
+  is a placeholder too (never "No project").
+- A card that moves (Mark done) keeps focus; one that leaves hands it to the
+  card now in its place, else the one before, else the page heading. After
+  creating a task, focus goes to its new card when it is on the board.
+- Needs you: the chip says what is needed ("Needs an answer", "Failed",
+  "Waiting for approval"…) rather than "Answer", and a third line gives the
+  core's detail. A card in Review whose checks fail carries a "Checks failed"
+  chip.
+- Keyboard on a card: Enter opens, Shift+F10 or "." opens the menu, Delete or
+  Backspace deletes, arrows move between cards; `aria-keyshortcuts` lists all
+  four.
+- A collapsed rail opens its column on click until the page is left.
+- Delete asks first. When the core refuses because the task's copy holds
+  unmerged commits or uncommitted changes, the dialog lists them and offers
+  "Delete anyway".
+- Empty board: one next action — "Add a project first" (Add project), then
+  "Create an agent first" (Go to Agents), then "No tasks yet" (New task).
+  "Describe it in chat" is left to Home, so each screen keeps one primary
+  action.
+- New task shows every field at once — prompt, project, agent, "Work in a
+  separate copy" with one sentence, and a "Start now" switch — instead of
+  hiding them under Options. No base branch or autonomy fields: the project's
+  current branch is used and autonomy belongs to the agent. Enter creates as
+  the switch says, ⌘Enter creates without starting, Shift+Enter is a new line.
+  With no git repository the copy switch is off and says why. Closing it by
+  any means keeps the draft (prompt, project, agent, switches) until the task
+  is created. A task created for a project other than the board's shows a
+  "Task created" toast with Open.
+- Add project (opened from the project switcher, the palette and the empty
+  states) asks for the folder's path — a browser cannot open a folder picker,
+  so the field says where to copy it from — then an optional name and setup
+  and check commands, each with one line of explanation. The core's refusals
+  appear under the field they concern. A command field never joins what was
+  pasted: a paste or drop with a line break inside it is refused with "Use one
+  line — join the commands with &&" (`CommandField`), where a plain input
+  would join the lines silently. A break only at the start or end (a line
+  copied from a terminal) is accepted and dropped.
+- Failures follow section 7 through one helper (`describeFailure`,
+  `FailureMessage`, `toastFailure`): a 4xx the core explained shows its
+  message; a 5xx, an answer that is not JSON or no answer shows "Vataha hit an
+  error. Try again; if it keeps happening, the terminal running Vataha shows
+  why." with the raw text behind Details. A failed action's toast names the
+  button pressed ("Could not retry the task").
+- At 390 px the shell keeps its 1024 px minimum (section 4), so the page
+  scrolls sideways there; the dialogs fit the window.
 
 ### Task — chat
 
@@ -288,6 +381,73 @@ place of its live line.
   from, checks, usage.
 - Empty state before the first run: the prompt, and Start.
 
+**As built — where the task page differs from the above, and why** (ui-task,
+December 2026):
+
+- **Inspector tabs are Changes, Checks, Details and Room.** Checks lists each
+  round (command, result, output tail) and has its own "Checks could not run"
+  state; Room shows the latest messages and links to the room. Both were asked
+  for after this section was written.
+- **No line comments in Changes.** Selecting diff lines and "Send N comments"
+  is not built: the core has no comment route, and a message composed in the
+  inspector would duplicate the composer. Changes shows the file list and a
+  diff per file.
+- **No "Add to room" in the `⋯` menu.** There is no route that adds a running
+  task to a room; the menu has Stop the agent, Copy branch name, Archive and
+  Delete.
+- **Model and mode are read-only chips; there is no effort picker.** The core
+  has no per-task model, mode or effort: they belong to the agent. The chips
+  show the agent's values in the engine's own words, only when the engine
+  reports models and modes. Before the first run the agent itself can be
+  chosen, and so can a new one for a task whose agent was deleted, whenever no
+  turn runs (`PATCH /api/tasks/:id` with `agentId`; 409 while a turn or a
+  check runs). That closes the old agent's session; the next turn opens a fresh
+  one for the new agent, whose first prompt is the task's prompt, then
+  "Another agent worked on this task before you; its changes are in the
+  workspace.", then the message, then any messages the old session still held
+  or queued, in order. The chat shows each message once: the new turn's bubble
+  holds only the new message (none after Continue), held messages keep their
+  bubbles where they were written, now unmarked, and one line before the turn
+  says "Sent to <agent> with the task's prompt and N earlier messages; <agent>
+  was told another agent worked here before." The page has no place for raw
+  agent input, so the full text is not shown. The chat shows every session of
+  the task in order.
+- **A queued message cannot be removed.** The core has no route for it. A
+  queued message says "Queued"; after a Stop it says "Held" and the composer
+  says it goes out first with the next message.
+- **A message sent while the agent starts goes out when the first turn
+  begins.** The core refuses a message until the first prompt has reached the
+  agent, so Enter arms it instead: the composer says "Sends when the task
+  starts" with a Cancel, the text stays editable, and it is sent as it is then.
+  A failed send puts it back with the reason; a start that ends without a turn
+  leaves it unsent in the box. Meanwhile the task's prompt shows as the first
+  message, marked "Waiting for the task to start".
+- **Below 1280 px the inspector is a sheet**, not an overlay on the chat: the
+  shared sheet already handles focus, Escape and narrow screens.
+- **The inspector shortcut is D**, not I: G then I already opens the Inbox.
+- **The shell drops its 1024 × 700 minimum below the md breakpoint** so the
+  page works on a 390 px phone; above it the minimum stands.
+- **Check rounds come from the loaded chat.** The core keeps no check history
+  outside the conversation, so on a long chat the Checks tab lists only the
+  rounds whose messages are loaded and says so.
+- **A signed-out engine is shown from the engine's own notice.** The banner
+  shows the engine's problem with its install hint, or, for an installed engine
+  that needs attention (signed out, too old for a model), its notice with the
+  fix it names.
+- **Back goes to the previous page when there is one**, otherwise to the
+  board.
+- **An archived chat has one notice**, where the composer would be. Nothing in
+  its history can be acted on: proposals read "Not answered", unsent messages
+  "Not sent", and errors drop their next-step advice.
+- **Next steps under a notice name only what the task offers.** Warnings
+  suggest nothing. Errors suggest Continue only while the task offers it, and
+  sending a message only while it takes messages.
+- **Drafts are per tab.** Each tab keeps its own draft per task across a reload
+  (sessionStorage); the latest draft from any tab fills only a tab that opens
+  with none of its own (localStorage).
+- **The page's code loads on first visit.** It carries the Markdown renderer;
+  the app shows the task skeleton while it loads.
+
 ### Rooms
 
 - A room list (240 px) inside the page and the channel beside it.
@@ -302,6 +462,59 @@ place of its live line.
   A paused room shows a banner with the reason and a "Resume" primary button.
 - Empty state: "No rooms yet" with "New room" and a one-line `?` on what rooms
   are for.
+
+As built (ui-rooms), and why it differs:
+
+- `/rooms` with no room open is a full-width list: members, "Live" with how
+  many members work or need you (or "Paused" with the reason), the latest
+  line and its time. "No members" or "Everyone is done" replaces "Live" when
+  naming anyone would wake nobody. The member stack is at least three avatars
+  wide, so names line up, and grows with "+N" up to 7 rem; it never runs into
+  the name. The 240 px list sits beside a room once one is open. A narrow
+  list beside an empty channel could not show who is in each room or why it
+  stopped.
+- A title or room name that does not fit is cut with an ellipsis and shows in
+  full in a tooltip on hover, only when it is cut (`Truncated` in
+  `ui/layout.tsx`, used by the shared page header too).
+- Names and titles inside a line are isolated (`<bdi>`, `NameList` in
+  `ui/identity.tsx`), so a right-to-left mark in a name cannot reorder the
+  text around it. An avatar's initial is the name's first letter or digit.
+- The empty state says what a room is in two sentences under "No rooms yet"
+  instead of a `?`, so the first screen explains itself before anyone clicks.
+- Each agent row names the task it speaks for beside the agent's name: one
+  agent can work on several tasks in different rooms.
+- Under your own message, each member it named shows "@Ada has read it" or
+  "@Ada hasn't read it yet", from the read marks the core reports. The core's
+  post route answers with the message only, not with who woke; a done member
+  and a failed wake arrive as the core's own system lines.
+- The pause banner says which kind of pause it is, from the pause kind the
+  core gives with the room (`wake-limit` when it stopped itself), never from
+  the reason's words or the last message. When the room stopped itself: "The room paused itself", the core's
+  reason, and that resuming lets the agents wake each other again with the
+  count starting from zero. Otherwise: messages still arrive, but naming a
+  member wakes nobody. The header button only changes its label ("Pause the
+  room" / "Resume the room"); it is not also a pressed toggle.
+- Members panel: Add lists open tasks; a task already in another room is
+  shown but cannot be picked (a task joins one room). Remove is shown
+  disabled with "Taking a task out of a room isn't available yet.": the core
+  has no route for it.
+- A long room loads 50 messages at a time; older ones load when you scroll to
+  the top or with "Load earlier messages". The view follows new messages only
+  while you are at the bottom; otherwise "N new · Jump to latest" appears. A
+  message you send from this window always brings you to the bottom; one
+  posted from another window while you read history only counts in "N new".
+- Live frames reach a room only while it is on screen, so a room's messages
+  and the list's latest line are read again each time they come on screen.
+- A draft in the composer is kept per room until the page is reloaded. Text
+  typed while a message is sending stays in the composer.
+- The `@` list puts an exact handle first, then handles that start with what
+  you typed, shortest first, then the rest.
+- A message whose agent's task was deleted (the core keeps it with no sender)
+  is signed "A removed agent" and never grouped with the next one.
+- In the members panel the handle truncates too and takes at most half the
+  line, so a long handle never hides the name.
+- The list's latest line is one request per room, because the state carries
+  no last message.
 
 ### Flows
 
@@ -420,6 +633,39 @@ place of its live line.
   usage). When the advisor finds the record good enough, one line — "Ready to
   work freely" — with the button.
 
+As built (ui-rooms), and why it differs:
+
+- No Record section: it needs the Advisor, which lands in a later stream.
+  The sheet ends after the fields; nothing stands in for it.
+- No effort field and no sign-in state yet. Main now reports both (an
+  engine's `status.loggedIn` and `notice`; efforts as `modes` with
+  `modeSupport` for exec engines), but the editor does not show them: a
+  follow-up for this screen. The editor shows an engine that is not
+  installed, or that reported a problem, in the engine list
+  (" — not installed") and in a notice under it with the fix and "Check
+  again".
+- A card's third line says how freely the agent works ("Asks first" /
+  "Works freely") and how many tasks it has, and warns when its engine is not
+  set up.
+- Model: an engine lists its models after its first task. Until then the
+  field reads "The engine's default" and says so. A stored model the engine
+  no longer lists stays selectable, marked "(no longer listed)". Mode, under
+  Advanced, appears only when the engine lists modes.
+- Delete asks first and says what the core does: "Its tasks keep their
+  history. To start one again, choose another agent on the task's page.", and
+  "It is the default agent; new tasks will need another one." when it is.
+- Closing the sheet with unsaved edits asks "Discard changes?" first (the
+  shared `ConfirmDialog` in `ui/confirm-dialog.tsx`).
+- If the agent is changed in another window while the sheet is open, a bar
+  says so with Reload, which keeps the fields you changed. Saving sends only
+  the fields you changed, so it never overwrites the other window's edits.
+- A name clash is the core's to judge (its 409 is shown on the field): the
+  core folds case for ASCII only, so a client check would refuse names the
+  core accepts.
+- The palette has "New room" and "New agent"; an agent in the palette opens
+  its editor (`/agents?agent=<id>`). `/agents?new=1` opens a new agent, for
+  the Board's New task dialog to link to.
+
 ### Settings
 
 - A section list on the left: General (theme), Engines (installed, version,
@@ -437,6 +683,51 @@ place of its live line.
   project file in the repository is the source and offers "Save to
   repository" when it is not. A changed project file is reviewed in the Inbox
   as plain rows: what was, what will be.
+
+**As built** (`src/web/features/settings/`, `/settings?section=…&project=<id>`).
+Where the screen differs from the above, and why:
+
+- Sections are General, Engines, Connections and Projects. There is no About
+  section: the version is a row in General. Rules and limits are not built
+  yet; they join the section list (`SETTINGS_SECTIONS`) when they are.
+- General shows a **default agent**, not a default engine: the core keeps only
+  `defaultAgentId`, and a new task takes the agent of the last task first.
+  The data folder row shows the folder the core reports in `GET /api/state`.
+- Notifications are off until turned on, and kept per browser like the theme,
+  since the browser's permission is per browser too. A blocked or missing
+  permission disables the switch and says how to fix it.
+- Engines are cards, not 56 px rows: one engine has several facts (status,
+  version, sign-in, models, notices, driver) and a row cannot hold them. A card
+  follows the engine's live updates; the answers of a driver change or an added
+  engine are not stored, since they can be older than the live check. The
+  driver choice shows one sentence per driver, built from the engine's flags,
+  and under the control that a change applies to sessions started after it;
+  it is locked while a change saves. Only a command line that refuses
+  connections under "Ask first" (Codex today) is said to; nothing is claimed
+  for a driver not in use. Every engine's `notice` is on its card; for Claude
+  Code a notice replaces the plan-usage line. An installed engine shows no
+  install step. A custom engine takes any name (its id is made from the Latin
+  letters and digits, or generated), a command and arguments; when it is
+  missing or doesn't answer, the card shows its command to check.
+  Environment variables are not offered because the engine list returns them
+  in the clear.
+- Connections reach every agent whose engine can use them: the core has no
+  per-agent list. The engines whose agents don't all get connections are
+  named above the list, and the rows and the dialog say the same. The list is
+  read again whenever the section opens (no live frame carries connections).
+- A project's isolation is shown, not set: the core decides it from whether
+  the folder is a git repository; a repository with no commits is told to
+  commit once first. Saving sends only the fields changed here, diffed against
+  what the form was filled from; a change from another window is followed
+  when nothing was edited, and named with a Reload offer when something was.
+  Remove is in the row menu as specified; the core decides whether the project
+  can go, and its refusal shows under the button.
+- Core messages (hints, notices, problems) are rendered through `CommandText`,
+  which shows each `` `command` `` as code with a copy button.
+- The off track of a switch has its own token, `--control-off`, at 3:1
+  against every surface; `--border` was too faint for a control.
+- At 390 px the shell's 1024 px minimum width applies, so the page scrolls
+  sideways; the dialogs fit.
 
 ## 6. Help system
 

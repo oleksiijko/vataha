@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import {
   type CustomEngineInput,
   customEngineInputSchema,
+  type DriverCapabilities,
   type Engine,
   type EngineDefinition,
   type EngineDriver,
@@ -13,6 +14,7 @@ import {
   engineDriverInputSchema,
   engineDriverSchema,
   engineIdSchema,
+  storedCustomEngineSchema,
 } from "@shared/contracts";
 import { ENGINE_DETECT_CACHE_MS } from "@shared/limits";
 import { z } from "zod";
@@ -83,6 +85,18 @@ const CLAUDE_TOOLS_OFF = { claudeCode: { options: { tools: [], strictMcpConfig: 
  * `session/new` (gemini 0.64.0, agy 1.5.28, claude-agent-acp 0.117.0, codex-acp 0.16.0).
  * Grok Build is taken from its documentation and marked experimental.
  */
+/**
+ * What `driver` does with project rules and connections. The agent protocol decides rules
+ * before autonomy on every request and takes Vataha's MCP servers; a command line never asks,
+ * and its adapter says which agents get connections.
+ */
+function capabilitiesOf(definition: EngineDefinition, driver: EngineDriver): DriverCapabilities {
+  if (driver === "exec" && definition.exec) {
+    return { followsRules: false, connections: EXEC_ADAPTERS[definition.exec.adapter].connections };
+  }
+  return { followsRules: true, connections: "always" };
+}
+
 export function builtinEngines(
   env: Record<string, string | undefined> = process.env,
 ): BuiltinEngine[] {
@@ -106,7 +120,8 @@ export function builtinEngines(
         exec: null,
         drivers: ["acp"],
         requires: "claude",
-        installHint: "Install Claude Code and sign in by running `claude` once.",
+        installHint:
+          "Install Claude Code (`npm install -g @anthropic-ai/claude-code`) and sign in by running `claude` once.",
         builtin: true,
         toolsOff: CLAUDE_TOOLS_OFF,
       },
@@ -126,7 +141,7 @@ export function builtinEngines(
         exec: { command: "codex", args: [], adapter: "codex" },
         drivers: ["exec", "acp"],
         requires: "codex",
-        installHint: "Install Codex (npm install -g @openai/codex) and sign in with `codex login`.",
+        installHint: `Install Codex (\`${EXEC_CATALOGS.codex.installHint}\`) and sign in with \`codex login\`.`,
         builtin: true,
       },
       versionArgs: ["--version"],
@@ -140,7 +155,7 @@ export function builtinEngines(
         exec: { command: "gemini", args: [], adapter: "gemini" },
         drivers: ["exec", "acp"],
         requires: "gemini",
-        installHint: "Install Gemini CLI (npm install -g @google/gemini-cli) and sign in.",
+        installHint: `Install Gemini CLI (\`${EXEC_CATALOGS.gemini.installHint}\`) and run \`gemini\` once to sign in.`,
         builtin: true,
       },
       versionArgs: ["--version"],
@@ -155,7 +170,7 @@ export function builtinEngines(
         exec: { command: "cursor-agent", args: [], adapter: "cursor" },
         drivers: ["exec"],
         requires: "cursor-agent",
-        installHint: `Install the Cursor CLI (${EXEC_CATALOGS.cursor.installHint}) and sign in with \`cursor-agent login\`.`,
+        installHint: `Install the Cursor CLI (\`${EXEC_CATALOGS.cursor.installHint}\`) and sign in with \`cursor-agent login\`.`,
         builtin: true,
       },
       versionArgs: ["--version"],
@@ -170,7 +185,7 @@ export function builtinEngines(
         exec: { command: "agy", args: [], adapter: "antigravity" },
         drivers: ["acp", "exec"],
         requires: "agy",
-        installHint: "Install the Antigravity CLI (agy) and sign in with `agy login`.",
+        installHint: `Install the Antigravity CLI (\`${EXEC_CATALOGS.antigravity.installHint}\`) and sign in with \`agy login\`.`,
         builtin: true,
       },
       versionArgs: ["--version"],
@@ -184,7 +199,7 @@ export function builtinEngines(
         exec: null,
         drivers: ["acp"],
         requires: "grok",
-        installHint: "Install Grok Build: curl -fsSL https://x.ai/cli/install.sh | bash",
+        installHint: "Install Grok Build with `curl -fsSL https://x.ai/cli/install.sh | bash`.",
         builtin: true,
       },
       versionArgs: ["version"],
@@ -192,7 +207,11 @@ export function builtinEngines(
     },
   ];
   if (env.VATAHA_FAKE_ENGINE === "1") {
-    engines.push(fakeEngine(), ...EXEC_ADAPTER_IDS.map((adapter) => fakeExecEngine(adapter)));
+    engines.push(
+      fakeEngine(),
+      ...EXEC_ADAPTER_IDS.map((adapter) => fakeExecEngine(adapter)),
+      fakeTwoDriverEngine(),
+    );
   }
   return engines;
 }
@@ -238,6 +257,21 @@ export function fakeExecEngine(adapter: ExecAdapterId): BuiltinEngine {
     },
     versionArgs: ["--version"],
     experimental: false,
+  };
+}
+
+/** Both drivers, the command line first: lets specs switch a driver without a real engine. */
+export function fakeTwoDriverEngine(): BuiltinEngine {
+  const exec = fakeExecEngine("codex");
+  return {
+    ...exec,
+    definition: {
+      ...exec.definition,
+      id: "fake-two-drivers",
+      label: "Fake two drivers",
+      launch: { command: process.execPath, args: [FAKE_AGENT_PATH] },
+      drivers: ["exec", "acp"],
+    },
   };
 }
 
@@ -316,7 +350,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   /** Models a command-line engine's account offers, from its last detection. */
   const discovered = new Map<string, CatalogModel[]>();
   const inFlight = new Map<string, Promise<void>>();
-  let customs = readSetting(db, CUSTOM_KEY, z.array(customEngineInputSchema), []);
+  let customs = readSetting(db, CUSTOM_KEY, z.array(storedCustomEngineSchema), []);
   let choices: StoredChoices = readSetting(db, CHOICES_KEY, choicesSchema, {});
   let drivers = readSetting(db, DRIVERS_KEY, driversSchema, {});
 
@@ -340,6 +374,9 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
 
   /** The engine as its `driver` sees it; detection reports only on the driver in use. */
   function toEngine(entry: BuiltinEngine, driver = driverOf(entry.definition)): Engine {
+    const capabilities = Object.fromEntries(
+      entry.definition.drivers.map((d) => [d, capabilitiesOf(entry.definition, d)]),
+    );
     const id = entry.definition.id;
     const base = {
       ...entry.definition,
@@ -358,6 +395,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         modeSupport: Object.fromEntries(models.map((m) => [m.id, m.efforts])),
         followsRules: false,
         mcp: EXEC_ADAPTERS[exec.adapter].prepareMcp !== undefined,
+        capabilities,
       };
     }
     return {
@@ -370,6 +408,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
       // Rules are decided before autonomy on every request the engine sends.
       followsRules: true,
       mcp: true,
+      capabilities,
     };
   }
 

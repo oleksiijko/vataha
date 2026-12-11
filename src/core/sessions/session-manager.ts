@@ -77,6 +77,8 @@ interface Queued {
   digest: { roomId: string; messageIds: number[] } | null;
   /** The user_message or room_digest item shown while queued. */
   item: Item;
+  /** See `PromptInput.shown`. */
+  shown?: string | null;
 }
 
 interface RunningTurn {
@@ -211,8 +213,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   // ─── Items ─────────────────────────────────────────────────────────────────────────────
 
+  // Numbered across a task's sessions, so a session that takes over a task continues its
+  // chat in order.
   const nextSeqQuery = db.query<{ seq: number }, [string]>(
-    "SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM items WHERE session_id = ?1",
+    `SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM items WHERE session_id IN (
+       SELECT ?1 UNION SELECT o.id FROM sessions o JOIN sessions s ON o.task_id = s.task_id WHERE s.id = ?1
+     )`,
   );
   const nextSeq = (sessionId: string) => nextSeqQuery.get(sessionId)?.seq ?? 1;
   const updateItemQuery = db.query(
@@ -652,10 +658,10 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       });
     } else if (entry.digest) {
       addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
-    } else {
+    } else if (entry.shown !== null) {
       addItem(live.session.id, turn.id, {
         kind: "user_message",
-        text: entry.text,
+        text: entry.shown ?? entry.text,
         queued: false,
         ...(entry.origin !== "user" && { origin: entry.origin }),
       });
@@ -821,6 +827,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       origin: input.origin,
       wakeDepth: input.wakeDepth ?? 0,
       digest: input.digest ?? null,
+      shown: input.shown,
     };
     return { turnId: startTurn(live, entry, null).id };
   }
@@ -1029,6 +1036,20 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const item = getItem(db, itemId);
       if (item?.kind !== "proposal") throw new HttpError(404, "No such plan.");
       return saveItem({ ...item, ...patch });
+    },
+
+    queuedTexts(sessionId) {
+      return load(sessionId).queue.map((queued) => queued.text);
+    },
+
+    takeQueued(sessionId) {
+      const live = load(sessionId);
+      const taken = live.queue.splice(0);
+      live.held = false;
+      for (const { item } of taken) {
+        if (item.kind === "user_message") saveItem({ ...item, queued: false });
+      }
+      return taken.map((queued) => queued.text);
     },
 
     pageItems(sessionId, page): ItemsPage {

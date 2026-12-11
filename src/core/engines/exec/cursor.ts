@@ -102,6 +102,7 @@ export function mapCursorEvent(event: unknown, context: MapContext): ExecEvent[]
 export const cursorAdapter: ExecAdapter = {
   id: "cursor",
   issuesSessionId: false,
+  connections: "never",
   buildTurn: (input) => ({ args: cursorArgs(input), stdin: null, env: {} }),
   mapEvent: (event, context) => mapCursorEvent(event, context),
 };
