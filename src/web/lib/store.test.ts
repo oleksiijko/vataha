@@ -243,3 +243,31 @@ test("cn keeps the type scale next to a text colour", () => {
 function never(): never {
   throw new Error("sample data is missing an entity");
 }
+
+test("review 10: older room membership frames cannot move an agent outside", () => {
+  const state = base();
+  const task = firstTask(state);
+  const older = {
+    id: "room",
+    revision: 1,
+    name: "Room",
+    createdAt: NOW,
+    paused: false,
+    pauseKind: null,
+    pauseReason: null,
+    members: [],
+  };
+  const newer = {
+    ...older,
+    revision: 2,
+    members: [
+      { roomId: older.id, taskId: task.id, handle: "Member", joinedAt: NOW, lastReadMessageId: 0 },
+    ],
+  };
+  state.rooms = [newer];
+  expect(applyFrame(state, { t: "room.updated", room: older })).toBe(state);
+  expect(
+    applyFrame(state, { t: "room.updated", room: { ...newer, revision: 3, paused: true } }).rooms[0]
+      ?.paused,
+  ).toBe(true);
+});

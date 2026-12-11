@@ -1,7 +1,7 @@
 // Helpers for the section 19 tests that drive a real core over HTTP.
 
 import type { ProjectConfigView } from "@shared/config";
-import type { ItemsPage, Task } from "@shared/contracts";
+import { type ItemsPage, roomWithMembersSchema, type Task } from "@shared/contracts";
 import type { TestCore } from "../testing";
 
 const WAIT_MS = 15_000;
@@ -31,6 +31,17 @@ export function apiOf(core: TestCore) {
           `/api/projects/${target[1]}/config`,
         );
         body = { ...fields, expectedRevision: current.revision };
+      }
+    }
+    const roomTarget = /^\/api\/rooms\/([^/]+)\/(members|messages|pause|resume)$/.exec(path);
+    if (method === "POST" && roomTarget) {
+      const fields = (body ?? {}) as Record<string, unknown>;
+      if (!("expectedRevision" in fields)) {
+        const room = roomWithMembersSchema
+          .array()
+          .parse(await request("GET", "/api/rooms"))
+          .find((room) => room.id === roomTarget[1]);
+        body = { ...fields, expectedRevision: room?.revision ?? 1 };
       }
     }
     const res = await core.api(path, {

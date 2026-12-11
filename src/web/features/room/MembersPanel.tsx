@@ -3,8 +3,17 @@ import { UserMinus, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
-import { applyLocally, useAgents, useRooms, useTasks } from "@/lib/data";
+import {
+  applyLocally,
+  queryClient,
+  reloadAfterConflict,
+  STATE_KEY,
+  useAgents,
+  useRooms,
+  useTasks,
+} from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useGuardedAction } from "@/lib/guarded-action";
 import {
   Command,
   CommandEmpty,
@@ -121,6 +130,7 @@ function AddMember({ room }: { room: RoomWithMembers }) {
   const rooms = useRooms().data ?? [];
   const agents = useAgents().data ?? [];
   const [open, setOpen] = useState(false);
+  const guard = useGuardedAction();
   const [adding, setAdding] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -134,19 +144,26 @@ function AddMember({ room }: { room: RoomWithMembers }) {
     agents.find((agent) => agent.id === task.agentId)?.name ?? "No agent";
 
   const add = async (task: Task) => {
+    if (guard.isRunning()) return;
     setAdding(task.id);
     setFailure(null);
-    try {
-      applyLocally({
-        t: "room.updated",
-        room: await api.rooms.addMember(room.id, { taskId: task.id }),
-      });
-      setOpen(false);
-    } catch (error) {
-      setFailure(describeFailure(error).message);
-    } finally {
-      setAdding(null);
-    }
+    await guard.run(
+      async () => {
+        applyLocally({
+          t: "room.updated",
+          room: await api.rooms.addMember(room.id, {
+            taskId: task.id,
+            expectedRevision: room.revision,
+          }),
+        });
+        setOpen(false);
+      },
+      async (error) => {
+        setFailure(describeFailure(error).message);
+        await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+      },
+    );
+    setAdding(null);
   };
 
   return (

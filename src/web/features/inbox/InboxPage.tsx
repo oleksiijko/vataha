@@ -10,7 +10,8 @@ import { Link } from "react-router";
 import { runTaskCommand } from "@/features/board/task-actions";
 import { ConfigReviewCard } from "@/features/project/ConfigReviewCard";
 import { ApiError, api } from "@/lib/api";
-import { applyLocally, queryClient, STATE_KEY } from "@/lib/data";
+import { applyLocally, queryClient, reloadAfterConflict, STATE_KEY } from "@/lib/data";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { INBOX_GROUPS, type InboxEntry, type Proposal, useInbox } from "@/lib/inbox";
 import { useSessionItems } from "@/lib/items";
 import { useKeepFocus } from "@/lib/keep-focus";
@@ -212,20 +213,14 @@ const OpenTask = ({
  * date (answered elsewhere while the live socket missed it): `onConflict` reloads it.
  */
 function useAnswer(onConflict?: () => void) {
-  const [busy, setBusy] = useState(false);
-  const run = async (failure: string | null, action: () => Promise<unknown>) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await action();
-    } catch (error) {
+  const guard = useGuardedAction();
+  const run = (failure: string | null, action: () => Promise<unknown>) =>
+    guard.run(action, async (error) => {
       if (failure !== null) toastFailure(failure, error);
       if (error instanceof ApiError && error.status === 409) onConflict?.();
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, run };
+      await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+    });
+  return { busy: guard.busy, run };
 }
 
 /** The newest unanswered permission or question among a task's items, with its tool call. */
@@ -499,7 +494,10 @@ function RoomRow({ entry }: { entry: Extract<InboxEntry, { kind: "room" }> }) {
         disabled={busy}
         onClick={() =>
           void run("Could not resume the room", async () => {
-            applyLocally({ t: "room.updated", room: await api.rooms.resume(room.id) });
+            applyLocally({
+              t: "room.updated",
+              room: await api.rooms.resume(room.id, room.revision),
+            });
           })
         }
       >

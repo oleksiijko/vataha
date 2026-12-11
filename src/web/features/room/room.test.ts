@@ -26,6 +26,7 @@ function message(id: number, patch: Partial<RoomMessage> = {}): RoomMessage {
 
 function room(patch: Partial<RoomWithMembers> = {}): RoomWithMembers {
   return {
+    revision: 1,
     id: "rom000000001",
     name: "API change",
     paused: false,

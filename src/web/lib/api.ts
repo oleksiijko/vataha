@@ -368,8 +368,9 @@ export const api = {
     post: (roomId: string, body: PostRoomMessage) =>
       request("POST", `/api/rooms/${id(roomId)}/messages`, roomMessageSchema, { body }),
     addMember: (roomId: string, body: AddRoomMember) => roomAction(roomId, "members", body),
-    pause: (roomId: string, body: PauseRoom = {}) => roomAction(roomId, "pause", body),
-    resume: (roomId: string) => roomAction(roomId, "resume"),
+    pause: (roomId: string, body: PauseRoom) => roomAction(roomId, "pause", body),
+    resume: (roomId: string, expectedRevision: number) =>
+      roomAction(roomId, "resume", { expectedRevision }),
   },
 
   flows: {

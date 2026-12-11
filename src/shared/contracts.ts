@@ -897,6 +897,7 @@ export const roomPauseKindSchema = z.enum(["user", "wake-limit", "other"]);
 export type RoomPauseKind = z.infer<typeof roomPauseKindSchema>;
 
 export const roomSchema = z.object({
+  revision: revisionSchema,
   id: idSchema,
   name: z.string(),
   paused: z.boolean(),
@@ -1651,19 +1652,21 @@ export const roomMessagesPageSchema = z.object({
 export type RoomMessagesPage = z.infer<typeof roomMessagesPageSchema>;
 
 /** A user post; "@handle" in the text names a member. */
-export const postRoomMessageSchema = z.object({
+export const postRoomMessageSchema = revisionInputSchema.extend({
   text: z.string().trim().min(1).max(L.ROOM_MESSAGE_MAX).superRefine(visibleAs("text")),
 });
 export type PostRoomMessage = z.infer<typeof postRoomMessageSchema>;
 
-export const addRoomMemberSchema = z.object({
+export const addRoomMemberSchema = revisionInputSchema.extend({
   taskId: idSchema,
   /** Defaults to the agent's name, made unique within the room. */
   handle: handleInput.optional(),
 });
 export type AddRoomMember = z.infer<typeof addRoomMemberSchema>;
 
-export const pauseRoomSchema = z.object({ reason: z.string().trim().max(200).optional() });
+export const pauseRoomSchema = revisionInputSchema.extend({
+  reason: z.string().trim().max(200).optional(),
+});
 export type PauseRoom = z.infer<typeof pauseRoomSchema>;
 
 // ─── API: flows ──────────────────────────────────────────────────────────────────────────
@@ -1855,28 +1858,30 @@ export type ConnectionPatch = z.infer<typeof connectionPatchSchema>;
 // Input of the built-in MCP server's tools for task sessions (section 8). The descriptions
 // reach the engine as JSON Schema, so they are written for the agent.
 
-export const roomPostInputSchema = z.object({
-  text: z
-    .string()
-    .trim()
-    .min(1, "Write the message in text")
-    .max(L.ROOM_MESSAGE_MAX)
-    .superRefine(visibleAs("text"))
-    .describe("The message for the room."),
-  to: z
-    .array(
-      z
-        .string()
-        .trim()
-        .min(1)
-        .max(L.HANDLE_MAX + 1),
-    )
-    .max(L.ROOM_POST_RECIPIENTS_MAX)
-    .optional()
-    .describe(
-      "Handles of the teammates who must act on this message; each one is woken. Leave it out to post without waking anyone.",
-    ),
-});
+export const roomPostInputSchema = revisionInputSchema
+  .extend({
+    text: z
+      .string()
+      .trim()
+      .min(1, "Write the message in text")
+      .max(L.ROOM_MESSAGE_MAX)
+      .superRefine(visibleAs("text"))
+      .describe("The message for the room."),
+    to: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(L.HANDLE_MAX + 1),
+      )
+      .max(L.ROOM_POST_RECIPIENTS_MAX)
+      .optional()
+      .describe(
+        "Handles of the teammates who must act on this message; each one is woken. Leave it out to post without waking anyone.",
+      ),
+  })
+  .strip();
 export type RoomPostInput = z.infer<typeof roomPostInputSchema>;
 
 export const askUserInputSchema = z.object({

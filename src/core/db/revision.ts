@@ -1,5 +1,5 @@
 import { REVISION_CONFLICT } from "@shared/revision";
-import { HttpError } from "./server";
+import { HttpError } from "../http/server";
 
 /**
  * Call before effects, inside the write transaction or serialized action queue.

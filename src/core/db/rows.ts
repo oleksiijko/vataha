@@ -612,6 +612,7 @@ export function listItems(
 // ─── Rooms ───────────────────────────────────────────────────────────────────────────────
 
 export interface RoomRow {
+  revision: number;
   id: string;
   name: string;
   paused: number;
@@ -624,6 +625,7 @@ export function roomFromRow(row: RoomRow): Room {
   return parse(
     roomSchema,
     {
+      revision: row.revision,
       id: row.id,
       name: row.name,
       paused: bool(row.paused),
@@ -638,6 +640,7 @@ export function roomFromRow(row: RoomRow): Room {
 
 export function roomToRow(r: Room): RoomRow {
   return {
+    revision: r.revision,
     id: r.id,
     name: r.name,
     paused: bit(r.paused),

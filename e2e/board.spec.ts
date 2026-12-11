@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import type { State, Task } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
+import { shoot } from "./crew";
 import { openApp } from "./support";
 
 const fresh = (patch: Partial<State> = {}): State => ({ ...sampleState(Date.now()), ...patch });
@@ -817,4 +818,7 @@ test("review 8: the working Board hover keeps its original content and right pla
       .join("\n"),
   );
   await expect(hover.locator("dt").first()).toHaveText("Project");
+  await shoot(page, "board-hover-regression", undefined, () =>
+    page.locator(`a[data-task-card="${task.id}"]`).hover(),
+  );
 });

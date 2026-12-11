@@ -147,6 +147,7 @@ export function sampleState(now = Date.now()): State {
     tasks: TASKS.map((seed, n) => task(seed, n, now)),
     rooms: [
       {
+        revision: 1,
         id: id("rom", 1),
         name: "API change",
         paused: false,

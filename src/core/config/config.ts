@@ -23,8 +23,8 @@ import type { Project } from "@shared/contracts";
 import { DEFAULT_LIMITS } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import { getProject, listProjects } from "../db/rows";
-import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { ruleProblem } from "../policy/policy";
 import {

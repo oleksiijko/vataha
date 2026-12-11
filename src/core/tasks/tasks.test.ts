@@ -442,6 +442,7 @@ describe("status", () => {
   test("a paused room needs the user; resuming puts the task back", async () => {
     const h = await harness();
     const room: Room = {
+      revision: 1,
       id: newId(),
       name: "Auth",
       paused: false,
@@ -498,6 +499,7 @@ describe("status", () => {
   test("pausing and resuming a room while the check runs never reports review early", async () => {
     const h = await harness({ checkCommand: bunLine("Bun.sleepSync(600); process.exit(1)") });
     const room: Room = {
+      revision: 1,
       id: newId(),
       name: "Auth",
       paused: false,
@@ -1048,6 +1050,7 @@ describe("one writer per workspace", () => {
       checkCommand: bunLine("Bun.sleepSync(800); process.exit(1)"),
     });
     const room: Room = {
+      revision: 1,
       id: newId(),
       name: "R",
       paused: false,
@@ -1440,4 +1443,21 @@ test("review 9: activity bursts keep the latest time and write at most once per 
   } finally {
     clock.mockRestore();
   }
+}, 10_000);
+
+test("review 9: a trailing heartbeat does not reorder a task after it enters Review", async () => {
+  const h = await harness({ git: false });
+  const task = await h.create();
+  await h.start(task.id);
+  const sessionId = h.sessionOf(task.id);
+  h.bus.emit("item.delta", { sessionId, itemId: newId(), delta: "First" });
+  await Bun.sleep(5);
+  const latest = Date.now();
+  h.bus.emit("item.delta", { sessionId, itemId: newId(), delta: "Last" });
+  h.sessions.finish(sessionId, "completed");
+  const reviewed = h.task(task.id);
+  expect(reviewed.status).toBe("review");
+  await Bun.sleep(5_100);
+  expect(h.task(task.id).updatedAt).toBe(reviewed.updatedAt);
+  expect(h.task(task.id).activityAt).toBeGreaterThanOrEqual(latest);
 }, 10_000);

@@ -41,6 +41,7 @@ const needs = (n: number, kind: Attention["kind"], updatedAt = 1_000 + n) =>
 
 function room(n: number, patch: Partial<RoomWithMembers> = {}): RoomWithMembers {
   return {
+    revision: 1,
     id: id("rom", n),
     name: `Room ${n}`,
     paused: false,

@@ -361,12 +361,18 @@ describe("the integrated core", () => {
       201,
     );
     await parse(
-      post(`/api/rooms/${room.id}/members`, { taskId: other.id }),
+      post(`/api/rooms/${room.id}/members`, { taskId: other.id, expectedRevision: room.revision }),
       roomWithMembersSchema,
       201,
     );
-    await parse(post(`/api/rooms/${room.id}/pause`), roomWithMembersSchema);
-    await parse(post(`/api/rooms/${room.id}/resume`), roomWithMembersSchema);
+    await parse(
+      post(`/api/rooms/${room.id}/pause`, { expectedRevision: room.revision + 1 }),
+      roomWithMembersSchema,
+    );
+    await parse(
+      post(`/api/rooms/${room.id}/resume`, { expectedRevision: room.revision + 2 }),
+      roomWithMembersSchema,
+    );
     await parse(
       core.api(`/api/agents/${(await newAgent("free")).id}`, { method: "DELETE" }),
       noContentSchema,

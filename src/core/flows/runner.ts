@@ -43,6 +43,7 @@ import { newId } from "@shared/ids";
 import { CHECK_OUTPUT_TAIL_BYTES, STATUS_TEXT_MAX, TITLE_MAX } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import {
   type FlowRunRow,
   flowEventToRow,
@@ -61,7 +62,6 @@ import {
   listTurns,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
-import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { ToolError } from "../mcp/server";
 import { runShellCommand, type ShellResult } from "../platform/shell";

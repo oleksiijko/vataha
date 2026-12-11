@@ -1074,3 +1074,114 @@ test("review 9: fresh fake-engine text after 61 seconds ends the quiet state", a
     await core(request).call("POST", `/api/tasks/${t.id}/stop`);
   }
 });
+
+test("review 10: a stale room frame cannot move its newer member into the open area", async ({
+  page,
+  request,
+}) => {
+  const scope = await project(request);
+  const a = await agent(request, "Original member");
+  const b = await agent(request, "New member");
+  const first = await task(request, scope, a, "First");
+  const second = await task(request, scope, b, "Second");
+  const room = roomWithMembersSchema.parse(
+    await core(request).call("POST", "/api/rooms", { name: "Ordered room", taskIds: [first.id] }),
+  );
+  let socket: WebSocketRoute | undefined;
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    socket = ws;
+    ws.connectToServer();
+  });
+  await visit(page, scope);
+  await core(request).call("POST", `/api/rooms/${room.id}/members`, {
+    taskId: second.id,
+    expectedRevision: room.revision,
+  });
+  const joined = page.locator(`[data-floor-room="${room.id}"] [data-floor-dot="${b.id}"]`);
+  await expect(joined).toBeVisible();
+  if (!socket) throw new Error("No connected socket");
+  socket.send(JSON.stringify({ t: "room.updated", room }));
+  await page.waitForTimeout(100);
+  await expect(joined).toBeVisible();
+  await expect(page.locator(`[data-floor-room="open"] [data-floor-dot="${b.id}"]`)).toHaveCount(0);
+});
+
+test("review 10: a room post keeps its draft after 409 and retries the shown revision", async ({
+  page,
+  request,
+}) => {
+  const scope = await project(request);
+  const worker = await agent(request, "Room draft");
+  const t = await task(request, scope, worker, "Room draft task");
+  const room = roomWithMembersSchema.parse(
+    await core(request).call("POST", "/api/rooms", { name: "Draft room", taskIds: [t.id] }),
+  );
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((data) => {
+      if (serverFrameSchema.parse(JSON.parse(String(data))).t !== "room.updated") ws.send(data);
+    });
+  });
+  await visit(page, scope);
+  await page.goto(`/rooms/${room.id}`);
+  const composer = page.getByRole("combobox", { name: "Message Draft room" });
+  await composer.fill("Keep this unsent message");
+  const changed = roomWithMembersSchema.parse(
+    await core(request).call("POST", `/api/rooms/${room.id}/pause`, {
+      expectedRevision: room.revision,
+    }),
+  );
+  const response = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith(`/api/rooms/${room.id}/messages`),
+  );
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  expect((await response).status()).toBe(409);
+  await expect(composer).toHaveValue("Keep this unsent message");
+  await expect(page.getByRole("button", { name: "Resume the room" })).toBeVisible();
+  await expect(
+    page.getByText("This changed since you opened it. Reload to see the latest."),
+  ).toBeVisible();
+  await shoot(page, "room-draft-conflict");
+  const retry = page.waitForRequest(
+    (r) => r.method() === "POST" && r.url().endsWith(`/api/rooms/${room.id}/messages`),
+  );
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  expect((await retry).postDataJSON()).toMatchObject({
+    expectedRevision: changed.revision,
+    text: "Keep this unsent message",
+  });
+  await expect(composer).toHaveValue("");
+  await expect(page.locator("[data-message-id]")).toContainText("Keep this unsent message");
+});
+
+test("run Floor loading and error states recover to the frozen plan", async ({ page, request }) => {
+  const scope = await project(request);
+  const { flow } = await flowFixture(request);
+  const run = flowRunSchema.parse(
+    await core(request).call("POST", `/api/flows/${flow.id}/run`, {
+      projectId: scope.id,
+      goal: "Loading run Floor",
+    }),
+  );
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let fail = true;
+  await page.route(`**/api/flow-runs/${run.id}`, async (route) => {
+    await held;
+    if (fail)
+      await route.fulfill({ status: 503, json: { error: "The run store is locked. Try again." } });
+    else await route.continue();
+  });
+  await visit(page, scope, `/floor?run=${run.id}`);
+  await expect(page.getByRole("status", { name: "Loading", exact: true })).toBeVisible();
+  await shoot(page, "run-floor-loading");
+  release();
+  await expect(page.getByRole("heading", { name: "The run could not be loaded" })).toBeVisible();
+  await shoot(page, "run-floor-error");
+  fail = false;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator('[data-floor-room="build"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: "Arrange agents" })).toHaveCount(0);
+});

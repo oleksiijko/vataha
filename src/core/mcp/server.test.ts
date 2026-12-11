@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ROOM_MAX_WAKES_PER_HOUR } from "@shared/limits";
+import { revisionSchema } from "@shared/revision";
 import { z } from "zod";
 import { type Connections, createConnections } from "../connections/connections";
 import { createRoomService, type Rooms } from "../rooms/rooms";
@@ -55,6 +56,12 @@ async function connect(key: string): Promise<Client> {
 const keyOf = (taskId: string) => kit.sessionOf(taskId).key;
 
 async function call(client: Client, name: string, args: Record<string, unknown>) {
+  if ((name === "room_post" || name === "room_read") && !("expectedRevision" in args)) {
+    const current: unknown = JSON.parse((await call(client, "room_members", {})).text);
+    if (typeof current !== "object" || current === null || !("revision" in current))
+      throw new Error("Missing room revision");
+    args = { ...args, expectedRevision: revisionSchema.parse(current.revision) };
+  }
   const result = (await client.callTool({ name, arguments: args })) as CallToolResult;
   const first = result.content[0];
   return { text: first?.type === "text" ? first.text : "", isError: result.isError === true };
@@ -88,7 +95,7 @@ describe("tool listing", () => {
     ]);
     const post = tools.find((t) => t.name === "room_post");
     expect(post?.description).toContain("wakes them");
-    expect(post?.inputSchema.required).toEqual(["text"]);
+    expect(post?.inputSchema.required).toEqual(["expectedRevision", "text"]);
   });
 
   test("the setup chat gets the setup tools, and features can add tools by role", async () => {
@@ -548,4 +555,25 @@ describe("a call the engine gives up on", () => {
     while (sessions.withdrawn.length === 0 && Date.now() < deadline) await Bun.sleep(10);
     expect(sessions.withdrawn).toEqual(["Which?"]);
   });
+});
+
+test("review 10: MCP room writes reject stale observations and require a revision", async () => {
+  const { mira, room } = team();
+  const client = await connect(keyOf(mira.id));
+  rooms.postFromUser(room.id, "Unread message");
+  rooms.pause(room.id, "Changed elsewhere", "user");
+  for (const name of ["room_post", "room_read"]) {
+    const fields = name === "room_post" ? { text: "Stale message" } : {};
+    const stale = await call(client, name, { ...fields, expectedRevision: room.revision });
+    expect(stale.isError).toBe(true);
+    expect(stale.text).toContain("This changed since you opened it. Reload to see the latest.");
+    const missing = await client.callTool({ name, arguments: fields });
+    expect(missing.isError).toBe(true);
+  }
+  expect(
+    rooms.get(room.id).members.find((member) => member.taskId === mira.id)?.lastReadMessageId,
+  ).toBe(0);
+  expect(rooms.messages(room.id, { limit: 10 }).messages.map((message) => message.text)).toEqual([
+    "Unread message",
+  ]);
 });

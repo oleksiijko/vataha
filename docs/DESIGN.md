@@ -490,6 +490,10 @@ December 2026):
 
 ### Rooms
 
+As built: room writes send the displayed revision. A 409 reloads the room and
+keeps the message draft for an explicit retry. Older room frames cannot move
+a member out of its current room.
+
 - A room list (240 px) inside the page and the channel beside it.
 - **Channel.** Left-aligned rows: avatar tile, name, an "AI" badge for agents,
   time on hover, text. System events are centred muted lines. The user's rows
@@ -721,7 +725,8 @@ As built (floor-ui), and integration details:
 - Agent and task tip targets are supported, including both tasks in a file
   overlap tip. A block target marks its Arrange room. The core currently emits
   no room targets: a live room marker needs a `room` tip subject and an Advisor
-  rule that produces it. No marker is invented from room membership.
+  rule that produces it. Room tip targets are explicitly deferred by the Floor
+  review; no marker is invented from room membership.
 - The shared task chat is used in the side sheet, including permission answers,
   the composer and inspector. Reopening a chat refreshes its items because a
   closed chat no longer watches the session. Deleting from the sheet closes it

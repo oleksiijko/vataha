@@ -30,6 +30,7 @@ import {
   getAgent,
   getProject,
   getRoom,
+  getRoomWithMembers,
   getSession,
   getSetting,
   getTask,
@@ -217,6 +218,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const current = mustTask(taskId);
     const next: Task = { ...current, ...change };
     if (change.status === "working" && current.status !== "working") next.activityAt = Date.now();
+    const pendingActivity = next.status !== current.status ? lives.get(taskId)?.activity : null;
+    if (pendingActivity) next.activityAt = Math.max(next.activityAt, pendingActivity.at);
     const unchanged = JSON.stringify(next) === JSON.stringify(current);
     if (unchanged && !options.force && !options.check) return current;
     next.updatedAt = Date.now();
@@ -236,6 +239,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         appendEvent(taskId, next.updatedAt, { kind: "check", data: options.check });
     });
     const saved = mustTask(taskId);
+    // A status write carries the latest activity; a later heartbeat must not reorder Review.
+    if (pendingActivity) {
+      if (pendingActivity.timer) clearTimeout(pendingActivity.timer);
+      pendingActivity.timer = null;
+      pendingActivity.writtenAt = Date.now();
+    }
     bus.emit("task.updated", { task: saved });
     // A slot freed up (section 19): a waiting task may start.
     if (current.status === "working" && saved.status !== "working" && saved.parentTaskId === null) {
@@ -1680,6 +1689,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         if (task.parentTaskId === null || ownsWorktree(taskId)) {
           await removeWorkspace(mustTask(taskId), new Set(family));
         }
+        const memberRooms = new Set(
+          family.map((id) => getTask(db, id)?.roomId).filter((id): id is string => !!id),
+        );
         db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
         // A flow card's room is its run's; it goes with the card.
         const room = task.kind === "flow" ? task.roomId : null;
@@ -1689,6 +1701,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           if (timer) clearTimeout(timer);
           lives.delete(id);
           bus.emit("task.removed", { taskId: id });
+        }
+        for (const roomId of memberRooms) {
+          const changed = getRoomWithMembers(db, roomId);
+          if (changed) bus.emit("room.updated", { room: changed });
         }
         scheduleRelease(task.projectId);
         if (room !== null) bus.emit("room.removed", { roomId: room });

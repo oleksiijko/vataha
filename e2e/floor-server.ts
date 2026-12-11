@@ -63,6 +63,7 @@ try {
       const room = {
         id: newId(),
         name: `Room ${roomIndex + 1}`,
+        revision: 1,
         paused: false,
         pauseReason: null,
         pauseKind: null,

@@ -53,6 +53,8 @@ import {
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+import { revisionSchema } from "@shared/revision";
+
 const VERSION = "vataha-fake-engine 1.0.0";
 const MODELS = ["fake-small", "fake-large"];
 const MODES = ["default", "plan"];
@@ -161,6 +163,13 @@ async function callMcpTool(
   if (!server) throw new Error("the session has no MCP server");
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     throw new Error("the arguments must be a JSON object");
+  }
+  // Scripted room actions follow the same read-then-write contract as an engine.
+  if ((tool === "room_post" || tool === "room_read") && !("expectedRevision" in args)) {
+    const current: unknown = JSON.parse(await callMcpTool(server, "room_members", {}, timeoutMs));
+    if (typeof current !== "object" || current === null || !("revision" in current))
+      throw new Error("room_members did not report a revision");
+    args = { ...args, expectedRevision: revisionSchema.parse(current.revision) };
   }
   const transport =
     "type" in server && server.type === "http"

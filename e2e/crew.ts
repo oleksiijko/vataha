@@ -10,6 +10,7 @@ import type {
   Task,
   TaskStatus,
 } from "../src/shared/contracts";
+import { roomWithMembersSchema } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
 import { openApp, tempDir, token } from "./support";
 
@@ -135,6 +136,7 @@ export function crewState(): State {
   );
   state.rooms = [
     {
+      revision: 1,
       id: ROOM,
       name: "API change",
       paused: false,
@@ -144,6 +146,7 @@ export function crewState(): State {
       members: live.map((task, n) => member(ROOM, task, n === 0 ? 205 : 0)),
     },
     {
+      revision: 1,
       id: PAUSED_ROOM,
       name: "Release prep",
       paused: true,
@@ -313,6 +316,17 @@ export function core(request: APIRequestContext) {
     path: string,
     data?: unknown,
   ) => {
+    const roomTarget = /^\/api\/rooms\/([^/]+)\/(members|messages|pause|resume)$/.exec(path);
+    if (method === "POST" && roomTarget) {
+      const fields = (data ?? {}) as Record<string, unknown>;
+      if (!("expectedRevision" in fields)) {
+        const room = roomWithMembersSchema
+          .array()
+          .parse(await call("GET", "/api/rooms"))
+          .find((room) => room.id === roomTarget[1]);
+        data = { ...fields, expectedRevision: room?.revision ?? 1 };
+      }
+    }
     const target = /^\/api\/projects\/([^/]+)\/(config(?:\/(?:save|approve))?|rules)$/.exec(path);
     if (
       target &&

@@ -36,6 +36,7 @@ describe("Floor layout", () => {
     }));
     const tasks = agents.map((agent, n) => task({ id: `task-${n}`, agentId: agent.id }));
     const rooms: RoomWithMembers[] = Array.from({ length: 10 }, (_, n) => ({
+      revision: 1,
       id: `room-${n}`,
       name: `Room ${n}`,
       createdAt: now,
@@ -107,6 +108,7 @@ describe("Floor layout", () => {
     ];
     const rooms: RoomWithMembers[] = [
       {
+        revision: 1,
         id: "room",
         name: "Room",
         createdAt: now,

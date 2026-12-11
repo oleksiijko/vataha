@@ -294,6 +294,7 @@ test.describe("inbox", () => {
     const state = fresh();
     const held = taskWith(state, "room_paused");
     const room: RoomWithMembers = {
+      revision: 1,
       id: "rom000000009",
       name: "API change",
       paused: true,
