@@ -39,6 +39,7 @@ export const COMMIT_INSTRUCTION =
 
 /** The saved GitHub token's settings key; not one of /api/settings's keys, so never returned. */
 const TOKEN_KEY = "github.token";
+const RATE_LIMIT_MAX_PAUSE_MS = 60 * 60_000;
 
 export interface GitServiceDeps {
   db: Db;
@@ -239,10 +240,11 @@ export function createGitService(deps: GitServiceDeps): GitService {
     if (pr?.state !== "open") return;
     const answer = await api.getPull(repoOfPull(pr), pr.number, etags.get(taskId) ?? null);
     if (answer === null || disposed) return;
-    if (answer.etag) etags.set(taskId, answer.etag);
     if (answer.pull.state !== pr.state) {
       await readLocal(taskId, { ...pr, state: answer.pull.state });
     }
+    // Only once the answer is saved: a 304 must never hide a change that was not.
+    if (answer.etag) etags.set(taskId, answer.etag);
   }
 
   // ─── Background reads ──────────────────────────────────────────────────────────────────
@@ -302,33 +304,40 @@ export function createGitService(deps: GitServiceDeps): GitService {
     if (task.branch !== null) schedule(task.id);
   }
 
+  /** Tasks on the board with an open pull request; one cheap query, every minute. */
+  const withOpenPull = () =>
+    db
+      .query<{ id: string }, []>(
+        "SELECT id FROM tasks WHERE archived_at IS NULL AND json_extract(pull_request, '$.state') = 'open'",
+      )
+      .all()
+      .map((row) => row.id);
+
   async function poll(): Promise<void> {
     if (now() < pausedUntil) return;
-    const open = listTasks(db).filter((t) => t.pullRequest?.state === "open");
+    const open = withOpenPull();
     if (open.length === 0) return;
     const found = await token();
-    for (const task of open) {
-      const wait = backoff.get(task.id);
+    for (const taskId of open) {
+      const wait = backoff.get(taskId);
       if (disposed || now() < pausedUntil) return;
       if (wait && now() < wait.nextAt) continue;
       try {
         if (!found) throw new GitHubError("No GitHub token to read the pull request with.");
         const api = gitHub(apiUrl, found);
-        await locked(task.id, () => checkPull(task.id, api));
-        backoff.delete(task.id);
+        await locked(taskId, () => checkPull(taskId, api));
+        backoff.delete(taskId);
       } catch (error) {
         if (error instanceof GitHubError && error.retryAt !== null) {
-          pausedUntil = error.retryAt;
+          // GitHub's limits reset within the hour; a wilder answer is not believed.
+          pausedUntil = Math.min(error.retryAt, now() + RATE_LIMIT_MAX_PAUSE_MS);
           console.warn(`[git] ${error.message}`);
           return;
         }
         const failures = (wait?.failures ?? 0) + 1;
         const delay = Math.min(interval * 2 ** failures, L.PULL_REQUEST_POLL_MAX_MS);
-        backoff.set(task.id, { failures, nextAt: now() + delay });
-        console.warn(
-          `[git] could not read pull request #${task.pullRequest?.number} of task ${task.id}:`,
-          messageOf(error),
-        );
+        backoff.set(taskId, { failures, nextAt: now() + delay });
+        console.warn(`[git] could not read the pull request of task ${taskId}:`, messageOf(error));
       }
     }
   }
@@ -349,6 +358,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
 
   /** One action per task at a time; a second click gets a sentence, not a second push. */
   async function act(taskId: string, fn: () => Promise<Task>): Promise<Task> {
+    if (disposed) throw new HttpError(503, "Vataha is stopping. Try again once it runs.");
     mustTask(taskId);
     if (acting.has(taskId))
       throw conflict("A push or pull request is already running for this task.");
@@ -446,12 +456,13 @@ export function createGitService(deps: GitServiceDeps): GitService {
         if (remote.provider !== "github" || remote.repo === null) {
           throw conflict(
             remote.host === null
-              ? "origin is a folder on this computer, so there is no host to open a pull request on."
+              ? "origin is not on a host Vataha knows, so it cannot open a pull request there."
               : `Pull requests for ${remote.host} come later.`,
           );
         }
         const repo = remote.repo;
         const api = await mustToken();
+        let pushed = false;
         try {
           const base = await api.defaultBranch(repo);
           if (base === workspace.branch) {
@@ -460,6 +471,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
             );
           }
           await pushIfNeeded(workspace, true);
+          pushed = true;
           const draft = pullRequestDraft(task);
           const fields = {
             title: input.title ?? draft.title,
@@ -491,6 +503,15 @@ export function createGitService(deps: GitServiceDeps): GitService {
           };
           return savedOrGone(taskId, readLocal(taskId, pullRequest));
         } catch (error) {
+          // The branch went to origin even though GitHub refused the pull request: show it.
+          if (pushed) {
+            await readLocal(taskId).catch((readError: unknown) =>
+              console.warn(
+                `[git] could not read the git status of task ${taskId}:`,
+                messageOf(readError),
+              ),
+            );
+          }
           throw error instanceof GitHubError ? upstream(error) : error;
         }
       });

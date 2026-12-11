@@ -253,9 +253,14 @@ export async function commitsOnlyIn(
     });
 }
 
-/** Paths in a worktree with changes that are not committed, new files included. */
+/**
+ * Paths in a worktree with changes that are not committed, new files included. Read without
+ * the index lock, so an agent's own `git add` or `git commit` never meets it.
+ */
 export async function uncommittedFiles(worktree: string): Promise<string[]> {
-  const out = await gitOk(worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  const out = await gitOk(worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], {
+    GIT_OPTIONAL_LOCKS: "0",
+  });
   const entries = out.split("\0");
   const paths: string[] = [];
   for (let i = 0; i < entries.length; i++) {

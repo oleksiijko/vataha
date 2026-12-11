@@ -67,6 +67,7 @@ describe("remotes", () => {
     ] as const) {
       expect(await describeRemote(url, resolve)).toEqual({ host, provider: null, repo: null });
     }
+    expect((await describeRemote("https://github.com/../user", resolve)).provider).toBeNull();
     // An https URL is never treated as an ssh alias.
     expect((await describeRemote("https://work/acme/widgets.git", resolve)).provider).toBeNull();
     expect(await describeRemote("/srv/widgets.git", resolve)).toEqual({

@@ -1990,7 +1990,8 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   is installed, never the token; `DELETE /api/github/token` forgets it. See
   Security (section 12).
 - **Status.** `task.git` is `{ state, uncommitted, unpushed, pushed, remote }`,
-  read from git without fetching: when a task leaves `working`, after a push or
+  read from git without fetching and without taking the index lock (an agent's
+  own `git commit` never meets it): when a task leaves `working`, after a push or
   a pull request, on `POST /api/tasks/:id/git/refresh`, and at boot for every
   task with a branch, one task at a time. `unpushed` counts commits past
   origin's copy of the branch (`refs/remotes/origin/<branch>`), or past the
@@ -2006,7 +2007,7 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   with `If-None-Match`, so an unchanged pull request costs no rate limit. A
   failed read doubles that task's wait, up to 15 minutes; a rate-limited answer
   pauses every read until GitHub's reset (`retry-after`, else
-  `x-ratelimit-reset`); saving a token lifts the pause. A refresh reads the
+  `x-ratelimit-reset`, at most an hour); saving a token lifts the pause. A refresh reads the
   state at once. A merged pull request offers Mark done; it never moves the
   card itself.
 - **Tests.** `VATAHA_GITHUB_API_URL` points the core at another GitHub API

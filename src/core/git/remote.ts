@@ -40,16 +40,17 @@ export function parseRemote(url: string): ParsedRemote | null {
 /** The real host behind an ssh alias (`Host work` / `HostName github.com`), or null. */
 export type SshHostname = (alias: string) => Promise<string | null>;
 
-const resolved = new Map<string, Promise<string | null>>();
+const SSH_RESOLVE_CACHE_MS = 5 * 60_000;
+const resolved = new Map<string, { at: number; host: Promise<string | null> }>();
 
 /**
  * `ssh -G` prints the configuration ssh would use for a host without connecting, Include
- * and Match blocks applied. Cached for the core's lifetime, as agetor does: an ssh config
- * does not change under a running session in practice.
+ * and Match blocks applied. Kept five minutes: status reads ask often, an ssh config
+ * rarely changes.
  */
 export const sshHostname: SshHostname = (alias) => {
   const known = resolved.get(alias);
-  if (known) return known;
+  if (known && Date.now() - known.at < SSH_RESOLVE_CACHE_MS) return known.host;
   const lookup = (async () => {
     const ssh = resolveExecutable("ssh");
     if (!ssh || alias.startsWith("-")) return null;
@@ -57,14 +58,15 @@ export const sshHostname: SshHostname = (alias) => {
     const name = run?.code === 0 ? /^hostname\s+(\S+)\s*$/m.exec(run.out)?.[1] : undefined;
     return name && HOSTNAME.test(name.toLowerCase()) ? name.toLowerCase() : null;
   })();
-  resolved.set(alias, lookup);
+  resolved.set(alias, { at: Date.now(), host: lookup });
   return lookup;
 };
 
 /** owner/name of a GitHub repository, when the path is exactly that. */
 function githubRepo(path: string): { owner: string; name: string } | null {
   const [owner, name, ...rest] = path.split("/");
-  return owner && name && rest.length === 0 ? { owner, name } : null;
+  const segment = (s: string | undefined): s is string => !!s && s !== "." && s !== "..";
+  return segment(owner) && segment(name) && rest.length === 0 ? { owner, name } : null;
 }
 
 export interface RemoteInfo extends GitRemote {
