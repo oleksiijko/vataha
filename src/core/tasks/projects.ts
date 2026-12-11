@@ -9,12 +9,13 @@ import {
   newProjectSchema,
   type Project,
   type ProjectPatch,
-  projectPatchSchema,
+  projectPatchRequestSchema,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { NAME_MAX } from "@shared/limits";
 import type { Bus } from "../bus";
-import type { Db } from "../db/db";
+import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import { getProject, insertRow, listProjects, projectToRow } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import { isSameOrInside, realPath, samePath } from "../platform/paths";
@@ -81,14 +82,26 @@ export function updateProject(deps: ProjectDeps, id: string, patch: ProjectPatch
     const locked = deps.commandsLocked?.(project.id) ?? null;
     if (locked) throw new HttpError(409, locked);
   }
-  const next: Project = { ...project, ...patch };
-  db.query(
-    "UPDATE projects SET name = $name, setup_command = $setup_command, check_command = $check_command WHERE id = $id",
-  ).run({
-    id: next.id,
-    name: next.name,
-    setup_command: next.setupCommand,
-    check_command: next.checkCommand,
+  const { expectedRevision, ...changes } = patch;
+  const next: Project = { ...project, ...changes };
+  transaction(db, () => {
+    if (expectedRevision !== undefined) {
+      const revision =
+        db
+          .query<{ revision: number }, [string]>(
+            "SELECT revision FROM project_config WHERE project_id = ?1",
+          )
+          .get(id)?.revision ?? 0;
+      requireRevision(revision, expectedRevision);
+    }
+    db.query(
+      "UPDATE projects SET name = $name, setup_command = $setup_command, check_command = $check_command WHERE id = $id",
+    ).run({
+      id: next.id,
+      name: next.name,
+      setup_command: next.setupCommand,
+      check_command: next.checkCommand,
+    });
   });
   bus.emit("project.updated", { project: next });
   return next;
@@ -115,7 +128,7 @@ export function projectRoutes(deps: ProjectDeps): RouteModule {
       path: "/api/projects/:id",
       handler: async ({ req, params }) => {
         const id = mustProject(params.id).id;
-        return json(updateProject(deps, id, await readBody(req, projectPatchSchema)));
+        return json(updateProject(deps, id, await readBody(req, projectPatchRequestSchema)));
       },
     },
     {

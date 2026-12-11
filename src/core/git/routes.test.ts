@@ -462,8 +462,12 @@ describe("push refusals", () => {
     writeFiles(copyRepo, { ".env.local": "SECRET=1\n" });
     const copying = (await call<Project>("POST", "/api/projects", { path: copyRepo })).body;
     expect(
-      (await call("PUT", `/api/projects/${copying.id}/config`, { copyFiles: [".env.local"] }))
-        .status,
+      (
+        await call("PUT", `/api/projects/${copying.id}/config`, {
+          copyFiles: [".env.local"],
+          expectedRevision: 0,
+        })
+      ).status,
     ).toBe(200);
     const { task, worktree, sessionId } = await startedTask("Uses secrets", copying.id);
     expect(readFileSync(join(worktree, ".env.local"), "utf8")).toBe("SECRET=1\n");

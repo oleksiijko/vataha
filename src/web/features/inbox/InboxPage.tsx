@@ -8,6 +8,7 @@ import type * as React from "react";
 import { useRef, useState } from "react";
 import { Link } from "react-router";
 import { runTaskCommand } from "@/features/board/task-actions";
+import { ConfigReviewCard } from "@/features/project/ConfigReviewCard";
 import { ApiError, api } from "@/lib/api";
 import { applyLocally, queryClient, STATE_KEY } from "@/lib/data";
 import { INBOX_GROUPS, type InboxEntry, type Proposal, useInbox } from "@/lib/inbox";
@@ -25,7 +26,7 @@ import { needsYouEdge, StatusGlyph } from "@/ui/status";
 
 /** Inbox: everything that waits for the user, most urgent first, answerable in place. */
 export function InboxPage() {
-  const { entries, state, setup } = useInbox();
+  const { entries, state, setup, reviews } = useInbox();
   const page = useRef<HTMLDivElement>(null);
   useKeepFocus(page);
   // One element around every state, so the place kept for the keyboard survives them.
@@ -35,7 +36,7 @@ export function InboxPage() {
     </div>
   );
 
-  if (state.isPending) {
+  if (state.isPending || reviews.isPending) {
     return frame(
       <>
         <PageHeader title="Inbox" />
@@ -61,6 +62,17 @@ export function InboxPage() {
     );
   }
 
+  const reviewsFailed = reviews.error ? (
+    <p
+      role="status"
+      className="flex flex-wrap items-center gap-2 px-6 pb-6 text-meta text-muted-foreground"
+    >
+      Configuration reviews could not be loaded.
+      <Button variant="link" size="sm" onClick={() => void reviews.refetch()}>
+        Try again
+      </Button>
+    </p>
+  ) : null;
   const setupFailed = setup.error ? (
     <p className="flex items-center gap-2 px-6 pb-6 text-meta text-muted-foreground" role="status">
       Setup proposals could not be loaded.
@@ -75,9 +87,10 @@ export function InboxPage() {
       <>
         <PageHeader title="Inbox" />
         <p className="flex flex-1 items-center justify-center text-body text-muted-foreground">
-          Nothing needs you.
+          {reviews.error ? "Loaded items need no action." : "Nothing needs you."}
         </p>
         {setupFailed}
+        {reviewsFailed}
       </>,
     );
   }
@@ -112,6 +125,7 @@ export function InboxPage() {
           })}
         </div>
         {setupFailed}
+        {reviewsFailed}
       </div>
     </>,
   );
@@ -132,6 +146,8 @@ function InboxRow({ entry }: { entry: InboxEntry }) {
           </Button>
         </RowFrame>
       );
+    case "config":
+      return <ConfigReviewCard review={entry.review} />;
     case "proposal":
       return <ProposalRow proposal={entry.proposal} />;
     case "room":

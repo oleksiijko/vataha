@@ -20,8 +20,9 @@ test("each real-core group has its own core and never waits on another project",
     ["core-rooms", "http://127.0.0.1:5200", join(root, "rooms")],
     ["core-agents", "http://127.0.0.1:5300", join(root, "agents")],
     ["core-settings", "http://127.0.0.1:5400", join(root, "settings")],
-    ["core-git", "http://127.0.0.1:5500", join(root, "git")],
-    ["core-assembly", "http://127.0.0.1:5600", join(root, "assembly")],
+    ["core-advisor", "http://127.0.0.1:5500", join(root, "advisor")],
+    ["core-git", "http://127.0.0.1:5600", join(root, "git")],
+    ["core-assembly", "http://127.0.0.1:5700", join(root, "assembly")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
@@ -34,9 +35,10 @@ test("each real-core group has its own core and never waits on another project",
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
   // Every core stays off the user's GitHub CLI; only the git specs exercise the fake API.
-  const github = "http://127.0.0.1:5700";
+  const github = "http://127.0.0.1:5800";
   expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
   expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual([
+    github,
     github,
     github,
     github,

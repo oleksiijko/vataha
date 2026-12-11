@@ -1,3 +1,4 @@
+import { apiOf } from "../config/test-api";
 // The setup chat end to end: the real core with the fake engine, which calls MCP tools when a
 // prompt line reads `mcp:<tool> <json>`. Those lines stand in for the agent's own choices.
 
@@ -55,17 +56,7 @@ async function eventually<T>(read: () => T | undefined | Promise<T | undefined>)
 }
 
 function clientOf(core: TestCore) {
-  return async <T>(method: string, path: string, body?: unknown, status = 200): Promise<T> => {
-    const res = await core.api(path, {
-      method,
-      ...(body === undefined
-        ? {}
-        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-    });
-    const text = await res.text();
-    if (res.status !== status) throw new Error(`${method} ${path}: ${res.status} ${text}`);
-    return (text === "" ? null : JSON.parse(text)) as T;
-  };
+  return apiOf(core).request;
 }
 
 /** A prompt line that makes the fake engine call propose_setup. */

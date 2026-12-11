@@ -1,8 +1,16 @@
 import type { Agent, ChangedFile, Engine, Item, Project, Task } from "@shared/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, ChevronRightIcon, CircleAlertIcon, RefreshCwIcon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
-import { Link } from "react-router";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { Link, useSearchParams } from "react-router";
 import { api } from "@/lib/api";
 import { useRoom } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
@@ -114,6 +122,8 @@ const STATUS_LETTER: Record<ChangedFile["status"], { letter: string; word: strin
   };
 
 export function ChangesTab({ task }: { task: Task }) {
+  const [params] = useSearchParams();
+  const requestedFile = params.get("file");
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["task", task.id, "changes"],
@@ -205,7 +215,11 @@ export function ChangesTab({ task }: { task: Task }) {
       <ul className="flex flex-col gap-1">
         {changes.files.map((file) => (
           <li key={file.path}>
-            <FileRow file={file} section={sections.get(file.path) ?? null} />
+            <FileRow
+              file={file}
+              section={sections.get(file.path) ?? null}
+              initiallyOpen={file.path === requestedFile}
+            />
           </li>
         ))}
       </ul>
@@ -213,14 +227,26 @@ export function ChangesTab({ task }: { task: Task }) {
   );
 }
 
-function FileRow({ file, section }: { file: ChangedFile; section: string | null }) {
-  const [open, setOpen] = useState(false);
+function FileRow({
+  file,
+  section,
+  initiallyOpen,
+}: {
+  file: ChangedFile;
+  section: string | null;
+  initiallyOpen: boolean;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (initiallyOpen) row.current?.scrollIntoView({ block: "nearest" });
+  }, [initiallyOpen]);
   const id = useId();
   const rows = useMemo(() => (open && section ? parseFileDiff(section) : []), [open, section]);
   const status = STATUS_LETTER[file.status];
   const slash = file.path.lastIndexOf("/");
   return (
-    <div className="overflow-hidden rounded-md border border-border">
+    <div ref={row} className="overflow-hidden rounded-md border border-border">
       <button
         type="button"
         aria-expanded={open}

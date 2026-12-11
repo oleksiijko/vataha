@@ -1,3 +1,4 @@
+import { type ProjectConfigView, projectConfigInputSchema } from "@shared/config";
 import type { Project } from "@shared/contracts";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -19,9 +20,10 @@ import {
   validateProjectForm,
 } from "@/features/projects/project-form";
 import { api } from "@/lib/api";
-import { applyLocally, useProjects } from "@/lib/data";
+import { applyLocally, useProjectConfig, useProjects } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { sortErrors } from "@/lib/form-errors";
+import { type GuardedAction, useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { CopyButton } from "@/ui/copy-button";
@@ -38,6 +40,7 @@ import { Input } from "@/ui/input";
 import { Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
+import { Textarea } from "@/ui/textarea";
 import { Callout, SectionHeader } from "./parts";
 import { SETTINGS_SECTIONS, settingsHref } from "./sections";
 
@@ -143,6 +146,7 @@ function BackLink() {
 }
 
 function ProjectDetail({ project }: { project: Project }) {
+  const configuration = useProjectConfig(project.id);
   const navigate = useNavigate();
   const [removing, setRemoving] = useState(false);
 
@@ -175,7 +179,32 @@ function ProjectDetail({ project }: { project: Project }) {
         </div>
       </div>
 
-      <ProjectFormView project={project} />
+      <Button variant="outline" className="justify-self-start" asChild>
+        <Link to={`/projects/${project.id}?view=settings`}>Project file, notes and rules</Link>
+      </Button>
+      {configuration.isPending ? (
+        <ListSkeleton rows={4} />
+      ) : configuration.error ? (
+        <ErrorState
+          title="Could not load project settings"
+          description={describeFailure(configuration.error).message}
+          action={
+            <Button variant="outline" onClick={() => void configuration.refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      ) : (
+        <ProjectFormView
+          project={{
+            ...project,
+            setupCommand: configuration.data.effective.setupCommand,
+            checkCommand: configuration.data.effective.checkCommand,
+          }}
+          config={configuration.data}
+          onConfigSaved={() => void configuration.refetch()}
+        />
+      )}
       <Isolation project={project} />
 
       <ConfirmDialog
@@ -204,40 +233,113 @@ const SETUP_DESCRIPTION =
 const CHECK_DESCRIPTION =
   "Runs when an agent finishes, before the task goes to review. If it fails, the agent gets the output and tries again, up to twice.";
 
-function ProjectFormView({ project }: { project: Project }) {
+export function ProjectFormView({
+  project,
+  config,
+  onConfigSaved,
+  actionGuard,
+}: {
+  project: Project;
+  config: ProjectConfigView;
+  onConfigSaved?: () => void;
+  actionGuard?: GuardedAction;
+}) {
+  const localGuard = useGuardedAction();
+  const guard = actionGuard ?? localGuard;
   // The project as the form was filled from it; `project` is the live one.
   const [base, setBase] = useState(project);
+  const [baseConfig, setBaseConfig] = useState(config);
   const [form, setForm] = useState<ProjectForm>(() => formFromProject(project));
   // `form` holds a refusal that names no field.
   const [errors, setErrors] = useState<ProjectFormErrors & { form?: string }>({});
   const [saved, setSaved] = useState(false);
+  const [copyFiles, setCopyFiles] = useState(config.effective.copyFiles.join("\n"));
+  const [baseCopyFiles, setBaseCopyFiles] = useState(copyFiles);
+  const [copyError, setCopyError] = useState<string>();
+  const copyChanged = copyFiles !== baseCopyFiles;
+  const copyChangedElsewhere = config.effective.copyFiles.join("\n") !== baseCopyFiles;
+  const saveError = (error: unknown) => {
+    const message = describeFailure(error).message;
+    if (message.startsWith("copyFiles")) setCopyError(message);
+    const sorted = sortErrors(message, projectFieldOf);
+    const { path: _path, ...fields } = sorted.fields;
+    setErrors({ ...fields, form: sorted.form ?? undefined });
+  };
   const save = useMutation({
-    mutationFn: (patch: NonNullable<ReturnType<typeof toProjectPatch>>) =>
-      api.projects.update(project.id, patch),
+    mutationFn: async (patch: NonNullable<ReturnType<typeof toProjectPatch>>) => {
+      const changesConfig =
+        patch.setupCommand !== undefined || patch.checkCommand !== undefined || copyChanged;
+      const next = changesConfig
+        ? await api.config.update(baseConfig, {
+            ...(patch.setupCommand !== undefined
+              ? { setupCommand: patch.setupCommand ?? undefined }
+              : {}),
+            ...(patch.checkCommand !== undefined
+              ? { checkCommand: patch.checkCommand ?? undefined }
+              : {}),
+            ...(copyChanged
+              ? {
+                  copyFiles: copyFiles
+                    .split("\n")
+                    .map((line) => line.trim())
+                    .filter(Boolean),
+                }
+              : {}),
+          })
+        : config;
+      // These are separate routes. Keep the saved configuration visible if renaming fails.
+      if (changesConfig) {
+        setBaseConfig(next);
+        onConfigSaved?.();
+      }
+      let renamed = project;
+      if (patch.name !== undefined) {
+        try {
+          renamed = await api.projects.update(project.id, { name: patch.name });
+        } catch (error) {
+          if (!changesConfig) throw error;
+          throw new Error(
+            `Commands and copy files were saved, but the name was not: ${describeFailure(error).message}`,
+          );
+        }
+      }
+      if (patch.name !== undefined) applyLocally({ t: "project.updated", project: renamed });
+      return {
+        ...renamed,
+        setupCommand: next.effective.setupCommand,
+        checkCommand: next.effective.checkCommand,
+      };
+    },
+    onSettled: onConfigSaved,
     onMutate: () => setSaved(false),
     onSuccess: (next) => {
-      applyLocally({ t: "project.updated", project: next });
       setBase(next);
       setForm(formFromProject(next));
+      setBaseCopyFiles(copyFiles);
       setSaved(true);
-    },
-    onError: (error) => {
-      const sorted = sortErrors(describeFailure(error).message, projectFieldOf);
-      const { path: _path, ...fields } = sorted.fields;
-      setErrors({ ...fields, form: sorted.form ?? undefined });
     },
   });
 
   const patch = toProjectPatch(form, base);
-  const changedElsewhere = toProjectPatch(formFromProject(project), base) !== null;
+  const changedElsewhere =
+    toProjectPatch(formFromProject(project), base) !== null ||
+    copyChangedElsewhere ||
+    config.revision !== baseConfig.revision;
   const reload = () => {
+    setBaseConfig(config);
+    setCopyFiles(config.effective.copyFiles.join("\n"));
+    setBaseCopyFiles(config.effective.copyFiles.join("\n"));
+    setCopyError(undefined);
     setBase(project);
     setForm(formFromProject(project));
     setErrors({});
     save.reset();
   };
   // Nothing edited here: follow the other window's change (state set during render).
-  if (changedElsewhere && !patch && !save.isPending) {
+  if (changedElsewhere && !patch && !copyChanged && !guard.busy) {
+    setBaseConfig(config);
+    setCopyFiles(config.effective.copyFiles.join("\n"));
+    setBaseCopyFiles(config.effective.copyFiles.join("\n"));
     setBase(project);
     setForm(formFromProject(project));
   }
@@ -250,8 +352,16 @@ function ProjectFormView({ project }: { project: Project }) {
   const submit = () => {
     const found = validateProjectForm(form);
     setErrors(found);
-    if (Object.values(found).some(Boolean) || !patch) return;
-    save.mutate(patch);
+    const parsed = projectConfigInputSchema.safeParse({
+      copyFiles: copyFiles
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean),
+    });
+    setCopyError(parsed.success ? undefined : parsed.error.issues[0]?.message);
+    if (!parsed.success) return;
+    if (Object.values(found).some(Boolean) || (!patch && !copyChanged)) return;
+    void guard.run(() => save.mutateAsync(patch ?? {}), saveError);
   };
 
   return (
@@ -264,7 +374,7 @@ function ProjectFormView({ project }: { project: Project }) {
         submit();
       }}
     >
-      <fieldset disabled={save.isPending} className="grid gap-4">
+      <fieldset disabled={guard.busy} className="grid gap-4">
         <Field id="project-detail-name" label="Name" error={errors.name}>
           <Input
             {...fieldControlProps("project-detail-name", errors.name)}
@@ -273,11 +383,16 @@ function ProjectFormView({ project }: { project: Project }) {
             autoComplete="off"
           />
         </Field>
+        <div className="flex items-center gap-2 font-medium text-ui">
+          Commands
+          <Hint label="About project commands">
+            {SETUP_DESCRIPTION} {CHECK_DESCRIPTION}
+          </Hint>
+        </div>
         <CommandField
           id="project-setup"
           label="Setup command"
           labelNote="Optional"
-          hint={SETUP_DESCRIPTION}
           error={errors.setupCommand}
           value={form.setupCommand}
           onChange={(value) => set("setupCommand", value)}
@@ -286,13 +401,30 @@ function ProjectFormView({ project }: { project: Project }) {
           id="project-check"
           label="Check command"
           labelNote="Optional"
-          hint={CHECK_DESCRIPTION}
           error={errors.checkCommand}
           value={form.checkCommand}
           onChange={(value) => set("checkCommand", value)}
         />
+        <Field
+          id="project-copy-files"
+          label="Copy files"
+          labelNote="One pattern per line"
+          error={copyError}
+        >
+          <Textarea
+            {...fieldControlProps("project-copy-files", copyError)}
+            rows={3}
+            className="font-mono text-mono"
+            value={copyFiles}
+            onChange={(event) => {
+              setCopyFiles(event.target.value);
+              setCopyError(undefined);
+              setSaved(false);
+            }}
+          />
+        </Field>
       </fieldset>
-      {changedElsewhere && patch && (
+      {changedElsewhere && (patch || copyChanged) && (
         <Callout tone="warning" className="flex flex-wrap items-center justify-between gap-2">
           <p>This project was changed in another window.</p>
           <Button type="button" variant="outline" size="sm" onClick={reload}>
@@ -312,17 +444,17 @@ function ProjectFormView({ project }: { project: Project }) {
             </span>
           ) : saved ? (
             <span className="text-muted-foreground">Saved.</span>
-          ) : !patch ? (
+          ) : !patch && !copyChanged ? (
             <span className="text-muted-foreground">No changes to save.</span>
           ) : null}
         </p>
-        {patch && (
+        {(patch || copyChanged) && (
           <Button type="button" variant="ghost" onClick={reload}>
             Discard changes
           </Button>
         )}
-        <Button type="submit" disabled={!patch || save.isPending}>
-          {save.isPending ? "Saving…" : "Save"}
+        <Button type="submit" disabled={(!patch && !copyChanged) || guard.busy}>
+          {guard.busy ? "Saving…" : "Save"}
         </Button>
       </div>
     </form>

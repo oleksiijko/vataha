@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ProjectConfigView } from "@shared/config";
 import type { Agent, Assembly, Project, Task } from "@shared/contracts";
 import { getTask, getTaskSession, listItems, listTasks } from "../db/rows";
 import { fakeEngine, fakeExecEngine } from "../engines/registry";
@@ -213,6 +214,9 @@ test("a red base is checked once and holds all parts until checks_mode changes",
     `const fs = require('node:fs'); const count = ${JSON.stringify(count)}; fs.writeFileSync(count, String(fs.existsSync(count) ? Number(fs.readFileSync(count)) + 1 : 1)); process.exit(fs.readFileSync(${JSON.stringify(flag)}, 'utf8') === 'pass' ? 0 : 1);`,
   );
   await h.call("PATCH", `/api/projects/${h.project.id}`, {
+    expectedRevision: (
+      await h.call<ProjectConfigView>("GET", `/api/projects/${h.project.id}/config`)
+    ).revision,
     checkCommand: `"${process.execPath}" "${script}"`,
   });
   const assembly = await h.create({ start: true });
@@ -238,6 +242,9 @@ test("creation copies files and runs setup before checking the detached integrat
   await commitAll(h.repo, "Ignore setup output");
   writeFiles(h.repo, { "local-config.txt": "pass" });
   await h.call("PUT", `/api/projects/${h.project.id}/config`, {
+    expectedRevision: (
+      await h.call<ProjectConfigView>("GET", `/api/projects/${h.project.id}/config`)
+    ).revision,
     copyFiles: ["local-config.txt"],
     setupCommand: bunLine("require('node:fs').writeFileSync('ready.txt', 'ready')"),
     checkCommand: bunLine(
@@ -457,6 +464,9 @@ test("the real prompt queue holds during landing and carries contract changes wi
     `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(entered)}, 'yes'); const check = () => { if (fs.readFileSync(${JSON.stringify(flag)}, 'utf8') === 'pass') process.exit(0); setTimeout(check, 10); }; check();`,
   );
   await h.call("PATCH", `/api/projects/${h.project.id}`, {
+    expectedRevision: (
+      await h.call<ProjectConfigView>("GET", `/api/projects/${h.project.id}/config`)
+    ).revision,
     checkCommand: `"${process.execPath}" "${script}"`,
   });
   writeFiles(part.worktreePath, { "api.ts": "export const value = 1;\n" });
@@ -533,6 +543,9 @@ for (const action of ["delete", "archive", "refused delete"] as const) {
       `const fs=require('node:fs'); fs.writeFileSync(${JSON.stringify(entered)}, 'yes'); setInterval(() => { if(fs.readFileSync(${JSON.stringify(flag)}, 'utf8') === 'pass') process.exit(0) }, 10)`,
     );
     await h.call("PATCH", `/api/projects/${h.project.id}`, {
+      expectedRevision: (
+        await h.call<ProjectConfigView>("GET", `/api/projects/${h.project.id}/config`)
+      ).revision,
       checkCommand: `"${process.execPath}" "${script}"`,
     });
     writeFiles(task.worktreePath, { "new.ts": "new\n" });

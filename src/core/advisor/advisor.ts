@@ -2,6 +2,7 @@
 // ADVISOR_CACHE_MS per project and period, and changes something only when the user applies
 // a tip. A task's status change, an agent edit or a project edit drops the cached answers.
 
+import { rulesCannotStop as rulesCannotStopMessage } from "@shared/config-display";
 import {
   type AdvisorDays,
   type AdvisorView,
@@ -148,6 +149,8 @@ export function createAdvisor(deps: {
   checkCommandOf?: (project: Project) => string | null;
   /** Whether the agent's engine, with its driver in use, follows project rules; yes when omitted. */
   followsRules?: (agent: Agent) => boolean;
+  /** The engine name for a refusal when its driver changed after the tip was shown. */
+  engineLabelOf?: (agent: Agent) => string;
   /** Whether a project's rules in force refuse anything; no when omitted. */
   hasDenyRule?: (projectId: string) => boolean;
 }): Advisor {
@@ -342,6 +345,12 @@ export function createAdvisor(deps: {
       if (!getAgent(db, tip.subject)) throw new HttpError(404, "No such agent.");
       // Recomputed now, not read from the cache: the record may have changed since it was shown.
       const record = computeRecords().get(tip.subject);
+      if (record?.rulesCannotStop) {
+        throw new HttpError(
+          409,
+          rulesCannotStopMessage(deps.engineLabelOf?.(record.agent) ?? record.agent.engineId),
+        );
+      }
       const current = record ? earnedAutonomy(record) : null;
       if (!record || !current || current.action.type !== "set_agent_autonomy") {
         throw new HttpError(409, "This tip no longer holds; the agent's record has changed.");

@@ -1,7 +1,7 @@
 import type { Task, TaskStatus } from "@shared/contracts";
 import { ChevronsUpDown, PanelLeftClose, PanelLeftOpen, Plus } from "lucide-react";
 import type * as React from "react";
-import { NavLink } from "react-router";
+import { Link, NavLink } from "react-router";
 import { setCurrentProjectId, useCurrentProject } from "@/lib/current-project";
 import { useProjects, useStateQuery, useTasks } from "@/lib/data";
 import { useInboxCount } from "@/lib/inbox";
@@ -210,6 +210,11 @@ function ProjectSwitcher({ rail }: { rail: boolean }) {
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
           </>
+        )}
+        {current && (
+          <DropdownMenuItem asChild>
+            <Link to={`/projects/${current.id}`}>Project notes</Link>
+          </DropdownMenuItem>
         )}
         <DropdownMenuItem onSelect={openAddProject}>
           <Plus />

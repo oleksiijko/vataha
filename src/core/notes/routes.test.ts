@@ -119,6 +119,111 @@ describe("project notes over HTTP", () => {
   const mcp = (tool: string, args: unknown) => `mcp:${tool} ${JSON.stringify(args)}`;
   const notesOf = (project: Project, query = "") =>
     call<NoteView[]>("GET", `/api/projects/${project.id}/notes${query}`);
+
+  test("agents read revisions and cannot overwrite a user edit with an older note", async () => {
+    const project = await newProject({}, false);
+    const note = await call<NoteView>(
+      "POST",
+      `/api/projects/${project.id}/notes`,
+      {
+        kind: "decision",
+        title: "Shared decision",
+        body: "Original",
+      },
+      201,
+    );
+    await call("PATCH", `/api/notes/${note.id}`, {
+      body: "User correction",
+      expectedRevision: note.revision,
+    });
+    const said = await runTask(
+      project,
+      [
+        mcp("note_list", {}),
+        mcp("note_update", {
+          id: note.id,
+          expectedRevision: note.revision,
+          body: "Stale agent draft",
+        }),
+        mcp("note_add", { kind: "decision", title: "shared DECISION", body: "Replacement" }),
+      ].join("\n"),
+    );
+    expect(said).toContain(`id=${note.id} revision=2`);
+    expect(said).toContain(
+      "This changed since you opened it. Reload to see the latest. Read the note again with note_list, then retry.",
+    );
+    expect(said).toContain("A note with this title already exists.");
+    expect((await notesOf(project))[0]?.body).toBe("User correction");
+    const current = (await notesOf(project))[0];
+    if (!current) throw new Error("The shared note disappeared");
+    const updated = await runTask(
+      project,
+      mcp("note_update", {
+        id: current.id,
+        expectedRevision: current.revision,
+        body: "Agent correction",
+      }),
+    );
+    expect(updated).toContain("Updated the note");
+    expect(
+      await failure(
+        "PATCH",
+        `/api/notes/${current.id}`,
+        { body: "Stale user draft", expectedRevision: current.revision },
+        409,
+      ),
+    ).toBe("This changed since you opened it. Reload to see the latest.");
+    expect((await notesOf(project))[0]?.body).toBe("Agent correction");
+  });
+
+  test("an agent update requires a revision and cannot reach another project's note", async () => {
+    const owner = await newProject({}, false);
+    const other = await newProject({}, false);
+    const note = await call<NoteView>(
+      "POST",
+      `/api/projects/${owner.id}/notes`,
+      {
+        kind: "decision",
+        title: "Private to this project",
+        body: "Kept",
+      },
+      201,
+    );
+    const missingRevision = await runTask(
+      owner,
+      mcp("note_update", { id: note.id, body: "Unguarded" }),
+    );
+    expect(missingRevision).toContain("expectedRevision");
+    const outside = await runTask(
+      other,
+      mcp("note_update", { id: note.id, expectedRevision: note.revision, body: "Wrong project" }),
+    );
+    expect(outside).toContain("No such note in this project.");
+    expect(await notesOf(owner)).toMatchObject([{ body: "Kept", revision: note.revision }]);
+  });
+
+  test("removing a note's source task advances its revision", async () => {
+    const project = await newProject({}, false);
+    const { taskId } = await runTaskItems(
+      project,
+      mcp("note_add", { kind: "decision", title: "Keep after task", body: "Kept" }),
+    );
+    const note = (await notesOf(project))[0];
+    if (!note) throw new Error("The agent did not create its note");
+    expect(note.sourceTaskId).toBe(taskId);
+    await call("DELETE", `/api/tasks/${taskId}`, undefined, 204);
+    const current = (await notesOf(project))[0];
+    expect(current?.sourceTaskId).toBeNull();
+    expect(current?.revision).toBeGreaterThan(note.revision);
+    expect(
+      await failure(
+        "PATCH",
+        `/api/notes/${note.id}`,
+        { expectedRevision: note.revision, body: "Stale" },
+        409,
+      ),
+    ).toBe("This changed since you opened it. Reload to see the latest.");
+  });
   /** The notes section of the preamble an echo-prompt task received. */
   const section = (echoed: string) => {
     const start = echoed.indexOf("What earlier work established");
@@ -161,7 +266,7 @@ describe("project notes over HTTP", () => {
     expect(said).toMatch(/mcp:note_add error -> .*A fact needs at least one file in refs/);
     expect(said).toContain("README.md has 1 line, so line 9 does not exist.");
     expect(said).toMatch(
-      /mcp:note_list -> Project notes[\s\S]*--- BEGIN project notes ([0-9a-f]{8}) ---\n\[fact\] The entry point is src\/a\.ts \(src\/a\.ts:2\)\n {2}Everything starts on line 2\.\n--- END project notes \1 ---/,
+      /mcp:note_list -> Project notes[\s\S]*--- BEGIN project notes ([0-9a-f]{8}) ---\n\[fact\] The entry point is src\/a\.ts \(src\/a\.ts:2\) \[id=[a-z0-9]+ revision=1\]\n {2}Everything starts on line 2\.\n--- END project notes \1 ---/,
     );
     expect(said).toContain("mcp:note_list -> No notes match.");
 
@@ -287,7 +392,7 @@ describe("project notes over HTTP", () => {
     );
   });
 
-  test("the user creates, replaces, edits and deletes notes", async () => {
+  test("the user creates, refuses duplicates, edits and deletes notes", async () => {
     const project = await newProject({ "src/x.ts": "x\ny\n" }, true);
     const base = `/api/projects/${project.id}/notes`;
     const created = await call<NoteView>(
@@ -302,7 +407,12 @@ describe("project notes over HTTP", () => {
       201,
     );
     expect(created).toMatchObject({ author: "user", sourceTaskId: null, freshness: "fresh" });
-    const replaced = await call<NoteView>("POST", base, {
+    expect(await failure("POST", base, { kind: "module", title: "what SRC is" }, 409)).toBe(
+      "A note with this title already exists.",
+    );
+    const replaced = await call<NoteView>("PATCH", `/api/notes/${created.id}`, {
+      expectedRevision: created.revision,
+      refs: [],
       kind: "module",
       title: "what SRC is",
       body: "All of it.",
@@ -333,6 +443,7 @@ describe("project notes over HTTP", () => {
     ).toBe("No such project.");
 
     const edited = await call<NoteView>("PATCH", `/api/notes/${created.id}`, {
+      expectedRevision: replaced.revision,
       kind: "fact",
       refs: [{ path: "src/x.ts", line: 2 }],
     });
@@ -341,16 +452,21 @@ describe("project notes over HTTP", () => {
       await failure(
         "PATCH",
         `/api/notes/${created.id}`,
-        { refs: [{ path: "src/x.ts", line: 3 }] },
+        { expectedRevision: edited.revision, refs: [{ path: "src/x.ts", line: 3 }] },
         400,
       ),
     ).toContain("line 3 does not exist");
-    expect(await failure("PATCH", `/api/notes/${created.id}`, {}, 400)).toContain(
-      "Nothing to update",
-    );
+    expect(
+      await failure(
+        "PATCH",
+        `/api/notes/${created.id}`,
+        { expectedRevision: edited.revision },
+        400,
+      ),
+    ).toContain("Nothing to update");
     expect((await notesOf(project, "?query=all%20of")).map((n) => n.id)).toEqual([created.id]);
 
-    await call("DELETE", `/api/notes/${created.id}`, undefined, 204);
+    await call("DELETE", `/api/notes/${created.id}`, { expectedRevision: edited.revision }, 204);
     expect(await notesOf(project)).toEqual([]);
     expect(await failure("DELETE", `/api/notes/${created.id}`, undefined, 404)).toBe(
       "No such note.",
@@ -532,8 +648,11 @@ describe("project notes over HTTP", () => {
     expect(await failure("POST", base, { kind: "decision", title: "One more" }, 409)).toContain(
       `already has ${NOTES_PER_PROJECT_MAX} notes`,
     );
-    // Replacing a note never needs room.
-    const replaced = await call<NoteView>("POST", base, {
+    // Editing an existing note never needs room.
+    const existing = (await notesOf(project)).find((note) => note.title === "Note 7");
+    if (!existing) throw new Error("Missing seeded note");
+    const replaced = await call<NoteView>("PATCH", `/api/notes/${existing.id}`, {
+      expectedRevision: existing.revision,
       kind: "decision",
       title: "NOTE 7",
       body: "new",
