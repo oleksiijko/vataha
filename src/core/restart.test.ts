@@ -51,9 +51,13 @@ async function boot(dataDir: string) {
         return text ? JSON.parse(text) : null;
       },
       async stop() {
+        const exitedOnItsOwn = proc.exitCode !== null || proc.signalCode !== null;
         await stopProcessTree(proc, 2_000);
         const stderr = await errors;
-        if (proc.exitCode && !proc.signalCode) throw new Error(stderr);
+        // taskkill /F always leaves exit code 1 on Windows, so only an exit before stop() or a
+        // failing POSIX shutdown (an exit code without a signal) means the core broke.
+        const failedShutdown = process.platform !== "win32" && !proc.signalCode;
+        if (proc.exitCode && (exitedOnItsOwn || failedShutdown)) throw new Error(stderr);
       },
     };
   } catch (error) {
