@@ -23,6 +23,8 @@ function task(n: number, patch: Partial<Task> = {}): Task {
     worktreePath: null,
     roomId: null,
     flowBlockId: null,
+    git: null,
+    pullRequest: null,
     usage: null,
     createdAt: 1_000,
     updatedAt: 1_000,

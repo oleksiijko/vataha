@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { ApiError, api } from "./api";
 import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
-import { applyFrame, mergeFlowRunView, StateLoader } from "./store";
+import { applyFrameRemembering, mergeFlowRunView, StateLoader } from "./store";
 
 /**
  * The client store: one TanStack Query cache. `["state"]` holds `GET /api/state` and live
@@ -29,7 +29,9 @@ export const queryClient = new QueryClient({
 });
 
 export const STATE_KEY = ["state"] as const;
-const loader = new StateLoader();
+/** Every frame and action answer goes through here: a deleted task never comes back. */
+const applyLive = applyFrameRemembering(new Set());
+const loader = new StateLoader(applyLive);
 const loadState = ({ signal }: { signal: AbortSignal }) => loader.load(() => api.state(signal));
 
 /**
@@ -55,7 +57,7 @@ const LIVE_WAIT_MS = 2_000;
 export function connectStore(client: QueryClient = queryClient): () => void {
   const unsubscribe = subscribe((frame) => {
     loader.record(frame);
-    client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
+    client.setQueryData<State>(STATE_KEY, (state) => (state ? applyLive(state, frame) : state));
     if (frame.t === "flow_run.updated") {
       rememberFlowRun(frame.run, client);
       // A frame may arrive while the initial event read is in flight.
@@ -114,7 +116,7 @@ export function applyLocally(frame: BusEventFrame, client: QueryClient = queryCl
     rememberFlowRun(frame.run, client);
     void client.invalidateQueries({ queryKey: ["flow-runs"] });
   }
-  client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
+  client.setQueryData<State>(STATE_KEY, (state) => (state ? applyLive(state, frame) : state));
 }
 
 function useAppState<T>(select: (state: State) => T) {

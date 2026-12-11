@@ -23,6 +23,9 @@ export interface CreateTaskInput extends NewTask {
 /** What the flow runner sets on a flow card; nothing else changes a flow card's status. */
 export type FlowCardChange = Pick<Task, "status" | "attention" | "activity">;
 
+/** What the git service (section 21) sets on a task; it changes nothing else. */
+export type GitChange = Partial<Pick<Task, "git" | "pullRequest">>;
+
 /** How a setup command ended: `reason` is one line, `report` the notice with the output tail. */
 export type SetupRun =
   | { status: "done" | "stopped" }
@@ -93,6 +96,8 @@ export interface TaskService {
   setUpWorkspace(taskId: string, signal: AbortSignal): Promise<SetupRun>;
   /** Sets a flow card's status. */
   setFlowCard(taskId: string, change: FlowCardChange): Task;
+  /** Saves a task's git status or pull request. */
+  setGit(taskId: string, change: GitChange): Task;
   /**
    * Stops a block task that has a worktree of its own and deletes that worktree and its
    * branch. The task and its history stay.

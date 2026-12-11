@@ -124,6 +124,8 @@ const task: Task = {
   worktreePath: "/data/worktrees/x",
   roomId: room.id,
   flowBlockId: null,
+  git: null,
+  pullRequest: null,
   usage: null,
   createdAt: T,
   updatedAt: T,

@@ -40,6 +40,11 @@ test("branchName is a safe vataha/ branch with the id's start", () => {
   expect(branchName("Ünïcödé ~^:? .lock", "zzzzzz000000")).toBe("vataha/unicode-lock-zzzzzz");
   expect(branchName("!!!", "abcdefghijkl")).toBe("vataha/task-abcdef");
   expect(branchName("a".repeat(80), "abcdefghijkl")).toBe(`vataha/${"a".repeat(32)}-abcdef`);
+  // The slug is letters, digits and dashes: never a backtick or a shell character.
+  expect(branchName("Use `rm -rf` and $(x) 'quotes'", "abcdefghijkl")).toBe(
+    "vataha/use-rm-rf-and-x-quotes-abcdef",
+  );
+  expect(branchName("```", "abcdefghijkl")).toBe("vataha/task-abcdef");
 });
 
 describe("crewPreamble", () => {

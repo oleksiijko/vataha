@@ -1,9 +1,46 @@
 import { CopyButton } from "@/ui/copy-button";
 import { Truncated } from "@/ui/layout";
 
-/** `text` split on backtick spans: odd parts are code. An unpaired backtick stays as text. */
+/**
+ * `text` split on code spans: odd parts are code. As in Markdown, a span opens on a run of
+ * backticks and closes on the next run of the same length, within the line; one space on
+ * each side is padding. A run that never closes stays as text.
+ */
 export function codeSpans(text: string): string[] {
-  return text.split(/`([^`\n]+)`/);
+  const parts: string[] = [];
+  let plain = "";
+  let at = 0;
+  while (at < text.length) {
+    const open = text.indexOf("`", at);
+    if (open === -1) break;
+    const fence = /^`+/.exec(text.slice(open))?.[0] ?? "`";
+    const close = closingRun(text, open + fence.length, fence.length);
+    if (close === -1) {
+      plain += text.slice(at, open + fence.length);
+      at = open + fence.length;
+      continue;
+    }
+    let code = text.slice(open + fence.length, close);
+    if (code.length > 1 && code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") {
+      code = code.slice(1, -1);
+    }
+    parts.push(plain + text.slice(at, open), code);
+    plain = "";
+    at = close + fence.length;
+  }
+  parts.push(plain + text.slice(at));
+  return parts;
+}
+
+/** Where a run of exactly `length` backticks starts at or after `from` on the same line, or -1. */
+function closingRun(text: string, from: number, length: number): number {
+  const runs = /`+|\n/g;
+  runs.lastIndex = from;
+  for (let match = runs.exec(text); match; match = runs.exec(text)) {
+    if (match[0] === "\n") return -1;
+    if (match[0].length === length) return match.index;
+  }
+  return -1;
 }
 
 /**

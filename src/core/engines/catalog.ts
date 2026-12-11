@@ -9,7 +9,7 @@ import type {
 } from "@shared/contracts";
 import pkg from "../../../package.json" with { type: "json" };
 import { isInside } from "../platform/paths";
-import { OWN_PROCESS_GROUP, resolveExecutable, stopProcessTree } from "../platform/process";
+import { resolveExecutable, runFor } from "../platform/process";
 import { isRecord, str } from "./exec/common";
 
 /** How long model discovery may take before the curated list is used. */
@@ -307,48 +307,6 @@ export function versionProblem(
 }
 
 // ─── Discovery ───────────────────────────────────────────────────────────────────────────
-
-/** Runs a child with a deadline: its exit code and stdout, or null when it could not run in time. */
-async function runFor(
-  argv: string[],
-  env: Record<string, string | undefined>,
-  timeoutMs: number,
-  converse?: (stdin: Bun.FileSink, stdout: ReadableStream<Uint8Array>) => Promise<string | null>,
-): Promise<{ code: number; out: string } | null> {
-  let proc: Bun.Subprocess<"pipe", "pipe", "ignore">;
-  try {
-    proc = Bun.spawn(argv, {
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "ignore",
-      env,
-      detached: OWN_PROCESS_GROUP,
-    });
-  } catch {
-    return null;
-  }
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    stopProcessTree(proc, 0).catch((error: unknown) => {
-      console.error(`[engines] stopping \`${argv.join(" ")}\` failed:`, error);
-    });
-  }, timeoutMs);
-  try {
-    if (converse) {
-      const out = await converse(proc.stdin, proc.stdout);
-      await stopProcessTree(proc, 500);
-      return out === null || timedOut ? null : { code: 0, out };
-    }
-    proc.stdin.end();
-    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-    return timedOut ? null : { code, out };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /** Talks to Codex's app-server: initialize, then every page of `model/list` (as JSON). */
 async function codexAppServer(stdin: Bun.FileSink, stdout: ReadableStream<Uint8Array>) {

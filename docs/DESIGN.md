@@ -340,6 +340,12 @@ As built (ui-board), and why it differs:
   button pressed ("Could not retry the task").
 - At 390 px the shell keeps its 1024 px minimum (section 4), so the page
   scrolls sideways there; the dialogs fit the window.
+- A card whose branch is committed, pushed, in an open or merged pull
+  request, or diverged carries a git chip on line 2 ("Committed", "PR #12",
+  "Merged"…), with the state in a sentence on hover and for screen readers
+  ("Committed; 2 commits not pushed"). Merged is success, diverged warning, the
+  rest neutral. The hover card adds a Git row. A card with uncommitted files or
+  no changes has no chip: Review already says it needs a look.
 
 ### Task — chat
 
@@ -447,6 +453,34 @@ December 2026):
   with none of its own (localStorage).
 - **The page's code loads on first visit.** It carries the Markdown renderer;
   the app shows the task skeleton while it loads.
+- **Git is a section at the top of Changes**, not a tab: review the diff,
+  then commit, push or open a pull request in the same place. It shows the
+  status in words ("Uncommitted changes (3 files)", "Committed (2 not
+  pushed)", "PR #12 open"; "Not read yet" before a read comes back, "No branch
+  to read" after one finds none), the pull request's link, and the actions the
+  state offers, the first one primary: Commit (asks the agent), then Open pull
+  request on GitHub or Push elsewhere. Mark done, once the pull request is
+  merged, is secondary here: the header's is the primary one. An archived task
+  offers none. A diverged branch offers nothing but its command to copy;
+  Vataha never force-pushes. A refusal (a 4xx, or a 502 carrying git's or
+  GitHub's reason) shows the core's sentence under the buttons, its commands
+  as code to copy. "Read git again" refreshes it and says why it waits while
+  another git action runs; its "GitHub could not be read" note lasts until the
+  next read comes back. Buttons stay focusable while an action runs, and focus
+  stays in the section when the pressed one goes.
+- **The pull request dialog** starts from the core's draft (title, prompt,
+  base) with every field editable; the form is seeded once, so a later re-read
+  (a reconnect) never replaces what was typed, and the "could not be
+  prepared" view shows only when there is no draft at all. While it runs it
+  lists its two steps: push the branch (marked "already on GitHub" when origin
+  has every commit) and open the pull request. A refusal shows under the step
+  it stopped, its commands as code; only the open step's refusals about the
+  base land under "Merge into", and GitHub's link to Settings → GitHub. It
+  cannot be closed mid-step, and ends on "View on GitHub", focused once. A
+  task archived while it is open turns it into "This task was archived" with
+  only Close. A draft the core refuses (no token) says how to sign in and
+  links to Settings → GitHub. The task page owns it, so it stays open when the
+  inspector turns into a sheet.
 
 ### Rooms
 
@@ -729,9 +763,9 @@ As built (ui-rooms), and why it differs:
 **As built** (`src/web/features/settings/`, `/settings?section=…&project=<id>`).
 Where the screen differs from the above, and why:
 
-- Sections are General, Engines, Connections and Projects. There is no About
-  section: the version is a row in General. Rules and limits are not built
-  yet; they join the section list (`SETTINGS_SECTIONS`) when they are.
+- Sections are General, Engines, Connections, Projects and GitHub. There is
+  no About section: the version is a row in General. Rules and limits are not
+  built yet; they join the section list (`SETTINGS_SECTIONS`) when they are.
 - General shows a **default agent**, not a default engine: the core keeps only
   `defaultAgentId`, and a new task takes the agent of the last task first.
   The data folder row shows the folder the core reports in `GET /api/state`.
@@ -770,6 +804,12 @@ Where the screen differs from the above, and why:
   against every surface; `--border` was too faint for a control.
 - At 390 px the shell's 1024 px minimum width applies, so the page scrolls
   sideways; the dialogs fit.
+- **GitHub** says where the next pull request takes its token from ("Using
+  gh's sign-in", "Using a saved token", "Not signed in", with what to run) and
+  takes a token in a write-only field: once saved it is never shown again, and
+  Forget asks first. In a narrow window the field takes the row and the
+  buttons wrap below it. A `?` says which permissions a token needs; one line says
+  that a fork's origin opens the pull request inside the fork.
 
 ## 6. Help system
 

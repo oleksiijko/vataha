@@ -50,7 +50,10 @@ export function SettingRow({ label, description, children, below, className }: S
           <div className="flex items-center gap-1.5 font-medium text-ui">{label}</div>
           {description && <div className="text-meta text-muted-foreground">{description}</div>}
         </div>
-        <div className="flex min-w-0 shrink-0 items-center gap-2">{children}</div>
+        {/* Capped at the row, so a wide control wraps in a narrow window instead of spilling. */}
+        <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">
+          {children}
+        </div>
       </div>
       {below && <div className="mt-2">{below}</div>}
     </div>

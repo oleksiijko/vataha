@@ -111,6 +111,8 @@ export function seeder(db: Db) {
         worktreePath: null,
         roomId: null,
         flowBlockId: null,
+        git: null,
+        pullRequest: null,
         usage: null,
         createdAt,
         updatedAt: createdAt,
