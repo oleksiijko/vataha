@@ -1,5 +1,3 @@
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page } from "@playwright/test";
 import type {
@@ -13,7 +11,7 @@ import type {
   TaskStatus,
 } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
-import { openApp, token } from "./support";
+import { openApp, tempDir, token } from "./support";
 
 /**
  * Fixtures for the Rooms and Agents specs: a crew state with engines and rooms in every
@@ -327,7 +325,7 @@ export function core(request: APIRequestContext) {
     unique,
     project: () =>
       call<Project>("POST", "/api/projects", {
-        path: mkdtempSync(join(tmpdir(), "vataha-e2e-project-")),
+        path: tempDir("project-"),
       }),
     agent: (name: string) =>
       call<Agent>("POST", "/api/agents", { name, engineId: "fake", autonomy: "free" }),

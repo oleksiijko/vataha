@@ -10,6 +10,21 @@ function focusTarget(row: HTMLElement): HTMLElement | null {
   return row.matches(FOCUSABLE) ? row : row.querySelector<HTMLElement>(FOCUSABLE);
 }
 
+const shown = (element: Element | null): element is HTMLElement =>
+  element instanceof HTMLElement && element.isConnected && element.getClientRects().length > 0;
+
+/**
+ * Where focus goes when no row is left: the heading of the section the row was in, else
+ * that section, else the page heading, else the list's container. Never the page body.
+ */
+function placeWithoutRows(root: HTMLElement, section: HTMLElement | null): HTMLElement {
+  const heading = section?.querySelector("h2, h3") ?? null;
+  if (shown(heading)) return heading;
+  if (shown(section)) return section;
+  const page = root.querySelector("h1") ?? document.querySelector("main h1");
+  return shown(page) ? page : root;
+}
+
 /** Focuses `target`, making a row or heading focusable from script first. */
 function land(target: HTMLElement): true {
   if (!target.matches(FOCUSABLE) && !target.hasAttribute("tabindex")) target.tabIndex = -1;
@@ -23,7 +38,8 @@ function land(target: HTMLElement): true {
  * move (marked done). Rows carry `data-focus-row="<key>"`. When the focused control is gone
  * and focus fell to the page, it lands on its row if the row stayed (its buttons went), on
  * the same row if it only moved, else on the row now in its place, else the one before it,
- * else the page heading. `container` must stay mounted while the list comes and goes.
+ * else the heading of the section it was in (`placeWithoutRows`). `container` must stay
+ * mounted while the list comes and goes.
  *
  * Returns `restore`, for a dialog closing after its row went: there is nothing to return to.
  * It answers whether it moved focus.
@@ -34,6 +50,7 @@ export function useKeepFocus(container: RefObject<HTMLElement | null>): () => bo
     index: number;
     row: HTMLElement;
     focused: HTMLElement;
+    section: HTMLElement | null;
   } | null>(null);
 
   const restore = useCallback(() => {
@@ -48,7 +65,7 @@ export function useKeepFocus(container: RefObject<HTMLElement | null>): () => bo
       rows.find((candidate) => candidate.dataset.focusRow === place.key) ??
       rows[place.index] ??
       rows[place.index - 1];
-    const target = row ? focusTarget(row) : root.querySelector<HTMLElement>("h1");
+    const target = row ? focusTarget(row) : placeWithoutRows(root, place.section);
     return target ? land(target) : false;
   }, [container]);
 
@@ -62,7 +79,13 @@ export function useKeepFocus(container: RefObject<HTMLElement | null>): () => bo
           : null;
       const key = row?.dataset.focusRow;
       if (row && key && event.target instanceof HTMLElement) {
-        last.current = { key, index: rowsIn(root).indexOf(row), row, focused: event.target };
+        last.current = {
+          key,
+          index: rowsIn(root).indexOf(row),
+          row,
+          focused: event.target,
+          section: row.closest<HTMLElement>("section"),
+        };
       }
     };
     // Any change inside the list may have removed the focused control, dropping focus to the

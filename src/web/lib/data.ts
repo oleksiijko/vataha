@@ -1,5 +1,11 @@
 import type { BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
-import { QueryClient, useQuery } from "@tanstack/react-query";
+import {
+  onlineManager,
+  type Query,
+  QueryClient,
+  type QueryFilters,
+  useQuery,
+} from "@tanstack/react-query";
 import { ApiError, api } from "./api";
 import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
 import { applyFrame, StateLoader } from "./store";
@@ -25,9 +31,24 @@ const loader = new StateLoader();
 const loadState = ({ signal }: { signal: AbortSignal }) => loader.load(() => api.state(signal));
 
 /**
- * Subscribes the cache to live frames and refetches everything each time the socket becomes
- * ready, the first time included (frames are not replayed). Call once at startup; returns a
- * function that undoes it.
+ * Reads the matching queries again. A refetch asked for while a first load is in flight is
+ * folded into that load, whose answer is what the core held when it was asked, before the
+ * reason to read again; so a request in flight is cancelled and made anew.
+ */
+export async function readAgain(client: QueryClient, filters: QueryFilters = {}): Promise<void> {
+  await client.cancelQueries(filters);
+  await client.invalidateQueries(filters);
+}
+
+/** How long requests wait for the live connection before going out anyway. */
+const LIVE_WAIT_MS = 2_000;
+
+/**
+ * Subscribes the cache to live frames. Frames reach the page only once the socket is ready,
+ * and a change made before that is in no frame. So requests wait for the first `ready` (or
+ * for the socket to fail, or `LIVE_WAIT_MS`) and go out once; each later `ready` reads
+ * again what was read, or asked for, before it. Call once at startup, before the first
+ * render; returns a function that undoes it.
  */
 export function connectStore(client: QueryClient = queryClient): () => void {
   const unsubscribe = subscribe((frame) => {
@@ -41,19 +62,37 @@ export function connectStore(client: QueryClient = queryClient): () => void {
     }
   });
 
-  // Frames reach the page only once the socket is ready; a change made before that (after a
-  // request was answered, or while it was in flight) is in no frame. So every `ready`, the
-  // first one included, reads everything again.
+  // Held requests are "paused" (TanStack's offline mode) and start when released.
+  let held = getLiveStatus() === "connecting";
+  const release = () => {
+    if (!held) return;
+    held = false;
+    clearTimeout(timer);
+    onlineManager.setOnline(true);
+  };
+  const timer = setTimeout(release, LIVE_WAIT_MS);
+  if (held) onlineManager.setOnline(false);
+  else clearTimeout(timer);
+
   let wasConnected = getLiveStatus() === "connected";
   const unsubscribeStatus = subscribeLiveStatus(() => {
-    const connected = getLiveStatus() === "connected";
-    if (connected && !wasConnected) void client.invalidateQueries();
+    const status = getLiveStatus();
+    const connected = status === "connected";
+    if (connected && !wasConnected) {
+      // Everything not waiting to start was read, or asked for, before this ready.
+      const before = new Set<Query>(
+        client.getQueryCache().findAll({ predicate: (q) => q.state.fetchStatus !== "paused" }),
+      );
+      if (before.size > 0) void readAgain(client, { predicate: (q) => before.has(q) });
+    }
     wasConnected = connected;
+    if (status !== "connecting") release();
   });
 
   return () => {
     unsubscribe();
     unsubscribeStatus();
+    release();
   };
 }
 

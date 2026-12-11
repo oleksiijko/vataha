@@ -1,6 +1,7 @@
 import type { BusEventFrame, Item, ItemsPage } from "@shared/contracts";
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readAgain } from "./data";
 import { subscribe, watch } from "./live";
 
 /** A session's items as loaded so far: ascending by seq; `hasMore` means older pages exist. */
@@ -120,7 +121,7 @@ export function useSessionItems({
     const unwatch = [...ids].map((sessionId) => watch(sessionId));
     // Items written between the page fetch and the watch never arrive as frames: fetch the
     // newest page once more now that they flow.
-    void queryClient.invalidateQueries({ queryKey: keyRef.current });
+    void readAgain(queryClient, { queryKey: keyRef.current, exact: true });
     const unsubscribe = subscribe((frame) => {
       const sessionId =
         frame.t === "item.upsert"
@@ -148,7 +149,8 @@ export function useSessionItems({
       firstRun.current = false;
       return;
     }
-    if (noSession && enabled) void queryClient.invalidateQueries({ queryKey: keyRef.current });
+    if (noSession && enabled)
+      void readAgain(queryClient, { queryKey: keyRef.current, exact: true });
   }, [refetchWhileNoSession, noSession, enabled, queryClient]);
 
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -184,6 +186,7 @@ export function useSessionItems({
     loadOlder,
     loadingOlder,
     olderError,
-    refetch: query.refetch,
+    /** Reads the newest page again, even while a first load is in flight. */
+    refetch: () => readAgain(queryClient, { queryKey: keyRef.current, exact: true }),
   };
 }
