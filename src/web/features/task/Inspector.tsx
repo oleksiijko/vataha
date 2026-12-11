@@ -102,7 +102,7 @@ const STATUS_LETTER: Record<ChangedFile["status"], { letter: string; word: strin
     renamed: { letter: "R", word: "Renamed", tone: "text-muted-foreground" },
   };
 
-function ChangesTab({ task }: { task: Task }) {
+export function ChangesTab({ task }: { task: Task }) {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["task", task.id, "changes"],

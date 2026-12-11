@@ -116,7 +116,7 @@ src/
     connections/ connections.ts
   web/
     app/         shell, routes, providers
-    features/    home  board  chat  rooms  flows  agents  settings
+    features/    home  board  task  assembly  rooms  flows  agents  settings
     ui/          shadcn primitives + Vataha primitives (Hint, StatusDot, …)
     lib/         api.ts  live.ts  format.ts
   cli/           index.ts (start, open, status, mcp-shim)

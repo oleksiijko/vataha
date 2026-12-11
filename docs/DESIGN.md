@@ -448,6 +448,70 @@ December 2026):
 - **The page's code loads on first visit.** It carries the Markdown renderer;
   the app shows the task skeleton while it loads.
 
+### Integration
+
+An assembly is one task card whose parts work in their own branches. Its page
+opens on **Integration**, with **Combined changes** and **Contract** beside it.
+The card itself runs no agent. The UI uses the derived part state supplied by
+the core; a stopped agent does not mean its code has landed.
+
+- **Board.** The card says “N of M landed” and has a warning dot for a conflict
+  or held landing. Its parts sit underneath in a native, keyboard-operable
+  disclosure. Filtering for a part retains its card; flow children stay hidden.
+  The hover card lists every part and its state.
+- **Integration.** The verified commit, check result, branch and copyable folder
+  come first. Checks say passed, failed, running or not checked. With checks
+  off, one notice says “No check command — combined code is merged but not
+  verified.” No folder-opening action is offered: there is no route for it.
+- **Parts.** Rows show plain state words with a tooltip and “N commits not
+  landed”. Land now, Exclude, Re-land and Adopt branch are in the row menu.
+  Exclude asks for confirmation and says that what already landed stays.
+  A held resolution shows dropped lines and who landed them before Approve
+  resolution. Blocked rows name the removed dependency and offer Remove
+  dependency or Start anyway. Waiting rows name the parts they need.
+- **Landing log.** A timeline shows status, detail, expandable file/conflict
+  lists and capped check output. Earlier entries load using the last landing
+  id. Loading, empty, read failure and pagination failure have their own states.
+- **Actions.** Finish is the page's primary action, enabled once every remaining
+  part is landed or excluded. More contains Pause integration / Resume,
+  Update from the base branch and the combined-check mode. Base-update outcomes
+  appear above the parts and in the log. Pause leaves parts working.
+- **Combined changes** reuses the task Changes view on the assembly card:
+  integration branch versus base. **Contract** is plain text, capped at
+  `CONTRACT_MAX`; saving sends only the contract. Running parts get changes at
+  their next turn. A concurrent edit preserves the draft and offers Reload.
+- **Finish.** Read the preview before offering Local merge or Pull request.
+  Every refusal uses the core's sentence, including commands as copyable code.
+  Local merge confirms the branch names and commit count. A live assembly
+  change refreshes the preview before another submission. Pull request title
+  and body are editable; the core currently answers 409 until the git service
+  is available. Nothing announces success before the action succeeds.
+- **Split into parts…** is in a single task's More menu. The standalone
+  dialog accepts editable initial parts and a contract for the future Break
+  down entry point. Each part has a prompt, optional title, agent and selected
+  dependencies. The shared schema checks the 12-part cap, self-dependencies
+  and cycles. The source task stays as it is. Closing keeps the mounted draft;
+  a refusal preserves it and focuses the error.
+- **Inbox.** Landing attention appears under “Integration needs you”, with the
+  reason, Open part and Open integration. An assembly ready to finish has a
+  Finish link that opens its preview. Working and ordinary review states add
+  no integration entry.
+
+Implementation: `src/web/features/assembly/`, API methods in `lib/api.ts`,
+queries in `lib/assemblies.ts`, landing cache merges in `lib/assembly-store.ts`.
+Assembly snapshots use `updatedAt`; landing snapshots currently have only
+created/started/ended timestamps, so the log prevents lifecycle regression.
+Equal-timestamp corrections need a monotonic landing version from the core.
+Refusals currently have only prose: both recovery actions are offered for
+refused or held non-resolution landings, and the core decides applicability.
+A typed refusal reason is needed to restrict Adopt branch to branch drift and
+Re-land to rewritten history without parsing prose.
+
+All views use the shared kit, theme tokens and visible keyboard focus. The
+Integration view, log, contract, diffs and dialogs fit at 390 px; the board
+retains its existing horizontal column scrolling. Browser coverage uses
+mocked assembly routes and injected frames until the landing engine exists.
+
 ### Rooms
 
 - A room list (240 px) inside the page and the channel beside it.

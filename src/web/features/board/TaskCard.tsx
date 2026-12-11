@@ -1,4 +1,4 @@
-import type { Agent, Project, Task } from "@shared/contracts";
+import type { Agent, Assembly, AssemblyPart, Project, Task } from "@shared/contracts";
 import {
   Archive,
   CircleCheck,
@@ -12,6 +12,8 @@ import {
 import type * as React from "react";
 import { memo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { landedCount, PART_STATE } from "@/features/assembly/model";
+import { PartStatus } from "@/features/assembly/PartStatus";
 import { relativeTime, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
@@ -37,6 +39,9 @@ type TaskCardProps = {
   project: Project | null;
   /** Asks to delete; the board owns the confirmation. */
   onDelete: (task: Task, card: HTMLElement | null) => void;
+  assembly?: Assembly;
+  part?: AssemblyPart;
+  family?: readonly Task[];
 };
 
 /** Keys that open the card's menu from the keyboard (the Menu key opens it natively). */
@@ -58,7 +63,15 @@ const unavailable = (reason: string | undefined, reasonId: string) =>
  * menu: the ⋯ button (shown on hover and card focus, always without hover; not a Tab stop),
  * a right-click, or Shift+F10 / "." on a focused card.
  */
-export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete }: TaskCardProps) {
+export const TaskCard = memo(function TaskCard({
+  task,
+  agent,
+  project,
+  onDelete,
+  assembly,
+  part,
+  family = [],
+}: TaskCardProps) {
   const ref = useRef<HTMLAnchorElement>(null);
   /** What opened the menu, so focus goes back there when it closes. */
   const opener = useRef<HTMLElement | null>(null);
@@ -126,7 +139,23 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
                     {task.title}
                   </span>
                 </span>
-                <CardMeta task={task} agent={agent} />
+                {assembly ? (
+                  <span className="flex items-center gap-2 text-meta text-muted-foreground">
+                    {landedCount(assembly.parts)}
+                    {assembly.parts.some(
+                      (entry) => entry.state === "conflict" || entry.state === "held",
+                    ) && (
+                      <span className="ml-auto flex items-center gap-1.5">
+                        <span aria-hidden className="size-2 rounded-full bg-warning" />
+                        <span className="sr-only">Integration needs you</span>
+                      </span>
+                    )}
+                  </span>
+                ) : part ? (
+                  <PartStatus state={part.state} />
+                ) : (
+                  <CardMeta task={task} agent={agent} />
+                )}
                 {needsYou && task.attention?.detail && (
                   <span className="line-clamp-2 text-meta text-muted-foreground break-words">
                     {task.attention.detail}
@@ -135,7 +164,7 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
               </Link>
             </HoverCardTrigger>
           </ContextMenuTrigger>
-          <TaskHoverCard task={task} project={project} />
+          <TaskHoverCard task={task} project={project} assembly={assembly} family={family} />
         </HoverCard>
         <ContextMenuContent
           className="w-52"
@@ -264,15 +293,47 @@ function CardMeta({ task, agent }: { task: Task; agent: Agent | null }) {
 
 const PROMPT_LINES = 4;
 
-function TaskHoverCard({ task, project }: { task: Task; project: Project | null }) {
+function TaskHoverCard({
+  task,
+  project,
+  assembly,
+  family,
+}: {
+  task: Task;
+  project: Project | null;
+  assembly?: Assembly;
+  family: readonly Task[];
+}) {
   const lines = task.prompt.split("\n").filter((line) => line.trim() !== "");
   const shown = lines.slice(0, PROMPT_LINES).join("\n");
   return (
-    <HoverCardContent side="right" align="start" className="grid w-72 gap-2 text-ui">
+    <HoverCardContent
+      side={assembly ? "bottom" : "right"}
+      align="start"
+      collisionPadding={8}
+      className="grid w-72 gap-2 text-ui"
+    >
       <p className="line-clamp-4 whitespace-pre-line break-words">
         {shown}
         {lines.length > PROMPT_LINES && "…"}
       </p>
+      {assembly && (
+        <ul className="grid max-h-64 gap-2 overflow-y-auto border-y border-border py-2">
+          {assembly.parts.map((part) => (
+            <li
+              key={part.taskId}
+              className="flex min-w-0 items-center justify-between gap-2 text-meta"
+            >
+              <Truncated className="min-w-0">
+                {family.find((entry) => entry.id === part.taskId)?.title ??
+                  part.lastLanding?.partTitle ??
+                  "Removed part"}
+              </Truncated>
+              <span className="shrink-0">{PART_STATE[part.state].label}</span>
+            </li>
+          ))}
+        </ul>
+      )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta">
         <dt className="text-muted-foreground">Project</dt>
         <dd className="min-w-0">

@@ -36,7 +36,14 @@ export function matchesFilter(task: Task, filter: BoardFilter): boolean {
 export function boardColumns(tasks: readonly Task[], filter: BoardFilter) {
   const columns = new Map<TaskStatus, Task[]>(BOARD_COLUMNS.map((c) => [c.status, []]));
   for (const task of tasks) {
-    if (task.archivedAt !== null || !matchesFilter(task, filter)) continue;
+    if (task.archivedAt !== null || task.parentTaskId !== null) continue;
+    const matchingPart =
+      task.kind === "assembly" &&
+      tasks.some(
+        (part) =>
+          part.parentTaskId === task.id && part.archivedAt === null && matchesFilter(part, filter),
+      );
+    if (!matchesFilter(task, filter) && !matchingPart) continue;
     columns.get(task.status)?.push(task);
   }
   for (const [status, list] of columns) {
@@ -59,6 +66,7 @@ export type TaskActions = {
 const BUSY_ATTENTION = new Set(["permission", "question"]);
 
 export function taskActions(task: Task): TaskActions {
+  if (task.kind === "assembly") return { run: null, markDone: null };
   const waitingInTurn =
     task.status === "needs_you" && BUSY_ATTENTION.has(task.attention?.kind ?? "");
   let run: TaskActions["run"] = null;

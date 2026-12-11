@@ -69,6 +69,19 @@ function proposal(n: number, status: Proposal["status"] = "pending"): Proposal {
 const keys = (entries: InboxEntry[]) => entries.map((entry) => entry.key);
 
 describe("inboxEntries", () => {
+  test("landing attention has its own group; normal assembly activity asks for nothing", () => {
+    const held = needs(1, "landing");
+    expect(
+      inboxEntries({
+        tasks: [
+          held,
+          task(2, { kind: "assembly", status: "review", checks: { status: "failed", rounds: 1 } }),
+        ],
+        rooms: [],
+      }).map((entry) => [entry.key, entry.group]),
+    ).toEqual([[`task:${held.id}`, "integration"]]);
+  });
+
   test("lists only what waits for the user", () => {
     const entries = inboxEntries({
       tasks: [

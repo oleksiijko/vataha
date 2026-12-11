@@ -1,6 +1,14 @@
-import type { ItemOfKind, RoomWithMembers, SetupView, State, Task } from "@shared/contracts";
+import type {
+  Assembly,
+  ItemOfKind,
+  RoomWithMembers,
+  SetupView,
+  State,
+  Task,
+} from "@shared/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
+import { readyToFinish } from "@/features/assembly/model";
 import { ApiError, api } from "./api";
 import { useStateQuery } from "./data";
 import { upsertItems } from "./items";
@@ -11,12 +19,22 @@ import { subscribe, watch } from "./live";
  * count are derived by the same function, so they never disagree.
  */
 
-export type InboxGroup = "requests" | "failed" | "approval" | "rooms" | "checks" | "proposals";
+export type InboxGroup =
+  | "requests"
+  | "failed"
+  | "approval"
+  | "rooms"
+  | "checks"
+  | "proposals"
+  | "integration"
+  | "finish";
 
 /** Most urgent first: an agent blocked mid-turn, then broken work, then decisions. */
 export const INBOX_GROUPS: readonly { id: InboxGroup; label: string }[] = [
   { id: "requests", label: "Questions and permissions" },
   { id: "failed", label: "Failed or interrupted" },
+  { id: "integration", label: "Integration needs you" },
+  { id: "finish", label: "Ready to finish" },
   { id: "approval", label: "Waiting for approval" },
   { id: "rooms", label: "Paused rooms" },
   { id: "checks", label: "Checks failed" },
@@ -26,6 +44,14 @@ export const INBOX_GROUPS: readonly { id: InboxGroup; label: string }[] = [
 export type Proposal = ItemOfKind<"proposal">;
 
 export type InboxEntry =
+  | {
+      kind: "assembly";
+      key: string;
+      group: "finish";
+      task: Task;
+      assembly: Assembly;
+      since: number;
+    }
   | { kind: "task"; key: string; group: InboxGroup; task: Task; since: number }
   /** A paused room with the tasks it holds; resuming the room releases all of them. */
   | {
@@ -41,6 +67,8 @@ export type InboxEntry =
 const GROUP_ORDER = new Map(INBOX_GROUPS.map((group, index) => [group.id, index]));
 
 function taskGroup(task: Task): InboxGroup | null {
+  if (task.attention?.kind === "landing" && task.status === "needs_you") return "integration";
+  if (task.kind === "assembly") return null;
   if (task.status === "review") return task.checks?.status === "failed" ? "checks" : null;
   if (task.status !== "needs_you") return null;
   switch (task.attention?.kind) {
@@ -62,7 +90,7 @@ function taskGroup(task: Task): InboxGroup | null {
  * waited longest first. Tasks held by a paused room fold into that room's entry.
  */
 export function inboxEntries(
-  state: Pick<State, "tasks" | "rooms">,
+  state: Pick<State, "tasks" | "rooms"> & Partial<Pick<State, "assemblies">>,
   proposals: readonly Proposal[] = [],
 ): InboxEntry[] {
   const open = state.tasks.filter((task) => task.archivedAt === null);
@@ -73,6 +101,19 @@ export function inboxEntries(
   }
 
   const entries: InboxEntry[] = [];
+  for (const assembly of state.assemblies ?? []) {
+    const task = open.find((entry) => entry.id === assembly.taskId);
+    if (task && task.status !== "done" && readyToFinish(assembly)) {
+      entries.push({
+        kind: "assembly",
+        key: `finish:${task.id}`,
+        group: "finish",
+        task,
+        assembly,
+        since: assembly.updatedAt,
+      });
+    }
+  }
   const held = new Map<string, Task[]>();
   for (const task of open) {
     const group = taskGroup(task);
