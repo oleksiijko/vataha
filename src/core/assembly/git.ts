@@ -41,7 +41,11 @@ export function isTransient(message: string): boolean {
 }
 
 /** Runs `step` again after a short wait while it fails with a transient error, at most `tries` times. */
-export async function retryTransient<T>(step: () => Promise<T>, tries = 3, waitMs = 300): Promise<T> {
+export async function retryTransient<T>(
+  step: () => Promise<T>,
+  tries = 3,
+  waitMs = 300,
+): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await step();
@@ -198,7 +202,14 @@ export async function mergingCommit(worktree: string): Promise<string | null> {
 export async function updateSubmodules(worktree: string): Promise<void> {
   if (!existsSync(join(worktree, ".gitmodules"))) return;
   await retryTransient(() =>
-    gitOk(worktree, ["-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"]),
+    gitOk(worktree, [
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "update",
+      "--init",
+      "--recursive",
+    ]),
   );
 }
 
@@ -258,11 +269,13 @@ export async function compareAndSwap(
   return result.exitCode === 0;
 }
 
-async function retryTransientResult(
-  step: () => ReturnType<typeof git>,
-): ReturnType<typeof git> {
+async function retryTransientResult(step: () => ReturnType<typeof git>): ReturnType<typeof git> {
   let result = await step();
-  for (let attempt = 1; result.exitCode !== 0 && isTransient(result.stderr) && attempt < 3; attempt++) {
+  for (
+    let attempt = 1;
+    result.exitCode !== 0 && isTransient(result.stderr) && attempt < 3;
+    attempt++
+  ) {
     await Bun.sleep(300 * attempt);
     result = await step();
   }
@@ -369,7 +382,17 @@ function unquote(text: string): string {
   if (!text.startsWith('"') || !text.endsWith('"')) return text;
   const bytes: number[] = [];
   const body = text.slice(1, -1);
-  const escapes: Record<string, number> = { n: 10, t: 9, '"': 34, "\\": 92, a: 7, b: 8, f: 12, r: 13, v: 11 };
+  const escapes: Record<string, number> = {
+    n: 10,
+    t: 9,
+    '"': 34,
+    "\\": 92,
+    a: 7,
+    b: 8,
+    f: 12,
+    r: 13,
+    v: 11,
+  };
   for (let i = 0; i < body.length; i++) {
     const char = body.charAt(i);
     if (char !== "\\") {
@@ -428,6 +451,8 @@ const MANIFESTS = new Set([
 export function touchesManifest(paths: readonly string[]): boolean {
   return paths.some((path) => {
     const name = path.slice(path.lastIndexOf("/") + 1);
-    return MANIFESTS.has(name) || /^requirements.*\.txt$/.test(name) || /\.(cs|fs|vb)proj$/.test(name);
+    return (
+      MANIFESTS.has(name) || /^requirements.*\.txt$/.test(name) || /\.(cs|fs|vb)proj$/.test(name)
+    );
   });
 }

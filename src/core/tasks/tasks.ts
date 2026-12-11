@@ -73,13 +73,7 @@ import {
   handoverPrompt,
   oneLine,
 } from "./text";
-import type {
-  AssemblyHooks,
-  CreateTaskInput,
-  SetupRun,
-  TaskRuntime,
-  WakeDigest,
-} from "./types";
+import type { AssemblyHooks, CreateTaskInput, SetupRun, TaskRuntime, WakeDigest } from "./types";
 
 export interface TaskServiceDeps {
   db: Db;
@@ -931,7 +925,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
           signal: controller.signal,
         });
-      outcome = assembly && isPart(task) ? await assembly.aroundPartCheck(task, cwd, run) : await run();
+      outcome =
+        assembly && isPart(task) ? await assembly.aroundPartCheck(task, cwd, run) : await run();
     } catch (error) {
       // The command never started (missing folder, spawn error): not a failed check, so no
       // fix round is spent and nothing goes to the agent.
@@ -1364,8 +1359,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     family: Set<string>,
   ): Promise<Omit<UnsavedWork, "error">> {
     const owners = members.filter(
-      (task) =>
-        task.worktreePath !== null && (task.parentTaskId === null || ownsWorktree(task.id)),
+      (task) => task.worktreePath !== null && (task.parentTaskId === null || ownsWorktree(task.id)),
     );
     const first = owners[0];
     const project = first ? getProject(db, first.projectId) : null;
@@ -1375,7 +1369,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const tips: string[] = [];
     const uncommitted: string[] = [];
     for (const task of owners) {
-      const worktree = task.worktreePath && existsSync(task.worktreePath) ? task.worktreePath : null;
+      const worktree =
+        task.worktreePath && existsSync(task.worktreePath) ? task.worktreePath : null;
       if (
         task.branch !== null &&
         (await branchKeptBecause(repo, task.branch, branchHeldElsewhere(task, family))) === null &&
@@ -1386,7 +1381,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
       const head = worktree ? await headOf(worktree) : null;
       if (head) tips.push(head);
-      if (worktree && task.kind !== "assembly") uncommitted.push(...(await uncommittedFiles(worktree)));
+      if (worktree && task.kind !== "assembly")
+        uncommitted.push(...(await uncommittedFiles(worktree)));
     }
     return {
       unmergedCommits: await commitsOnlyIn(repo, tips, dropping),
