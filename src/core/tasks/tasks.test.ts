@@ -120,7 +120,7 @@ describe("retained launch settings", () => {
         .get(previous)?.launch_snapshot,
     ).toContain('"model":null');
   });
-  test("a handover follows an Agent edit while the previous engine stops", async () => {
+  test("a handover refuses an unapproved Agent edit while the previous engine stops", async () => {
     const h = await harness({ git: false });
     const task = await h.create();
     await h.start(task.id);
@@ -140,12 +140,38 @@ describe("retained launch settings", () => {
         .run(h.agent.id);
       await stop(sessionId);
     };
-    await h.tasks.send(task.id, "Continue");
-    expect(h.task(task.id).launch).toMatchObject({
-      agentRevision: h.agent.revision + 1,
-      instructions: "Latest before launch",
+    await expect(h.tasks.send(task.id, "Continue")).rejects.toMatchObject({ status: 409 });
+    expect(h.sessions.prompts).toHaveLength(1);
+    expect(h.task(task.id).launch?.instructions).toBe("Be brief.");
+    const current = getAgent(h.db, h.agent.id);
+    if (!current) throw new Error("Missing fixture Agent");
+    h.sessions.stop = stop;
+    h.tasks.refreshLaunch(task.id, {
+      expectedSessionId: previous,
+      agentId: current.id,
+      expectedRevision: current.revision,
     });
+    await h.tasks.send(task.id, "Approved again");
     expect(h.sessions.prompts.at(-1)?.input.text).toContain("Latest before launch");
+  });
+  test("next-run approval survives restart and refuses later edits before sending", async () => {
+    const h = await harness({ git: false });
+    const task = await h.create();
+    await h.start(task.id);
+    const previous = h.sessionOf(task.id);
+    h.sessions.finish(previous, "completed");
+    h.tasks.refreshLaunch(task.id, {
+      expectedSessionId: previous,
+      agentId: h.agent.id,
+      expectedRevision: h.agent.revision,
+    });
+    await h.restart();
+    h.db
+      .query("UPDATE agents SET autonomy = 'ask', instructions = 'Unapproved' WHERE id = ?1")
+      .run(h.agent.id);
+    await expect(h.tasks.send(task.id, "Continue")).rejects.toMatchObject({ status: 409 });
+    expect(h.sessions.prompts).toHaveLength(1);
+    expect(h.task(task.id).launch?.instructions).toBe("Be brief.");
   });
 });
 

@@ -155,7 +155,7 @@ test("launch follows the agent before start, freezes, refreshes explicitly and h
     .click();
   await shoot(page, "crew-launch-confirm");
   await page.getByRole("button", { name: "Use current settings", exact: true }).click();
-  await expect(launch).toContainText("The next run will start a new session");
+  await expect(launch).toContainText("The next run will use the approved settings");
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await launch.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByPlaceholder("Message the agent").fill("reply: Refreshed run complete.");

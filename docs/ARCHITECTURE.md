@@ -185,7 +185,9 @@ unknown. Editing or deleting an Agent never rewrites this snapshot.
 `POST /api/tasks/:id/launch` takes `{ expectedSessionId, agentId,
 expectedRevision }` to select current settings, or another Agent, for the next
 run. It refuses running turns/checks, archived tasks, Flow children and stale
-consent. The next user message or Continue creates a new Session in the same
+consent. Next-run approval is stored in `task_start_agents` and its revision is
+checked before and after stopping the previous engine. A conflict returns 409
+and leaves the selection pending for explicit reapproval. The next user message or Continue creates a new Session in the same
 workspace, retaining previous chat and handing over held messages only after
 successful delivery. The earlier Session's snapshot remains unchanged.
 

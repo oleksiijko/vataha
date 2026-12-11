@@ -742,15 +742,32 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
    * first prompt did not get through), and the session that ran before. Null when the
    * current session stays.
    */
+  function takeoverAgent(task: Task): Agent | null {
+    const agent = task.agentId ? getAgent(db, task.agentId) : null;
+    if (!task.refreshLaunch) return agent;
+    const row = db
+      .query<{ agent: string }, [string]>("SELECT agent FROM task_start_agents WHERE task_id = ?1")
+      .get(task.id);
+    if (!row || !agent)
+      throw conflict("The approved Agent is unavailable. Review the next-run settings again.");
+    const approved = agentSchema.parse(JSON.parse(row.agent));
+    if (approved.id !== agent.id)
+      throw conflict(
+        "The task's Agent changed after approval. Review the next-run settings again.",
+      );
+    requireRevision(agent.revision, approved.revision);
+    return approved;
+  }
+
   function takeoverSession(task: Task): Takeover | null {
     const session = getTaskSession(db, task.id);
-    const agent = task.agentId ? getAgent(db, task.agentId) : null;
+    const agent = takeoverAgent(task);
     if (!session || !agent) return null;
     const owner = sessionAgentId(session.id);
     if (prompted(session.id)) {
       return !task.refreshLaunch && (owner === null || owner === agent.id)
         ? null
-        : { session: createTaskSession(task, agent, session.cwd), previous: session.id };
+        : { session, previous: session.id };
     }
     const previous = db
       .query<{ id: string }, [string, string]>(
@@ -761,9 +778,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       .get(task.id, session.id);
     return previous
       ? {
-          session: launchedAsAgent(session, agent)
-            ? session
-            : createTaskSession(task, agent, session.cwd),
+          session,
           previous: previous.id,
         }
       : null;
@@ -783,11 +798,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const held = sessions.queuedTexts(takeover.previous);
     await sessions.stop(takeover.previous);
     const current = mustTask(task.id);
-    const agent = current.agentId ? getAgent(db, current.agentId) : null;
+    const agent = takeoverAgent(current);
     if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
-    const session = launchedAsAgent(takeover.session, agent)
-      ? takeover.session
-      : createTaskSession(current, agent, takeover.session.cwd);
+    const session =
+      !prompted(takeover.session.id) && launchedAsAgent(takeover.session, agent)
+        ? takeover.session
+        : createTaskSession(current, agent, takeover.session.cwd);
     const settings = {
       instructions: agent.instructions,
       skills: session.launch?.skillsSupported ? agent.skills : [],
@@ -803,6 +819,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       text: handoverNotice(agent.name, held.length),
     });
     sessions.takeQueued(takeover.previous);
+    db.query("DELETE FROM task_start_agents WHERE task_id = ?1").run(task.id);
     if (signal?.aborted) await sessions.cancel(session.id);
   }
 
@@ -1465,6 +1482,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         await sessions.prompt(session.id, input);
       }
     } catch (error) {
+      if (error instanceof HttpError && error.status === 409) throw error;
       throw agentFailed("The message did not reach the agent", error);
     } finally {
       if (controller && live.run === controller) live.run = null;
@@ -1696,8 +1714,6 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       refuseIfLifecycleBusy(taskId);
       const task = mustTask(taskId);
       if (task.archivedAt !== null) throw conflict("The task is archived.");
-      if (task.refreshLaunch)
-        throw conflict("Next-run settings were already selected. Reload to see them.");
       if (task.kind !== "single" || task.parentTaskId !== null) {
         throw conflict("A flow controls the agent for this task.");
       }
@@ -1712,7 +1728,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
       if (!agent) throw notFound("No such agent.");
       requireRevision(agent.revision, input.expectedRevision);
-      return write(taskId, { agentId: agent.id, refreshLaunch: true });
+      return transaction(db, () => {
+        db.query(
+          "INSERT INTO task_start_agents (task_id, agent) VALUES (?1, ?2) ON CONFLICT(task_id) DO UPDATE SET agent = excluded.agent",
+        ).run(taskId, JSON.stringify(agent));
+        return write(taskId, { agentId: agent.id, refreshLaunch: true });
+      });
     },
 
     markSeen(taskId, throughSeq, expectedRevision) {

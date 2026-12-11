@@ -107,9 +107,13 @@ export function TaskLaunchDetails({ task, agent }: TaskLaunchProps) {
       )}
       {task.refreshLaunch ? (
         <p role="status" className="text-ui">
-          The next run will start a new session with the agent's current settings.
+          The next run will use the approved settings. Further edits require approval again.
         </p>
-      ) : changed && agent && task.archivedAt === null && task.parentTaskId === null ? (
+      ) : null}
+      {(changed || task.refreshLaunch) &&
+      agent &&
+      task.archivedAt === null &&
+      task.parentTaskId === null ? (
         <Button
           variant="outline"
           className="h-auto w-full whitespace-normal py-2"
