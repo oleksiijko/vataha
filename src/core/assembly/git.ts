@@ -65,11 +65,6 @@ export async function isAncestor(repo: string, ancestor: string, descendant: str
   throw new Error(`git merge-base failed: ${lines(result.stderr).pop() ?? result.exitCode}`);
 }
 
-export async function mergeBase(repo: string, a: string, b: string): Promise<string | null> {
-  const result = await git(repo, ["merge-base", a, b]);
-  return result.exitCode === 0 ? result.stdout.trim() : null;
-}
-
 /** The branch a worktree has checked out; null when HEAD is detached. */
 export async function currentBranch(worktree: string): Promise<string | null> {
   const result = await git(worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"]);

@@ -274,6 +274,16 @@ export async function headOf(worktree: string): Promise<string | null> {
   return result.exitCode === 0 ? result.stdout.trim() : null;
 }
 
+/** A part's diff starts at its actual shared history with the current verified tip. */
+export async function mergeBase(
+  repo: string,
+  a: string,
+  b: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  return (await gitOk(repo, ["merge-base", a, b], {}, signal)).trim();
+}
+
 /** Why deleting its task leaves `branch` alone, or null when the branch goes with the task. */
 export async function branchKeptBecause(
   repo: string,
@@ -402,12 +412,15 @@ export async function changedNames(
  * conflict in the making). Empty when the task has no worktree to compare. Writes nothing.
  */
 export async function taskChangedPaths(
-  task: Pick<Task, "isolation" | "baseSha" | "worktreePath">,
+  task: Pick<Task, "isolation" | "baseSha" | "worktreePath"> & { verifiedTip?: string | null },
   signal?: AbortSignal,
 ): Promise<string[]> {
   if (task.isolation === "none" || task.baseSha === null || task.worktreePath === null) return [];
   if (!existsSync(task.worktreePath)) return [];
-  return changedNames(task.worktreePath, task.baseSha, signal);
+  const base = task.verifiedTip
+    ? await mergeBase(task.worktreePath, "HEAD", task.verifiedTip, signal)
+    : task.baseSha;
+  return changedNames(task.worktreePath, base, signal);
 }
 
 /** Joins `--name-status -z` and `--numstat -z` output (same diff) into one list. */

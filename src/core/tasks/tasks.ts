@@ -27,6 +27,7 @@ import { defaultSettings } from "../config/project-file";
 import { type Db, transaction } from "../db/db";
 import {
   getAgent,
+  getAssemblyRecord,
   getProject,
   getRoom,
   getSession,
@@ -55,6 +56,7 @@ import {
   deleteOwnBranch,
   ensureWorktree,
   headOf,
+  mergeBase,
   removeWorktree,
   repoOf,
   resolveCommit,
@@ -1699,10 +1701,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         return { comparable: true, baseSha: task.baseSha, files: [], diff: "" };
       }
       try {
+        const assembly =
+          isPart(task) && task.parentTaskId ? getAssemblyRecord(db, task.parentTaskId) : null;
+        const baseSha = assembly
+          ? await mergeBase(root, "HEAD", assembly.verifiedTip)
+          : task.baseSha;
         return {
           comparable: true,
-          baseSha: task.baseSha,
-          ...(await workspaceChanges(root, task.baseSha)),
+          baseSha,
+          ...(await workspaceChanges(root, baseSha)),
         };
       } catch (error) {
         throw new HttpError(500, `The changes could not be read: ${messageOf(error)}`);
