@@ -28,13 +28,19 @@ function IconButton({
   disabledReason,
   className,
   onClick,
+  onPointerDown,
+  onKeyDown,
   ...props
 }: IconButtonProps) {
-  const disabled = disabledReason !== undefined;
+  const disabled =
+    disabledReason !== undefined ||
+    props["aria-disabled"] === true ||
+    props["aria-disabled"] === "true";
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
+          {...props}
           variant={variant}
           size={size}
           aria-label={label}
@@ -46,11 +52,27 @@ function IconButton({
           onClick={(event) => {
             if (disabled) {
               event.preventDefault();
+              event.stopPropagation();
               return;
             }
             onClick?.(event);
           }}
-          {...props}
+          onPointerDown={(event) => {
+            if (disabled) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
+            onPointerDown?.(event);
+          }}
+          onKeyDown={(event) => {
+            if (disabled && ["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
+            onKeyDown?.(event);
+          }}
         />
       </TooltipTrigger>
       <TooltipContent>

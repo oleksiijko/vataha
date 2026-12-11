@@ -40,6 +40,60 @@ async function noOverflow(page: Page) {
   );
 }
 
+test("a busy rule menu ignores pointer, click and keyboard activation", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const scope = projectSchema.parse(
+    await api.call("POST", "/api/projects", { name: "Busy rules", path: tempDir("busy-rules-") }),
+  );
+  await api.call("PUT", `/api/projects/${scope.id}/rules`, {
+    rules: [
+      { scope: {}, match: { kind: "edit", path: "secret.txt" }, decision: "deny" },
+      { scope: {}, match: { kind: "execute", command: ["git", "status"] }, decision: "ask" },
+    ],
+  });
+  await openApp(page, `/projects/${scope.id}?view=rules`, { sample: false });
+  const held = Promise.withResolvers<void>();
+  const received = Promise.withResolvers<void>();
+  let writes = 0;
+  await page.route(`**/api/projects/${scope.id}/rules`, async (route) => {
+    if (route.request().method() === "PUT") {
+      writes++;
+      received.resolve();
+      await held.promise;
+    }
+    await route.continue();
+  });
+  const trigger = page.getByRole("button", { name: "More for rule 1", exact: true });
+  await trigger.click();
+  await page.getByRole("menuitem", { name: "Move down", exact: true }).click();
+  await received.promise;
+  try {
+    await expect(trigger).toHaveAttribute("aria-disabled", "true");
+    await trigger.evaluate((button: HTMLButtonElement) => button.click());
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await trigger.focus();
+    for (const key of ["ArrowDown", "Enter", "Space"]) {
+      await page.keyboard.press(key);
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+    }
+    const box = await trigger.boundingBox();
+    if (!box) throw new Error("Rule menu trigger is missing");
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    expect(writes).toBe(1);
+  } finally {
+    held.resolve();
+  }
+  await expect(trigger).not.toHaveAttribute("aria-disabled", "true");
+  await trigger.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: "Edit rule" })).toBeVisible();
+});
+
 for (const decision of ["Approve", "Reject"] as const) {
   test(`${decision} excludes a simultaneous competing review decision`, async ({
     page,
