@@ -18,15 +18,14 @@ import {
 } from "@shared/contracts";
 import { newId, randomHex } from "@shared/ids";
 import { SESSION_IDLE_STOP_MS } from "@shared/limits";
+import { sessionDispatchSchema, sessionPromptSchema } from "@shared/session-prompt";
 import { z } from "zod";
 import type { Bus } from "../bus";
-import type { Db } from "../db/db";
+import { type Db, transaction } from "../db/db";
 import {
   getItem,
   getSession,
-  type ItemRow,
   insertRow,
-  itemFromRow,
   itemToRow,
   listItems,
   listPendingRequests,
@@ -72,19 +71,28 @@ interface Stream {
 }
 
 interface Queued {
+  queueId: number;
+  dispatchId: string;
+  state: "queued" | "prepared" | "sending";
+  questionId: string | null;
+  texts: string[] | null;
   text: string;
   origin: TurnOrigin;
   wakeDepth: number;
   digest: { roomId: string; messageIds: number[] } | null;
   /** The user_message or room_digest item shown while queued. */
-  item: Item;
+  item: Item | null;
   /** See `PromptInput.shown`. */
   shown?: string | null;
+  lead?: string;
 }
 
 interface RunningTurn {
   turn: Turn;
+  entry: Queued;
+  restorePreamble: boolean;
   cancelRequested: boolean;
+  discardRequested: boolean;
   interrupted: boolean;
   done: Promise<void>;
 }
@@ -111,6 +119,7 @@ interface Live {
   turn: RunningTurn | null;
   stream: Stream;
   queue: Queued[];
+  preparing: Promise<void> | null;
   /** Set by `stop`: the queue waits for the next prompt instead of running on its own. */
   held: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
@@ -153,11 +162,21 @@ export interface SessionManagerDeps {
    * preamble goes without it.
    */
   preambleContext?: (session: Session, prompt: string) => Promise<string | null>;
+  /**
+   * Section 22: runs while the prompt is queued, before a turn starts; it may
+   * wait (an assembly part's landing), change the workspace (a sync) and return lines that go
+   * ahead of the prompt. `fresh` says the preamble goes with this prompt. When it throws, its
+   * message becomes an error notice and the prompt goes as it is. `replay` keeps saved text
+   * unchanged: wait for workspace operations, but do not prepare or acknowledge new context.
+   */
+  beforeTurn?: (session: Session, fresh: boolean, replay: boolean) => Promise<string | null>;
 }
 
 export interface SessionManagerService extends SessionManager {
   /** Items with a still-streaming message's text filled in (`GET /api/tasks/:id/items`). */
   pageItems: ItemPager;
+  /** Boot-only: restores review questions and returns sessions with provably unsent input. */
+  recoverDispatches(): Session[];
 }
 
 const launchRowSchema = z.object({
@@ -213,6 +232,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
   const idleStopMs = deps.idleStopMs ?? SESSION_IDLE_STOP_MS;
   const cancelGraceMs = deps.cancelGraceMs ?? CANCEL_GRACE_MS;
   const lives = new Map<string, Live>();
+  const recoveryOffered = new Set<string>();
   const pending = new Map<string, PendingRequest>();
 
   // ─── Items ─────────────────────────────────────────────────────────────────────────────
@@ -245,7 +265,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return item;
   }
 
-  function saveItem<I extends Item>(item: I): I {
+  function saveItem<I extends Item>(item: I, publish = true): I {
     const saved = { ...item, updatedAt: Date.now() };
     const row = itemToRow(saved);
     updateItemQuery.run({
@@ -255,7 +275,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       data: row.data,
       updated_at: row.updated_at,
     });
-    bus.emit("item.upsert", { item: saved });
+    if (publish) bus.emit("item.upsert", { item: saved });
     return saved;
   }
 
@@ -280,19 +300,50 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         )
         .get(sessionId),
     );
-    // Prompts still queued when an earlier core stopped were never sent: they wait for the
-    // next prompt, like prompts held by `stop`.
+    // A sending row may already have reached a legacy engine. Only its review decision
+    // can requeue it; prepared and queued rows have not crossed the send boundary.
     const queue = db
-      .query<ItemRow, [string]>(
-        "SELECT * FROM items WHERE session_id = ?1 AND kind = 'user_message' AND json_extract(data, '$.queued') = 1 ORDER BY seq",
+      .query<
+        {
+          id: number;
+          itemId: string | null;
+          input: string;
+          dispatchId: string;
+          state: string;
+          held: number;
+          turnId: string | null;
+          lead: string | null;
+          texts: string | null;
+          questionId: string | null;
+        },
+        [string]
+      >(
+        `SELECT id,item_id AS itemId,input,dispatch_id AS dispatchId,state,held,
+         turn_id AS turnId,lead,texts,question_id AS questionId FROM session_prompts
+         WHERE session_id = ?1 ORDER BY id`,
       )
       .all(sessionId)
-      .map(itemFromRow)
-      .flatMap((item): Queued[] =>
-        item.kind === "user_message"
-          ? [{ text: item.text, origin: item.origin ?? "user", wakeDepth: 0, digest: null, item }]
-          : [],
-      );
+      .map((row): Queued => {
+        const dispatch = sessionDispatchSchema.parse({
+          ...row,
+          input: JSON.parse(row.input),
+          held: row.held === 1,
+          texts: row.texts === null ? null : JSON.parse(row.texts),
+        });
+        const input = dispatch.input;
+        return {
+          ...input,
+          queueId: dispatch.id,
+          dispatchId: dispatch.dispatchId,
+          state: dispatch.state,
+          questionId: dispatch.questionId,
+          texts: dispatch.texts,
+          lead: dispatch.lead ?? undefined,
+          wakeDepth: input.wakeDepth ?? 0,
+          digest: input.digest ?? null,
+          item: dispatch.itemId ? getItem(db, dispatch.itemId) : null,
+        };
+      });
     const live: Live = {
       session,
       launch: {
@@ -310,6 +361,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       turn: null,
       stream: emptyStream(null),
       queue,
+      preparing: null,
       held: queue.length > 0,
       idleTimer: null,
     };
@@ -643,7 +695,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return live.opening;
   }
 
-  function startTurn(live: Live, entry: Omit<Queued, "item">, queuedItem: Item | null): Turn {
+  function startTurn(live: Live, entry: Queued, queuedItem: Item | null): Turn {
     if (live.idleTimer) clearTimeout(live.idleTimer);
     live.idleTimer = null;
     closeText(live);
@@ -658,35 +710,55 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       startedAt: Date.now(),
       endedAt: null,
     };
-    insertRow(db, "turns", turnToRow(turn));
-    live.stream = emptyStream(turn.id);
-    bus.emit("turn.updated", { turn });
-    if (queuedItem) {
-      // Moves to the end of the chat, where the turn it starts begins.
-      saveItem({
-        ...queuedItem,
-        turnId: turn.id,
-        seq: nextSeq(live.session.id),
-        ...(queuedItem.kind === "user_message" ? { queued: false } : {}),
-      });
-    } else if (entry.digest) {
-      addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
-    } else if (entry.shown !== null) {
-      addItem(live.session.id, turn.id, {
-        kind: "user_message",
-        text: entry.shown ?? entry.text,
-        queued: false,
-        ...(entry.origin !== "user" && { origin: entry.origin }),
-      });
-    }
+    transaction(db, () => {
+      insertRow(db, "turns", turnToRow(turn));
+      db.query(
+        "UPDATE session_prompts SET state='prepared',turn_id=?2,lead=?3 WHERE dispatch_id=?1",
+      ).run(entry.dispatchId, turn.id, entry.lead ?? null);
+      live.stream = emptyStream(turn.id);
+      bus.emit("turn.updated", { turn });
+      if (queuedItem) {
+        // Moves to the end of the chat, where the turn it starts begins.
+        entry.item = saveItem({
+          ...queuedItem,
+          turnId: turn.id,
+          seq: nextSeq(live.session.id),
+          ...(queuedItem.kind === "user_message" ? { queued: false } : {}),
+        });
+      } else if (entry.digest) {
+        entry.item = addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
+      } else if (entry.shown !== null) {
+        entry.item = addItem(live.session.id, turn.id, {
+          kind: "user_message",
+          text: entry.shown ?? entry.text,
+          queued: false,
+          ...(entry.origin !== "user" && { origin: entry.origin }),
+        });
+      }
+      if (entry.item)
+        db.query("UPDATE session_prompts SET item_id=?2 WHERE dispatch_id=?1").run(
+          entry.dispatchId,
+          entry.item.id,
+        );
+    });
+    // An engine session can exist before its first instructions were sent.
+    const restorePreamble = entry.state === "prepared";
+    entry.state = "prepared";
     const running: RunningTurn = {
       turn,
+      entry,
+      restorePreamble,
       cancelRequested: false,
+      discardRequested: false,
       interrupted: false,
       done: Promise.resolve(),
     };
     live.turn = running;
-    running.done = runTurn(live, running, entry.text);
+    running.done = runTurn(
+      live,
+      running,
+      entry.lead ? `${entry.lead}\n\n${entry.text}` : entry.text,
+    );
     return turn;
   }
 
@@ -707,20 +779,28 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return parts.length > 0 ? parts.join("\n\n") : null;
   }
 
-  async function runTurn(live: Live, running: RunningTurn, text: string): Promise<void> {
+  async function runTurn(live: Live, running: RunningTurn, prompt: string): Promise<void> {
     let result: { stopReason: StopReason; usage: Usage | null } | null = null;
     let failure: unknown = null;
     try {
+      const text = prompt;
+      const savedTexts = running.entry.texts;
       const engine = await ensureEngine(live);
       const preamble =
-        live.sendPreamble && !running.cancelRequested
+        !savedTexts && (live.sendPreamble || running.restorePreamble) && !running.cancelRequested
           ? await preambleOf(live, running, text)
           : null;
       if (!running.cancelRequested) {
         try {
           try {
             deps.engines.validateAccount(live.session.engineId);
-            result = await engine.prompt(preamble ? [preamble, text] : [text]);
+            const texts = savedTexts ?? (preamble ? [preamble, text] : [text]);
+            db.query(
+              "UPDATE session_prompts SET state='sending',texts=?2 WHERE dispatch_id=?1",
+            ).run(running.entry.dispatchId, JSON.stringify(texts));
+            running.entry.state = "sending";
+            running.entry.texts = texts;
+            result = await engine.prompt(texts);
           } catch (error) {
             if (!(error instanceof SessionLostError) || running.cancelRequested) throw error;
             // Once per turn: the engine already started over, so a second failure is its own.
@@ -730,9 +810,15 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
               level: "warning",
               text: SESSION_LOST_NOTICE,
             });
-            const again = live.launch.preamble;
+            const again = savedTexts ? null : await preambleOf(live, running, text);
             deps.engines.validateAccount(live.session.engineId);
-            result = await engine.prompt(again ? [again, text] : [text]);
+            const texts = savedTexts ?? (again ? [again, text] : [text]);
+            running.entry.texts = texts;
+            db.query("UPDATE session_prompts SET texts=?2 WHERE dispatch_id=?1").run(
+              running.entry.dispatchId,
+              JSON.stringify(texts),
+            );
+            result = await engine.prompt(texts);
           }
         } finally {
           // Until the engine names its session (an exec engine does during its first turn)
@@ -794,47 +880,152 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       endedAt: Date.now(),
     };
     const row = turnToRow(turn);
-    db.query(
-      "UPDATE turns SET status = ?1, stop_reason = ?2, usage = ?3, ended_at = ?4 WHERE id = ?5",
-    ).run(row.status, row.stop_reason, row.usage, row.ended_at, row.id);
+    const acknowledged =
+      result !== null || (failure instanceof TurnFailedError && failure.acknowledged);
+    const retained = !acknowledged && !running.discardRequested;
+    transaction(db, () => {
+      db.query(
+        "UPDATE turns SET status = ?1, stop_reason = ?2, usage = ?3, ended_at = ?4 WHERE id = ?5",
+      ).run(row.status, row.stop_reason, row.usage, row.ended_at, row.id);
+      // A response acknowledges this dispatch. An explicit cancel also authorizes discarding it.
+      if (!retained)
+        db.query("DELETE FROM session_prompts WHERE dispatch_id=?1").run(running.entry.dispatchId);
+      else
+        db.query("UPDATE session_prompts SET held=1 WHERE dispatch_id=?1").run(
+          running.entry.dispatchId,
+        );
+    });
+    if (retained) {
+      live.queue.unshift(running.entry);
+      live.held = true;
+    }
     live.turn = null;
     live.stream = emptyStream(null);
+    if (retained && running.entry.state === "sending") holdUncertainDispatch(live, running.entry);
     // The queue is still intact here, so `isBusy` already says whether another turn follows.
     bus.emit("turn.updated", { turn });
     runNext(live);
   }
 
   function runNext(live: Live): void {
+    if (live.held || live.turn || live.preparing) return;
+    const entry = live.queue[0];
+    if (entry?.state === "sending") {
+      holdUncertainDispatch(live, entry);
+      return;
+    }
+    if (entry && deps.beforeTurn) {
+      // Leave the item in the persisted queue until the landing and lazy sync finish.
+      // isBusy sees it throughout; Stop holds it without waiting on the landing.
+      live.preparing = Promise.resolve()
+        .then(async () => {
+          try {
+            const lead = await deps.beforeTurn?.(
+              live.session,
+              live.sendPreamble || live.session.engineSessionId === null,
+              entry.texts !== null,
+            );
+            entry.lead = lead ?? entry.lead;
+          } catch (error) {
+            console.error(`[sessions] preparing the turn of ${live.session.id} failed:`, error);
+            addItem(live.session.id, null, {
+              kind: "notice",
+              level: "error",
+              text: messageOf(error),
+            });
+          }
+          live.preparing = null;
+          if (!live.held && !live.turn && live.queue[0] === entry) {
+            live.queue.shift();
+            startTurn(live, entry, entry.item);
+          }
+        })
+        .catch((error: unknown) => {
+          // A database failure must leave the queued prompt recoverable after restart.
+          live.preparing = null;
+          live.held = true;
+          console.error(
+            `[sessions] dispatching the prepared turn of ${live.session.id} failed:`,
+            error,
+          );
+        });
+      return;
+    }
     const next = !live.held && !live.turn ? live.queue.shift() : undefined;
     if (next) startTurn(live, next, next.item);
     else if (!live.turn) startIdleTimer(live);
   }
 
   function enqueue(live: Live, input: PromptInput): void {
-    closeText(live);
-    const wakeDepth = input.wakeDepth ?? 0;
-    if (input.digest) {
-      const digest = input.digest;
-      const waiting = live.queue.find((q) => q.digest?.roomId === digest.roomId);
-      if (waiting?.digest && waiting.item.kind === "room_digest") {
-        waiting.text = `${waiting.text}\n\n${input.text}`;
-        waiting.wakeDepth = Math.max(waiting.wakeDepth, wakeDepth);
-        const messageIds = [...new Set([...waiting.digest.messageIds, ...digest.messageIds])];
-        waiting.digest = { roomId: digest.roomId, messageIds };
-        waiting.item = saveItem({ ...waiting.item, messageIds });
+    transaction(db, () => {
+      closeText(live);
+      const wakeDepth = input.wakeDepth ?? 0;
+      if (input.digest) {
+        const digest = input.digest;
+        const waiting = live.queue.find(
+          (q) => q.state === "queued" && q.digest?.roomId === digest.roomId,
+        );
+        if (waiting?.digest && waiting.item?.kind === "room_digest") {
+          waiting.text = `${waiting.text}\n\n${input.text}`;
+          waiting.wakeDepth = Math.max(waiting.wakeDepth, wakeDepth);
+          const messageIds = [...new Set([...waiting.digest.messageIds, ...digest.messageIds])];
+          waiting.digest = { roomId: digest.roomId, messageIds };
+          waiting.item = saveItem({ ...waiting.item, messageIds });
+          db.query("UPDATE session_prompts SET input=?2 WHERE id=?1").run(
+            waiting.queueId,
+            JSON.stringify(
+              sessionPromptSchema.parse({
+                ...input,
+                text: waiting.text,
+                wakeDepth: waiting.wakeDepth,
+                digest: waiting.digest,
+              }),
+            ),
+          );
+          return;
+        }
+        const item = addItem(live.session.id, null, { kind: "room_digest", ...digest });
+        queuePrompt(live, input, item);
         return;
       }
-      const item = addItem(live.session.id, null, { kind: "room_digest", ...digest });
-      live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest, item });
-      return;
-    }
-    const item = addItem(live.session.id, null, {
-      kind: "user_message",
-      text: input.text,
-      queued: true,
-      ...(input.origin !== "user" && { origin: input.origin }),
+      const item =
+        input.shown === null
+          ? null
+          : addItem(live.session.id, null, {
+              kind: "user_message",
+              text: input.shown ?? input.text,
+              queued: true,
+              ...(input.origin !== "user" && { origin: input.origin }),
+            });
+      queuePrompt(live, input, item);
     });
-    live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest: null, item });
+  }
+
+  /** Persist engine input independently of its chat item, in enqueue's transaction. */
+  function queuePrompt(live: Live, input: PromptInput, item: Item | null): void {
+    const dispatchId = newId();
+    const row = db
+      .query<{ id: number }, [string, string | null, string, string]>(
+        "INSERT INTO session_prompts (session_id,item_id,input,dispatch_id,held) VALUES (?1,?2,?3,?4,0) RETURNING id",
+      )
+      .get(
+        live.session.id,
+        item?.id ?? null,
+        JSON.stringify(sessionPromptSchema.parse(input)),
+        dispatchId,
+      );
+    if (!row) throw new Error("Could not queue the prompt");
+    live.queue.push({
+      ...input,
+      queueId: row.id,
+      dispatchId,
+      state: "queued",
+      questionId: null,
+      texts: null,
+      wakeDepth: input.wakeDepth ?? 0,
+      digest: input.digest ?? null,
+      item,
+    });
   }
 
   /** Starts a turn with `input`, or queues it while one runs. */
@@ -845,19 +1036,45 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       throw new HttpError(409, "This chat only holds notices; it has no agent to send to.");
     }
     live.held = false;
-    if (live.turn || live.queue.length > 0) {
+    db.query("UPDATE session_prompts SET held=0 WHERE session_id=?1").run(live.session.id);
+    if (deps.beforeTurn || live.turn || live.queue.length > 0) {
       enqueue(live, input);
       runNext(live);
       return { queued: true };
     }
-    const entry = {
-      text: input.text,
-      origin: input.origin,
-      wakeDepth: input.wakeDepth ?? 0,
-      digest: input.digest ?? null,
-      shown: input.shown,
-    };
+    queuePrompt(live, input, null);
+    const entry = live.queue.shift();
+    if (!entry) throw new Error("The persisted prompt is missing from its queue");
     return { turnId: startTurn(live, entry, null).id };
+  }
+
+  function holdUncertainDispatch(live: Live, entry: Queued): void {
+    live.held = true;
+    db.query("UPDATE session_prompts SET held=1 WHERE session_id=?1").run(live.session.id);
+    const existing = entry.questionId ? getItem(db, entry.questionId) : null;
+    if (existing?.kind === "question" && existing.status === "pending") {
+      if (!pending.has(existing.requestId)) trackQuestion(existing, null);
+      return;
+    }
+    const question = transaction(db, () => {
+      const item = addItem(live.session.id, null, {
+        kind: "question",
+        requestId: newId(),
+        purpose: "delivery_review",
+        text: `Delivery of this message was not confirmed. It may already have started work. Resending can repeat that work.\n\n${entry.shown ?? entry.text}`,
+        options: ["Resend message", "Discard message"],
+        status: "pending",
+        answer: null,
+        agentWaiting: false,
+      });
+      db.query("UPDATE session_prompts SET question_id=?2 WHERE dispatch_id=?1").run(
+        entry.dispatchId,
+        item.id,
+      );
+      return item;
+    });
+    entry.questionId = question.id;
+    trackQuestion(question, null);
   }
 
   /**
@@ -881,6 +1098,44 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       waiting: call !== null,
       settle(answer, status) {
         if (!pending.has(requestId)) return;
+        const dispatch = db
+          .query<{ dispatchId: string }, [string]>(
+            "SELECT dispatch_id AS dispatchId FROM session_prompts WHERE question_id=?1",
+          )
+          .get(item.id);
+        if (dispatch) {
+          if (status === "answered" && answer !== "Resend message" && answer !== "Discard message")
+            throw new HttpError(400, "Choose Resend message or Discard message.");
+          transaction(db, () => {
+            if (answer === "Discard message" && status === "answered")
+              db.query("DELETE FROM session_prompts WHERE dispatch_id=?1").run(dispatch.dispatchId);
+            else
+              db.query(
+                "UPDATE session_prompts SET state=?2,held=?3,question_id=NULL WHERE dispatch_id=?1",
+              ).run(
+                dispatch.dispatchId,
+                status === "answered" ? "queued" : "sending",
+                status === "answered" ? 0 : 1,
+              );
+            if (status === "answered")
+              db.query("UPDATE session_prompts SET held=0 WHERE session_id=?1").run(sessionId);
+            item = saveItem({ ...item, status, answer }, false);
+          });
+          pending.delete(requestId);
+          const live = load(sessionId);
+          const index = live.queue.findIndex((entry) => entry.dispatchId === dispatch.dispatchId);
+          const entry = live.queue[index];
+          if (answer === "Discard message" && status === "answered" && index >= 0)
+            live.queue.splice(index, 1);
+          else if (entry) {
+            entry.state = status === "answered" ? "queued" : "sending";
+            entry.questionId = null;
+          }
+          live.held = status !== "answered";
+          bus.emit("item.upsert", { item });
+          if (status === "answered") runNext(live);
+          return;
+        }
         if (status === "answered" && answer !== null && !request.waiting) {
           // Throws for a session that no longer exists; the question then stays pending.
           submit(load(sessionId), { text: answerMessage(item.text, answer), origin: "user" });
@@ -909,6 +1164,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   async function cancelTurn(live: Live, running: RunningTurn): Promise<void> {
     running.cancelRequested = true;
+    running.discardRequested = true;
     live.openAbort?.abort();
     const engine = live.engine;
     if (engine) {
@@ -936,6 +1192,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     sessionId: string,
     questions: "release" | "withdraw" = "withdraw",
   ): Promise<void> {
+    db.query("UPDATE session_prompts SET held=1 WHERE session_id=?1").run(sessionId);
     const live = lives.get(sessionId);
     if (!live) {
       // A question kept from before a restart has no engine to stop.
@@ -947,7 +1204,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     live.idleTimer = null;
     if (live.queue.length > 0) live.held = true;
     const running = live.turn;
-    if (running) running.cancelRequested = true;
+    if (running) {
+      running.cancelRequested = true;
+      // Shutdown is not consent to discard an unacknowledged delivery.
+      running.discardRequested ||= questions === "withdraw";
+    }
     cancelPending(sessionId, questions);
     const engine = live.engine;
     live.engine = null;
@@ -959,6 +1220,26 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
   // ─── The service ───────────────────────────────────────────────────────────────────────
 
   const service: SessionManagerService = {
+    recoverDispatches() {
+      const ready: Session[] = [];
+      const rows = db
+        .query<{ sessionId: string; state: string; held: number }, []>(
+          `SELECT session_id AS sessionId,state,held FROM session_prompts WHERE id IN (SELECT MIN(id) FROM session_prompts GROUP BY session_id)`,
+        )
+        .all();
+      for (const row of rows) {
+        const live = load(row.sessionId);
+        // Assembly recovery may already have resumed a dependent before this boot pass.
+        if (live.turn || live.preparing) continue;
+        const first = live.queue[0];
+        if (first?.state === "sending") holdUncertainDispatch(live, first);
+        else if (row.held === 0 && !recoveryOffered.has(row.sessionId)) {
+          recoveryOffered.add(row.sessionId);
+          ready.push(live.session);
+        }
+      }
+      return ready;
+    },
     create(input: CreateSessionInput): Session {
       const session: Session = {
         id: newId(),
@@ -1031,6 +1312,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const live = load(sessionId);
       if (!live.held || live.queue.length === 0) return false;
       live.held = false;
+      db.query("UPDATE session_prompts SET held=0 WHERE session_id=?1").run(sessionId);
       runNext(live);
       return true;
     },
@@ -1079,9 +1361,17 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const live = load(sessionId);
       const taken = live.queue.splice(0);
       live.held = false;
-      for (const { item } of taken) {
-        if (item.kind === "user_message") saveItem({ ...item, queued: false });
-      }
+      transaction(db, () => {
+        for (const { item, queueId, questionId } of taken) {
+          const question = questionId ? getItem(db, questionId) : null;
+          if (question?.kind === "question" && question.status === "pending") {
+            pending.delete(question.requestId);
+            saveItem({ ...question, status: "cancelled" });
+          }
+          db.query("DELETE FROM session_prompts WHERE id=?1").run(queueId);
+          if (item?.kind === "user_message") saveItem({ ...item, queued: false });
+        }
+      });
       return taken.map((queued) => queued.text);
     },
 

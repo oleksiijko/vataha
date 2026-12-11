@@ -177,3 +177,50 @@ Validation on macOS, with no retries or increased timeouts:
 Windows and Linux execution remains for CI. Review used the local simplifier,
 humanizer and ponytail passes; an external engine review was not run because
 this task permits fake engines only.
+
+## Assembly merge with main 47a7237
+
+The merge preserves the Home consent snapshots and agent revisions, Floor room
+revisions and activity, History read receipts and restore, interruption handling,
+and assembly consent, landing holds and persisted prompt recovery. Migrations keep
+their assigned numbers and original contents. The shared revision helper remains
+in `core/db/revision.ts`; no parallel implementation was introduced.
+
+Merge regressions cover retained/missing detached integration folders, refused
+foreign HEAD/branch/pointers, preserved part edits, sessionless assembly cards on
+Floor, and closing an Integration review sheet with focus returned in both themes.
+The detached-folder and invented-desk cases failed before their merge fixes.
+
+Validation on macOS/Chromium:
+
+- `bun run check`: 1,414 passed, one skipped, zero failures; typecheck and lint passed.
+- `bun run build`: passed.
+- Two full final-build Playwright runs with four workers and no retries: 444 passed
+  with screenshots enabled; then 406 passed and 38 optional screenshot tests skipped.
+- Standalone assembly crash sweep: eight scenarios, 140 durable checkpoints,
+  1,420 assertions, zero failures.
+- 1,046 screenshots in `.crew/shots/assembly/merge-main`, covering both themes at
+  1440 and 390 px, with selected Integration, Board, task, Home, Floor and History
+  captures visually inspected.
+
+Five runs of the unchanged 2,000-item chat test, one worker, 4× CPU throttling and
+zero retries, with no other checks from this session running alongside them:
+
+| Run | Max frame (ms) | Long-animation frames ≥50 ms |
+| --- | -------------: | ---------------------------: |
+| 1   |         37.162 |                            0 |
+| 2   |         39.218 |                            0 |
+| 3   |         38.202 |                            0 |
+| 4   |         38.512 |                            0 |
+| 5   |         38.312 |                            0 |
+
+All five passed in 56.8 s. Maxima pair Chromium `AnimationFrame` begin/end spans
+on the measured renderer thread overlapping either original marked scroll interval,
+using the same method as the preceding tables. The original spec and its 50 ms
+threshold were not edited. Traces are `/tmp/vataha-assembly-chat-{0..4}.json`, with
+observer attachments alongside them and `/tmp/vataha-assembly-chat-summary.json`.
+The temporary importing wrapper and config were removed after measurement.
+
+Local adversarial, code-simplifier, code-humanizer and ponytail-review passes covered
+the resolutions and connected callers. An external engine review was not run because
+only fake engines are authorized. Windows, Linux and other browsers remain unverified.

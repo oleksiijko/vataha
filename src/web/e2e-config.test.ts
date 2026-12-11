@@ -29,10 +29,11 @@ test("each real-core group has its own core and never waits on another project",
     ["core-flows", "http://127.0.0.1:5500", join(root, "flows")],
     ["core-advisor", "http://127.0.0.1:5600", join(root, "advisor")],
     ["core-git", "http://127.0.0.1:5700", join(root, "git")],
-    ["core-home", "http://127.0.0.1:5800", join(root, "home")],
-    ["core-home-no-engine", "http://127.0.0.1:5900", join(root, "home-no-engine")],
-    ["core-floor", "http://127.0.0.1:6000", join(root, "floor")],
-    ["core-history", "http://127.0.0.1:6100", join(root, "history")],
+    ["core-assembly", "http://127.0.0.1:5800", join(root, "assembly")],
+    ["core-home", "http://127.0.0.1:5900", join(root, "home")],
+    ["core-home-no-engine", "http://127.0.0.1:6000", join(root, "home-no-engine")],
+    ["core-floor", "http://127.0.0.1:6100", join(root, "floor")],
+    ["core-history", "http://127.0.0.1:6200", join(root, "history")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
@@ -47,24 +48,12 @@ test("each real-core group has its own core and never waits on another project",
   expect(cores.map((server) => [server.url, server.env?.VATAHA_DATA_DIR])).toEqual(
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
-  // Only the git group's core reaches the fake GitHub, on the port after the last group's.
-  const github = "http://127.0.0.1:6200";
+  // Every core stays off the user's GitHub CLI; only the git specs exercise the fake API.
+  const github = "http://127.0.0.1:6300";
   expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
-  expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual([
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    github,
-    null,
-    null,
-    null,
-    null,
-  ]);
+  expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual(
+    cores.map(() => github),
+  );
   expect(projects.find((project) => project.name === "core-git")?.metadata?.githubUrl).toBe(github);
   const homeServers = cores.filter((server) => server.command.includes("e2e/home-server.ts"));
   expect(homeServers).toHaveLength(2);
@@ -75,8 +64,8 @@ test("each real-core group has its own core and never waits on another project",
   expect(cores.every((server) => server.env?.VATAHA_FAKE_ENGINE === "1")).toBe(true);
 });
 
-test("the flows worktree never assigns Chromium's refused 5060/5061 ports", () => {
-  for (const base of [4860, 4861]) {
+test("e2e group ports skip Chromium's refused SIP ports", () => {
+  for (const base of [4841, 4860, 4861]) {
     const result = Bun.spawnSync(
       [
         process.execPath,
@@ -85,16 +74,16 @@ test("the flows worktree never assigns Chromium's refused 5060/5061 ports", () =
       ],
       {
         cwd: process.cwd(),
-        env: { ...process.env, VATAHA_E2E_DATA_DIR: root, VATAHA_E2E_PORT: String(base) },
+        env: { ...process.env, VATAHA_E2E_PORT: String(base) },
         stdout: "pipe",
         stderr: "pipe",
       },
     );
     expect(result.exitCode).toBe(0);
-    const ports: string[] = JSON.parse(result.stdout.toString());
+    const ports = JSON.parse(result.stdout.toString()) as string[];
     expect(ports).not.toContain("5060");
     expect(ports).not.toContain("5061");
-    expect(new Set(ports).size).toBe(14);
+    expect(new Set(ports).size).toBe(ports.length);
     expect(ports[0]).toBe(String(base));
   }
 });

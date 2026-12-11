@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentSchema, engineSchema } from "@shared/contracts";
-import { getSession, getTurn } from "../db/rows";
+import { getSession, listTurns } from "../db/rows";
 import { startTestCore } from "../testing";
 import { engineEnvironment } from "./environment";
 
@@ -94,12 +94,12 @@ for (const engineId of ["fake", "fake-codex"]) {
         preamble: null,
       });
       for (let turn = 0; turn < 2; turn++) {
-        const started = await sessions.prompt(session.id, { text: "reply: safe", origin: "user" });
-        if (!("turnId" in started)) throw new Error("Expected a running turn");
+        await sessions.prompt(session.id, { text: "reply: safe", origin: "user" });
         const deadline = Date.now() + 10_000;
-        while (getTurn(core.db, started.turnId)?.status === "running" && Date.now() < deadline)
-          await Bun.sleep(10);
-        expect(getTurn(core.db, started.turnId)?.status).toBe("completed");
+        while (sessions.isBusy(session.id) && Date.now() < deadline) await Bun.sleep(10);
+        const turns = listTurns(core.db, session.id);
+        expect(turns).toHaveLength(turn + 1);
+        expect(turns.at(-1)?.status).toBe("completed");
         expect(getSession(core.db, session.id)?.engineSessionId).toBeTruthy();
         expect(existsSync(marker)).toBe(false);
         await sessions.stop(session.id);

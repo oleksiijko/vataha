@@ -189,7 +189,7 @@ export function reviewMetric(db: Db, projectId: string, now: number): ReviewMetr
         `SELECT t.id AS taskId, t.title AS title, ${statusTo("review")} AS since
          FROM tasks t
          WHERE t.project_id = $project AND t.status = 'review' AND t.archived_at IS NULL
-           AND t.parent_task_id IS NULL`,
+           AND (t.parent_task_id IS NULL OR EXISTS (SELECT 1 FROM assembly_parts p WHERE p.task_id=t.id))`,
       )
       .all({ project: projectId }),
     "tasks in review",
@@ -393,6 +393,7 @@ export interface OverlapMetric {
 const workspaceRowSchema = z.object({
   worktreePath: z.string(),
   baseSha: z.string(),
+  verifiedTip: z.string().nullable(),
   updatedAt: z.number(),
   topId: z.string(),
   topTitle: z.string(),
@@ -402,6 +403,7 @@ const workspaceRowSchema = z.object({
 interface Workspace {
   path: string;
   baseSha: string;
+  verifiedTip: string | null;
   /** The top-level task the board shows for this worktree. */
   owner: { taskId: string; title: string; createdAt: number };
   updatedAt: number;
@@ -416,12 +418,17 @@ interface Read {
 const reads = new Map<string, Read>();
 
 function readChanges(workspace: Workspace): Read {
-  const key = `${workspace.path}\0${workspace.baseSha}`;
+  const key = `${workspace.path}\0${workspace.verifiedTip ?? workspace.baseSha}`;
   const running = reads.get(key);
   if (running && !running.controller.signal.aborted) return running;
   const controller = new AbortController();
   const done = taskChangedPaths(
-    { isolation: "worktree", worktreePath: workspace.path, baseSha: workspace.baseSha },
+    {
+      isolation: "worktree",
+      worktreePath: workspace.path,
+      baseSha: workspace.baseSha,
+      verifiedTip: workspace.verifiedTip,
+    },
     controller.signal,
   );
   const read = { controller, done };
@@ -456,6 +463,8 @@ export async function overlapMetric(
   options: {
     maxTasks?: number;
     timeoutMs?: number;
+    /** Restrict the scan before its worktree limit, for one assembly's active parts. */
+    taskIds?: ReadonlySet<string>;
     /** Schedules the deadline (a timer by default); tests fire it themselves. */
     atDeadline?: (stop: () => void, ms: number) => () => void;
   } = {},
@@ -471,10 +480,13 @@ export async function overlapMetric(
     workspaceRowSchema,
     db
       .query(
-        `SELECT t.worktree_path AS worktreePath, t.base_sha AS baseSha, t.updated_at AS updatedAt,
+        `SELECT t.worktree_path AS worktreePath, t.base_sha AS baseSha, t.updated_at AS updatedAt, a.verified_tip AS verifiedTip,
            top.id AS topId, top.title AS topTitle, top.created_at AS topCreatedAt
-         FROM tasks t JOIN tasks top ON top.id = COALESCE(t.parent_task_id, t.id)
+         FROM tasks t LEFT JOIN assembly_parts p ON p.task_id=t.id
+         LEFT JOIN assemblies a ON a.task_id=t.parent_task_id AND p.task_id IS NOT NULL
+         JOIN tasks top ON top.id = CASE WHEN p.task_id IS NOT NULL THEN t.id ELSE COALESCE(t.parent_task_id, t.id) END
          WHERE t.project_id = $project AND t.archived_at IS NULL
+           AND t.kind != 'assembly'
            AND t.status IN ('working', 'needs_you', 'review') AND t.isolation = 'worktree'
            AND t.worktree_path IS NOT NULL AND t.base_sha IS NOT NULL`,
       )
@@ -483,12 +495,14 @@ export async function overlapMetric(
   );
   const byPath = new Map<string, Workspace>();
   for (const row of rowsRead) {
+    if (options.taskIds && !options.taskIds.has(row.topId)) continue;
     const owner = { taskId: row.topId, title: row.topTitle, createdAt: row.topCreatedAt };
     const known = byPath.get(row.worktreePath);
     if (!known) {
       byPath.set(row.worktreePath, {
         path: row.worktreePath,
         baseSha: row.baseSha,
+        verifiedTip: row.verifiedTip,
         owner,
         updatedAt: row.updatedAt,
       });

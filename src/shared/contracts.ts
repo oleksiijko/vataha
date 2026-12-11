@@ -5,6 +5,7 @@
 // stored data unreadable. Request schemas (write side) trim and enforce the caps in limits.ts.
 
 import { z } from "zod";
+import { dependencyCycle } from "./assembly";
 import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "./hidden-chars";
 import { ID_PATTERN } from "./ids";
 import * as L from "./limits";
@@ -148,7 +149,8 @@ export type Usage = z.infer<typeof usageSchema>;
 
 // ─── Tasks ───────────────────────────────────────────────────────────────────────────────
 
-export const taskKindSchema = z.enum(["single", "flow"]);
+/** "assembly": the card of parallel parts integrated continuously (section 22); it never runs an agent. */
+export const taskKindSchema = z.enum(["single", "flow", "assembly"]);
 export type TaskKind = z.infer<typeof taskKindSchema>;
 
 export const taskStatusSchema = z.enum(["todo", "working", "needs_you", "review", "done"]);
@@ -158,7 +160,10 @@ export const isolationSchema = z.enum(["worktree", "none"]);
 export type Isolation = z.infer<typeof isolationSchema>;
 
 export const attentionSchema = z.object({
-  /** "budget": the task's token budget is used up (section 19). */
+  /**
+   * "budget": the task's token budget is used up (section 19). "landing": an assembly part's
+   * work cannot land without the user, or an assembly's checks fail on its base (section 22).
+   */
   kind: z.enum([
     "permission",
     "question",
@@ -167,6 +172,7 @@ export const attentionSchema = z.object({
     "room_paused",
     "gate",
     "budget",
+    "landing",
   ]),
   detail: z.string(),
 });
@@ -336,7 +342,16 @@ export const sessionSchema = z.object({
 export type Session = z.infer<typeof sessionSchema>;
 
 /** `outcome`: the setup chat telling its agent how a plan it proposed was answered. */
-export const turnOriginSchema = z.enum(["user", "wake", "flow", "reminder", "check", "outcome"]);
+/** "landing": a conflict, a failed combined check or a commit request from integration (section 22). */
+export const turnOriginSchema = z.enum([
+  "user",
+  "wake",
+  "flow",
+  "reminder",
+  "check",
+  "outcome",
+  "landing",
+]);
 export type TurnOrigin = z.infer<typeof turnOriginSchema>;
 
 export const turnStatusSchema = z.enum([
@@ -872,6 +887,7 @@ export const itemSchema = z.discriminatedUnion("kind", [
   }),
   itemBase.extend({
     kind: z.literal("question"),
+    purpose: z.literal("delivery_review").optional(),
     requestId: z.string(),
     text: z.string(),
     options: z.array(z.string()),
@@ -1197,6 +1213,200 @@ export const flowEventSchema = z.discriminatedUnion("kind", [
 ]);
 export type FlowEvent = z.infer<typeof flowEventSchema>;
 
+// ─── Assemblies (section 22) ─────────────────────────────────────────────────────────────
+// An assembly card's own task holds its integration branch (`branch`), its integration
+// folder (`worktreePath`), its base branch (`baseRef`) and the base commit integrated last
+// (`baseSha`). Its parts are tasks whose `parentTaskId` is the card.
+
+/** "none": landings merge and advance without running the check (the user chose so). */
+export const checksModeSchema = z.enum(["combined", "none"]);
+export type ChecksMode = z.infer<typeof checksModeSchema>;
+
+/** Persisted worker checkpoints; not part of the public assembly payload. */
+export const assemblyWorkspaceSchema = z.object({
+  merging: z.string().nullable(),
+  checkOutputs: z.array(z.string()),
+  startRequested: z.boolean(),
+});
+export const landingProgressSchema = z.object({
+  checkStatus: z.enum(["passed", "none"]).nullable(),
+  finalizedAt: timestampSchema.nullable(),
+  baseSha: z.string().nullable(),
+});
+
+/**
+ * The check of the verified tip. Every landing and base update advances only after its check
+ * passed, so a "failed" tip was checked at creation (the base already fails) or re-checked.
+ * "none": the tip was not checked (no check command, or `checksMode` "none").
+ */
+export const tipCheckSchema = z.object({
+  status: z.enum(["running", "passed", "failed", "none"]),
+  /** The commit checked. */
+  sha: z.string(),
+  /** The tail of the output of a failed check. */
+  summary: z.string().nullable(),
+  at: timestampSchema,
+});
+export type TipCheck = z.infer<typeof tipCheckSchema>;
+
+export const landingStatusSchema = z.enum([
+  "queued",
+  "running",
+  /** The integration branch advanced. */
+  "landed",
+  /** Merging the verified tip conflicted; handed to the part's agent (a base update: aborted). */
+  "conflict",
+  /** The combined check failed; handed to the part's agent (a base update: aborted). */
+  "checks_failed",
+  /** A conflict resolution dropped integrated lines, or needs approval: waits for the user. */
+  "held_resolution",
+  /** A precondition failed (`detail` says which); not an attempt. */
+  "refused",
+  /** Vataha stopped while it ran; queued again. */
+  "interrupted",
+  /** Did not run: its part started a turn (queued again after it), or was excluded or removed. */
+  "skipped",
+]);
+export type LandingStatus = z.infer<typeof landingStatusSchema>;
+
+/** Lines of the integration side a conflict resolution removed, in one file. */
+export const droppedLinesSchema = z.object({
+  path: z.string(),
+  lines: z.array(z.string()),
+  /** The part whose landing brought these lines; null when it could not be told. */
+  landedBy: z.object({ taskId: idSchema.nullable(), title: z.string() }).nullable(),
+});
+export type DroppedLines = z.infer<typeof droppedLinesSchema>;
+
+/** One entry of the landing log: a part's landing, or an "Update from <base>". */
+export const landingSchema = z.object({
+  /** Monotonic: the log's order and its page cursor. */
+  id: z.number().int().positive(),
+  /** Strictly increases on every change, stamped by the core in the same transaction. */
+  revision: revisionSchema,
+  assemblyId: idSchema,
+  kind: z.enum(["part", "base"]),
+  /** null for a base update, and once the part is deleted (`partTitle` stays). */
+  partId: idSchema.nullable(),
+  /** The part's title when it was queued; "" for a base update. */
+  partTitle: z.string(),
+  status: landingStatusSchema,
+  /** Whether this failure counts toward the part's attempts. */
+  counted: z.boolean(),
+  tipBefore: z.string().nullable(),
+  /** The new verified tip once landed. */
+  tipAfter: z.string().nullable(),
+  /** The part's HEAD that was checked (and landed). */
+  partHead: z.string().nullable(),
+  /** Files the landing changed on the integration branch. */
+  files: z.array(z.string()),
+  conflictFiles: z.array(z.string()),
+  droppedLines: z.array(droppedLinesSchema),
+  droppedLinesTruncated: z.boolean(),
+  droppedLinesOmitted: count,
+  /** The tail of the output of a failed check. */
+  checkTail: z.string().nullable(),
+  /** One sentence: why it was refused, held, skipped or interrupted. */
+  detail: z.string().nullable(),
+  refusalReason: z
+    .enum([
+      "branch_drift",
+      "rewritten_history",
+      "dirty",
+      "operation_in_progress",
+      "conflict_markers",
+      "other",
+    ])
+    .nullable(),
+  createdAt: timestampSchema,
+  startedAt: timestampSchema.nullable(),
+  endedAt: timestampSchema.nullable(),
+});
+export type Landing = z.infer<typeof landingSchema>;
+
+/**
+ * Where a part stands, in this order of precedence: excluded; its landing runs or is queued;
+ * held for the user (attention "landing"); not started (blocked by a removed dependency,
+ * waiting for dependencies to land, or todo); its last landing conflicted or failed the
+ * combined check (also while its agent works on that); working; everything it committed
+ * landed; or it has commits not landed.
+ */
+export const partStateSchema = z.enum([
+  "excluded",
+  "landing",
+  "queued",
+  "held",
+  "blocked",
+  "waiting",
+  "todo",
+  "conflict",
+  "checks_failed",
+  "working",
+  "landed",
+  "unlanded",
+]);
+export type PartState = z.infer<typeof partStateSchema>;
+
+export const assemblyPartSchema = z.object({
+  taskId: idSchema,
+  /** Parts of the same assembly that must land before this one starts. */
+  dependsOn: z.array(idSchema),
+  state: partStateSchema,
+  /** Dependencies that have not landed yet ("Waiting for …"). */
+  waitingFor: z.array(idSchema),
+  /** Dependencies deleted, archived or excluded ("Blocked: … was removed"). */
+  removedDependencies: z.array(z.object({ taskId: idSchema, title: z.string() })),
+  /** The part's HEAD at its last landing. */
+  landedSha: z.string().nullable(),
+  /** The verified tip it last merged into its branch. */
+  lastSyncedTip: z.string().nullable(),
+  /** Commits on its branch the verified tip lacks, including merges ("N commits not landed"). */
+  pendingCommits: count,
+  /** Counted landing failures in a row; at LANDING_ATTEMPTS it waits for the user. */
+  attempts: count,
+  excluded: z.boolean(),
+  /** Untracked paths its check left behind: never committed, never counted as uncommitted. */
+  checkOutputs: z.array(z.string()),
+  /** Its newest landing. */
+  lastLanding: landingSchema.nullable(),
+});
+export type AssemblyPart = z.infer<typeof assemblyPartSchema>;
+
+/** Two running parts changed the same file; reported once per pair and file. */
+export const partOverlapSchema = z.object({
+  partA: idSchema,
+  partB: idSchema,
+  path: z.string(),
+  at: timestampSchema,
+});
+export type PartOverlap = z.infer<typeof partOverlapSchema>;
+
+export const assemblySchema = z.object({
+  /** Strictly increases on every change, stamped by the core in the same transaction. */
+  revision: revisionSchema,
+  /** The assembly card. */
+  taskId: idSchema,
+  /** `vataha/<short-id>-<slug>`; it only ever points at a verified commit. */
+  integrationBranch: z.string(),
+  /** A local branch of the project. */
+  baseBranch: z.string(),
+  verifiedTip: z.string(),
+  /** Vataha's integration folder, detached at the verified tip ("Open integration folder"). */
+  folder: z.string(),
+  /** Plain text every part's agent gets; the user edits it. */
+  contract: z.string(),
+  /** Landings wait and syncs stop; the parts keep working. */
+  paused: z.boolean(),
+  checksMode: checksModeSchema,
+  tipCheck: tipCheckSchema,
+  /** In creation order. */
+  parts: z.array(assemblyPartSchema),
+  overlaps: z.array(partOverlapSchema),
+  /** When it changed; ordering uses revision. */
+  updatedAt: timestampSchema,
+});
+export type Assembly = z.infer<typeof assemblySchema>;
+
 // ─── Connections ─────────────────────────────────────────────────────────────────────────
 
 export const stdioConfigSchema = z.object({
@@ -1445,6 +1655,8 @@ export const stateSchema = z.object({
   rooms: z.array(roomWithMembersSchema),
   flows: z.array(flowSchema),
   engines: z.array(engineSchema),
+  /** Assemblies whose card is not archived (section 22). */
+  assemblies: z.array(assemblySchema),
 });
 export type State = z.infer<typeof stateSchema>;
 
@@ -1901,6 +2113,153 @@ export const flowReplayPageSchema = z.object({
 });
 export type FlowReplayPage = z.infer<typeof flowReplayPageSchema>;
 
+// ─── API: assemblies (section 22) ────────────────────────────────────────────────────────
+
+const contractInput = z.string().trim().max(L.CONTRACT_MAX).superRefine(visibleAs("text"));
+
+/** One part of a new assembly; `ref` names it within the request, for `dependsOn`. */
+export const newAssemblyPartSchema = z.object({
+  ref: setupRefSchema,
+  /** Derived from the prompt when omitted. */
+  title: titleInput.optional(),
+  prompt: promptInput,
+  /** Defaults to the source task's agent. */
+  agentId: idSchema.optional(),
+  /** Refs of parts of this request that must land before this one starts. */
+  dependsOn: z.array(setupRefSchema).max(L.ASSEMBLY_PARTS_MAX).default([]),
+});
+export type NewAssemblyPart = z.infer<typeof newAssemblyPartSchema>;
+
+/**
+ * `POST /api/assemblies`: a task becomes an assembly of parts. The source task's title and
+ * prompt become the card's; the source task itself is left as it is.
+ */
+export const newAssemblySchema = z
+  .object({
+    sourceTaskId: idSchema,
+    /** A local branch; defaults to the branch the project's folder has checked out. */
+    baseBranch: gitRefInput.optional(),
+    contract: contractInput.default(""),
+    parts: z.array(newAssemblyPartSchema).min(1).max(L.ASSEMBLY_PARTS_MAX),
+    /** Start every part without dependencies once the check on the base passed. */
+    start: z.boolean().default(false),
+  })
+  .superRefine((input, ctx) => {
+    const refs = new Set<string>();
+    for (const [index, part] of input.parts.entries()) {
+      if (refs.has(part.ref)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["parts", index, "ref"],
+          message: `Two parts are named "${part.ref}"`,
+        });
+      }
+      refs.add(part.ref);
+    }
+    for (const [index, part] of input.parts.entries()) {
+      for (const dep of part.dependsOn) {
+        const problem =
+          dep === part.ref
+            ? "A part cannot depend on itself"
+            : refs.has(dep)
+              ? null
+              : `No part is named "${dep}"`;
+        if (problem)
+          ctx.addIssue({ code: "custom", path: ["parts", index, "dependsOn"], message: problem });
+      }
+    }
+    const cycle = dependencyCycle(input.parts.map((p) => ({ id: p.ref, dependsOn: p.dependsOn })));
+    if (cycle) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["parts"],
+        message: `These parts wait for each other: ${cycle.join(" → ")}`,
+      });
+    }
+  });
+export type NewAssembly = z.infer<typeof newAssemblySchema>;
+
+/** `PATCH /api/assemblies/:id`. */
+export const assemblyPatchSchema = z
+  .object({
+    /** Refused with 409 if the assembly changed since this revision was read. */
+    expectedRevision: revisionSchema,
+    contract: contractInput.optional(),
+    /** Pause integration: landings wait and syncs stop; parts keep working. */
+    paused: z.boolean().optional(),
+    /** "none" is "Start without combined checks". */
+    checksMode: checksModeSchema.optional(),
+  })
+  .refine(({ expectedRevision: _, ...patch }) => hasAnyField(patch), NOTHING_TO_UPDATE);
+export type AssemblyPatch = z.infer<typeof assemblyPatchSchema>;
+
+/** `POST /api/assemblies/:id/parts/:partId/approve`: 409 unless both still match. */
+export const approveAssemblyPartSchema = z.object({
+  landingId: z.number().int().positive(),
+  partHead: z.string().min(1),
+});
+export type ApproveAssemblyPart = z.infer<typeof approveAssemblyPartSchema>;
+
+/** `PATCH /api/assemblies/:id/parts/:partId`: "Remove dependency" sends the rest. */
+export const assemblyPartPatchSchema = revisionInputSchema.extend({
+  dependsOn: z.array(idSchema).max(L.ASSEMBLY_PARTS_MAX),
+});
+export type AssemblyPartPatch = z.infer<typeof assemblyPartPatchSchema>;
+
+/** `POST /api/assemblies/:id/update-base`: the snapshot the user reviewed. */
+export const updateAssemblyBaseSchema = revisionInputSchema.extend({
+  expectedTip: z.string().min(1),
+});
+export type UpdateAssemblyBase = z.infer<typeof updateAssemblyBaseSchema>;
+
+/** Part mutations use the same reviewed assembly snapshot as a base update. */
+export const adoptAssemblyBranchSchema = updateAssemblyBaseSchema.extend({
+  expectedBranch: z.string().min(1),
+  partHead: z.string().min(1),
+});
+export type AdoptAssemblyBranch = z.infer<typeof adoptAssemblyBranchSchema>;
+
+export const queuedAssemblyConsentSchema = updateAssemblyBaseSchema.extend({
+  queuedRevision: revisionSchema,
+  validated: z.boolean(),
+});
+
+/** `before` is a landing id; pages go backwards from the newest landing. */
+export const landingsQuerySchema = pageQuery(z.coerce.number().int().positive());
+export type LandingsQuery = z.infer<typeof landingsQuerySchema>;
+
+export const landingsPageSchema = z.object({
+  landings: z.array(landingSchema),
+  hasMore: z.boolean(),
+});
+export type LandingsPage = z.infer<typeof landingsPageSchema>;
+
+/**
+ * `GET /api/assemblies/:id/finish`: whether each way of finishing is possible now, and what
+ * its confirm and dialog show. `blocked` is null, or one sentence saying why not.
+ */
+export const finishPreviewSchema = z.object({
+  /** Commits on the integration branch the base lacks. */
+  commits: count,
+  /** Merge into the base in the project's own folder (`git merge --ff-only`). */
+  merge: z.object({ blocked: z.string().nullable() }),
+  /** Push the integration branch and open a pull request; the title and body to start from. */
+  pullRequest: z.object({ blocked: z.string().nullable(), title: z.string(), body: z.string() }),
+});
+export type FinishPreview = z.infer<typeof finishPreviewSchema>;
+
+/** `POST /api/assemblies/:id/finish`. */
+export const finishAssemblySchema = z.discriminatedUnion("way", [
+  z.object({ way: z.literal("merge"), expectedTip: z.string().min(1) }),
+  z.object({
+    way: z.literal("pull_request"),
+    expectedTip: z.string().min(1),
+    title: titleInput.optional(),
+    body: z.string().trim().max(L.PULL_REQUEST_BODY_MAX).superRefine(visibleAs("text")).optional(),
+  }),
+]);
+export type FinishAssembly = z.infer<typeof finishAssemblySchema>;
+
 // ─── API: setup chat ─────────────────────────────────────────────────────────────────────
 
 export const setupViewSchema = z.object({
@@ -2353,6 +2712,10 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("flow.updated"), flow: flowSchema }),
   z.object({ t: z.literal("flow.removed"), flowId: idSchema }),
   z.object({ t: z.literal("flow_run.updated"), run: flowRunSchema }),
+  /** An assembly, its parts or its check changed. It goes with its card's `task.removed`. */
+  z.object({ t: z.literal("assembly.updated"), assembly: assemblySchema }),
+  /** A landing was queued, started or ended (the landing log). */
+  z.object({ t: z.literal("landing.updated"), landing: landingSchema }),
   z.object({ t: z.literal("engine.updated"), engine: engineSchema }),
   z.object({ t: z.literal("engine.removed"), engineId: z.string() }),
   z.object({ t: z.literal("project.updated"), project: projectSchema }),

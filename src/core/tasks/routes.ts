@@ -155,9 +155,10 @@ export function taskRoutes(deps: {
     {
       method: "POST",
       path: "/api/tasks/:id/done",
-      handler: ({ params }) => {
+      waits: true,
+      handler: async ({ params }) => {
         const id = current(params.id).id;
-        tasks.markDone(id);
+        await tasks.markDone(id);
         return json(current(id));
       },
     },

@@ -7,8 +7,10 @@ import type {
   ProposalItem,
   Session,
   SessionKind,
-  TurnOrigin,
 } from "@shared/contracts";
+import type { PromptInput } from "@shared/session-prompt";
+
+export type { PromptInput } from "@shared/session-prompt";
 
 /**
  * An MCP server handed to the engine when its session is created. `http` servers go to
@@ -71,24 +73,6 @@ export interface PermissionPolicy {
     agentId: string | null;
     request: PermissionPolicyRequest;
   }): "allow" | "deny" | "ask";
-}
-
-export interface PromptInput {
-  text: string;
-  origin: TurnOrigin;
-  /** Wake depth of the turn (section 9); 0 when omitted. */
-  wakeDepth?: number;
-  /**
-   * Set for wake prompts: the chat shows one `room_digest` item instead of a
-   * `user_message`. Queued wake prompts are merged into one — texts joined, message ids
-   * combined, the highest depth kept.
-   */
-  digest?: { roomId: string; messageIds: number[] };
-  /**
-   * What the chat shows when it differs from what the engine gets: the user's message in
-   * place of `text`, or null for no message at all. Only for a prompt that starts a turn.
-   */
-  shown?: string | null;
 }
 
 /**

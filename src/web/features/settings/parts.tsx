@@ -48,7 +48,9 @@ export function SettingRow({ label, description, children, below, className }: S
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <div className="grid min-w-48 flex-1 gap-0.5">
           <div className="flex items-center gap-1.5 font-medium text-ui">{label}</div>
-          {description && <div className="text-meta text-muted-foreground">{description}</div>}
+          {description && (
+            <div className="min-w-0 text-meta text-muted-foreground">{description}</div>
+          )}
         </div>
         {/* Capped at the row, so a wide control wraps in a narrow window instead of spilling. */}
         <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-2">

@@ -513,6 +513,12 @@ describe("project notes over HTTP", () => {
     let done = settled(taskId);
     await call("POST", `/api/tasks/${taskId}/send`, { text: "crash" });
     await done;
+    const uncertain = (await itemsOf(taskId)).find(
+      (item) => item.kind === "question" && item.status === "pending",
+    );
+    if (uncertain?.kind !== "question") throw new Error("Missing uncertain delivery question");
+    expect(uncertain.text).toContain("crash");
+    core.services.sessions.answerQuestion(uncertain.requestId, "Discard message");
     writeFiles(project.path, { "a.ts": "two\n" });
     done = settled(taskId);
     await call("POST", `/api/tasks/${taskId}/send`, { text: "echo-prompt" });

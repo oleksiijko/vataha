@@ -3,8 +3,16 @@
 // signing) can never change a result.
 
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Playwright finds its browsers through the home folder replaced below; pin the real location.
+process.env.PLAYWRIGHT_BROWSERS_PATH ??=
+  process.platform === "win32"
+    ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "ms-playwright")
+    : process.platform === "darwin"
+      ? join(homedir(), "Library", "Caches", "ms-playwright")
+      : join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "ms-playwright");
 
 const dir = mkdtempSync(join(tmpdir(), "vataha-gitconfig-"));
 const empty = join(dir, "gitconfig");

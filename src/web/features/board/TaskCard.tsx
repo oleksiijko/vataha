@@ -1,4 +1,4 @@
-import type { Agent, Project, Task } from "@shared/contracts";
+import type { Agent, Assembly, AssemblyPart, Project, Task } from "@shared/contracts";
 import {
   Archive,
   CircleCheck,
@@ -13,6 +13,8 @@ import {
 import type * as React from "react";
 import { memo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { landedCount, PART_STATE } from "@/features/assembly/model";
+import { PartStatus } from "@/features/assembly/PartStatus";
 import { api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
 import { gitStatusLine } from "@/lib/git";
@@ -46,6 +48,9 @@ type TaskCardProps = {
   project: Project | null;
   /** Asks to delete; the board owns the confirmation. */
   onDelete: (task: Task, card: HTMLElement | null) => void;
+  assembly?: Assembly;
+  part?: AssemblyPart;
+  family?: readonly Task[];
 };
 
 /** Keys that open the card's menu from the keyboard (the Menu key opens it natively). */
@@ -67,13 +72,24 @@ const unavailable = (reason: string | undefined, reasonId: string) =>
  * menu: the ⋯ button (shown on hover and card focus, always without hover; not a Tab stop),
  * a right-click, or Shift+F10 / "." on a focused card.
  */
-export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete }: TaskCardProps) {
+export const TaskCard = memo(function TaskCard({
+  task,
+  agent,
+  project,
+  onDelete,
+  assembly,
+  part,
+  family = [],
+}: TaskCardProps) {
   const needsYou = task.status === "needs_you";
   return (
     <TaskSurface
       task={task}
       project={project}
       onDelete={onDelete}
+      assembly={assembly}
+      family={family}
+      hoverSide={assembly ? "bottom" : "right"}
       className={cn(
         "relative flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 text-left transition-colors hover:bg-accent/60 data-[state=open]:bg-accent/60",
         needsYou && needsYouEdge,
@@ -84,7 +100,22 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
         <span className="line-clamp-2 min-w-0 font-medium text-ui break-words">{task.title}</span>
         <UnreadMarker unread={hasUnread(task)} />
       </span>
-      <CardMeta task={task} agent={agent} />
+      {assembly ? (
+        <span className="flex items-center gap-2 text-meta text-muted-foreground">
+          {landedCount(assembly.parts)}
+          <GitChip task={task} />
+          {assembly.parts.some((entry) => entry.state === "conflict" || entry.state === "held") && (
+            <span className="ml-auto flex items-center gap-1.5">
+              <span aria-hidden className="size-2 rounded-full bg-warning" />
+              <span className="sr-only">Integration needs you</span>
+            </span>
+          )}
+        </span>
+      ) : part ? (
+        <PartStatus state={part.state} />
+      ) : (
+        <CardMeta task={task} agent={agent} />
+      )}
       {needsYou && task.attention?.detail && (
         <span className="line-clamp-2 text-meta text-muted-foreground break-words">
           {task.attention.detail}
@@ -106,6 +137,8 @@ export function TaskSurface({
   showActions = true,
   hoverSide = "right",
   showActivity = false,
+  assembly,
+  family = [],
 }: Omit<TaskCardProps, "agent"> & {
   onOpen?: (task: Task, from: HTMLElement | null) => void;
   children: React.ReactNode;
@@ -190,6 +223,8 @@ export function TaskSurface({
           <TaskHoverCard
             task={task}
             project={project}
+            assembly={assembly}
+            family={family}
             side={hoverSide}
             showActivity={showActivity}
           />
@@ -346,11 +381,15 @@ const PROMPT_LINES = 4;
 function TaskHoverCard({
   task,
   project,
+  assembly,
+  family,
   side,
   showActivity,
 }: {
   task: Task;
   project: Project | null;
+  assembly?: Assembly;
+  family: readonly Task[];
   side: React.ComponentProps<typeof HoverCardContent>["side"];
   showActivity: boolean;
 }) {
@@ -361,7 +400,7 @@ function TaskHoverCard({
     <HoverCardContent
       side={side}
       align="start"
-      collisionPadding={showActivity ? 8 : undefined}
+      collisionPadding={assembly || showActivity ? 8 : undefined}
       className={cn("grid w-72 gap-2 text-ui", showActivity && "max-w-[calc(100vw-1rem)]")}
     >
       {hasUnread(task) && (
@@ -374,6 +413,23 @@ function TaskHoverCard({
         {shown}
         {lines.length > PROMPT_LINES && "…"}
       </p>
+      {assembly && (
+        <ul className="grid max-h-64 gap-2 overflow-y-auto border-y border-border py-2">
+          {assembly.parts.map((part) => (
+            <li
+              key={part.taskId}
+              className="flex min-w-0 items-center justify-between gap-2 text-meta"
+            >
+              <Truncated className="min-w-0">
+                {family.find((entry) => entry.id === part.taskId)?.title ??
+                  part.lastLanding?.partTitle ??
+                  "Removed part"}
+              </Truncated>
+              <span className="shrink-0">{PART_STATE[part.state].label}</span>
+            </li>
+          ))}
+        </ul>
+      )}
       {showActivity && task.status === "working" && (
         <LiveLine text={task.activity} lastEventAt={task.activityAt} />
       )}

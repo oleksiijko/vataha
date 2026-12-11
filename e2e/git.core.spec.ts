@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import type { Agent, Project, Task } from "../src/shared/contracts";
 import { core, shoot } from "./crew";
-import { openApp } from "./support";
+import { git, openApp } from "./support";
 
 /*
  * Commit, push and pull requests against the real core, the fake engine, and the fake GitHub
@@ -35,22 +34,6 @@ async function control(request: APIRequestContext, path: string, data?: unknown)
   expect(response.ok(), path).toBe(true);
   return response.json();
 }
-
-/** Runs git with an identity and without signing. */
-const git = (dir: string, ...args: string[]) =>
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=e2e",
-      "-c",
-      "user.email=e2e@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      ...args,
-    ],
-    { cwd: dir, encoding: "utf8" },
-  ).trim();
 
 const folders: string[] = [];
 const tempDir = (prefix: string) => {

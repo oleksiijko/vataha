@@ -119,15 +119,42 @@ for (const crash of [false, true]) {
       const db = new Database(join(dataDir, "vataha.sqlite"), { readonly: true });
       try {
         for (const id of tasks) {
+          const items = itemsPageSchema.parse(await core.api(`/api/tasks/${id}/items`)).items;
+          const delivery = items.find(
+            (item) =>
+              item.kind === "question" &&
+              item.purpose === "delivery_review" &&
+              item.status === "pending",
+          );
           expect(recovered.find((task) => task.id === id)).toMatchObject({
             status: "needs_you",
-            attention: { kind: "interrupted" },
+            attention: { kind: delivery ? "question" : "interrupted" },
             activity: null,
           });
           const session = getTaskSession(db, id);
           if (!session) throw new Error("Missing recovered session");
           expect(listTurns(db, session.id).map((turn) => turn.status)).toEqual(["interrupted"]);
-          await core.api(`/api/tasks/${id}/continue`, {});
+          const uncertain = db
+            .query("SELECT 1 FROM session_prompts WHERE session_id=?1 AND state='sending'")
+            .get(session.id);
+          expect(Boolean(delivery)).toBe(Boolean(uncertain));
+          if (delivery?.kind === "question") {
+            expect(delivery.options).toEqual(["Resend message", "Discard message"]);
+            await core.api(`/api/questions/${delivery.requestId}/answer`, {
+              answer: "Discard message",
+            });
+          }
+          const question = items.find(
+            (item) =>
+              item.kind === "question" &&
+              item.purpose !== "delivery_review" &&
+              item.status === "pending",
+          );
+          if (question?.kind === "question")
+            await core.api(`/api/questions/${question.requestId}/answer`, {
+              answer: "Use version 2",
+            });
+          else await core.api(`/api/tasks/${id}/continue`, {});
         }
       } finally {
         db.close();
@@ -135,13 +162,13 @@ for (const crash of [false, true]) {
       const restarted = core;
       await eventually(async () => {
         const after = z.array(taskSchema).parse(await restarted.api("/api/tasks"));
-        // The question is still answerable; Continue must nevertheless start a real turn.
+        // Both the original question and interrupted work can start real turns after review.
         const db = new Database(join(dataDir, "vataha.sqlite"), { readonly: true });
         try {
           return tasks.every((id) => {
             const session = getTaskSession(db, id);
             return session && listTurns(db, session.id).at(-1)?.status === "completed";
-          }) && after.filter((task) => task.status === "review").length === 3
+          }) && after.filter((task) => task.status === "review").length === 4
             ? true
             : undefined;
         } finally {

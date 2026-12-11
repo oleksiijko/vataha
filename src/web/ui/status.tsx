@@ -17,6 +17,7 @@ const NEEDS_YOU_LABEL: Record<Attention["kind"], string> = {
   interrupted: "Interrupted",
   room_paused: "Room paused",
   budget: "Budget reached",
+  landing: "Integration needs you",
 };
 
 const STATUS_LABEL: Record<Exclude<TaskStatus, "needs_you">, string> = {

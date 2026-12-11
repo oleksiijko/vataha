@@ -647,10 +647,19 @@ describe("(g) a core restart", () => {
           (await api2.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
         const waiting = await taskOf();
         expect(waiting?.status).toBe("needs_you");
-        expect(waiting?.attention?.kind).toBe("interrupted");
+        expect(waiting?.attention?.kind).toBe("question");
         expect((await itemsOf(second)).find((i) => i.kind === "question")).toMatchObject({
           status: "pending",
           agentWaiting: false,
+        });
+
+        const delivery = (await itemsOf(second)).find(
+          (item) => item.kind === "question" && item.requestId !== question.requestId,
+        );
+        if (delivery?.kind !== "question") throw new Error("Missing delivery review");
+        expect(delivery.purpose).toBe("delivery_review");
+        await api2.post(`/api/questions/${delivery.requestId}/answer`, {
+          answer: "Discard message",
         });
 
         // The second line makes the fake engine echo the message it got.
@@ -730,6 +739,14 @@ describe("(g) a core restart", () => {
       const second = await startTestCore({ dataDir });
       try {
         const api2 = client(second);
+        const uncertain = (await itemsOf(second)).find(
+          (item) => item.kind === "question" && item.status === "pending",
+        );
+        if (uncertain?.kind !== "question") throw new Error("Missing delivery review");
+        expect(uncertain.options).toEqual(["Resend message", "Discard message"]);
+        await api2.post(`/api/questions/${uncertain.requestId}/answer`, {
+          answer: "Discard message",
+        });
         const tasks = await api2.get<Task[]>("/api/tasks");
         const stopped = tasks.find((t) => t.id === task.id);
         expect(stopped?.status).toBe("needs_you");

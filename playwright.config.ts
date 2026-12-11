@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig, devices, type Project } from "@playwright/test";
+import "./src/test-setup";
 
 // One throwaway folder (workers inherit env); every core below keeps its data in its own
 // subfolder of it. The process that made it removes it as it exits, once Playwright has
@@ -46,6 +47,7 @@ const CORE_GROUPS: {
   },
   // One fake GitHub for the file: its pull requests are numbered in order.
   { name: "git", file: /git\.core\.spec\.ts$/, workers: 1, github: true },
+  { name: "assembly", file: /assembly\.core\.spec\.ts$/, workers: 1 },
   {
     name: "home",
     file: /home\.core\.spec\.ts$/,
@@ -72,7 +74,6 @@ const CORE_GROUPS: {
   },
 ];
 
-/** The fake GitHub (e2e/fake-github-server.ts), on the port after the last group's. */
 // A worktree starting on 4860/4861 reaches the SIP ports Chromium refuses. Keep
 // the 100-port spacing, reserving the refused slot instead of bypassing browser checks.
 const ports = [port];
@@ -81,6 +82,7 @@ for (let n = 0; n <= CORE_GROUPS.length; n++) {
   while (next === 5060 || next === 5061) next += 100;
   ports.push(next);
 }
+/** The fake GitHub (e2e/fake-github-server.ts), on the port after the last group's. */
 const githubUrl = `http://127.0.0.1:${ports.at(-1)}`;
 
 /** A core serving the built UI (`bun run e2e` builds it first), with the test engines. */
@@ -99,6 +101,8 @@ const server = (
     VATAHA_DATA_DIR: dataDir,
     // Only scripted engines are registered; saved real commands cannot be launched.
     VATAHA_FAKE_ENGINE: "1",
+    // Every core stays off the user's GitHub CLI and credentials, including Settings tests.
+    VATAHA_GITHUB_API_URL: githubUrl,
     HOME: dataDir,
     USERPROFILE: dataDir,
     XDG_CONFIG_HOME: join(dataDir, ".config"),
@@ -108,7 +112,7 @@ const server = (
     ...env,
   },
   gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
-  // The CLI prints a sign-in URL; keep credentials out of test output.
+  // The CLI's start-up output contains its temporary sign-in URL.
   stdout: "ignore" as const,
 });
 

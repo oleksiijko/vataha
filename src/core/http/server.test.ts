@@ -35,6 +35,7 @@ describe("core API", () => {
       rooms: [],
       flows: [],
       engines: [expect.objectContaining({ id: "fake", builtin: true })],
+      assemblies: [],
     });
   });
 

@@ -1,9 +1,12 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Session } from "@shared/contracts";
 import { graphProblems } from "@shared/flow-graph";
 import type { Server } from "bun";
 import { type Advisor, createAdvisor } from "./advisor/advisor";
 import { advisorRoutes } from "./advisor/routes";
+import { assemblyRoutes } from "./assembly/routes";
+import { type AssemblyService, createAssemblyService } from "./assembly/service";
 import { SETUP_FLOW_TEMPLATES, type SetupFlows } from "./assistant/plan";
 import { setupRoutes } from "./assistant/routes";
 import { createSetupService } from "./assistant/setup";
@@ -103,6 +106,7 @@ export interface CoreRuntime {
   flows: FlowStore;
   /** Running flows (section 10). */
   flowRuns: FlowRunner;
+  assemblies: AssemblyService;
   /** Commit, push, pull requests and git status (section 21). */
   git: GitService;
 }
@@ -177,6 +181,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let rooms: Rooms | null = null;
   let advisor: Advisor | null = null;
   let flowRuns: FlowRunner | null = null;
+  let assemblies: AssemblyService | null = null;
   let gitService: GitService | null = null;
   let engineRegistry: EngineRegistry | null = null;
   try {
@@ -211,6 +216,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     });
     const notes = createNoteService({ db, bus });
     let sessions: SessionManager;
+    let recoverSessionDispatches: (() => Session[]) | null = null;
     let pageItems: ItemPager;
     if (services.sessions) {
       sessions = services.sessions(ctx);
@@ -227,6 +233,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
           createPermissionPolicy({ db, rulesFor: projectConfig.rulesFor }),
         ),
         launchExtras: launch.extrasFor,
+        beforeTurn: async (session, fresh, replay) =>
+          assemblies?.beforeTurn(session, fresh, replay) ?? null,
         // A task session's preamble is followed by the project's instructions, then the
         // project notes, both read when it is sent; the task's prompt comes last.
         preambleContext: async (session, prompt) => {
@@ -236,11 +244,13 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
           const parts = [
             project ? projectInstructions(projectConfig.settingsFor(project).instructions) : null,
             await notes.promptSection(session.taskId, prompt),
+            assemblies?.preambleContext(session.taskId) ?? null,
           ].filter((part) => part !== null);
           return parts.length > 0 ? parts.join("\n\n") : null;
         },
       });
       sessions = manager;
+      recoverSessionDispatches = manager.recoverDispatches;
       pageItems = manager.pageItems;
     }
     const taskRuntime = createTaskService({
@@ -314,6 +324,17 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     });
     registerSetupTools(mcpTools, { db, engines, connections, flows: setupFlows, setup });
 
+    const assemblyService = createAssemblyService({
+      ...ctx,
+      tasks: taskRuntime,
+      rooms: roomService,
+      engines,
+      settingsFor: projectConfig.settingsFor,
+      pullRequests: git,
+    });
+    assemblies = assemblyService;
+    taskRuntime.attachAssembly(assemblyService);
+
     // Feature areas add their routes here: one import and one line each.
     const routes = [
       ...metaRoutes({ db, dataDir: config.dataDir, engines: () => engines.list() }),
@@ -328,6 +349,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...agentRoutes({ db, bus, engines }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
+      ...assemblyRoutes({ db, assemblies: assemblyService }),
       ...gitRoutes({ git }),
       ...roomRoutes({ rooms: roomService }),
       ...flowRoutes({ store: flows, runner: flowRunner }),
@@ -361,6 +383,24 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const port = running.port ?? config.port;
     const url = `http://127.0.0.1:${port}`;
     coreUrl = url;
+    await assemblyService.recover();
+    for (const session of recoverSessionDispatches?.() ?? []) {
+      try {
+        if (session.taskId !== null) {
+          const task = getTask(db, session.taskId);
+          const resumed =
+            task?.status === "todo"
+              ? taskRuntime.begin(session.taskId)
+              : taskRuntime.beginResume(session.taskId);
+          await resumed.done;
+        } else sessions.release(session.id);
+      } catch (error) {
+        sessions.addNotice(session.id, {
+          level: "error",
+          text: `The unsent message could not resume. Continue when the problem is fixed: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+    }
     // Tasks that waited for a slot when the core stopped start now, in their order.
     taskRuntime.releaseSlots();
     return {
@@ -378,6 +418,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         mcpTools,
         flows,
         flowRuns: flowRunner,
+        assemblies: assemblyService,
         git,
       },
       async stop() {
@@ -387,8 +428,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
           flowRunner.dispose();
           advisorService.dispose();
           roomService.dispose();
-          await taskRuntime.dispose();
-          await sessions.stopAll();
+          // Hold session queues before a finishing landing can release their prompts.
+          await Promise.all([assemblyService.dispose(), taskRuntime.dispose(), sessions.stopAll()]);
         } finally {
           hub.close();
           await running.stop(true);
@@ -401,6 +442,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     await gitService?.dispose();
     flowRuns?.dispose();
     advisor?.dispose();
+    await assemblies?.dispose();
     rooms?.dispose();
     await tasks?.dispose();
     await server?.stop(true);
