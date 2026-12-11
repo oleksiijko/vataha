@@ -1,6 +1,6 @@
 // Project notes (docs/ARCHITECTURE.md, section 20): short facts about a project, tied to
 // files, written by agents with note_add and by the user on the Project page. A note with
-// the title of an existing one replaces it; freshness is computed on every read.
+// the title of an existing one is refused; freshness is computed on every read.
 
 import {
   type Note,
@@ -17,10 +17,12 @@ import {
 } from "@shared/contracts";
 import { newId, randomHex } from "@shared/ids";
 import { NOTES_PER_PROJECT_MAX } from "@shared/limits";
+import { revisionSchema } from "@shared/revision";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { getProject, getTask, insertRow } from "../db/rows";
+import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { ignoresCase } from "../platform/paths";
 import { checkRefs, freshnessOf } from "./files";
@@ -43,15 +45,11 @@ export interface NoteWriter {
 export interface NoteService {
   /** The project's notes, most recently changed first, each with its freshness. */
   list(projectId: string, filter?: NoteFilter): Promise<NoteView[]>;
-  /** Checks and stores a note; one with the same title is replaced. Throws HttpError with the reason. */
-  add(
-    projectId: string,
-    input: NoteInput,
-    writer: NoteWriter,
-  ): Promise<{ note: NoteView; replaced: boolean }>;
+  /** Checks and stores a note; creation never replaces an existing title. Throws HttpError with the reason. */
+  add(projectId: string, input: NoteInput, writer: NoteWriter): Promise<{ note: NoteView }>;
   /** The user's edit; the files are checked again against the project folder. */
-  update(noteId: string, patch: NotePatch): Promise<NoteView>;
-  remove(noteId: string): void;
+  update(noteId: string, patch: NotePatch, writer?: NoteWriter): Promise<NoteView>;
+  remove(noteId: string, expectedRevision: number): void;
   /**
    * "What earlier work established", sent after the preamble of the task's session ahead of
    * `prompt`; null when there are no notes. Throws an Error whose message is for the user.
@@ -60,6 +58,7 @@ export interface NoteService {
 }
 
 type NoteRow = {
+  revision: number;
   id: string;
   project_id: string;
   kind: string;
@@ -83,12 +82,18 @@ function rowToNote(row: NoteRow): Note {
     refs = null;
   }
   const parsed = z
-    .object({ kind: noteKindSchema, author: noteAuthorSchema, refs: refsSchema })
-    .safeParse({ kind: row.kind, author: row.author, refs });
+    .object({
+      kind: noteKindSchema,
+      author: noteAuthorSchema,
+      refs: refsSchema,
+      revision: revisionSchema,
+    })
+    .safeParse({ kind: row.kind, author: row.author, refs, revision: row.revision });
   if (!parsed.success)
     throw new Error(`Row ${row.id} in notes is invalid: ${parsed.error.message}`);
   return {
     id: row.id,
+    revision: parsed.data.revision,
     projectId: row.project_id,
     kind: parsed.data.kind,
     title: row.title,
@@ -104,6 +109,7 @@ function rowToNote(row: NoteRow): Note {
 function noteToRow(note: Note): NoteRow {
   return {
     id: note.id,
+    revision: note.revision,
     project_id: note.projectId,
     kind: note.kind,
     title: note.title,
@@ -169,7 +175,7 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
       .query(
         `UPDATE notes SET kind = $kind, title = $title, title_key = $title_key, body = $body,
           refs = $refs, author = $author, source_task_id = $source_task_id,
-          updated_at = $updated_at WHERE id = $id`,
+          updated_at = $updated_at, revision = $revision WHERE id = $id`,
       )
       .run(noteToRow(note));
 
@@ -202,9 +208,10 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
     if (input.kind === "fact" && input.refs.length === 0) throw new HttpError(400, FACT_NEEDS_REF);
     const refs = await checkRefs(writer.folder, input.refs);
     // Everything from here is synchronous, so two adds of one title cannot interleave.
-    const { note, replaced } = transaction(db, () => {
+    const note = transaction(db, () => {
       const now = Date.now();
       const existing = byTitle(projectId, input.title);
+      if (existing) throw new HttpError(409, "A note with this title already exists.");
       const fields = {
         kind: input.kind,
         title: input.title,
@@ -214,11 +221,6 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
         sourceTaskId: writer.sourceTaskId,
         updatedAt: now,
       };
-      if (existing) {
-        const next: Note = { ...existing, ...fields };
-        writeRow(next);
-        return { note: next, replaced: true };
-      }
       const count =
         db
           .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM notes WHERE project_id = ?1")
@@ -226,35 +228,39 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
       if (count >= NOTES_PER_PROJECT_MAX) {
         throw new HttpError(
           409,
-          `The project already has ${NOTES_PER_PROJECT_MAX} notes, the most it keeps. Replace a note by reusing its title, or delete one first.`,
+          `The project already has ${NOTES_PER_PROJECT_MAX} notes, the most it keeps. Edit or delete a note first.`,
         );
       }
-      const created: Note = { id: newId(), projectId, createdAt: now, ...fields };
+      const created: Note = { id: newId(), revision: 1, projectId, createdAt: now, ...fields };
       insertRow(db, "notes", noteToRow(created));
-      return { note: created, replaced: false };
+      return created;
     });
     bus.emit("notes.updated", { projectId });
     const [view] = await withFreshness(project, [note]);
     if (!view) throw new Error("unreachable");
-    return { note: view, replaced };
+    return { note: view };
   }
 
-  async function update(noteId: string, patch: NotePatch): Promise<NoteView> {
+  async function update(noteId: string, patch: NotePatch, writer?: NoteWriter): Promise<NoteView> {
     const note = getNote(noteId);
     if (!note) throw new HttpError(404, "No such note.");
     const project = mustProject(note.projectId);
+    if (
+      writer &&
+      (!writer.sourceTaskId || getTask(db, writer.sourceTaskId)?.projectId !== project.id)
+    ) {
+      throw new HttpError(404, "No such note in this project.");
+    }
+    requireRevision(note.revision, patch.expectedRevision);
     const kind = patch.kind ?? note.kind;
     const wantedRefs: readonly NoteRefInput[] = patch.refs ?? note.refs;
     if (kind === "fact" && wantedRefs.length === 0) throw new HttpError(400, FACT_NEEDS_REF);
     // Saving checks the note again: its files must exist now, and are hashed anew.
-    const refs = await checkRefs(project.path, wantedRefs);
+    const refs = await checkRefs(writer?.folder ?? project.path, wantedRefs);
     const next = transaction(db, () => {
       const current = getNote(noteId);
       if (!current) throw new HttpError(404, "No such note.");
-      // Checking the files took time; an edit saved meanwhile must not be overwritten.
-      if (current.updatedAt !== note.updatedAt) {
-        throw new HttpError(409, "The note changed while this edit was checked. Load it again.");
-      }
+      requireRevision(current.revision, patch.expectedRevision);
       const title = patch.title ?? current.title;
       const clash = byTitle(current.projectId, title);
       if (clash && clash.id !== current.id) {
@@ -262,6 +268,8 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
       }
       const updated: Note = {
         ...current,
+        revision: current.revision + 1,
+        ...(writer ? { author: writer.author, sourceTaskId: writer.sourceTaskId } : {}),
         kind,
         title,
         body: patch.body ?? current.body,
@@ -277,11 +285,15 @@ export function createNoteService(deps: { db: Db; bus: Bus }): NoteService {
     return view;
   }
 
-  function remove(noteId: string): void {
-    const note = getNote(noteId);
-    if (!note) throw new HttpError(404, "No such note.");
-    db.query("DELETE FROM notes WHERE id = ?1").run(noteId);
-    bus.emit("notes.updated", { projectId: note.projectId });
+  function remove(noteId: string, expectedRevision: number): void {
+    const projectId = transaction(db, () => {
+      const note = getNote(noteId);
+      if (!note) throw new HttpError(404, "No such note.");
+      requireRevision(note.revision, expectedRevision);
+      db.query("DELETE FROM notes WHERE id = ?1").run(noteId);
+      return note.projectId;
+    });
+    bus.emit("notes.updated", { projectId });
   }
 
   async function promptSection(taskId: string, prompt: string): Promise<string | null> {

@@ -313,6 +313,17 @@ export function core(request: APIRequestContext) {
     path: string,
     data?: unknown,
   ) => {
+    const target = /^\/api\/projects\/([^/]+)\/(config(?:\/save)?|rules)$/.exec(path);
+    if (target && (method === "PUT" || (method === "POST" && target[2] === "config/save"))) {
+      const fields = (data ?? {}) as Record<string, unknown>;
+      if (!("expectedRevision" in fields)) {
+        const current = await call<{ revision: number }>(
+          "GET",
+          `/api/projects/${target[1]}/config`,
+        );
+        data = { ...fields, expectedRevision: current.revision };
+      }
+    }
     const response = await request.fetch(path, { method, headers, data });
     if (!response.ok())
       throw new Error(`${method} ${path}: ${response.status()} ${await response.text()}`);

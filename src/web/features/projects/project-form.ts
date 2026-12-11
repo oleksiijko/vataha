@@ -47,7 +47,7 @@ export function validateProjectForm(form: ProjectForm): ProjectFormErrors {
   return errors;
 }
 
-const projectValues = (form: ProjectForm): Required<ProjectPatch> => ({
+const projectValues = (form: ProjectForm): Required<Omit<ProjectPatch, "expectedRevision">> => ({
   name: form.name.trim(),
   setupCommand: form.setupCommand.trim() || null,
   checkCommand: form.checkCommand.trim() || null,

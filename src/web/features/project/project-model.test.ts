@@ -28,6 +28,7 @@ test("editing a note sends references without stale hashes or author metadata", 
     refs: [{ path: "README.md", line: 2, hash: "a".repeat(64) }],
     createdAt: 1,
     updatedAt: 2,
+    revision: 1,
     freshness: "stale",
   };
   expect(noteInput(note)).toEqual({

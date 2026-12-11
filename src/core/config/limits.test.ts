@@ -146,7 +146,11 @@ const WAITING = "Waiting for a free slot";
 describe("the limit of working tasks", () => {
   test("five tasks with a limit of two start in order as slots free", async () => {
     const h = await harness();
-    h.config.putConfig(h.project.id, { limits: { maxWorkingTasks: 2 } });
+    h.config.putConfig(
+      h.project.id,
+      { limits: { maxWorkingTasks: 2 } },
+      h.config.view(h.project.id).revision,
+    );
     const order: string[] = [];
     h.bus.on("task.updated", ({ task }) => {
       if (task.status === "working" && !order.includes(task.id)) order.push(task.id);
@@ -178,14 +182,22 @@ describe("the limit of working tasks", () => {
     expect(order).toEqual([a, b, c, d]);
 
     // A raised limit starts the rest at once.
-    h.config.putConfig(h.project.id, { limits: { maxWorkingTasks: 3 } });
+    h.config.putConfig(
+      h.project.id,
+      { limits: { maxWorkingTasks: 3 } },
+      h.config.view(h.project.id).revision,
+    );
     await waitFor(() => h.task(e).status === "working", "e working");
     expect(order).toEqual([a, b, c, d, e]);
   });
 
   test("waiting tasks keep their order across a restart", async () => {
     const h = await harness();
-    h.config.putConfig(h.project.id, { limits: { maxWorkingTasks: 1 } });
+    h.config.putConfig(
+      h.project.id,
+      { limits: { maxWorkingTasks: 1 } },
+      h.config.view(h.project.id).revision,
+    );
     const ids: string[] = [];
     for (let i = 1; i <= 4; i++) ids.push((await h.create(`task ${i}`)).id);
     const [a, b, c, d] = ids as [string, string, string, string];
@@ -206,7 +218,11 @@ describe("the limit of working tasks", () => {
 
   test("stop, archive and remove take a task out of the queue", async () => {
     const h = await harness();
-    h.config.putConfig(h.project.id, { limits: { maxWorkingTasks: 1 } });
+    h.config.putConfig(
+      h.project.id,
+      { limits: { maxWorkingTasks: 1 } },
+      h.config.view(h.project.id).revision,
+    );
     const ids: string[] = [];
     for (let i = 1; i <= 5; i++) ids.push((await h.create(`task ${i}`)).id);
     const [a, b, c, d, e] = ids as [string, string, string, string, string];
@@ -224,7 +240,11 @@ describe("the limit of working tasks", () => {
 
   test("subtasks and flow blocks never wait for a slot", async () => {
     const h = await harness();
-    h.config.putConfig(h.project.id, { limits: { maxWorkingTasks: 1 } });
+    h.config.putConfig(
+      h.project.id,
+      { limits: { maxWorkingTasks: 1 } },
+      h.config.view(h.project.id).revision,
+    );
     const parent = await h.create("parent");
     await h.tasks.begin(parent.id).done;
     // A reader beside the parent, the way a flow block runs in its card's worktree.
@@ -247,7 +267,11 @@ describe("the token budget", () => {
 
   test("the turn that reaches the budget finishes, then the task needs the user", async () => {
     const h = await harness();
-    h.config.putConfig(h.project.id, { limits: { taskTokenBudget: 10_000 } });
+    h.config.putConfig(
+      h.project.id,
+      { limits: { taskTokenBudget: 10_000 } },
+      h.config.view(h.project.id).revision,
+    );
     const task = await h.create("work");
     await h.tasks.begin(task.id).done;
     const sessionId = await h.sessionOf(task.id);
@@ -288,7 +312,11 @@ describe("the token budget", () => {
 
   test("a raised budget continues without an override; the checks run then", async () => {
     const h = await harness();
-    h.config.putConfig(h.project.id, { limits: { taskTokenBudget: 1_000 } });
+    h.config.putConfig(
+      h.project.id,
+      { limits: { taskTokenBudget: 1_000 } },
+      h.config.view(h.project.id).revision,
+    );
     const task = await h.create("work");
     await h.tasks.begin(task.id).done;
     h.sessions.finish(await h.sessionOf(task.id), "completed", {
@@ -296,7 +324,11 @@ describe("the token budget", () => {
     });
     await waitFor(() => h.task(task.id).attention?.kind === "budget", "budget");
 
-    h.config.putConfig(h.project.id, { limits: { taskTokenBudget: 2_000 } });
+    h.config.putConfig(
+      h.project.id,
+      { limits: { taskTokenBudget: 2_000 } },
+      h.config.view(h.project.id).revision,
+    );
     await h.tasks.beginResume(task.id).done;
     await waitFor(() => h.task(task.id).status === "review", "review");
     // The used tokens still count against the raised budget.

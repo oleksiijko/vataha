@@ -356,7 +356,7 @@ test("notes refuse duplicate titles, invalid references, and stale edits", async
   const sheet = page.getByRole("dialog");
   await sheet.getByLabel("Title", { exact: true }).fill("runtime CONTRACT");
   await sheet.getByRole("button", { name: "Save note" }).click();
-  await expect(sheet.getByRole("alert")).toContainText("already has this title");
+  await expect(sheet.getByRole("alert")).toContainText("A note with this title already exists.");
   await sheet.getByLabel("Title", { exact: true }).fill("Files are checked");
   await sheet.getByRole("combobox", { name: "Kind" }).click();
   await page.getByRole("option", { name: "Fact", exact: true }).click();
@@ -382,9 +382,12 @@ test("notes refuse duplicate titles, invalid references, and stale edits", async
   await sheet.getByLabel("Text", { exact: true }).fill("My edit");
   await core(request).call("PATCH", `/api/notes/${original.id}`, {
     body: "Changed in another window",
+    expectedRevision: original.revision,
   });
   await sheet.getByRole("button", { name: "Save note" }).click();
-  await expect(sheet.getByRole("alert")).toContainText("changed elsewhere");
+  await expect(sheet.getByRole("alert")).toContainText(
+    "This changed since you opened it. Reload to see the latest.",
+  );
   expect(
     noteViewSchema
       .array()
@@ -522,7 +525,7 @@ test("rule ordering and deletion preserve a list changed in another window", asy
     .getByRole("button", { name: "Delete rule", exact: true })
     .click();
   await expect(page.getByRole("alertdialog").getByRole("alert")).toContainText(
-    "changed in another window",
+    "This changed since you opened it. Reload to see the latest.",
   );
   expect(
     rulesViewSchema.parse(await api.call("GET", `/api/projects/${scope.id}/rules`)).rules,

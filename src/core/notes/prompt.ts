@@ -38,13 +38,22 @@ export function mentionedPaths(prompt: string): string[] {
  * One note, its continuation lines indented so none can start a marker. Files past the
  * first `shownRefs` are counted instead of listed.
  */
-function renderNote(note: NoteView, withBody: boolean, shownRefs = note.refs.length): string {
+function renderNote(
+  note: NoteView,
+  withBody: boolean,
+  shownRefs = note.refs.length,
+  includeRevision = false,
+): string {
   const outdated = note.freshness === "stale" ? "possibly outdated, " : "";
   const hidden = note.refs.length - shownRefs;
   const labels = note.refs.slice(0, shownRefs).map(refLabel);
   if (hidden > 0) labels.push(`${hidden} more file${hidden === 1 ? "" : "s"}`);
   const files = labels.length > 0 ? ` (${labels.join(", ")})` : "";
-  const head = neutralizeFencedText(`[${outdated}${note.kind}] ${note.title}${files}`, NOTES_FENCE);
+  const revision = includeRevision ? ` [id=${note.id} revision=${note.revision}]` : "";
+  const head = neutralizeFencedText(
+    `[${outdated}${note.kind}] ${note.title}${files}${revision}`,
+    NOTES_FENCE,
+  );
   const body = withBody ? neutralizeFencedText(note.body, NOTES_FENCE).trim() : "";
   return (body === "" ? head : `${head}\n${body}`).split("\n").join("\n  ");
 }
@@ -112,10 +121,10 @@ export function composeNoteList(notes: readonly NoteView[], nonce: string): stri
   };
   // Whole notes first, so one note with a long file list cannot hide the rest; then, in the
   // room left, the ones passed over with as many of their files as fit.
-  for (const note of notes) take(note, renderNote(note, true));
+  for (const note of notes) take(note, renderNote(note, true, note.refs.length, true));
   for (const note of notes) {
     for (let refs = note.refs.length - 1; refs >= 0 && !shown.has(note); refs--) {
-      take(note, renderNote(note, true, refs));
+      take(note, renderNote(note, true, refs, true));
     }
   }
   const lines = notes.flatMap((note) => shown.get(note) ?? []);

@@ -1,10 +1,10 @@
-import { type NoteInput, type NoteView, noteInputSchema, noteTitleKey } from "@shared/contracts";
+import { type NoteInput, type NoteView, noteInputSchema } from "@shared/contracts";
 import { NOTE_REFS_MAX } from "@shared/limits";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
-import { ApiError, api } from "@/lib/api";
+import { api } from "@/lib/api";
 import { readAgain, useAllTasks } from "@/lib/data";
 import { type FieldErrors, fieldErrorsFromApi, fieldErrorsFromIssues } from "@/lib/field-errors";
 import { Button } from "@/ui/button";
@@ -39,39 +39,28 @@ export function NoteSheet({
   const [draft, setDraft] = useState(() => noteInput(note));
   const [errors, setErrors] = useState<FieldErrors<(typeof FIELDS)[number]>>({});
   const [discarding, setDiscarding] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [deleting, setDeleting] = useState<NoteView | null>(null);
   const dirty = editing && JSON.stringify(draft) !== JSON.stringify(noteInput(base));
   const refresh = () => readAgain(client, { queryKey: ["notes", projectId] });
   const save = useMutation({
-    mutationFn: async (input: NoteInput) => {
-      const notes = await api.notes.list(projectId);
-      if (!base) {
-        // The agent-facing add route upserts by title; Add note must not overwrite silently.
-        if (notes.some((entry) => noteTitleKey(entry.title) === noteTitleKey(input.title))) {
-          const message = "A note already has this title. Edit that note or choose another title.";
-          throw new ApiError(409, message, { error: message });
-        }
-        return api.notes.create(projectId, input);
-      }
-      const current = notes.find((entry) => entry.id === base.id);
-      if (!current || current.updatedAt !== base.updatedAt) {
-        const message = "This note changed elsewhere. Close it and open it again before saving.";
-        throw new ApiError(409, message, { error: message });
-      }
-      return api.notes.update(base.id, input);
-    },
+    mutationFn: (input: NoteInput) =>
+      base
+        ? api.notes.update(base.id, { ...input, expectedRevision: base.revision })
+        : api.notes.create(projectId, input),
     onSuccess: async () => {
       await refresh();
       onClose();
     },
-    onError: (error) =>
+    onError: async (error) => {
       setErrors(
         fieldErrorsFromApi(error, FIELDS, (message) => {
           if (/title/i.test(message)) return "title";
           if (/file|path|refs|line|folder/i.test(message)) return "refs";
           return null;
         }),
-      ),
+      );
+      await refresh();
+    },
   });
   const set = (patch: Partial<NoteInput>) => {
     setDraft((current) => ({ ...current, ...patch }));
@@ -327,7 +316,7 @@ export function NoteSheet({
                   <Button
                     variant="ghost"
                     className="text-danger-foreground"
-                    onClick={() => setDeleting(true)}
+                    onClick={() => setDeleting(note)}
                   >
                     Delete
                   </Button>
@@ -356,16 +345,21 @@ export function NoteSheet({
         <p>Your unsaved note will be lost.</p>
       </ConfirmDialog>
       <ConfirmDialog
-        open={deleting}
-        onOpenChange={setDeleting}
+        open={deleting !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleting(null);
+        }}
         title="Delete this note?"
         confirmLabel="Delete note"
         onFocusLost={restoreFocus}
         onConfirm={async () => {
-          if (!note) return;
-          await api.notes.remove(note.id);
-          await refresh();
-          onClose();
+          if (!deleting) return;
+          try {
+            await api.notes.remove(deleting.id, deleting.revision);
+            onClose();
+          } finally {
+            await refresh();
+          }
         }}
       >
         <p>The note is removed from this project.</p>

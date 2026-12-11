@@ -36,7 +36,7 @@ export function ProjectFileSection({
 }) {
   const client = useQueryClient();
   const save = useMutation({
-    mutationFn: () => api.config.saveToRepository(config.projectId),
+    mutationFn: () => api.config.saveToRepository(config.projectId, config.revision),
     onSuccess: () => toast.success("Saved to repository"),
     onSettled: () => readAgain(client, { queryKey: ["project-config", config.projectId] }),
   });

@@ -1,10 +1,10 @@
-import type { PermissionRule } from "@shared/config";
+import type { PermissionRule, RulesView } from "@shared/config";
 import { describeRule, rulesCannotStop } from "@shared/config-display";
 import { useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal, Plus } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
-import { ApiError, api } from "@/lib/api";
+import { api } from "@/lib/api";
 import { readAgain, useAgents, useEngines, useProjectConfig, useProjectRules } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useKeepFocus } from "@/lib/keep-focus";
@@ -30,8 +30,16 @@ export function RulesSection({ projectId }: { projectId: string }) {
   const engines = useEngines().data ?? [];
   const agentEngineIds = new Set((useAgents().data ?? []).map((agent) => agent.engineId));
   const client = useQueryClient();
-  const [editing, setEditing] = useState<{ index: number; rules: PermissionRule[] } | null>(null);
-  const [removing, setRemoving] = useState<{ index: number; rules: PermissionRule[] } | null>(null);
+  const [editing, setEditing] = useState<{
+    index: number;
+    rules: PermissionRule[];
+    revision: number;
+  } | null>(null);
+  const [removing, setRemoving] = useState<{
+    index: number;
+    rules: PermissionRule[];
+    revision: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const page = useRef<HTMLDivElement>(null);
   const restoreFocus = useKeepFocus(page);
@@ -40,17 +48,13 @@ export function RulesSection({ projectId }: { projectId: string }) {
       readAgain(client, { queryKey: ["project-rules", projectId] }),
       readAgain(client, { queryKey: ["project-config", projectId] }),
     ]);
-  const saveRules = async (base: PermissionRule[], next: PermissionRule[]) => {
-    const current = await api.config.rules(projectId);
-    if (JSON.stringify(current.rules) !== JSON.stringify(base)) {
+  const saveRules = async (base: Pick<RulesView, "revision">, next: PermissionRule[]) => {
+    try {
+      await api.config.saveRules(projectId, { rules: next, expectedRevision: base.revision });
+      toast.success("Rules saved");
+    } finally {
       await refresh();
-      const message =
-        "The rules changed in another window. Close this editor and review them again.";
-      throw new ApiError(409, message, { error: message });
     }
-    await api.config.saveRules(projectId, { rules: next });
-    await refresh();
-    toast.success("Rules saved");
   };
   const move = async (index: number, offset: number) => {
     if (!query.data || busy) return;
@@ -60,7 +64,7 @@ export function RulesSection({ projectId }: { projectId: string }) {
       const rule = next.splice(index, 1)[0];
       if (!rule) return;
       next.splice(index + offset, 0, rule);
-      await saveRules(query.data.rules, next);
+      await saveRules(query.data, next);
     } catch (error) {
       toastFailure("Could not move the rule", error);
     } finally {
@@ -97,7 +101,15 @@ export function RulesSection({ projectId }: { projectId: string }) {
                     run a command. Engines working freely may not ask at all.
                   </Hint>
                 </div>
-                <Button onClick={() => setEditing({ index: -1, rules: query.data.rules })}>
+                <Button
+                  onClick={() =>
+                    setEditing({
+                      index: -1,
+                      rules: query.data.rules,
+                      revision: query.data.revision,
+                    })
+                  }
+                >
                   <Plus />
                   Add rule
                 </Button>
@@ -143,7 +155,13 @@ export function RulesSection({ projectId }: { projectId: string }) {
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem
-                            onSelect={() => setEditing({ index, rules: query.data.rules })}
+                            onSelect={() =>
+                              setEditing({
+                                index,
+                                rules: query.data.rules,
+                                revision: query.data.revision,
+                              })
+                            }
                           >
                             Edit rule
                           </DropdownMenuItem>
@@ -159,7 +177,13 @@ export function RulesSection({ projectId }: { projectId: string }) {
                           )}
                           <DropdownMenuItem
                             variant="destructive"
-                            onSelect={() => setRemoving({ index, rules: query.data.rules })}
+                            onSelect={() =>
+                              setRemoving({
+                                index,
+                                rules: query.data.rules,
+                                revision: query.data.revision,
+                              })
+                            }
                           >
                             Delete rule
                           </DropdownMenuItem>
@@ -182,7 +206,7 @@ export function RulesSection({ projectId }: { projectId: string }) {
             const next = [...editing.rules];
             if (editing.index < 0) next.push(rule);
             else next[editing.index] = rule;
-            return saveRules(editing.rules, next);
+            return saveRules(editing, next);
           }}
         />
       )}
@@ -197,7 +221,7 @@ export function RulesSection({ projectId }: { projectId: string }) {
         onConfirm={async () => {
           if (removing === null) return;
           await saveRules(
-            removing.rules,
+            removing,
             removing.rules.filter((_, index) => index !== removing.index),
           );
         }}

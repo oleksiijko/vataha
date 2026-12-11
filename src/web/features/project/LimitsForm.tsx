@@ -20,20 +20,23 @@ import { limitEdits, limitsDraft } from "./limits-model";
 
 export function LimitsForm({ config }: { config: ProjectConfigView }) {
   const client = useQueryClient();
+  const [baseConfig, setBaseConfig] = useState(config);
   const [base, setBase] = useState(config.stored.limits ?? {});
   const [draft, setDraft] = useState(() => limitsDraft(base));
   const [errors, setErrors] = useState<FieldErrors<(typeof LIMIT_KEYS)[number]>>({});
   const edits = limitEdits(draft, base);
   const changed = Object.keys(edits).length > 0;
-  const changedElsewhere = JSON.stringify(config.stored.limits ?? {}) !== JSON.stringify(base);
+  const changedElsewhere = config.revision !== baseConfig.revision;
   const reload = () => {
+    setBaseConfig(config);
     setBase(config.stored.limits ?? {});
     setDraft(limitsDraft(config.stored.limits ?? {}));
     setErrors({});
   };
   const save = useMutation({
-    mutationFn: () => api.config.update(config.projectId, { limits: edits }),
+    mutationFn: () => api.config.update(baseConfig, { limits: edits }),
     onSuccess: (next) => {
+      setBaseConfig(next);
       setBase(next.stored.limits ?? {});
       setDraft(limitsDraft(next.stored.limits ?? {}));
       toast.success("Limits saved");

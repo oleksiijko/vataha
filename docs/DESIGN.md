@@ -648,9 +648,9 @@ As built (advisor-ui):
 - An agent note's file opens `/tasks/:id?view=changes&file=…`; that file expands
   when it is part of the task's diff. Other notes offer a copyable relative
   path. Files absent from the diff are not claimed to have changes.
-- Add note refuses an existing normalized title rather than silently using
-  the core's title-based replacement. Concurrent edits detected before save
-  ask the user to reopen the note.
+- Add note is create-only in the core, including agent writes. Editing and
+  deleting send the revision the user opened; stale writes return the core's
+  refusal and retain the draft.
 
 ### Advisor
 
@@ -818,7 +818,8 @@ As built (advisor-ui, project configuration):
   available on the Project page. A rejected file stays visible as rejected.
 - These views fit 390 px using the responsive sidebar, stacked review values
   and full-width sheets. Settings saves preserve fields outside the form by
-  reading the current configuration before sending the core's replacement.
+  sending the opened configuration's revision with the core's replacement.
+  The core checks it atomically, so another writer's changes cannot be lost.
 
 ## 6. Help system
 

@@ -26,6 +26,7 @@ import {
   researchInParallel,
 } from "@shared/flow-templates";
 import { HALT_WAIT_MS } from "@shared/limits";
+import { apiOf } from "../config/test-api";
 import { getFlowRun, getTask, getTaskSession, listTurns } from "../db/rows";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { git, gitOk } from "../workspaces/git";
@@ -66,17 +67,7 @@ const graphOf = (blocks: Block[], edges: FlowEdge[] = [], maxSteps = 20): FlowGr
 });
 
 function client(core: TestCore) {
-  const request = async <T>(method: string, path: string, body?: unknown, status = 200) => {
-    const res = await core.api(path, {
-      method,
-      ...(body === undefined
-        ? {}
-        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-    });
-    const text = await res.text();
-    if (res.status !== status) throw new Error(`${method} ${path}: ${res.status} ${text}`);
-    return (text === "" ? null : JSON.parse(text)) as T;
-  };
+  const request = apiOf(core).request;
   return {
     request,
     get: <T>(path: string) => request<T>("GET", path),

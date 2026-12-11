@@ -7,9 +7,11 @@ import {
   noteListInputSchema,
   notePatchSchema,
   notesQuerySchema,
+  noteUpdateInputSchema,
   type Task,
 } from "@shared/contracts";
 import { randomHex } from "@shared/ids";
+import { REVISION_CONFLICT, revisionInputSchema } from "@shared/revision";
 import type { Db } from "../db/db";
 import { getProject } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
@@ -40,12 +42,12 @@ export function noteRoutes(deps: { db: Db; notes: NoteService }): RouteModule {
       handler: async ({ req, params }) => {
         const project = mustProject(params.id);
         const input = await readBody(req, noteInputSchema);
-        const { note, replaced } = await notes.add(project.id, input, {
+        const { note } = await notes.add(project.id, input, {
           author: "user",
           sourceTaskId: null,
           folder: project.path,
         });
-        return json(note, replaced ? 200 : 201);
+        return json(note, 201);
       },
     },
     {
@@ -63,8 +65,11 @@ export function noteRoutes(deps: { db: Db; notes: NoteService }): RouteModule {
     {
       method: "DELETE",
       path: "/api/notes/:id",
-      handler: ({ params }) => {
-        notes.remove(params.id ?? "");
+      handler: async ({ req, params }) => {
+        const id = params.id ?? "";
+        if (!db.query("SELECT 1 FROM notes WHERE id = ?1").get(id))
+          throw new HttpError(404, "No such note.");
+        notes.remove(id, (await readBody(req, revisionInputSchema)).expectedRevision);
         return new Response(null, { status: 204 });
       },
     },
@@ -84,16 +89,47 @@ export function registerNoteTools(registry: McpToolRegistry, deps: { notes: Note
     defineTool({
       name: "note_add",
       description:
-        "Record one thing the next agent working on this project would need to know: one fact per note, with the files it is about in refs. A note with the same title as an existing one replaces it. Files are checked in your workspace; a note with a missing file is refused.",
+        "Record one thing the next agent working on this project would need to know: one fact per note, with the files it is about in refs. Adding is create-only; to correct an existing note, read its id and revision with note_list, then use note_update. Files are checked in your workspace; a note with a missing file is refused.",
       input: noteInputSchema,
       async run(input, ctx) {
         const task = requireTask(ctx.task);
-        const { note, replaced } = await notes.add(task.projectId, input, {
+        const { note } = await notes.add(task.projectId, input, {
           author: "agent",
           sourceTaskId: task.id,
           folder: ctx.session.cwd,
         });
-        return `${replaced ? "Replaced the note" : "Saved the note"} "${note.title}".`;
+        return `Saved the note "${note.title}".`;
+      },
+    }),
+  );
+  registry.add(
+    "crew",
+    defineTool({
+      name: "note_update",
+      description:
+        "Update a note using its id and expectedRevision from note_list. If it changed, read it again and retry. Files are checked in your workspace.",
+      input: noteUpdateInputSchema,
+      async run({ id, ...patch }, ctx) {
+        const task = requireTask(ctx.task);
+        try {
+          const note = await notes.update(id, patch, {
+            author: "agent",
+            sourceTaskId: task.id,
+            folder: ctx.session.cwd,
+          });
+          return `Updated the note "${note.title}" (id=${note.id} revision=${note.revision}).`;
+        } catch (error) {
+          if (
+            error instanceof HttpError &&
+            error.status === 409 &&
+            error.message === REVISION_CONFLICT
+          ) {
+            throw new ToolError(
+              `${REVISION_CONFLICT} Read the note again with note_list, then retry.`,
+            );
+          }
+          throw error;
+        }
       },
     }),
   );

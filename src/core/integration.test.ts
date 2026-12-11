@@ -1,3 +1,4 @@
+import { apiOf } from "./config/test-api";
 // Cross-service tests: the real core with only the fake engine, driven through the HTTP API
 // and the WebSocket the UI uses.
 
@@ -149,17 +150,7 @@ async function eventually<T>(read: () => T | undefined | Promise<T | undefined>)
 }
 
 function client(core: TestCore) {
-  const request = async <T>(method: string, path: string, body?: unknown, status = 200) => {
-    const res = await core.api(path, {
-      method,
-      ...(body === undefined
-        ? {}
-        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-    });
-    const text = await res.text();
-    if (res.status !== status) throw new Error(`${method} ${path}: ${res.status} ${text}`);
-    return (text === "" ? null : JSON.parse(text)) as T;
-  };
+  const request = apiOf(core).request;
   return {
     get: <T>(path: string) => request<T>("GET", path),
     post: <T>(path: string, body?: unknown, status = 200) =>

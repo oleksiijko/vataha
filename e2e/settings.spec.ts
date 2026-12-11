@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import type { ProjectConfigView } from "@shared/config";
 import type { Agent, Engine, Project, PublicConnection, Task } from "@shared/contracts";
+import { DEFAULT_LIMITS } from "@shared/limits";
 import { SAMPLE_PROJECT_ID, sampleEngine } from "../src/web/app/preview/sample-data";
 import { openApp, SAMPLE, token } from "./support";
 
@@ -129,6 +131,36 @@ async function openWithSample(
   await page.route("**/api/state", (route) =>
     route.fulfill({ contentType: "application/json", body: state }),
   );
+  await page.route("**/api/projects/*/config", (route) => {
+    const project = (options.projects ?? SAMPLE.projects).find((p) =>
+      route.request().url().includes(p.id),
+    );
+    if (!project) return route.fallback();
+    const effective = {
+      setupCommand: project.setupCommand,
+      checkCommand: project.checkCommand,
+      copyFiles: [],
+      branchTemplate: null,
+      defaultAgent: null,
+      instructions: "",
+      limits: DEFAULT_LIMITS,
+      rules: [],
+    };
+    return route.fulfill({
+      json: {
+        projectId: project.id,
+        revision: 0,
+        source: "database",
+        stored: {
+          setupCommand: project.setupCommand ?? undefined,
+          checkCommand: project.checkCommand ?? undefined,
+        },
+        effective,
+        file: { path: `${project.path}/.vataha/project.json`, state: "missing", hash: null },
+        review: null,
+      },
+    });
+  });
   // The sample projects are not in the core; say the first is a git repository.
   await page.route("**/api/projects/*/branches", (route) =>
     route.fulfill({
@@ -162,6 +194,10 @@ async function coreGet<T>(page: Page, path: string): Promise<T> {
 
 /** Changes something in the core as another window would. */
 async function coreSend<T>(page: Page, method: "POST" | "PATCH", path: string, body: unknown) {
+  if (method === "PATCH" && /^\/api\/projects\/[^/]+$/.test(path)) {
+    const config = await coreGet<ProjectConfigView>(page, `${path}/config`);
+    body = { ...(body as Record<string, unknown>), expectedRevision: config.revision };
+  }
   const response = await page.request.fetch(path, {
     method,
     headers: { Authorization: `Bearer ${token()}` },
