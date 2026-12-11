@@ -242,3 +242,14 @@ export function exitWithParent(parentPid = process.ppid): () => void {
   timer.unref();
   return () => clearInterval(timer);
 }
+
+/** A liveness check only; a saved PID is never authority to stop a process. */
+export function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
+  }
+}

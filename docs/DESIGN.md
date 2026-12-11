@@ -919,6 +919,10 @@ Where the screen differs from the above, and why:
   About section: the version is a row in General. Project Rules and limits live
   on the Project page, reached from the project switcher, board menu, palette
   and Settings → Projects.
+- As built (install): General also has **Start at login**, using the existing
+  setting row and switch. It reads the OS startup state from the core, shows
+  loading and retry states, and names changed files after saving. It is a
+  machine preference shared with the CLI, so it is not stored in the browser.
 - General shows a **default agent**, not a default engine: the core keeps only
   `defaultAgentId`, and a new task takes the agent of the last task first.
   The data folder row shows the folder the core reports in `GET /api/state`.

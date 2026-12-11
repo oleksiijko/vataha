@@ -29,6 +29,7 @@ import { requireRevision } from "../db/revision";
 import { getSetting } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
 import { resolveExecutable } from "../platform/process";
+import { resourcePath } from "../platform/resources";
 import { accountEntry, engineSetup, validateAccountDirectory } from "./accounts";
 import type { EngineChoices } from "./acp-session";
 import {
@@ -121,8 +122,10 @@ export function builtinEngines(
         // required. It drives the user's own `claude` (their version and login) rather than
         // the CLI bundled in its SDK, when that one is new enough (claude-code.ts).
         launch: {
-          command: process.execPath,
-          args: [packageBin("@agentclientprotocol/claude-agent-acp")],
+          command:
+            resourcePath(`bin/claude-agent-acp${process.platform === "win32" ? ".exe" : ""}`) ??
+            process.execPath,
+          args: resourcePath("bin") ? [] : [packageBin("@agentclientprotocol/claude-agent-acp")],
           env: {
             CLAUDE_AGENT_SDK_CLIENT_APP: CLAUDE_CODE_CLIENT_APP,
             ...(claude ? { CLAUDE_CODE_EXECUTABLE: claude } : {}),
@@ -146,7 +149,9 @@ export function builtinEngines(
         // The platform binary itself: the package's JS launcher runs it with spawnSync, and
         // stopping that launcher would leave the real agent running.
         launch: {
-          command: packageBin(`@zed-industries/codex-acp-${process.platform}-${process.arch}`),
+          command:
+            resourcePath(`bin/codex-acp${process.platform === "win32" ? ".exe" : ""}`) ??
+            packageBin(`@zed-industries/codex-acp-${process.platform}-${process.arch}`),
           args: [],
         },
         exec: { command: "codex", args: [], adapter: "codex" },

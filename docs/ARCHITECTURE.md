@@ -84,7 +84,7 @@ Use these words everywhere — code, API, UI, docs. Do not introduce synonyms.
 
 | Area      | Choice                                                                        |
 | --------- | ----------------------------------------------------------------------------- |
-| Runtime   | Bun ≥ 1.3, TypeScript strict, single package                                  |
+| Runtime   | Bun ≥ 1.4.3, TypeScript strict, single package                                |
 | Core      | `Bun.serve` (HTTP + WebSocket), `bun:sqlite`, `Bun.spawn`                     |
 | Contracts | `zod` schemas in `src/shared`, types inferred from them                       |
 | Engines   | `@agentclientprotocol/sdk` (client side)                                      |
@@ -123,7 +123,7 @@ src/
     features/    home  board  task  rooms  flows  flow  flow-run  agents  settings
     ui/          shadcn primitives + Vataha primitives (Hint, StatusDot, …)
     lib/         api.ts  live.ts  format.ts
-  cli/           index.ts (start, open, status, mcp-shim)
+  cli/           index.ts (start/background, stop, open, status, logs, autostart, mcp-shim)
 e2e/             Playwright specs (always against the fake engine)
 docs/            ARCHITECTURE.md  DESIGN.md  research/
 assets/          logo
@@ -2729,3 +2729,45 @@ Performance measurements and the unmet 25 ms target are in `docs/HARDENING.md`.
   reads or writes shared drafts; the legacy localStorage copy is discarded.
   Clearing updates memory and tab storage; creation clears it. Failed storage
   warns while retaining the in-memory draft. No new draft service.
+
+## Installation and lifecycle (stream/install)
+
+- `scripts/package.ts` builds the UI, compiles Claude ACP, and generates an entry
+  embedding assets before `bun build --compile`. The five release names and
+  their validation live in `shared/install.ts`. Package builds require the
+  target's installed optional native dependencies; the release matrix uses
+  native runners. Linux assets target glibc, not musl.
+- `platform/resources.ts` extracts embedded UI, SQL migrations, licenses and
+  native adapters into a content-addressed runtime directory. Existing bytes
+  are checked before reuse. `db.ts`, `main.ts` and `engines/registry.ts` use these
+  paths when packaged, retaining their source-tree paths for development.
+  Claude ACP is a compiled executable with the SDK's native Claude beside it;
+  its supported `useBundledClaudeCli` entry selects that fallback. MCP shim and
+  Codex's stdio launcher dispatch inside the Vataha executable.
+- Both compiled executables disable dotenv, bunfig, tsconfig and package.json
+  autoloading. Embedded `--no-env-file` runtime arguments preserve the existing
+  `.env` refusal contract for safe binaries and unsafe source launches.
+- `platform/runtime-state.ts` owns `<dataDir>/runtime.json`: PID, port, random
+  instance ID. Complete validated JSON is published exclusively. A live owner
+  prevents a second core for that data folder. Dead records can be reclaimed;
+  malformed records fail closed. No saved PID is used to terminate a process.
+- `serveUntilSignal` supplies authenticated `GET /api/runtime` and
+  `POST /api/runtime/stop` (body `{ instanceId }`). Stop shares signal shutdown,
+  disposes services, and removes only its own record. `startCore` in tests does
+  not install process lifecycle routes or write PID files.
+- `cli/index.ts` handles detached launch with `node:child_process.spawn`, ignored
+  stdin, append-only log descriptors, `detached`, and `unref` on each OS. It
+  waits for authenticated readiness. Status/open/stop use the recorded port;
+  logs reads only the last 64 KiB and prints the last 50 lines.
+- `platform/autostart.ts` owns pure per-OS startup file generation and opt-in
+  installation/removal. `GET /api/autostart` and `PUT /api/autostart` (body
+  `{ enabled }`) share the CLI service; output names changed files. General's
+  switch uses `web/lib/api.ts`, shared Zod contracts and existing setting parts.
+  A systemd unit plus its enable symlink, or the fallback desktop file, is
+  removed explicitly; no glob deletes other startup entries. Off leaves the
+  current process running. Login retains data directory, port and PATH.
+- Installer scripts download only published release assets and verify their
+  per-asset SHA-256 before replacement. Release automation runs only for `v*`
+  tags and creates drafts. Build-phase verification covers typecheck, lint and
+  relevant unit tests; packaged execution and native login behavior still need
+  integration verification on all five targets.

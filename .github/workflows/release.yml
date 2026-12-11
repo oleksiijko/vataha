@@ -1,0 +1,71 @@
+name: Draft release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  package:
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: darwin-arm64
+          - os: macos-15-intel
+            target: darwin-x64
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: windows-latest
+            target: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: bun run package ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/release/*
+          if-no-files-found: error
+  draft:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release
+          merge-multiple: true
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const fs = require('node:fs');
+            const tag = context.ref.replace('refs/tags/', '');
+            if (!context.ref.startsWith('refs/tags/v')) throw new Error('A v* tag is required');
+            const repo = context.repo;
+            const releases = await github.paginate(github.rest.repos.listReleases, repo);
+            let release = releases.find(release => release.tag_name === tag);
+            if (release && !release.draft) throw new Error('Refusing to change a published release');
+            if (!release) {
+              release = (await github.rest.repos.createRelease({ ...repo, tag_name: tag, name: tag, draft: true, generate_release_notes: true })).data;
+            }
+            const files = fs.readdirSync('release').sort();
+            if (files.filter(name => name.endsWith('.sha256')).length !== 5) throw new Error('Expected five checksums');
+            fs.writeFileSync('release/SHA256SUMS', files.filter(name => name.endsWith('.sha256')).map(name => fs.readFileSync(`release/${name}`, 'utf8')).join(''));
+            const existing = await github.paginate(github.rest.repos.listReleaseAssets, { ...repo, release_id: release.id });
+            for (const name of [...files, 'SHA256SUMS']) {
+              const previous = existing.find(asset => asset.name === name);
+              if (previous) await github.rest.repos.deleteReleaseAsset({ ...repo, asset_id: previous.id });
+              await github.rest.repos.uploadReleaseAsset({ ...repo, release_id: release.id, name, data: fs.readFileSync(`release/${name}`) });
+            }

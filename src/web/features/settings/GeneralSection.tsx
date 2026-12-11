@@ -1,5 +1,5 @@
 import type { Settings } from "@shared/contracts";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
@@ -14,6 +14,7 @@ import {
 import { THEME_LABELS, type ThemePreference, useTheme } from "@/lib/theme";
 import { Button } from "@/ui/button";
 import { CopyButton } from "@/ui/copy-button";
+import { FailureMessage } from "@/ui/failure";
 import { Hint } from "@/ui/help";
 import { AgentAvatar } from "@/ui/identity";
 import { Truncated } from "@/ui/layout";
@@ -37,6 +38,7 @@ export function GeneralSection() {
       <SettingGroup>
         <ThemeRow />
         <NotificationsRow />
+        <AutostartRow />
         <DefaultAgentRow />
         <DataFolderRow />
         <VersionRow />
@@ -262,6 +264,54 @@ function VersionRow() {
         </span>
       ) : (
         <span className="font-mono text-mono">{health.data.version}</span>
+      )}
+    </SettingRow>
+  );
+}
+
+function AutostartRow() {
+  const client = useQueryClient();
+  const key = ["autostart"];
+  const status = useQuery({ queryKey: key, queryFn: ({ signal }) => api.autostart.get(signal) });
+  const save = useMutation({
+    mutationFn: api.autostart.set,
+    onSuccess: (next) => client.setQueryData(key, next),
+  });
+  const error = save.error ?? status.error;
+  return (
+    <SettingRow
+      label={<label htmlFor="settings-autostart">Start at login</label>}
+      description="Run in the background when you sign in to this computer."
+      below={
+        error ? (
+          <div role="alert" className="text-meta text-danger-foreground">
+            <FailureMessage failure={describeFailure(error)} />
+          </div>
+        ) : save.data ? (
+          <div role="status" className="text-meta text-muted-foreground">
+            {save.data.message}
+            {save.data.files.map((file) => (
+              <div key={file} className="break-all font-mono">
+                {file}
+              </div>
+            ))}
+          </div>
+        ) : null
+      }
+    >
+      {status.isPending ? (
+        <Skeleton className="h-5 w-9" />
+      ) : status.isError ? (
+        <Button variant="outline" onClick={() => void status.refetch()}>
+          Try again
+        </Button>
+      ) : (
+        <Switch
+          id="settings-autostart"
+          checked={status.data.enabled}
+          disabled={save.isPending}
+          onCheckedChange={(enabled) => save.mutate(enabled)}
+        />
       )}
     </SettingRow>
   );

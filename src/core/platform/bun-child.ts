@@ -5,6 +5,7 @@
 // the arguments below. Checked on Bun 1.4.3 (docs/ARCHITECTURE.md section 18).
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isPackaged } from "./resources";
 
 /** The empty config in the data folder that a Bun child reads instead of the folder's. */
 export const EMPTY_BUN_CONFIG = "empty-bunfig.toml";
@@ -16,6 +17,7 @@ export const EMPTY_BUN_CONFIG = "empty-bunfig.toml";
  * when Bun starts makes Bun exit with an error; it never falls back to the folder's own.
  */
 export function bunChildArgs(dataDir: string): string[] {
+  if (isPackaged()) return [];
   const config = join(dataDir, EMPTY_BUN_CONFIG);
   if (!existsSync(config)) writeFileSync(config, "", { mode: 0o600 });
   return ["--no-env-file", `--config=${config}`];

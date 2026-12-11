@@ -19,6 +19,7 @@ import {
   stopOnCoreExit,
   stopProcessTree,
 } from "../platform/process";
+import { isPackaged } from "../platform/resources";
 import type { McpServerSpec } from "../sessions/types";
 import { messageOf } from "./detect";
 import type { EngineSession } from "./engine-session";
@@ -27,6 +28,7 @@ import { engineEnvironment } from "./environment";
 /** Handshake requests (initialize, session/new, …) that take longer than this fail the turn. */
 export const HANDSHAKE_TIMEOUT_MS = 90_000;
 const STDERR_TAIL_CHARS = 4_000;
+
 const CLI_ENTRY = join(import.meta.dir, "../../cli/index.ts");
 
 /** Adapts Bun's possibly asynchronous pipe writes to the ACP transport. */
@@ -299,7 +301,7 @@ export function acpMcpServers(
     return {
       name: spec.name,
       command: process.execPath,
-      args: [...bunArgs, CLI_ENTRY, "mcp-shim", shim.url],
+      args: [...bunArgs, ...(isPackaged() ? [] : [CLI_ENTRY]), "mcp-shim", shim.url],
       env,
     };
   });

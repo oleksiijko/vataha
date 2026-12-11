@@ -18,7 +18,7 @@
     "vataha": "src/cli/index.ts"
   },
   "engines": {
-    "bun": ">=1.3"
+    "bun": ">=1.4.3"
   },
   "scripts": {
     "dev": "bun run --parallel dev:core dev:web",
@@ -31,7 +31,8 @@
     "test": "bun test",
     "check": "bun run typecheck && bun run lint && bun run test",
     "e2e": "bun run build && playwright test",
-    "e2e:crew": "bun run build && playwright test --config playwright.crew.config.ts"
+    "e2e:crew": "bun run build && playwright test --config playwright.crew.config.ts",
+    "package": "bun --no-env-file scripts/package.ts"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.117.0",
