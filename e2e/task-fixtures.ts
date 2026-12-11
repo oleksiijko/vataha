@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import type { Changes, Engine, Item, RoomMessage, State, Task } from "../src/shared/contracts";
 import { SAMPLE_PROJECT_ID } from "../src/web/app/preview/sample-data";
 import { openApp, SAMPLE } from "./support";
@@ -138,6 +138,8 @@ type Setup = {
   engine?: Partial<Engine> | null;
   /** Holds every items page this long, to show the loading state. */
   itemsDelayMs?: number;
+  /** Answers the items requests instead of `items`. */
+  serveItems?: (route: Route) => Promise<void>;
   theme?: "light" | "dark";
 };
 
@@ -167,6 +169,7 @@ export async function openTask(page: Page, setup: Setup = {}): Promise<Task> {
   }
 
   await page.route(`**/api/tasks/${task.id}/items**`, async (route) => {
+    if (setup.serveItems) return setup.serveItems(route);
     const url = new URL(route.request().url());
     const before = url.searchParams.get("before");
     const limit = Number(url.searchParams.get("limit") ?? 100);
