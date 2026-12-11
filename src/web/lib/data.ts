@@ -9,7 +9,7 @@ import {
 import { ApiError, api } from "./api";
 import { landingsKey, mergeLandings } from "./assembly-store";
 import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
-import { applyFrame, StateLoader } from "./store";
+import { applyFrameRemembering, StateLoader } from "./store";
 
 /**
  * The client store: one TanStack Query cache. `["state"]` holds `GET /api/state` and live
@@ -28,7 +28,9 @@ export const queryClient = new QueryClient({
 });
 
 export const STATE_KEY = ["state"] as const;
-const loader = new StateLoader();
+/** Every frame and action answer goes through here: a deleted task never comes back. */
+const applyLive = applyFrameRemembering(new Set());
+const loader = new StateLoader(applyLive);
 const loadState = ({ signal }: { signal: AbortSignal }) => loader.load(() => api.state(signal));
 
 /**
@@ -103,7 +105,7 @@ export function connectStore(client: QueryClient = queryClient): () => void {
  */
 export function applyLocally(frame: BusEventFrame, client: QueryClient = queryClient): void {
   loader.record(frame);
-  client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
+  client.setQueryData<State>(STATE_KEY, (state) => (state ? applyLive(state, frame) : state));
   if (frame.t === "landing.updated") {
     client.setQueryData<LandingsPage>(landingsKey(frame.landing.assemblyId), (page) =>
       page ? { ...page, landings: mergeLandings(page.landings, [frame.landing]) } : page,

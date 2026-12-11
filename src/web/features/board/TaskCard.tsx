@@ -14,6 +14,7 @@ import { memo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { landedCount, PART_STATE } from "@/features/assembly/model";
 import { PartStatus } from "@/features/assembly/PartStatus";
+import { gitStatusLine } from "@/lib/git";
 import { relativeTime, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
@@ -25,6 +26,7 @@ import {
   ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/ui/context-menu";
+import { GitChip } from "@/ui/git";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/ui/hover-card";
 import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar } from "@/ui/identity";
@@ -286,6 +288,7 @@ function CardMeta({ task, agent }: { task: Task; agent: Agent | null }) {
         <span className="min-w-0 truncate">No agent</span>
       )}
       {chip}
+      <GitChip task={task} />
       <span className="ml-auto shrink-0 tabular-nums">{relativeTime(task.updatedAt, now)}</span>
     </span>
   );
@@ -306,6 +309,7 @@ function TaskHoverCard({
 }) {
   const lines = task.prompt.split("\n").filter((line) => line.trim() !== "");
   const shown = lines.slice(0, PROMPT_LINES).join("\n");
+  const gitLine = gitStatusLine(task);
   return (
     <HoverCardContent
       side={assembly ? "bottom" : "right"}
@@ -344,6 +348,14 @@ function TaskHoverCard({
             <dt className="text-muted-foreground">Branch</dt>
             <dd className="min-w-0 font-mono text-mono">
               <Truncated>{task.branch}</Truncated>
+            </dd>
+          </>
+        )}
+        {gitLine && (
+          <>
+            <dt className="text-muted-foreground">Git</dt>
+            <dd className="min-w-0">
+              <Truncated>{gitLine}</Truncated>
             </dd>
           </>
         )}

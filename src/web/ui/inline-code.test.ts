@@ -18,4 +18,19 @@ describe("codeSpans", () => {
     expect(codeSpans("it's `odd")).toEqual(["it's `odd"]);
     expect(codeSpans("")).toEqual([""]);
   });
+
+  test("a longer fence holds backticks, as in Markdown", () => {
+    expect(codeSpans("run `` git push origin 'a`b' `` now")).toEqual([
+      "run ",
+      "git push origin 'a`b'",
+      " now",
+    ]);
+    expect(codeSpans("``a`b``")).toEqual(["", "a`b", ""]);
+    // A fence closes only on a run of its own length.
+    expect(codeSpans("``a`")).toEqual(["``a`"]);
+    expect(codeSpans("`a``b`")).toEqual(["", "a``b", ""]);
+    // One space on each side is padding; a span of spaces is kept.
+    expect(codeSpans("`` `x ``")).toEqual(["", "`x", ""]);
+    expect(codeSpans("` `")).toEqual(["", " ", ""]);
+  });
 });

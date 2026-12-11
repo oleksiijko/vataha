@@ -74,6 +74,8 @@ function task(over: Partial<Task>): Task {
     attention: null,
     activity: null,
     checks: null,
+    git: null,
+    pullRequest: null,
     position: 1,
     isolation: "worktree",
     baseRef: null,

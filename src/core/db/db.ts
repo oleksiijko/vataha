@@ -32,6 +32,10 @@ export function openDatabase(dataDir: string, migrationsDir = MIGRATIONS_DIR): D
     db.run("PRAGMA synchronous = NORMAL");
     db.run("PRAGMA foreign_keys = ON");
     db.run("PRAGMA busy_timeout = 5000");
+    // A deleted or overwritten row's bytes (a forgotten GitHub token) stay in free pages
+    // unless zeroed. Apple's SQLite zeroes them by default; Bun's own, on Linux and Windows,
+    // does not.
+    db.run("PRAGMA secure_delete = ON");
     migrate(db, migrationsDir);
     return db;
   } catch (error) {

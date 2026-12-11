@@ -24,6 +24,9 @@ import {
   flowRunSchema,
   flowRunViewSchema,
   flowSchema,
+  type GitHubTokenInput,
+  githubAuthSchema,
+  gitRefreshSchema,
   healthSchema,
   itemsPageSchema,
   landingsPageSchema,
@@ -32,6 +35,7 @@ import {
   type NewConnection,
   type NewFlow,
   type NewProject,
+  type NewPullRequest,
   type NewRoom,
   type NewTask,
   noContentSchema,
@@ -47,6 +51,7 @@ import {
   projectSchema,
   proposalOutcomeSchema,
   publicConnectionSchema,
+  pullRequestDraftSchema,
   type QuestionAnswer,
   type RunFlow,
   roomMessageSchema,
@@ -314,6 +319,26 @@ export const api = {
       }),
     changes: (taskId: string, signal?: AbortSignal) =>
       request("GET", `/api/tasks/${id(taskId)}/changes`, changesSchema, { signal }),
+    /** Reads git (and the pull request) again; `github` says why GitHub could not be read. */
+    refreshGit: (taskId: string) =>
+      request("POST", `/api/tasks/${id(taskId)}/git/refresh`, gitRefreshSchema),
+    /** Asks the agent to commit, through the ordinary send path. */
+    commit: (taskId: string) => taskAction(taskId, "commit"),
+    push: (taskId: string) => taskAction(taskId, "push"),
+    pullRequestDraft: (taskId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/pull-request/draft`, pullRequestDraftSchema, {
+        signal,
+      }),
+    openPullRequest: (taskId: string, body: NewPullRequest) =>
+      taskAction(taskId, "pull-request", body),
+  },
+
+  /** The token is write-only: these answer where the next GitHub call takes one from. */
+  github: {
+    auth: (signal?: AbortSignal) => request("GET", "/api/github", githubAuthSchema, { signal }),
+    saveToken: (body: GitHubTokenInput) =>
+      request("PUT", "/api/github/token", githubAuthSchema, { body }),
+    forgetToken: () => request("DELETE", "/api/github/token", noContentSchema),
   },
 
   requests: {

@@ -24,6 +24,17 @@ describe("describeFailure", () => {
     expect(describeFailure(error)).toEqual({ message: "Nothing is running.", details: null });
   });
 
+  test("a 502 is the core's sentence about git, GitHub or the agent, shown as it is", () => {
+    const sentence =
+      "GitHub did not accept the token. Sign in again with `gh auth login`, or save a new token in Settings.";
+    expect(describeFailure(new ApiError(502, sentence, { error: sentence }))).toEqual({
+      message: sentence,
+      details: null,
+    });
+    // A 502 that is not the core's (a proxy's page) is still the calm sentence.
+    expect(describeFailure(new ApiError(502, "Bad Gateway")).message).toBe(GENERIC_FAILURE);
+  });
+
   test("a 5xx never shows its raw text outside the details", () => {
     const raw =
       "SqliteError: database is locked (SQLITE_BUSY) at Statement.run (src/core/db/tasks.ts:211)";

@@ -12,6 +12,11 @@ export const SETTINGS_SECTIONS = [
     description: "Extra tools for your agents, such as an issue tracker or a database.",
   },
   { id: "projects", label: "Projects", description: "Folders where agents work." },
+  {
+    id: "github",
+    label: "GitHub",
+    description: "How Vataha signs in to open pull requests for your tasks.",
+  },
 ] as const;
 
 export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]["id"];
