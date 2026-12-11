@@ -488,6 +488,12 @@ test("a check that fails, then passes after the fix round", async ({ page, reque
 });
 
 test("a 2,000-item chat scrolls without a long frame", async ({ page, request }) => {
+  const cpuRate = Number(process.env.VATAHA_E2E_CPU_RATE ?? 1);
+  if (!Number.isFinite(cpuRate) || cpuRate < 1) throw new Error("Use a CPU rate of at least 1.");
+  if (cpuRate !== 1) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+  }
   const lines: string[] = [];
   for (let i = 0; i < 1000; i++)
     lines.push(`tool: Read src/module-${i}.ts`, `reply: Module ${i} is tidy now.`);
@@ -518,6 +524,10 @@ test("a 2,000-item chat scrolls without a long frame", async ({ page, request })
   const frames = await page.evaluate(
     () => (window as unknown as { __longFrames: number[] }).__longFrames,
   );
+  await test.info().attach("long-chat-frames", {
+    body: JSON.stringify({ cpuRate, frames }),
+    contentType: "application/json",
+  });
   expect(await page.locator("[data-item-kind=agent_message]").count()).toBeGreaterThanOrEqual(1000);
   expect(frames, `long frames (ms): ${frames.map(Math.round).join(", ")}`).toEqual([]);
 });
