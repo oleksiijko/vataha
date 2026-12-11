@@ -580,6 +580,10 @@ One child process per session. Responsibilities:
 It uses the SDK's `@agentclientprotocol/sdk/unstable` entry point (the stable
 one does not type the turn usage in `session/prompt`'s response, which the
 adapters send and turns record).
+`acpStdin` adapts Bun's file sink to the SDK's writable stream. It awaits
+both `write` and `flush`: writes can be asynchronous, notably on Windows,
+and a child closing stdin must fail the ACP request rather than escape as an
+unhandled rejection.
 Handshake requests time out after 90 s; a prompt has no deadline. An engine
 without HTTP MCP support gets each HTTP server as the stdio shim
 `[bun, --no-env-file, --config=<empty>, src/cli/index.ts, "mcp-shim", url]`

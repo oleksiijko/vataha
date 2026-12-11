@@ -6,6 +6,7 @@ import {
   type BusEventFrame,
   type EngineDefinition,
   type EngineStatus,
+  engineSchema,
   projectSchema,
   taskSchema,
 } from "@shared/contracts";
@@ -537,6 +538,8 @@ describe("engine routes", () => {
     // The test core registers only the fake engine as a built-in.
     expect((await list.json()).map((e: { id: string }) => e.id)).toEqual(["fake"]);
 
+    // Bun answers --version but exits instead of speaking ACP. Discovery must fail
+    // normally even when that exit races an asynchronous write to its stdin.
     const body = { id: "custom-one", label: "Custom", command: process.execPath, args: [] };
     const created = await core.api("/api/engines/custom", {
       method: "POST",
@@ -553,8 +556,12 @@ describe("engine routes", () => {
     const refreshed = await core.api("/api/engines/refresh?engineId=custom-one", {
       method: "POST",
     });
-    const engines: { id: string; status: EngineStatus | null }[] = await refreshed.json();
+    expect(refreshed.status).toBe(200);
+    const engines = engineSchema.array().parse(await refreshed.json());
     expect(engines.find((e) => e.id === "custom-one")?.status?.installed).toBe(true);
+    expect(engines.find((e) => e.id === "custom-one")?.modelDiscovery?.problem).toBe(
+      "Models could not be refreshed. Check sign-in and try again.",
+    );
     expect((await core.api("/api/engines/refresh?engineId=nope", { method: "POST" })).status).toBe(
       404,
     );

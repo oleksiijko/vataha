@@ -29,6 +29,21 @@ export const HANDSHAKE_TIMEOUT_MS = 90_000;
 const STDERR_TAIL_CHARS = 4_000;
 const CLI_ENTRY = join(import.meta.dir, "../../cli/index.ts");
 
+/** Adapts Bun's possibly asynchronous pipe writes to the ACP transport. */
+export function acpStdin(
+  stdin: Pick<Bun.FileSink, "write" | "flush" | "end">,
+): WritableStream<Uint8Array> {
+  return new WritableStream<Uint8Array>({
+    async write(chunk) {
+      await stdin.write(chunk);
+      await stdin.flush();
+    },
+    close() {
+      return Promise.resolve(stdin.end()).then(() => undefined);
+    },
+  });
+}
+
 type ToolItem = ItemOfKind<"tool_call">;
 type PlanEntry = ItemOfKind<"plan">["entries"][number];
 type NoticeLevel = ItemOfKind<"notice">["level"];
@@ -334,16 +349,6 @@ export class AcpSession implements EngineSession {
     this.gone = this.exited.then((problem) => Promise.reject(new Error(problem)));
     this.gone.catch(() => {});
 
-    const stdin = proc.stdin;
-    const writable = new WritableStream<Uint8Array>({
-      write(chunk) {
-        stdin.write(chunk);
-        return Promise.resolve(stdin.flush()).then(() => undefined);
-      },
-      close() {
-        return Promise.resolve(stdin.end()).then(() => undefined);
-      },
-    });
     const app = acp
       .client({ name: "vataha" })
       .onNotification("session/update", ({ params }) => {
@@ -362,7 +367,7 @@ export class AcpSession implements EngineSession {
           outcome: optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId },
         };
       });
-    this.conn = app.connect(acp.ndJsonStream(writable, proc.stdout));
+    this.conn = app.connect(acp.ndJsonStream(acpStdin(proc.stdin), proc.stdout));
   }
 
   /** Starts the engine, runs the handshake and opens (or continues) its session. */
