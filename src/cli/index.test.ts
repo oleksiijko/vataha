@@ -1,7 +1,8 @@
-// Bun reads `.env` files from the folder it starts in; Vataha never does (section 12).
+// Bun reads `.env` files and `bunfig.toml` from the folder it starts in; Vataha reads neither
+// (section 12).
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { ENV_FILE_REFUSAL, envFileRefusal } from "../core/platform/env-files";
 import { makeTempDir } from "../core/testing";
@@ -51,8 +52,10 @@ async function run(argv: string[], cwd: string) {
 }
 
 describe(".env files", () => {
-  test("the CLI's shebang starts Bun with .env loading off", () => {
-    expect(readFileSync(CLI, "utf8").split("\n")[0]).toBe("#!/usr/bin/env -S bun --no-env-file");
+  test("the CLI's shebang starts Bun with .env loading and the folder's bunfig.toml off", () => {
+    expect(readFileSync(CLI, "utf8").split("\n")[0]).toBe(
+      "#!/usr/bin/env -S bun --no-env-file --config=/dev/null",
+    );
   });
 
   test("only --no-env-file in Bun's own arguments lets Vataha start beside a .env file", () => {
@@ -95,4 +98,21 @@ describe(".env files", () => {
       expect(shebang.stderr).toBe("");
     }
   });
+});
+
+describe("bunfig.toml", () => {
+  // Windows (cmd-shim, Bun's own shim, /dev/null) is proved by its own CI job.
+  test.skipIf(process.platform === "win32")(
+    "run as a program, the CLI runs no preload from the folder it starts in",
+    async () => {
+      const dir = folderWith({
+        "bunfig.toml": 'preload = ["./preload.ts"]\n',
+        "preload.ts": 'require("node:fs").writeFileSync("preloaded", "");\n',
+      });
+      const { stdout, stderr } = await run([CLI, "status"], dir);
+      expect(stdout.trim()).toBe("Vataha is not running on port 4839.");
+      expect(stderr).toBe("");
+      expect(existsSync(join(dir, "preloaded"))).toBe(false);
+    },
+  );
 });

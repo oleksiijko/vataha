@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
 import { healthSchema } from "@shared/contracts";
 import pkg from "../../package.json" with { type: "json" };
 import { readToken } from "../core/http/auth";

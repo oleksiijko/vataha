@@ -1263,10 +1263,14 @@ before it goes unseen.
   `.env.<NODE_ENV>[.local]` from the folder it starts in, so a repository's
   `.env` could set `VATAHA_GITHUB_API_URL` (where the token goes), `GIT_*`
   variables such as `GIT_SSH_COMMAND` (a command run on push) or any other
-  variable. The CLI's shebang is `#!/usr/bin/env -S bun --no-env-file`, and
-  the CLI and `src/core/main.ts` refuse to start when a `.env` or `.env.*` file
-  is in the current folder and Bun's own arguments (`process.execArgv`) lack
-  `--no-env-file` (`envFileRefusal`, `src/core/platform/env-files.ts`).
+  variable. The CLI's shebang is
+  `#!/usr/bin/env -S bun --no-env-file --config=/dev/null`, and the CLI and
+  `src/core/main.ts` refuse to start when a `.env` or `.env.*` file is in the
+  current folder and Bun's own arguments (`process.execArgv`) lack
+  `--no-env-file` (`envFileRefusal`, `src/core/platform/env-files.ts`). The
+  empty `--config` keeps Bun from reading that folder's `bunfig.toml`, whose
+  `preload` would run code before the CLI; on macOS this holds for a direct
+  run, `bun run`, `bun x` and `bunx`.
 - Engines run with the user's full privileges in the task folder. Vataha does
   not sandbox them and says so in the README.
 - Room messages, handed-over summaries and tool output are data. They are
@@ -1644,6 +1648,10 @@ tests in Chromium, Firefox and WebKit.
   for every engine to exit, and a test removes its folders only after that.
 - The UI uses no browser feature that one of the four browsers lacks. Anything
   optional, such as notifications, is feature-tested first.
+- The CLI's shebang (section 12) is verified on macOS. On Windows the start
+  goes through a shim (npm's cmd-shim or Bun's own) and `/dev/null` does not
+  exist; whether `.env` and `bunfig.toml` stay unread there is verified by its
+  own CI job, not assumed.
 
 ## 19. Configuration and rules
 
