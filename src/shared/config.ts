@@ -240,6 +240,8 @@ export const configReviewSchema = z.object({
    * configuration takes over (`changes` says how); dismissing keeps the approved version.
    */
   deleted: z.boolean(),
+  /** Rule order and decisions that change for an existing rule's own pattern. */
+  summary: z.string().nullable(),
   changes: z.array(configChangeSchema),
   /** Set when the file cannot be used; it can then only be dismissed. */
   problem: z.string().nullable(),

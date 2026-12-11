@@ -33,6 +33,7 @@ import {
   projectFilePath,
   readProjectFile,
   reviewChanges,
+  reviewPolicy,
   serializeProjectFile,
   settingsOf,
   writeProjectFile,
@@ -235,17 +236,19 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
   function reviewOf(state: State): ConfigReview | null {
     const { pending, project } = state;
     if (!pending) return null;
+    const next = pending.deleted
+      ? settingsOf(state.database)
+      : pending.file
+        ? settingsOf(pending.file)
+        : null;
     return {
       projectId: project.id,
       projectName: project.name,
       path: projectFilePath(project),
       hash: pending.hash,
       deleted: pending.deleted,
-      changes: pending.deleted
-        ? reviewChanges(state.effective, settingsOf(state.database))
-        : pending.file
-          ? reviewChanges(state.effective, settingsOf(pending.file))
-          : [],
+      summary: next ? reviewPolicy(state.effective.rules, next.rules) : null,
+      changes: next ? reviewChanges(state.effective, next) : [],
       problem: pending.problem,
     };
   }

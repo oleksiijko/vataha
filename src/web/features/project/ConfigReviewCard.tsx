@@ -45,6 +45,11 @@ export function ConfigReviewCard({ review }: { review: ConfigReview }) {
             : "Project file changes to review"}
         </p>
       </div>
+      {review.summary && (
+        <p className="[overflow-wrap:anywhere]">
+          <InlineCode text={review.summary} />
+        </p>
+      )}
       {review.problem ? (
         <p
           role="alert"

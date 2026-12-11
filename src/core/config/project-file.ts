@@ -11,16 +11,18 @@ import {
   LIMIT_LABELS,
   type LimitKey,
   type Limits,
+  type PermissionRule,
   PROJECT_FILE_PATH,
   type ProjectFile,
   type ProjectSettings,
   projectFileSchema,
+  ruleKindSchema,
 } from "@shared/config";
 import { describeRule, formatLimit } from "@shared/config-display";
 import type { Project } from "@shared/contracts";
 import { DEFAULT_LIMITS, PROJECT_FILE_MAX_BYTES } from "@shared/limits";
 import { z } from "zod";
-import { ruleProblem } from "../policy/policy";
+import { decide, ruleProblem } from "../policy/policy";
 
 export const projectFilePath = (project: Pick<Project, "path">) =>
   join(project.path, ...PROJECT_FILE_PATH.split("/"));
@@ -214,17 +216,84 @@ export function reviewChanges(before: ProjectSettings, after: ProjectSettings): 
       formatLimit(key, after.limits[key]),
     );
   }
-  const was = before.rules.map(describeRule);
-  const willBe = after.rules.map(describeRule);
-  for (const rule of was)
-    if (!willBe.includes(rule)) changes.push({ field: "Rule", was: rule, willBe: null });
-  for (const rule of willBe)
-    if (!was.includes(rule)) changes.push({ field: "Rule", was: null, willBe: rule });
-  if (
-    changes.every((c) => c.field !== "Rule") &&
-    JSON.stringify(before.rules) !== JSON.stringify(after.rules)
-  ) {
-    changes.push({ field: "Rule order", was: was.join("; "), willBe: willBe.join("; ") });
+  if (JSON.stringify(before.rules) !== JSON.stringify(after.rules)) {
+    changes.push(reviewRuleLists(before.rules, after.rules));
   }
   return changes;
+}
+
+/** Rules have no ids: pair exact copies first, then edits of the same scope and kind. */
+function reviewRuleLists(before: PermissionRule[], after: PermissionRule[]): ConfigChange {
+  const oldLabels = before.map(() => "Removed");
+  const newLabels = after.map(() => "Added");
+  for (const [index, rule] of before.entries()) {
+    const next = after.findIndex(
+      (candidate, i) =>
+        newLabels[i] === "Added" && JSON.stringify(candidate) === JSON.stringify(rule),
+    );
+    if (next < 0) continue;
+    oldLabels[index] = newLabels[next] = index === next ? "Kept" : "Moved";
+  }
+  for (const [index, rule] of before.entries()) {
+    if (oldLabels[index] !== "Removed") continue;
+    const next = after.findIndex(
+      (candidate, i) =>
+        newLabels[i] === "Added" &&
+        candidate.scope.agent === rule.scope.agent &&
+        candidate.match.kind === rule.match.kind,
+    );
+    if (next >= 0) oldLabels[index] = newLabels[next] = "Changed";
+  }
+  const lines = (rules: PermissionRule[], labels: string[]) =>
+    rules.length
+      ? rules.map((rule, i) => `${i + 1}. ${labels[i]}: ${describeRule(rule)}`).join("\n")
+      : null;
+  return { field: "Rules", was: lines(before, oldLabels), willBe: lines(after, newLabels) };
+}
+
+/** Evaluate each old rule's own pattern with the real policy, including scoped agents. */
+export function reviewPolicy(before: PermissionRule[], after: PermissionRule[]): string | null {
+  if (JSON.stringify(before) === JSON.stringify(after)) return null;
+  const sentences = new Set<string>();
+  const agents = new Set([
+    undefined,
+    ...before.map((r) => r.scope.agent),
+    ...after.map((r) => r.scope.agent),
+  ]);
+  const verbs = {
+    read: "Reading",
+    edit: "Editing",
+    execute: "Running",
+    fetch: "Fetching",
+    other: "Other requests",
+  };
+  const decisions = { allow: "allowed", deny: "denied", ask: "asked about" };
+  for (const rule of before) {
+    for (const agent of rule.scope.agent ? [rule.scope.agent] : agents) {
+      for (const kind of rule.match.kind ? [rule.match.kind] : ruleKindSchema.options) {
+        const path = rule.match.path;
+        const command =
+          rule.match.command?.filter((word, i, words) => word !== "*" || i !== words.length - 1) ??
+          null;
+        const request = {
+          kind,
+          name: command?.join(" ") ?? kind,
+          command,
+          locations: path ? [{ path, real: null, inside: path }] : [],
+        };
+        const who = agent ? { name: agent } : null;
+        const was = decide(request, before, who);
+        const willBe = decide(request, after, who);
+        if (was === willBe) continue;
+        const pattern = [command?.join(" "), path]
+          .filter(Boolean)
+          .map((text) => `\`${text}\``)
+          .join(" on ");
+        sentences.add(
+          `${verbs[kind]}${pattern ? ` ${pattern}` : ""}${agent ? ` for ${agent}` : ""}: was ${decisions[was]}, now ${decisions[willBe]}.`,
+        );
+      }
+    }
+  }
+  return ["Rules are checked top to bottom; the first match decides.", ...sentences].join(" ");
 }

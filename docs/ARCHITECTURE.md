@@ -1254,6 +1254,9 @@ before it goes unseen.
   (DNS rebinding). In development the Vite origin (`VATAHA_DEV_UI`) is also
   allowed.
 - MCP keys are per-session secrets and only grant that session's tools.
+- A configuration review treats rule order as policy: whenever any rule changes,
+  it shows the complete ordered lists and evaluates each existing rule's own
+  pattern against both policies to name changed decisions (section 19).
 - The GitHub token (section 21) is read from `gh auth token` when it is needed
   and never kept, or saved by the user in Settings and stored in the
   `settings` table under a key `/api/settings` does not serve. No route
@@ -1751,6 +1754,14 @@ As built (`core/config/`, migration 060):
 - The core reads the file whenever it reads the project's configuration (a
   task start, `GET /api/projects/:id/config`, `GET /api/config/reviews`); there
   is no file watcher. A new version is announced once with `project.updated`.
+- A rule change, including a reorder combined with additions or removals, shows
+  the complete ordered lists before and after. Each row is marked kept, moved,
+  added, removed or changed. Exact copies are paired first, then edits with the
+  same scope and kind; the full lists remain authoritative because rules have
+  no persistent ids. `reviewPolicy` calls the real `decide` on each old rule's
+  own pattern (including scoped agents), and the review summary names changed
+  decisions. It always says: "Rules are checked top to bottom; the first match
+  decides." This checks those patterns, not every possible path or command.
 - A changed file waits for review while the approved version stays in use.
   Approving or dismissing names the file's sha256, so a file that changed
   meanwhile is answered with 409. A dismissed version stays ignored until the

@@ -408,7 +408,7 @@ describe("a deleted approved file (review item 7)", () => {
     expect(deleted.review).toMatchObject({ deleted: true, hash: DELETED_FILE_HASH, problem: null });
     expect(deleted.review?.changes).toEqual([
       { field: "Token budget per task", was: "1,000 tokens", willBe: "off" },
-      { field: "Rule", was: "Refuse the command `rm` for every agent", willBe: null },
+      { field: "Rules", was: "1. Removed: Refuse the command `rm` for every agent", willBe: null },
     ]);
     expect((await api.get<ConfigReview[]>("/api/config/reviews")).map((r) => r.deleted)).toEqual([
       true,
