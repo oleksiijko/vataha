@@ -261,7 +261,13 @@ test.describe("board", () => {
     await page.route(`**/api/tasks/${todo.id}/start`, (route) =>
       route.fulfill({
         status: 202,
-        json: { ...todo, status: "working", activity: "Reading the brief", updatedAt: Date.now() },
+        json: {
+          ...todo,
+          status: "working",
+          activity: "Reading the brief",
+          activityAt: Date.now(),
+          updatedAt: Date.now(),
+        },
       }),
     );
     await openApp(page, "/board", { state });
