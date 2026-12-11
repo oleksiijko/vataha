@@ -230,6 +230,7 @@ const message: Omit<RoomMessage, "id"> = {
 
 const flow: Flow = {
   id: newId(),
+  revision: 1,
   name: "Plan, build, review",
   graph: {
     blocks: [

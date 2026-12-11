@@ -8,6 +8,7 @@ import {
   pickFlowSchema,
   runFlowSchema,
 } from "@shared/contracts";
+import { revisionInputSchema } from "@shared/revision";
 import {
   HttpError,
   json,
@@ -53,8 +54,8 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
     {
       method: "DELETE",
       path: "/api/flows/:id",
-      handler: (ctx) => {
-        store.remove(flowId(ctx));
+      handler: async (ctx) => {
+        store.remove(flowId(ctx), (await readBody(ctx.req, revisionInputSchema)).expectedRevision);
         return new Response(null, { status: 204 });
       },
     },

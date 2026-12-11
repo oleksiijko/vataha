@@ -1,12 +1,13 @@
 // Saved flows (docs/ARCHITECTURE.md, section 10): the graphs the canvas and the setup chat
 // build. Running one freezes its graph in the run, so editing a flow never changes a run.
 
-import type { Flow, FlowGraph } from "@shared/contracts";
+import type { Flow, FlowGraph, FlowPatch } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { NAME_MAX } from "@shared/limits";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import { flowToRow, getFlow, insertRow, listFlows } from "../db/rows";
+import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { graphProblems } from "./graph";
 
@@ -21,8 +22,8 @@ export interface FlowStore {
    * the flows after the commit (config's `FlowBundleStore`).
    */
   insert(input: { name: string; graph: FlowGraph }): Flow;
-  update(flowId: string, patch: { name?: string; graph?: FlowGraph }): Flow;
-  remove(flowId: string): void;
+  update(flowId: string, patch: FlowPatch): Flow;
+  remove(flowId: string, expectedRevision: number): void;
 }
 
 function checkName(name: string): string {
@@ -56,12 +57,9 @@ export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
     try {
       if (insert) insertRow(db, "flows", row);
       else {
-        db.query("UPDATE flows SET name = ?2, graph = ?3, updated_at = ?4 WHERE id = ?1").run(
-          row.id,
-          row.name,
-          row.graph,
-          row.updated_at,
-        );
+        db.query(
+          "UPDATE flows SET name = ?2, graph = ?3, updated_at = ?4, revision = ?5 WHERE id = ?1",
+        ).run(row.id, row.name, row.graph, row.updated_at, row.revision);
       }
     } catch (error) {
       if (isNameClash(error))
@@ -78,6 +76,7 @@ export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
     return save(
       {
         id: newId(),
+        revision: 1,
         name: checkName(name),
         graph: checkGraph(graph),
         createdAt: now,
@@ -94,21 +93,30 @@ export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
     createFlow: (graph, name) => create(graph, name, true),
     insert: ({ name, graph }) => create(graph, name, false),
     update(flowId, patch) {
-      const flow = get(flowId);
-      return save(
-        {
-          ...flow,
-          name: patch.name === undefined ? flow.name : checkName(patch.name),
-          graph: patch.graph === undefined ? flow.graph : checkGraph(patch.graph),
-          updatedAt: Date.now(),
-        },
-        false,
-      );
+      const saved = db.transaction(() => {
+        const flow = get(flowId);
+        requireRevision(flow.revision, patch.expectedRevision);
+        return save(
+          {
+            ...flow,
+            name: patch.name === undefined ? flow.name : checkName(patch.name),
+            graph: patch.graph === undefined ? flow.graph : checkGraph(patch.graph),
+            revision: flow.revision + 1,
+            updatedAt: Date.now(),
+          },
+          false,
+          false,
+        );
+      })();
+      bus.emit("flow.updated", { flow: saved });
+      return saved;
     },
-    remove(flowId) {
-      get(flowId);
-      // Runs keep their snapshot; their flow_id becomes null.
-      db.query("DELETE FROM flows WHERE id = ?1").run(flowId);
+    remove(flowId, expectedRevision) {
+      db.transaction(() => {
+        requireRevision(get(flowId).revision, expectedRevision);
+        // Runs keep their snapshot; their flow_id becomes null.
+        db.query("DELETE FROM flows WHERE id = ?1").run(flowId);
+      })();
       bus.emit("flow.removed", { flowId });
     },
   };

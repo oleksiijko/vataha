@@ -72,9 +72,16 @@ function upsert<T extends { id: string }>(list: T[], next: T): T[] {
 }
 
 /** Like `upsert`, but an older copy (a replayed frame) never overwrites a newer one. */
-function upsertNewer<T extends { id: string; updatedAt: number }>(list: T[], next: T): T[] {
+function upsertNewer<T extends { id: string; updatedAt: number; revision?: number }>(
+  list: T[],
+  next: T,
+): T[] {
   const current = list.find((entry) => entry.id === next.id);
-  if (current && current.updatedAt > next.updatedAt) return list;
+  if (current) {
+    if (current.revision !== undefined && next.revision !== undefined) {
+      if (current.revision >= next.revision) return list;
+    } else if (current.updatedAt > next.updatedAt) return list;
+  }
   return upsert(list, next);
 }
 

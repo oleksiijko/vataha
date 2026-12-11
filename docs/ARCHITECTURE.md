@@ -1022,6 +1022,14 @@ the state change; the run view's timeline reads from it. All changes to one
 run's state go through one queue so two blocks finishing together cannot
 corrupt it.
 
+Saved flows carry a monotonic `revision` (migration 086). PATCH and DELETE
+require `expectedRevision`, parsed with `shared/revision.ts`; the store calls
+`core/http/revision.ts`'s `requireRevision` inside the same SQLite transaction
+as the write. A successful edit increments once and announces after commit;
+a stale edit or deletion returns the shared 409 sentence without changing the
+graph. The web store orders revisioned entities by revision, even if the clock
+moves backwards. Existing flow runs keep their frozen graph.
+
 **As built** (`src/core/flows/`). `graph.ts` checks a graph beyond its zod
 schema (start block, edge ends, labels where a block branches, one writer per
 team, contender and round limits, control-only cycles); `store.ts` saves flows
@@ -1254,7 +1262,7 @@ before it goes unseen.
   (DNS rebinding). In development the Vite origin (`VATAHA_DEV_UI`) is also
   allowed.
 - MCP keys are per-session secrets and only grant that session's tools.
-- Configuration, rules and notes use monotonically increasing revisions. A write
+- Configuration, rules, notes and saved flows use monotonically increasing revisions. A write
   compares the submitted revision inside its transaction and refuses stale or
   missing revisions; a title-based note creation never replaces existing data.
   MCP note updates obey the same rule as the UI (sections 19 and 20).

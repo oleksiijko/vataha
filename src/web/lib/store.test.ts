@@ -21,6 +21,22 @@ const firstTask = (state: State) => {
 };
 
 describe("applyFrame", () => {
+  test("flow revisions beat timestamps, including when the clock moves backwards", () => {
+    const state = base();
+    const flow = state.flows[0];
+    if (!flow) throw new Error("sample has no flow");
+    const newer = {
+      ...flow,
+      revision: flow.revision + 1,
+      name: "New graph",
+      updatedAt: flow.updatedAt - 1000,
+    };
+    const next = applyFrame(state, { t: "flow.updated", flow: newer });
+    expect(next.flows[0]).toEqual(newer);
+    expect(
+      applyFrame(next, { t: "flow.updated", flow: { ...flow, updatedAt: newer.updatedAt + 5000 } }),
+    ).toBe(next);
+  });
   test("task.updated replaces a task and adds a new one", () => {
     const state = base();
     const task = { ...firstTask(state), title: "Renamed", updatedAt: NOW + 1 };
@@ -76,7 +92,12 @@ describe("applyFrame", () => {
     const agent = { ...(state.agents[0] ?? never()), name: "Renamed", updatedAt: NOW + 5 };
     const project = { ...(state.projects[0] ?? never()), name: "Renamed project" };
     const room = { ...(state.rooms[0] ?? never()), paused: true };
-    const flow = { ...(state.flows[0] ?? never()), name: "Renamed flow", updatedAt: NOW + 5 };
+    const flow = {
+      ...(state.flows[0] ?? never()),
+      name: "Renamed flow",
+      revision: (state.flows[0]?.revision ?? 0) + 1,
+      updatedAt: NOW + 5,
+    };
     const engine: Engine = {
       id: "codex",
       label: "Codex",

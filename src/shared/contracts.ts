@@ -937,6 +937,7 @@ export type RoomMessage = z.infer<typeof roomMessageSchema>;
 
 export const flowSchema = z.object({
   id: idSchema,
+  revision: revisionSchema,
   name: z.string(),
   graph: flowGraphSchema,
   createdAt: timestampSchema,
@@ -1662,8 +1663,12 @@ export const newFlowSchema = z.object({ name: nameInput, graph: flowGraphInputSc
 export type NewFlow = z.infer<typeof newFlowSchema>;
 
 export const flowPatchSchema = z
-  .object({ name: nameInput.optional(), graph: flowGraphInputSchema.optional() })
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+  .object({
+    name: nameInput.optional(),
+    graph: flowGraphInputSchema.optional(),
+    expectedRevision: revisionSchema,
+  })
+  .refine(({ expectedRevision: _revision, ...patch }) => hasAnyField(patch), NOTHING_TO_UPDATE);
 export type FlowPatch = z.infer<typeof flowPatchSchema>;
 
 export const runFlowSchema = z.object({

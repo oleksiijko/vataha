@@ -781,6 +781,7 @@ export function listRoomMessages(
 
 export interface FlowRow {
   id: string;
+  revision: number;
   name: string;
   graph: string;
   created_at: number;
@@ -794,6 +795,7 @@ export function flowFromRow(row: FlowRow): Flow {
       id: row.id,
       name: row.name,
       graph: json(row.graph, "flows", row.id),
+      revision: row.revision,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     },
@@ -807,6 +809,7 @@ export function flowToRow(f: Flow): FlowRow {
     id: f.id,
     name: f.name,
     graph: JSON.stringify(f.graph),
+    revision: f.revision,
     created_at: f.createdAt,
     updated_at: f.updatedAt,
   };

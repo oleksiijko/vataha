@@ -175,7 +175,10 @@ describe("the flow runner", () => {
     const graph = graphOf([agent("Only", ann.id, "")]);
     const flow = await f.save(graph, "Saved flow");
     expect((await api.get<Flow[]>("/api/flows")).map((x) => x.id)).toContain(flow.id);
-    const renamed = await api.request<Flow>("PATCH", `/api/flows/${flow.id}`, { name: "Renamed" });
+    const renamed = await api.request<Flow>("PATCH", `/api/flows/${flow.id}`, {
+      name: "Renamed",
+      expectedRevision: flow.revision,
+    });
     expect(renamed.name).toBe("Renamed");
     await api.request("POST", "/api/flows", { name: "Renamed", graph }, 409);
     const bad = graphOf(
@@ -189,9 +192,38 @@ describe("the flow runner", () => {
     });
     expect(refused.status).toBe(400);
     expect(await refused.text()).toContain("each needs a label");
-    await api.request("DELETE", `/api/flows/${flow.id}`, undefined, 204);
+    await api.request(
+      "DELETE",
+      `/api/flows/${flow.id}`,
+      { expectedRevision: renamed.revision },
+      204,
+    );
     await api.request("GET", `/api/flows/${flow.id}`, undefined, 404).catch(() => {});
     expect((await api.get<Flow[]>("/api/flows")).map((x) => x.id)).not.toContain(flow.id);
+  });
+
+  test("a stale graph write or delete refuses atomically and a missing revision is invalid", async () => {
+    const flow = await f.save(graphOf([agent("Only", ann.id, "Original prompt")]));
+    const renamed = await api.request<Flow>("PATCH", `/api/flows/${flow.id}`, {
+      name: "Revision protected",
+      expectedRevision: flow.revision,
+    });
+    expect(renamed.revision).toBe(flow.revision + 1);
+    await api.request(
+      "PATCH",
+      `/api/flows/${flow.id}`,
+      {
+        name: "Overwritten",
+        graph: graphOf([agent("Other", bob.id, "Stale prompt")]),
+        expectedRevision: flow.revision,
+      },
+      409,
+    );
+    await api.request("DELETE", `/api/flows/${flow.id}`, { expectedRevision: flow.revision }, 409);
+    await api.request("PATCH", `/api/flows/${flow.id}`, { name: "No revision" }, 400);
+    expect((await api.get<Flow[]>("/api/flows")).find((entry) => entry.id === flow.id)).toEqual(
+      renamed,
+    );
   });
 
   test("a linear flow runs its blocks in order, and the replay lists what happened", async () => {
