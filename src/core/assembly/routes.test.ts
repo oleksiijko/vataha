@@ -27,7 +27,7 @@ test("assembly edits require the revision the user reviewed and reject stale edi
     contract: "Reviewed change",
   });
   expect(changed.revision).toBeGreaterThan(assembly.revision);
-  await h.call(
+  const stale = await h.call<{ error: string }>(
     "PATCH",
     path,
     {
@@ -38,6 +38,7 @@ test("assembly edits require the revision the user reviewed and reject stale edi
     },
     409,
   );
+  expect(stale.error).toBe("This changed since you opened it. Reload to see the latest.");
   const current = await h.call<Assembly>("GET", path);
   expect(current.contract).toBe("Reviewed change");
   expect(current.paused).toBe(false);

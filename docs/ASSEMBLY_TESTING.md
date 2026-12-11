@@ -32,7 +32,7 @@ read as seeds and were not modified.
 | §7 Lifecycle     | Dependent cut from the verified tip; removed dependency blocked/start-anyway; exclusion retains landed code; pause; current-git Done guard; delete/archive during a check or setup waits; full-family safeguard.                                                                                                                                     |
 | §8 Base/finish   | Base check once and no starts on red; explicit checks-mode change; copy/setup before creation check; failed base update keeps coworker work (t2); manifest setup; local finish refuses dirty/wrong-branch/unisolated-writer/outdated-base states, then performs ff-only; PR delegation returns Task metadata and surfaces the git service’s refusal. |
 | §9 Data/API      | Shared cycle/schema tests, `view.test.ts`, route tests, migration backfill and monotonic landing revisions across equal-time/backdated corrections, derived task/dependency changes and part deletion. `lastLanding`, log pages and emitted frames carry the same fields.                                                                            |
-| §10 UI contract  | All approved core route shapes and read models exist, including finish preview, folder path, typed recovery actions, required consent fields and stale-consent 409s. This branch does not implement or browser-test the Integration UI. DESIGN.md is unchanged.                                                                                      |
+| §10 UI contract  | All approved core route shapes and read models exist, including finish preview, folder path, typed recovery actions, required consent fields and stale-consent 409s. The merged Integration UI is covered by parsed-mock Playwright regressions, including stale-write reload and preserved drafts.                                                  |
 | §11 Exclusions   | No coordinator, contract versions, graph canvas, batching, cross-repository integration or flow integration block was added.                                                                                                                                                                                                                         |
 | §12 Regressions  | The detailed cases below run against real git; portable parsers and EBUSY handling are exercised locally. OS execution is reported separately.                                                                                                                                                                                                       |
 
@@ -91,8 +91,8 @@ for Windows CI, but Windows and Linux were not executed in this workspace.
 
 The independent engine-based review was not run because this task prohibits
 real engines. Local adversarial, code-simplifier, code-humanizer and
-ponytail-review passes covered the changed code and its callers. Browser/UI
-integration, real engines and remote PR creation remain unverified.
+ponytail-review passes covered the changed code and its callers. Real-core browser lifecycle coverage is being added separately from the mocked
+UI regressions. Real engines and remote PR creation remain unverified.
 
 ## Design clarifications
 
@@ -112,3 +112,12 @@ guessing a landing owner.
 A reset all the way to the base records a closed `rewritten_history` refusal
 for the UI's Re-land action. It preserves the previous landed log entry and
 never exposes an empty queued/running landing or spends an attempt.
+
+## Schema integration
+
+The unreleased UI migration 076 duplicates the core’s review columns. The
+merged sequence keeps 075 (schema), 076 (recovery state) and 077 (review metadata
+and revision triggers). `db.test.ts` migrates an empty database one file at a
+time and compares its full schema with a fresh database, checks each column
+exists once, and runs SQLite integrity and foreign-key checks. `view.test.ts`
+retains the populated migration/backfill and revision regression cases.

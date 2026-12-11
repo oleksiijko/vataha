@@ -7,8 +7,8 @@
 <p align="center">Run a crew of coding agents from one local app.</p>
 
 > **Status: early development.** The core runs tasks, rooms, flows and the setup
-> chat. Assembly integration has a working core and HTTP API; its Integration
-> screen is maintained in the separate UI stream. See
+> chat. Assembly integrates parallel parts through the core, HTTP API and
+> Integration screen. See
 > [the architecture](docs/ARCHITECTURE.md#22-assembly) and
 > [assembly verification](docs/ASSEMBLY_TESTING.md) for behavior and tested limits.
 

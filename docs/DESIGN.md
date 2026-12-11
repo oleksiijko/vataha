@@ -482,6 +482,84 @@ December 2026):
   links to Settings → GitHub. The task page owns it, so it stays open when the
   inspector turns into a sheet.
 
+### Integration
+
+An assembly is one task card whose parts work in their own branches. Its page
+opens on **Integration**, with **Combined changes** and **Contract** beside it.
+The card itself runs no agent. The UI uses the derived part state supplied by
+the core; a stopped agent does not mean its code has landed.
+
+- **Board.** The card says “N of M landed” and has a warning dot for a conflict
+  or held landing. Its parts sit underneath in a native, keyboard-operable
+  disclosure. Filtering for a part retains its card; flow children stay hidden.
+  The hover card lists every part and its state. Arrow keys skip collapsed parts.
+  The card keeps the git badge after Finish opens a pull request.
+- **Integration.** The verified commit, check result, branch and copyable folder
+  come first. Checks say passed, failed, running or not checked. With checks
+  off, one notice says “No check command — combined code is merged but not
+  verified.” No folder-opening action is offered: there is no route for it.
+- **Parts.** Rows show plain state words with a tooltip and “N commits not
+  landed”. Land now and Exclude are in the row menu. A typed refusal reason
+  offers Re-land for rewritten history or Adopt branch for branch drift.
+  Exclude asks for confirmation and says that what already landed stays.
+  Cancel returns focus to the row menu; a removed row uses `useKeepFocus`.
+  A held resolution shows dropped lines and who landed them before Approve
+  resolution. An incomplete list names the omitted count and requires “I have
+  seen that N lines are not shown”. Approval sends the reviewed landing id and
+  part HEAD. A changed resolution clears that acknowledgement.
+  Blocked rows name the removed dependency and offer Remove
+  dependency or Start anyway. Waiting rows name the parts they need.
+- **Landing log.** A timeline shows status, detail, expandable file/conflict
+  lists and capped check output. Earlier entries load using the last landing
+  id. Refreshing the first page resets paging while retaining newer revisions
+  of matching entries. Loading, empty, read failure and pagination failure have
+  their own states.
+- **Actions.** Finish is the page's primary action, enabled once every remaining
+  part is landed or excluded, including when no parts remain. The finish
+  preview decides whether it can proceed. More contains Pause integration / Resume,
+  Update from the base branch and the combined-check mode. Base-update outcomes
+  appear above the parts and in the log. Update confirms both branches, merging
+  the base and running checks; a paused integration queues the update. Cancel
+  returns focus to More. Pause leaves parts working. Actions guard repeated
+  submissions synchronously. Pending actions and refusals survive tab changes.
+- **Combined changes** reuses the task Changes view on the assembly card:
+  integration branch versus base. **Contract** is plain text, capped at
+  `CONTRACT_MAX`; saving sends the contract and expected revision. Running parts
+  get changes at their next turn. A concurrent edit preserves the draft and offers Reload.
+- **Finish.** Read the preview before offering Local merge or Pull request.
+  Every refusal uses the core's sentence, including commands as copyable code.
+  Local merge confirms the branch names and commit count. Known refusals stay
+  visible as plain sentences with confirmation disabled. A live assembly change
+  refreshes the preview before another submission. The confirmation survives
+  preview refreshes and errors; preview reads pause during a finish request.
+  Both ways send the reviewed verified tip. Pull request title and body are
+  editable. Its Task answer retains the git stream's pull request metadata.
+  Nothing announces success before the action succeeds.
+- **Split into parts…** is in a single task's More menu. The standalone
+  dialog accepts editable initial parts and a contract for the future Break
+  down entry point. Each part has a prompt, optional title, agent and selected
+  dependencies. The shared schema checks the 12-part cap, self-dependencies
+  and cycles. The source task stays as it is. A module store keyed by source
+  task id keeps drafts across closing, unmounts and refetch errors, clearing
+  them only after creation. A refusal preserves the draft and focuses the error.
+- **Inbox.** Landing attention appears under “Integration needs you”, with the
+  reason, Open part and Open integration. An assembly ready to finish has a
+  Finish link that opens its preview. Working and ordinary review states add
+  no integration entry.
+
+Implementation: `src/web/features/assembly/`, API methods in `lib/api.ts`,
+queries in `lib/assemblies.ts`, landing cache merges in `lib/assembly-store.ts`.
+Assembly and landing snapshots use increasing `revision` values, never clocks,
+to reject older copies. The core must stamp each revision in the change's
+transaction and reject stale approval, finish and PATCH preconditions atomically
+with 409 and a sentence explaining what changed. `refusalReason` controls the
+offered recovery; prose is displayed without interpreting it.
+
+All views use the shared kit, theme tokens and visible keyboard focus. The
+Integration view, log, contract, diffs and dialogs fit at 390 px; the board
+retains its existing horizontal column scrolling. Browser coverage uses
+mocked assembly routes and injected frames until the landing engine exists.
+
 ### Rooms
 
 - A room list (240 px) inside the page and the channel beside it.

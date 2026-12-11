@@ -9,7 +9,7 @@ import { InlineCode } from "@/ui/inline-code";
  */
 export function FailureMessage({
   failure,
-  commands = false,
+  commands = true,
   className,
 }: {
   failure: Failure;
@@ -18,7 +18,9 @@ export function FailureMessage({
 }) {
   return (
     <div className={cn("grid gap-1", className)}>
-      <span>{commands ? <InlineCode text={failure.message} copy /> : failure.message}</span>
+      <span className="min-w-0 break-words">
+        {commands ? <InlineCode text={failure.message} copy /> : failure.message}
+      </span>
       {failure.details && (
         <details className="text-meta text-muted-foreground">
           <summary className="w-fit cursor-pointer select-none">Details</summary>

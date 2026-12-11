@@ -2,11 +2,15 @@ import {
   type AddRoomMember,
   type AdvisorDays,
   type AgentPatch,
+  type ApproveAssemblyPart,
   type ApproveGate,
+  type AssemblyPartPatch,
+  type AssemblyPatch,
   advisorViewSchema,
   agentRecordSchema,
   agentSchema,
   applyTipResultSchema,
+  assemblySchema,
   branchesSchema,
   type ConnectionPatch,
   type CustomEngineInput,
@@ -15,7 +19,9 @@ import {
   type EngineDriverInput,
   engineSchema,
   errorBodySchema,
+  type FinishAssembly,
   type FlowPatch,
+  finishPreviewSchema,
   flowRunSchema,
   flowRunViewSchema,
   flowSchema,
@@ -24,7 +30,9 @@ import {
   gitRefreshSchema,
   healthSchema,
   itemsPageSchema,
+  landingsPageSchema,
   type NewAgent,
+  type NewAssembly,
   type NewConnection,
   type NewFlow,
   type NewProject,
@@ -185,6 +193,57 @@ const done = z.unknown();
 export const api = {
   health: (signal?: AbortSignal) => request("GET", "/api/health", healthSchema, { signal }),
   state: (signal?: AbortSignal) => request("GET", "/api/state", stateSchema, { signal }),
+
+  assemblies: {
+    get: (assemblyId: string, signal?: AbortSignal) =>
+      request("GET", `/api/assemblies/${id(assemblyId)}`, assemblySchema, { signal }),
+    create: (body: NewAssembly) => request("POST", "/api/assemblies", assemblySchema, { body }),
+    update: (assemblyId: string, body: AssemblyPatch) =>
+      request("PATCH", `/api/assemblies/${id(assemblyId)}`, assemblySchema, { body }),
+    landings: (
+      assemblyId: string,
+      page: { before?: number; limit?: number } = {},
+      signal?: AbortSignal,
+    ) =>
+      request(
+        "GET",
+        `/api/assemblies/${id(assemblyId)}/landings${pageQuery(page)}`,
+        landingsPageSchema,
+        { signal },
+      ),
+    updateBase: (assemblyId: string) =>
+      request("POST", `/api/assemblies/${id(assemblyId)}/update-base`, assemblySchema),
+    previewFinish: (assemblyId: string, signal?: AbortSignal) =>
+      request("GET", `/api/assemblies/${id(assemblyId)}/finish`, finishPreviewSchema, { signal }),
+    finish: (assemblyId: string, body: FinishAssembly) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/finish`,
+        z.union([assemblySchema, taskSchema]),
+        { body },
+      ),
+    partAction: (
+      assemblyId: string,
+      partId: string,
+      action: "land" | "exclude" | "reland" | "adopt-branch" | "start-anyway",
+    ) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/${action}`,
+        assemblySchema,
+      ),
+    approvePart: (assemblyId: string, partId: string, body: ApproveAssemblyPart) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/approve`,
+        assemblySchema,
+        { body },
+      ),
+    updatePart: (assemblyId: string, partId: string, body: AssemblyPartPatch) =>
+      request("PATCH", `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}`, assemblySchema, {
+        body,
+      }),
+  },
 
   projects: {
     list: (signal?: AbortSignal) =>

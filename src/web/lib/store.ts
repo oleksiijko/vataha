@@ -51,6 +51,7 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
     case "engine.removed":
       return withList(state, "engines", remove(state.engines, frame.engineId));
     case "assembly.updated":
+      if (removedTasks?.has(frame.assembly.taskId)) return state;
       return withList(state, "assemblies", upsertAssembly(state.assemblies, frame.assembly));
     case "room.message":
     case "flow_run.updated":
@@ -88,7 +89,7 @@ function upsertNewer<T extends { id: string; updatedAt: number }>(list: T[], nex
 function upsertAssembly(list: Assembly[], next: Assembly): Assembly[] {
   const index = list.findIndex((entry) => entry.taskId === next.taskId);
   if (index === -1) return [...list, next];
-  if ((list[index]?.updatedAt ?? 0) > next.updatedAt) return list;
+  if ((list[index]?.revision ?? -1) >= next.revision) return list;
   const copy = list.slice();
   copy[index] = next;
   return copy;

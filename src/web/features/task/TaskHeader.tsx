@@ -10,10 +10,11 @@ import {
   SquareIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { MOD } from "@/app/nav";
+import { CreateAssemblyDialog } from "@/features/assembly/CreateAssemblyDialog";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
@@ -52,6 +53,10 @@ type TaskHeaderProps = {
   actions: TaskActions;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  primaryAction?: ReactNode;
+  menuItems?: ReactNode;
+  menuTriggerRef?: RefObject<HTMLButtonElement | null>;
+  showInspector?: boolean;
 };
 
 /** Back, the title (click to rename), what state the task is in, its one action, a menu. */
@@ -63,9 +68,16 @@ export function TaskHeader({
   actions,
   inspectorOpen,
   onToggleInspector,
+  primaryAction,
+  menuItems,
+  menuTriggerRef,
+  showInspector = true,
 }: TaskHeaderProps) {
   const navigate = useNavigate();
   const archived = task.archivedAt !== null;
+  const [splitting, setSplitting] = useState(false);
+  const ownMenuTrigger = useRef<HTMLButtonElement>(null);
+  const moreButton = menuTriggerRef ?? ownMenuTrigger;
   const canStop = task.status === "needs_you" && !archived && hasRunningTurn(task);
 
   return (
@@ -110,13 +122,13 @@ export function TaskHeader({
         </div>
       </div>
 
-      {forward && <ForwardButton forward={forward} actions={actions} />}
+      {primaryAction ?? (forward && <ForwardButton forward={forward} actions={actions} />)}
 
       <DropdownMenu>
         <Tooltip>
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="More actions">
+              <Button ref={moreButton} variant="ghost" size="icon" aria-label="More actions">
                 <EllipsisIcon className="text-muted-foreground" />
               </Button>
             </DropdownMenuTrigger>
@@ -124,6 +136,12 @@ export function TaskHeader({
           <TooltipContent>More actions</TooltipContent>
         </Tooltip>
         <DropdownMenuContent align="end">
+          {menuItems}
+          {!archived && task.kind === "single" && (
+            <DropdownMenuItem onSelect={() => setSplitting(true)}>
+              Split into parts…
+            </DropdownMenuItem>
+          )}
           {canStop && (
             <DropdownMenuItem onSelect={() => void actions.stop()}>
               <SquareIcon />
@@ -157,17 +175,32 @@ export function TaskHeader({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <IconButton
-        label={inspectorOpen ? "Hide details" : "Show details"}
-        shortcut={INSPECTOR_SHORTCUT}
-        aria-pressed={inspectorOpen}
-        onClick={onToggleInspector}
-        className={cn(inspectorOpen && "bg-accent text-foreground")}
-      >
-        <PanelRightIcon />
-      </IconButton>
+      {showInspector && (
+        <IconButton
+          label={inspectorOpen ? "Hide details" : "Show details"}
+          shortcut={INSPECTOR_SHORTCUT}
+          aria-pressed={inspectorOpen}
+          onClick={onToggleInspector}
+          className={cn(inspectorOpen && "bg-accent text-foreground")}
+        >
+          <PanelRightIcon />
+        </IconButton>
+      )}
 
       <DeleteDialog task={task} actions={actions} />
+      {task.kind === "single" && (
+        <CreateAssemblyDialog
+          sourceTask={task}
+          open={splitting}
+          onOpenChange={setSplitting}
+          onCloseAutoFocus={(event) => {
+            // The menu item that opened the dialog has gone; return to its trigger.
+            if (!moreButton.current) return;
+            event.preventDefault();
+            moreButton.current.focus();
+          }}
+        />
+      )}
     </header>
   );
 }

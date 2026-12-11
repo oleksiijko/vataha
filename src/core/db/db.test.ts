@@ -68,6 +68,50 @@ describe("migrations", () => {
     );
   });
 
+  test("fresh and step-by-step databases have the same assembly schema without duplicate columns", () => {
+    const migrations = readMigrations(MIGRATIONS_DIR);
+    const incrementalDir = tempDir();
+    const incremental = open(tempDir(), incrementalDir);
+    for (const migration of migrations) {
+      copyFileSync(join(MIGRATIONS_DIR, migration.name), join(incrementalDir, migration.name));
+      expect(migrate(incremental, incrementalDir)).toEqual([migration.name]);
+    }
+    const fresh = open(tempDir());
+    const schema = (db: Db) =>
+      db
+        .query(
+          "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .all();
+    expect(schema(incremental)).toEqual(schema(fresh));
+    expect(
+      migrations
+        .filter((migration) => migration.name.includes("assembly"))
+        .map((migration) => migration.name),
+    ).toEqual(["075_assembly.sql", "076_assembly_recovery.sql", "077_assembly_review.sql"]);
+    for (const db of [fresh, incremental]) {
+      for (const table of ["assemblies", "landings"]) {
+        const columns = db
+          .query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?1)")
+          .all(table)
+          .map((row) => row.name);
+        expect(columns.filter((column) => column === "revision")).toHaveLength(1);
+        expect(new Set(columns).size).toBe(columns.length);
+        if (table === "landings")
+          expect(columns).toEqual(
+            expect.arrayContaining([
+              "refusal_reason",
+              "dropped_lines_truncated",
+              "dropped_lines_omitted",
+              "finalized_at",
+            ]),
+          );
+      }
+      expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    }
+  });
+
   test("065 gives rooms paused before it a pause kind from their reason", () => {
     const before = join(tempDir(), "migrations");
     mkdirSync(before);

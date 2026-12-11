@@ -18,7 +18,7 @@ const port = Number(process.env.VATAHA_E2E_PORT ?? 4791);
  * The real-core groups. Each gets its own core, so one group's live frames never reach
  * another's pages, a failure in one never skips another, and groups run side by side. A
  * group is a file, and within a mixed file the tests tagged `@core`. The order fixes the
- * ports: the n-th group listens on `VATAHA_E2E_PORT + 100 n` (100 up, not 1: the e2e ports
+ * ports advance from `VATAHA_E2E_PORT` in steps of 100, skipping refused ports (the e2e ports
  * of parallel worktrees sit next to each other, 4821, 4822…).
  */
 const CORE_GROUPS: {
@@ -40,8 +40,16 @@ const CORE_GROUPS: {
   { name: "git", file: /git\.core\.spec\.ts$/, workers: 1, github: true },
 ];
 
+// A worktree starting on 4860/4861 reaches the SIP ports Chromium refuses. Keep
+// the 100-port spacing, reserving the refused slot instead of bypassing browser checks.
+const ports = [port];
+for (let n = 0; n <= CORE_GROUPS.length; n++) {
+  let next = (ports.at(-1) ?? port) + 100;
+  while (next === 5060 || next === 5061) next += 100;
+  ports.push(next);
+}
 /** The fake GitHub (e2e/fake-github-server.ts), on the port after the last group's. */
-const githubUrl = `http://127.0.0.1:${port + 100 * (CORE_GROUPS.length + 1)}`;
+const githubUrl = `http://127.0.0.1:${ports.at(-1)}`;
 
 /** A core serving the built UI (`bun run e2e` builds it first), with the test engines. */
 const server = (serverPort: number, dataDir: string, env: Record<string, string> = {}) => ({
@@ -53,6 +61,8 @@ const server = (serverPort: number, dataDir: string, env: Record<string, string>
     VATAHA_DATA_DIR: dataDir,
     // The scripted engines, so specs run real turns without any agent CLI installed.
     VATAHA_FAKE_ENGINE: "1",
+    // Every core stays off the user's GitHub CLI and credentials, including Settings tests.
+    VATAHA_GITHUB_API_URL: githubUrl,
     ...env,
   },
   gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
@@ -70,7 +80,7 @@ const served = (serverPort: number, dataDir: string, githubUrl?: string): Projec
 
 const groups = CORE_GROUPS.map((group, n) => ({
   ...group,
-  port: port + 100 * (n + 1),
+  port: ports[n + 1] ?? port,
   dataDir: join(root, group.name),
 }));
 

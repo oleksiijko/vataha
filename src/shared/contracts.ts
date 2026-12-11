@@ -1,3 +1,4 @@
+import { revisionSchema } from "./revision";
 // The one definition of every shape that crosses a boundary: HTTP bodies, WebSocket
 // frames, MCP tool input, and the JSON columns of the database.
 //
@@ -1254,7 +1255,7 @@ export const landingSchema = z.object({
   /** Monotonic: the log's order and its page cursor. */
   id: z.number().int().positive(),
   /** Strictly increases on every change, stamped by the core in the same transaction. */
-  revision: count,
+  revision: revisionSchema,
   assemblyId: idSchema,
   kind: z.enum(["part", "base"]),
   /** null for a base update, and once the part is deleted (`partTitle` stays). */
@@ -1354,7 +1355,7 @@ export type PartOverlap = z.infer<typeof partOverlapSchema>;
 
 export const assemblySchema = z.object({
   /** Strictly increases on every change, stamped by the core in the same transaction. */
-  revision: count,
+  revision: revisionSchema,
   /** The assembly card. */
   taskId: idSchema,
   /** `vataha/<short-id>-<slug>`; it only ever points at a verified commit. */
@@ -2015,7 +2016,7 @@ export type NewAssembly = z.infer<typeof newAssemblySchema>;
 export const assemblyPatchSchema = z
   .object({
     /** Refused with 409 if the assembly changed since this revision was read. */
-    expectedRevision: count,
+    expectedRevision: revisionSchema,
     contract: contractInput.optional(),
     /** Pause integration: landings wait and syncs stop; parts keep working. */
     paused: z.boolean().optional(),

@@ -127,7 +127,7 @@ describe("applyFrame", () => {
     const state = base();
     const task = firstTask(state);
     const assembly: Assembly = {
-      revision: 0,
+      revision: 2,
       taskId: task.id,
       integrationBranch: "vataha/abcd-checkout",
       baseBranch: "main",
@@ -143,7 +143,7 @@ describe("applyFrame", () => {
     };
     let next = applyFrame(state, { t: "assembly.updated", assembly });
     expect(next.assemblies).toEqual([assembly]);
-    const paused = { ...assembly, paused: true, updatedAt: NOW + 1 };
+    const paused = { ...assembly, paused: true, revision: 3, updatedAt: NOW - 1 };
     next = applyFrame(next, { t: "assembly.updated", assembly: paused });
     expect(next.assemblies).toEqual([paused]);
     expect(applyFrame(next, { t: "assembly.updated", assembly })).toBe(next);

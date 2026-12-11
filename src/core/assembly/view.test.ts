@@ -105,8 +105,6 @@ afterAll(() => {
 
 function task(over: Partial<Task>): Task {
   return {
-    git: null,
-    pullRequest: null,
     id: newId(),
     kind: "single",
     parentTaskId: null,
@@ -118,6 +116,8 @@ function task(over: Partial<Task>): Task {
     attention: null,
     activity: null,
     checks: null,
+    git: null,
+    pullRequest: null,
     position: 1,
     isolation: "worktree",
     baseRef: null,
@@ -155,7 +155,7 @@ function part(taskId: string, over: Partial<PartRecord> = {}): PartRecord {
 
 function landing(over: Partial<Omit<Landing, "id">>): Omit<Landing, "id"> {
   return {
-    revision: 0,
+    revision: 1,
     assemblyId: "",
     kind: "part",
     partId: null,
@@ -183,7 +183,7 @@ function landing(over: Partial<Omit<Landing, "id">>): Omit<Landing, "id"> {
 function addAssembly(card: Task, over: Partial<AssemblyRecord> = {}): AssemblyRecord {
   insertRow(db, "tasks", taskToRow(card));
   const record: AssemblyRecord = {
-    revision: 0,
+    revision: 1,
     taskId: card.id,
     verifiedTip: "b".repeat(40),
     contract: "Errors are { error: string }.",
@@ -266,6 +266,47 @@ describe("listAssemblies", () => {
     ]);
     expect(assembly?.overlaps).toHaveLength(1);
     expect(listAssemblies(db).map((a) => a.taskId)).toEqual([c.id]);
+  });
+
+  test("review metadata round-trips through the stored assembly and landing", () => {
+    const c = card();
+    addAssembly(c, { revision: 12 });
+    const p = addPart(c.id, {
+      status: "needs_you",
+      attention: { kind: "landing", detail: "Review the resolution." },
+    });
+    insertRow(
+      db,
+      "landings",
+      landingToRow(
+        landing({
+          assemblyId: c.id,
+          partId: p.id,
+          revision: 7,
+          status: "held_resolution",
+          refusalReason: "rewritten_history",
+          droppedLinesTruncated: true,
+          droppedLinesOmitted: 37,
+        }),
+      ),
+    );
+    expect(getAssembly(db, c.id)).toMatchObject({
+      revision: 14,
+      parts: [
+        {
+          lastLanding: {
+            revision: 7,
+            refusalReason: "rewritten_history",
+            droppedLinesTruncated: true,
+            droppedLinesOmitted: 37,
+          },
+        },
+      ],
+    });
+    expect(pageLandings(db, c.id, { limit: 10 }).landings[0]).toMatchObject({
+      revision: 7,
+      droppedLinesOmitted: 37,
+    });
   });
 
   test("a part waits for a dependency that has not landed; an archived card is not listed", () => {

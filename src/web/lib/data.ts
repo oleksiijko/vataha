@@ -1,4 +1,4 @@
-import type { BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
+import type { BusEventFrame, FlowRunView, LandingsPage, State, Task } from "@shared/contracts";
 import {
   onlineManager,
   type Query,
@@ -7,6 +7,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { ApiError, api } from "./api";
+import { landingsKey, mergeLandings } from "./assembly-store";
 import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
 import { applyFrameRemembering, StateLoader } from "./store";
 
@@ -30,7 +31,17 @@ export const STATE_KEY = ["state"] as const;
 /** Every frame and action answer goes through here: a deleted task never comes back. */
 const applyLive = applyFrameRemembering(new Set());
 const loader = new StateLoader(applyLive);
-const loadState = ({ signal }: { signal: AbortSignal }) => loader.load(() => api.state(signal));
+const loadState = async ({ signal }: { signal: AbortSignal }) => {
+  const state = await loader.load(() => api.state(signal));
+  const cached = queryClient.getQueryData<State>(STATE_KEY);
+  // Refresh membership is authoritative; matching assemblies keep the newest revision.
+  const ids = new Set(state.assemblies.map((assembly) => assembly.taskId));
+  return (cached?.assemblies ?? []).reduce(
+    (next, assembly) =>
+      ids.has(assembly.taskId) ? applyLive(next, { t: "assembly.updated", assembly }) : next,
+    state,
+  );
+};
 
 /**
  * Reads the matching queries again. A refetch asked for while a first load is in flight is
@@ -40,6 +51,15 @@ const loadState = ({ signal }: { signal: AbortSignal }) => loader.load(() => api
 export async function readAgain(client: QueryClient, filters: QueryFilters = {}): Promise<void> {
   await client.cancelQueries(filters);
   await client.invalidateQueries(filters);
+}
+
+/** Reconcile a refused write without retrying it or discarding the caller's draft. */
+export async function reloadAfterConflict(
+  error: unknown,
+  client: QueryClient,
+  filters: QueryFilters,
+): Promise<void> {
+  if (error instanceof ApiError && error.status === 409) await readAgain(client, filters);
 }
 
 /** How long requests wait for the live connection before going out anyway. */
@@ -54,8 +74,7 @@ const LIVE_WAIT_MS = 2_000;
  */
 export function connectStore(client: QueryClient = queryClient): () => void {
   const unsubscribe = subscribe((frame) => {
-    loader.record(frame);
-    client.setQueryData<State>(STATE_KEY, (state) => (state ? applyLive(state, frame) : state));
+    applyLocally(frame, client);
     if (frame.t === "flow_run.updated") {
       const key = ["flow-run", frame.run.id];
       client.setQueryData<FlowRunView>(key, (view) => (view ? { ...view, run: frame.run } : view));
@@ -104,7 +123,21 @@ export function connectStore(client: QueryClient = queryClient): () => void {
  * and is a no-op then; an older copy never overwrites a newer one.
  */
 export function applyLocally(frame: BusEventFrame, client: QueryClient = queryClient): void {
+  loader.record(frame);
   client.setQueryData<State>(STATE_KEY, (state) => (state ? applyLive(state, frame) : state));
+  if (frame.t === "landing.updated") {
+    client.setQueryData<LandingsPage>(landingsKey(frame.landing.assemblyId), (page) =>
+      page ? { ...page, landings: mergeLandings(page.landings, [frame.landing]) } : page,
+    );
+  }
+  if (frame.t === "assembly.updated") {
+    void client.invalidateQueries({ queryKey: ["task", frame.assembly.taskId, "changes"] });
+  }
+  if (frame.t === "task.removed") {
+    client.removeQueries({ queryKey: ["assembly", frame.taskId] });
+    client.removeQueries({ queryKey: ["assembly-finish", frame.taskId] });
+    client.removeQueries({ queryKey: landingsKey(frame.taskId) });
+  }
 }
 
 function useAppState<T>(select: (state: State) => T) {

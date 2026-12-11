@@ -1,4 +1,4 @@
-import type { Agent, Project, Task, TaskStatus } from "@shared/contracts";
+import type { Agent, Assembly, Project, Task, TaskStatus } from "@shared/contracts";
 import { Search } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -20,6 +20,7 @@ import {
   type BoardFilter,
   boardColumns,
   isFiltering,
+  matchesFilter,
   NO_FILTER,
 } from "./board-model";
 import { TaskCard } from "./TaskCard";
@@ -141,6 +142,7 @@ export function BoardPage() {
       projects={projects}
       agents={agents}
       tasks={projectTasks}
+      assemblies={state.data.assemblies}
       restoreFocus={restoreFocus}
     />,
   );
@@ -153,9 +155,10 @@ type BoardProps = {
   projects: readonly Project[];
   agents: readonly Agent[];
   tasks: readonly Task[];
+  assemblies: readonly Assembly[];
 };
 
-function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
+function Board({ project, projects, agents, tasks, assemblies, restoreFocus }: BoardProps) {
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
   const [deleting, setDeleting] = useState<{ task: Task; card: HTMLElement | null } | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<TaskStatus>>(new Set());
@@ -314,7 +317,44 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
                       agent={task.agentId ? (agentById.get(task.agentId) ?? null) : null}
                       project={projectById.get(task.projectId) ?? null}
                       onDelete={onDelete}
+                      assembly={assemblies.find((entry) => entry.taskId === task.id)}
+                      family={tasks}
                     />
+                    {task.kind === "assembly" && (
+                      <details
+                        open
+                        className="mt-1 rounded-lg border border-border bg-surface-2/50 px-2 py-1"
+                      >
+                        <summary className="cursor-pointer py-1 text-meta text-muted-foreground">
+                          Parts
+                        </summary>
+                        <ul className="grid gap-2 pb-1">
+                          {tasks
+                            .filter(
+                              (part) =>
+                                part.parentTaskId === task.id &&
+                                (!isFiltering(filter) ||
+                                  matchesFilter(task, filter) ||
+                                  matchesFilter(part, filter)),
+                            )
+                            .map((part) => (
+                              <li key={part.id} data-focus-row={part.id}>
+                                <TaskCard
+                                  task={part}
+                                  agent={
+                                    part.agentId ? (agentById.get(part.agentId) ?? null) : null
+                                  }
+                                  project={projectById.get(part.projectId) ?? null}
+                                  onDelete={onDelete}
+                                  part={assemblies
+                                    .find((entry) => entry.taskId === task.id)
+                                    ?.parts.find((entry) => entry.taskId === part.id)}
+                                />
+                              </li>
+                            ))}
+                        </ul>
+                      </details>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -359,7 +399,11 @@ function moveBetweenCards(event: React.KeyboardEvent<HTMLElement>) {
   if (!(card instanceof HTMLElement) || !card.dataset.taskCard) return;
   if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
   const columns = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-board-column]")]
-    .map((column) => [...column.querySelectorAll<HTMLElement>("[data-task-card]")])
+    .map((column) =>
+      [...column.querySelectorAll<HTMLElement>("[data-task-card]")].filter(
+        (card) => !card.closest("details:not([open])") && card.getClientRects().length > 0,
+      ),
+    )
     .filter((cards) => cards.length > 0);
   const col = columns.findIndex((cards) => cards.includes(card));
   const row = columns[col]?.indexOf(card) ?? -1;

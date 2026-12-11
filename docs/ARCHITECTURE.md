@@ -121,7 +121,7 @@ src/
     connections/ connections.ts
   web/
     app/         shell, routes, providers
-    features/    home  board  chat  rooms  flows  agents  settings
+    features/    home  board  task  assembly  rooms  flows  agents  settings
     ui/          shadcn primitives + Vataha primitives (Hint, StatusDot, …)
     lib/         api.ts  live.ts  format.ts
   cli/           index.ts (start, open, status, mcp-shim)
@@ -134,6 +134,17 @@ Rules: `src/shared` imports nothing from `core` or `web`. `web` talks to `core`
 only through `src/web/lib/api.ts` and `src/web/lib/live.ts`. Core services talk
 to each other through the interfaces in section 6 and the bus, not by reaching
 into each other's tables.
+
+The Integration UI is in `web/features/assembly/`. `lib/assemblies.ts` reads its
+detail and landing pages; `lib/assembly-store.ts` keeps newer landing revisions,
+and the state store orders assembly snapshots by revision. `split-drafts.ts`
+keeps creation drafts by source task, while the page's `part-actions.ts` keeps
+pending actions and refusals above the tabs. Shared assembly schemas describe
+approval, finish and PATCH preconditions. Migration 077 and `core/db/rows.ts`
+persist the revision, typed refusal and dropped-line review metadata. The
+core landing engine and routes enforce those preconditions atomically. The
+UI uses `lib/data.ts:reloadAfterConflict` to reload refused writes while
+retaining the unsaved draft and showing the refusal.
 
 ## 4. Data model
 
@@ -2181,9 +2192,9 @@ source task stays unchanged. The card owns an integration branch
 starts an agent or consumes a running-task slot. Each part owns its own branch,
 worktree, session and slot. Parts are visible to the setup chat's task list.
 
-The core and HTTP API are implemented here. The Integration screen, grouped
-board cards, Inbox actions and folder copy button are maintained by the
-assembly UI stream. There is no open-folder route. PR creation delegates to the git service described below.
+The Integration screen, grouped board cards, Inbox actions and folder copy
+button use the core and HTTP API. There is no open-folder route. PR creation
+delegates to the git service described below.
 
 ### Invariants and creation
 
@@ -2365,7 +2376,8 @@ initial starts, and a landing's checked-candidate status, base SHA and
 finalization timestamp. Migration 077 adds monotonically increasing
 `Assembly.revision` and `Landing.revision`, typed `refusalReason`, and the
 resolution review's `droppedLinesTruncated` and `droppedLinesOmitted`. Writers
-increment revisions in the same transaction as each change; database triggers
+use `core/db/revision.ts:requireRevision` to check and increment revisions
+in the same transaction as each change; database triggers
 also cover derived task/part changes and foreign-key actions. Log pages,
 `lastLanding` and live frames share these fields. Deleting a part versions the
 retained landing rows too. Older refusals migrate as `other`; their sentences
@@ -2376,7 +2388,8 @@ transaction, preserving the landed log and never queuing an empty landing.
 The shared consent contracts match the UI handoff: assembly PATCH requires
 `expectedRevision`, approval requires `landingId` and `partHead`, and both
 Finish ways require `expectedTip`. A stale value produces 409 with a sentence
-explaining what changed. Preconditions are checked after any wait for the
+explaining what changed. A stale PATCH uses the shared sentence “This changed
+since you opened it. Reload to see the latest.” Preconditions are checked after any wait for the
 assembly lock and immediately before writes; a stale multi-field edit applies
 nothing. Approval also holds the part's prompt gate and rechecks its HEAD
 after reading the resolution. The review is capped at 50 groups, at most 100

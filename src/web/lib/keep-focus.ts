@@ -39,12 +39,15 @@ function land(target: HTMLElement): true {
  * and focus fell to the page, it lands on its row if the row stayed (its buttons went), on
  * the same row if it only moved, else on the row now in its place, else the one before it,
  * else the heading of the section it was in (`placeWithoutRows`). `container` must stay
- * mounted while the list comes and goes.
+ * mounted while the list comes and goes. For a portal that mounts later, pass its
+ * element from a state callback ref so the observer follows each mount.
  *
  * Returns `restore`, for a dialog closing after its row went: there is nothing to return to.
  * It answers whether it moved focus.
  */
-export function useKeepFocus(container: RefObject<HTMLElement | null>): () => boolean {
+export function useKeepFocus(
+  container: RefObject<HTMLElement | null> | HTMLElement | null,
+): () => boolean {
   const last = useRef<{
     key: string;
     index: number;
@@ -54,7 +57,7 @@ export function useKeepFocus(container: RefObject<HTMLElement | null>): () => bo
   } | null>(null);
 
   const restore = useCallback(() => {
-    const root = container.current;
+    const root = container && ("current" in container ? container.current : container);
     const place = last.current;
     // Still there: focus left it on purpose (a click elsewhere), nothing to restore.
     if (!root || !place || place.focused.isConnected) return false;
@@ -70,7 +73,7 @@ export function useKeepFocus(container: RefObject<HTMLElement | null>): () => bo
   }, [container]);
 
   useEffect(() => {
-    const root = container.current;
+    const root = container && ("current" in container ? container.current : container);
     if (!root) return;
     const remember = (event: FocusEvent) => {
       const row =

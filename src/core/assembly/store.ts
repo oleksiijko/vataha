@@ -1,6 +1,7 @@
 import { assemblyWorkspaceSchema, type Landing, landingProgressSchema } from "@shared/contracts";
 import type { z } from "zod";
-import type { Db } from "../db/db";
+import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import {
   type AssemblyRecord,
   assemblyRecordToRow,
@@ -84,16 +85,22 @@ export function assemblyStore(db: Db) {
         .all(assemblyId)
         .map(landingFromRow);
     },
-    saveAssembly(id: string, patch: Partial<AssemblyRecord>) {
-      const current = assembly(id);
-      const next = { ...current, ...patch, revision: current.revision + 1 };
-      const row = assemblyRecordToRow(next);
-      db.query(`UPDATE assemblies SET revision=$revision, verified_tip=$verified_tip, contract=$contract,
+    saveAssembly(id: string, patch: Partial<AssemblyRecord>, expectedRevision?: number) {
+      return transaction(db, () => {
+        const current = assembly(id);
+        const next = {
+          ...current,
+          ...patch,
+          revision: requireRevision(current.revision, expectedRevision ?? current.revision),
+        };
+        const row = assemblyRecordToRow(next);
+        db.query(`UPDATE assemblies SET revision=$revision, verified_tip=$verified_tip, contract=$contract,
         contract_updated_at=$contract_updated_at, paused=$paused, checks_mode=$checks_mode,
         tip_check=$tip_check, removed_parts=$removed_parts, updated_at=$updated_at WHERE task_id=$task_id`).run(
-        { ...row },
-      );
-      return next;
+          { ...row },
+        );
+        return next;
+      });
     },
     savePart(id: string, patch: Partial<PartRecord>) {
       const current = part(id);
@@ -108,19 +115,25 @@ export function assemblyStore(db: Db) {
       return next;
     },
     saveLanding(id: number, patch: Partial<Landing>) {
-      const current = landing(id);
-      const next = { ...current, ...patch, revision: current.revision + 1 };
-      if (next.status !== "refused") next.refusalReason = null;
-      else next.refusalReason ??= "other";
-      const row = landingToRow(next);
-      db.query(`UPDATE landings SET revision=$revision, assembly_id=$assembly_id, kind=$kind, part_id=$part_id,
+      return transaction(db, () => {
+        const current = landing(id);
+        const next = {
+          ...current,
+          ...patch,
+          revision: requireRevision(current.revision, current.revision),
+        };
+        if (next.status !== "refused") next.refusalReason = null;
+        else next.refusalReason ??= "other";
+        const row = landingToRow(next);
+        db.query(`UPDATE landings SET revision=$revision, assembly_id=$assembly_id, kind=$kind, part_id=$part_id,
         part_title=$part_title, status=$status, counted=$counted, tip_before=$tip_before,
         tip_after=$tip_after, part_head=$part_head, files=$files, conflict_files=$conflict_files,
         dropped_lines=$dropped_lines, dropped_lines_truncated=$dropped_lines_truncated,
         dropped_lines_omitted=$dropped_lines_omitted, check_tail=$check_tail, detail=$detail,
         refusal_reason=$refusal_reason, created_at=$created_at,
         started_at=$started_at, ended_at=$ended_at WHERE id=$id`).run({ ...row, id });
-      return next;
+        return next;
+      });
     },
     enqueue(assemblyId: string, task: { id: string; title: string } | null): Landing {
       const now = Date.now();

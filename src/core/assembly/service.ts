@@ -22,6 +22,7 @@ import { planCopies } from "../config/copy-files";
 import { defaultSettings } from "../config/project-file";
 import { type Db, transaction } from "../db/db";
 import {
+  type AssemblyRecord,
   getAgent,
   getAssemblyRecord,
   getProject,
@@ -1261,22 +1262,21 @@ export function createAssemblyService(deps: AssemblyDeps) {
         transaction(db, () => {
           requireOpen(assemblyId);
           const current = store.assembly(assemblyId);
-          if (current.revision !== patch.expectedRevision)
-            throw refusal("The integration changed. Refresh it and review your edit again.");
-          if (patch.contract !== undefined)
-            store.saveAssembly(assemblyId, {
-              contract: patch.contract,
-              contractUpdatedAt: Math.max(Date.now(), current.contractUpdatedAt + 1),
-            });
-          if (patch.paused !== undefined) store.saveAssembly(assemblyId, { paused: patch.paused });
+          const change: Partial<AssemblyRecord> = {};
+          if (patch.contract !== undefined) {
+            change.contract = patch.contract;
+            change.contractUpdatedAt = Math.max(Date.now(), current.contractUpdatedAt + 1);
+          }
+          if (patch.paused !== undefined) change.paused = patch.paused;
           if (patch.checksMode !== undefined && patch.checksMode !== current.checksMode) {
-            store.saveAssembly(assemblyId, {
-              checksMode: patch.checksMode,
-              tipCheck: {
-                ...current.tipCheck,
-                status: patch.checksMode === "none" ? "none" : "running",
-              },
-            });
+            change.checksMode = patch.checksMode;
+            change.tipCheck = {
+              ...current.tipCheck,
+              status: patch.checksMode === "none" ? "none" : "running",
+            };
+          }
+          store.saveAssembly(assemblyId, change, patch.expectedRevision);
+          if (patch.checksMode !== undefined && patch.checksMode !== current.checksMode) {
             if (patch.checksMode === "combined") store.enqueue(assemblyId, null);
             else tasks.setByAssembly(assemblyId, { attention: null });
           }

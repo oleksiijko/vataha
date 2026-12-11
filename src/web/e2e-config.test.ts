@@ -32,17 +32,41 @@ test("each real-core group has its own core and never waits on another project",
   expect(cores.map((server) => [server.url, server.env?.VATAHA_DATA_DIR])).toEqual(
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
-  // Only the git group's core reaches the fake GitHub, on the port after the last group's.
+  // Every core stays off the user's GitHub CLI; only the git specs exercise the fake API.
   const github = "http://127.0.0.1:5600";
   expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
   expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual([
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
+    github,
+    github,
+    github,
+    github,
+    github,
+    github,
     github,
   ]);
   expect(projects.at(-1)?.metadata?.githubUrl).toBe(github);
+});
+
+test("e2e group ports skip Chromium's refused SIP ports", () => {
+  for (const base of [4841, 4860, 4861]) {
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        "-e",
+        'import config from "./playwright.config"; console.log(JSON.stringify([config.webServer].flat().map(s => new URL(s.url).port)))',
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, VATAHA_E2E_PORT: String(base) },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    expect(result.exitCode).toBe(0);
+    const ports = JSON.parse(result.stdout.toString()) as string[];
+    expect(ports).not.toContain("5060");
+    expect(ports).not.toContain("5061");
+    expect(new Set(ports).size).toBe(ports.length);
+    expect(ports[0]).toBe(String(base));
+  }
 });

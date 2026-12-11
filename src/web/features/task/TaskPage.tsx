@@ -21,6 +21,7 @@ import { Link, useParams } from "react-router";
 import { toast } from "sonner";
 import { type PageCommand, usePageCommands } from "@/app/page-commands";
 import { insideLayer, isTyping } from "@/app/shortcuts";
+import { AssemblyPage } from "@/features/assembly/AssemblyPage";
 import { api } from "@/lib/api";
 import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
@@ -91,6 +92,7 @@ export function TaskPage() {
     );
   }
   // A new task is a new page: drafts, scroll and requests never carry over.
+  if (task.kind === "assembly") return <AssemblyPage key={task.id} task={task} />;
   return <TaskView key={task.id} task={task} />;
 }
 

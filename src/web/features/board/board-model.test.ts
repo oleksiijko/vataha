@@ -36,6 +36,19 @@ function task(n: number, patch: Partial<Task> = {}): Task {
 const titles = (list: Task[] | undefined) => (list ?? []).map((t) => t.title);
 
 describe("boardColumns", () => {
+  test("a matching assembly part retains its parent; flow children stay hidden", () => {
+    const card = task(1, { kind: "assembly", agentId: null });
+    const part = task(2, { parentTaskId: card.id, title: "Cursor pagination" });
+    const flow = task(3, { kind: "flow" });
+    const child = task(4, { parentTaskId: flow.id, title: "Cursor pagination" });
+    const filter = { text: "cursor", agentId: part.agentId };
+    expect(boardColumns([card, part, flow, child], filter).get("todo")).toEqual([card]);
+    expect(
+      boardColumns([card, { ...part, archivedAt: 100 }, flow, child], filter).get("todo"),
+    ).toEqual([]);
+    expect(taskActions(card)).toEqual({ run: null, markDone: null });
+  });
+
   test("puts every open task in its status column", () => {
     const columns = boardColumns(
       [

@@ -119,6 +119,19 @@ export function InboxPage() {
 
 function InboxRow({ entry }: { entry: InboxEntry }) {
   switch (entry.kind) {
+    case "assembly":
+      return (
+        <RowFrame
+          glyph={<StatusGlyph status="review" />}
+          title={<TaskTitle task={entry.task} />}
+          need="Every part has landed or been excluded."
+          since={entry.since}
+        >
+          <Button size="sm" variant="outline" asChild>
+            <Link to={`/tasks/${entry.task.id}?finish=1`}>Finish</Link>
+          </Button>
+        </RowFrame>
+      );
     case "proposal":
       return <ProposalRow proposal={entry.proposal} />;
     case "room":
@@ -439,7 +452,7 @@ function TaskRow({ entry }: { entry: Extract<InboxEntry, { kind: "task" }> }) {
     <RowFrame
       glyph={glyph}
       title={<TaskTitle task={task} />}
-      need={task.attention?.detail || fallback}
+      need={<InlineCode text={task.attention?.detail || fallback} />}
       since={entry.since}
     >
       {resume && (
@@ -455,7 +468,16 @@ function TaskRow({ entry }: { entry: Extract<InboxEntry, { kind: "task" }> }) {
           {resume}
         </Button>
       )}
-      <OpenTask task={task} label={kind === "gate" ? "Open to approve" : "Open"} only={!resume} />
+      <OpenTask
+        task={task}
+        label={kind === "gate" ? "Open to approve" : kind === "landing" ? "Open part" : "Open"}
+        only={!resume}
+      />
+      {kind === "landing" && task.parentTaskId && (
+        <Button size="sm" variant="ghost" asChild>
+          <Link to={`/tasks/${task.parentTaskId}`}>Open integration</Link>
+        </Button>
+      )}
     </RowFrame>
   );
 }
