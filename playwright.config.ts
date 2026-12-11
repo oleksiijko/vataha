@@ -1,11 +1,16 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig, devices, type Project } from "@playwright/test";
 
 // One throwaway folder (workers inherit env); every core below keeps its data in its own
-// subfolder of it, and the teardown removes the whole folder.
-process.env.VATAHA_E2E_DATA_DIR ??= mkdtempSync(join(tmpdir(), "vataha-e2e-"));
+// subfolder of it. The process that made it removes it as it exits, once Playwright has
+// stopped the cores: a globalTeardown runs before that, while they still use their files.
+if (!process.env.VATAHA_E2E_DATA_DIR) {
+  const made = mkdtempSync(join(tmpdir(), "vataha-e2e-"));
+  process.env.VATAHA_E2E_DATA_DIR = made;
+  process.on("exit", () => rmSync(made, { recursive: true, force: true }));
+}
 const root = process.env.VATAHA_E2E_DATA_DIR;
 const port = Number(process.env.VATAHA_E2E_PORT ?? 4791);
 
@@ -58,7 +63,6 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? "github" : "list",
-  globalTeardown: "./e2e/teardown.ts",
   use: { trace: "retain-on-failure" },
   projects: [
     // Specs that inject state; the core behind them only signs pages in and sends frames.
