@@ -368,7 +368,11 @@ describe("the integrated core", () => {
     await parse(post(`/api/rooms/${room.id}/pause`), roomWithMembersSchema);
     await parse(post(`/api/rooms/${room.id}/resume`), roomWithMembersSchema);
     await parse(
-      core.api(`/api/agents/${(await newAgent("free")).id}`, { method: "DELETE" }),
+      core.api(`/api/agents/${(await newAgent("free")).id}`, {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expectedRevision: 0 }),
+      }),
       noContentSchema,
       204,
     );

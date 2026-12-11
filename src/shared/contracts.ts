@@ -119,6 +119,7 @@ export type AgentColor = z.infer<typeof agentColorSchema>;
 
 export const agentSchema = z.object({
   id: idSchema,
+  revision: revisionSchema,
   name: z.string(),
   engineId: z.string(),
   /** null when the engine reports no models; the picker is hidden then. */
@@ -802,6 +803,8 @@ export const proposalItemSchema = itemBase.extend({
   proposalId: idSchema,
   /** Configuration revisions captured when project-command changes were proposed. */
   projectRevisions: z.record(idSchema, revisionSchema).optional(),
+  /** Existing agent configurations shown by this consent, keyed by id. */
+  agentSnapshots: z.record(idSchema, agentSchema).optional(),
   summary: z.string(),
   /** As proposed; once applied, as the user edited them. */
   items: z.array(setupOperationSchema),
@@ -1448,7 +1451,8 @@ export type NewAgent = z.infer<typeof newAgentSchema>;
 export const agentPatchSchema = z
   .object(agentFields)
   .partial()
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+  .extend({ expectedRevision: revisionSchema.optional() })
+  .refine(({ expectedRevision: _revision, ...fields }) => hasAnyField(fields), NOTHING_TO_UPDATE);
 export type AgentPatch = z.infer<typeof agentPatchSchema>;
 
 // ─── API: tasks ──────────────────────────────────────────────────────────────────────────
@@ -2149,7 +2153,7 @@ export const applyTipResultSchema = z.object({
   undo: z.object({
     method: z.literal("PATCH"),
     path: z.string(),
-    body: z.object({ autonomy: autonomySchema }),
+    body: z.object({ autonomy: autonomySchema, expectedRevision: revisionSchema }),
   }),
 });
 export type ApplyTipResult = z.infer<typeof applyTipResultSchema>;

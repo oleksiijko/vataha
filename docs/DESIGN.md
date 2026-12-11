@@ -218,8 +218,9 @@ As built (home-ui):
   commands and other creation details. This keeps consent reviewable without
   making the conversation a form. Invalid subsets retain their checkboxes and
   show the core's refusal; a stale answer reloads the card without retrying it.
-  The core stores only confirmed rows after apply, so unchecked rows leave the
-  result card. Each created or updated result has an Open link.
+  Agent details remain the configuration captured with the proposal; a changed
+  agent requires a new plan. The core stores only confirmed rows after apply, so
+  unchecked rows leave the result card. Each created or updated result has an Open link.
 - Executable values use literal `InlineCode`, preserving backticks, quotes and
   whitespace; connection arguments appear separately, including empty arguments.
 - Break-down cards offer Run in order and name the actual result: one flow with
@@ -258,7 +259,10 @@ As built (ui-board), and why it differs:
   column, and the Inbox lists only what blocks work. Two groups were added in
   its place: "Checks failed" (a task in Review whose checks still fail, with
   Review and Mark done) and "Setup proposals" (the setup chat's open
-  proposals, with Create, Not now and a link to Home).
+  proposals, with a Review link to the exact consent card in Home).
+- Setup proposal summaries offer Review only; creation and dismissal happen on
+  the complete Home card. The destination focuses that card, even outside the
+  newest transcript page, without following later messages.
 - "Waiting for approval" rows offer Open only, not Approve / Stop: approving a
   gate needs the flow run's id, which the task does not carry; the run view
   approves.
@@ -761,7 +765,8 @@ As built (ui-rooms), and why it differs:
   shared `ConfirmDialog` in `ui/confirm-dialog.tsx`).
 - If the agent is changed in another window while the sheet is open, a bar
   says so with Reload, which keeps the fields you changed. Saving sends only
-  the fields you changed, so it never overwrites the other window's edits.
+  those fields with the opened revision. A stale save refreshes state, retains
+  the draft and offers Reload without retrying.
 - A name clash is the core's to judge (its 409 is shown on the field): the
   core folds case for ASCII only, so a client check would refuse names the
   core accepts.

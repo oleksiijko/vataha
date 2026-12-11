@@ -222,3 +222,20 @@ test("cn keeps the type scale next to a text colour", () => {
 function never(): never {
   throw new Error("sample data is missing an entity");
 }
+
+test("agent frames follow revisions even when timestamps tie or go backwards", () => {
+  const state = base();
+  const agent = state.agents[0];
+  if (!agent) throw new Error("Missing fixture agent");
+  const newest = {
+    ...agent,
+    revision: 2,
+    autonomy: "free" as const,
+    updatedAt: agent.updatedAt - 1,
+  };
+  const next = applyFrame(state, { t: "agent.updated", agent: newest });
+  expect(next.agents.find((entry) => entry.id === agent.id)).toEqual(newest);
+  expect(
+    applyFrame(next, { t: "agent.updated", agent: { ...agent, updatedAt: agent.updatedAt + 1 } }),
+  ).toBe(next);
+});

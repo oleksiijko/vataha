@@ -10,9 +10,12 @@ import {
   newAgentSchema,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
+import { REVISION_CONFLICT, revisionInputSchema } from "@shared/revision";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
+import { transaction } from "../db/db";
 import { agentToRow, getAgent, getTask, insertRow, listAgents } from "../db/rows";
+import { requireRevision } from "../http/revision";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 
 /** The colour fewest agents wear, in the design system's order. */
@@ -36,15 +39,27 @@ function assertNameFree(db: Db, name: string, exceptId: string | null): void {
 /** Saves a change to an agent and announces it: every edit goes through here (the Advisor's too). */
 export function updateAgent(deps: { db: Db; bus: Bus }, agent: Agent, patch: AgentPatch): Agent {
   const { db, bus } = deps;
-  if (patch.name !== undefined) assertNameFree(db, patch.name, agent.id);
-  const next: Agent = { ...agent, ...patch, updatedAt: Date.now() };
-  const row = agentToRow(next);
-  db.query<unknown, [Record<string, string | number | null>]>(
-    `UPDATE agents SET ${Object.keys(row)
-      .filter((c) => c !== "id")
-      .map((c) => `${c} = $${c}`)
-      .join(", ")} WHERE id = $id`,
-  ).run({ ...row });
+  const next = transaction(db, () => {
+    const current = getAgent(db, agent.id);
+    if (!current) throw new HttpError(404, "No such agent.");
+    const { expectedRevision = agent.revision, ...changes } = patch;
+    requireRevision(current.revision, expectedRevision);
+    if (changes.name !== undefined) assertNameFree(db, changes.name, agent.id);
+    const next: Agent = {
+      ...current,
+      ...changes,
+      revision: current.revision + 1,
+      updatedAt: Date.now(),
+    };
+    const row = agentToRow(next);
+    db.query<unknown, [Record<string, string | number | null>]>(
+      `UPDATE agents SET ${Object.keys(row)
+        .filter((column) => column !== "id")
+        .map((column) => `${column} = $${column}`)
+        .join(", ")} WHERE id = $id`,
+    ).run({ ...row });
+    return next;
+  });
   bus.emit("agent.updated", { agent: next });
   return next;
 }
@@ -57,6 +72,7 @@ export function createAgent(deps: { db: Db; bus: Bus }, body: NewAgent): Agent {
   const agent: Agent = {
     ...body,
     id: newId(),
+    revision: 0,
     color: body.color ?? freeColor(listAgents(db)),
     createdAt: now,
     updatedAt: now,
@@ -87,20 +103,28 @@ export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
       handler: async ({ req, params }) => {
         const agent = mustAgent(params.id);
         const patch = await readBody(req, agentPatchSchema);
+        if (patch.expectedRevision === undefined) throw new HttpError(409, REVISION_CONFLICT);
         return json(updateAgent(deps, agent, patch));
       },
     },
     {
       method: "DELETE",
       path: "/api/agents/:id",
-      handler: ({ params }) => {
+      handler: async ({ req, params }) => {
         const agent = mustAgent(params.id);
+        const { expectedRevision } = req.body
+          ? await readBody(req, revisionInputSchema.partial())
+          : {};
+        if (expectedRevision === undefined) throw new HttpError(409, REVISION_CONFLICT);
         const taskIds = db
           .query<{ id: string }, [string]>("SELECT id FROM tasks WHERE agent_id = ?1")
           .all(agent.id)
           .map((r) => r.id);
         // The tasks keep their history; the foreign key clears their agent.
-        db.query("DELETE FROM agents WHERE id = ?1").run(agent.id);
+        transaction(db, () => {
+          requireRevision(mustAgent(agent.id).revision, expectedRevision);
+          db.query("DELETE FROM agents WHERE id = ?1").run(agent.id);
+        });
         db.query("DELETE FROM settings WHERE key = 'defaultAgentId' AND value = ?1").run(
           JSON.stringify(agent.id),
         );

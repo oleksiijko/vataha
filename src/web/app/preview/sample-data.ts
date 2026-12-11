@@ -24,6 +24,7 @@ const AGENT_NAMES = ["Ada", "Bohdan", "Chen", "Dara", "Emeka", "Freya", "Gus", "
 
 function agent(n: number, now: number): Agent {
   return {
+    revision: 0,
     id: id("agt", n),
     name: AGENT_NAMES[n] ?? `Agent ${n}`,
     engineId: n % 2 === 0 ? "claude-code" : "codex",

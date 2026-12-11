@@ -143,7 +143,7 @@ recorded in `_migrations`; an applied migration is never edited.
 | Table             | Columns (keys first)                                                                                                                                                                                                                                                                                                                                             |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `projects`        | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                      |
-| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `created_at`, `updated_at`                                                                                                                                                                                                    |
+| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `revision`, `created_at`, `updated_at`                                                                                                                                                                                        |
 | `tasks`           | `id`, `kind` (`single`\|`flow`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at` |
 | `sessions`        | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                      |
 | `turns`           | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`\|`outcome`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                            |
@@ -1145,7 +1145,8 @@ Implementation notes (`src/core/assistant`):
   session emits `setup.changed`, so other open pages discover its new identity.
 - `GET /api/setup/proposals` returns the current session's pending and applying
   cards independently of transcript pagination. Home and Inbox use this query;
-  proposal frames, session replacement and reconnect refresh it.
+  proposal frames, session replacement and reconnect refresh it. Inbox links
+  `/?proposal=<id>` to the full Home card and never answers from its summary.
 - Flow templates are expanded by the core before the proposal is stored. Its
   immutable operations carry the complete graph that the UI reviews and apply
   saves, including role bindings and access. Template changes cannot change an
@@ -1159,6 +1160,19 @@ Implementation notes (`src/core/assistant`):
   uses the same revision precondition as the ordinary project API; subsequent
   operations carry forward only this plan's own successful writes. A stale or
   legacy command proposal without a captured revision needs a fresh proposal.
+- Proposals also capture existing agents in `agentSnapshots`. Apply compares
+  every selected agent's revision in the same claim transaction, before any
+  creation; changed or missing baselines return the shared 409 sentence. Agent
+  PATCH and DELETE carry `expectedRevision`; ordinary edits and Advisor writes
+  advance `agents.revision` transactionally (migration 105). The live store
+  orders agent frames by revision, including equal timestamps.
+- A confirmed task start carries that validated Agent into the task service.
+  `task_start_agents` persists it across workspace/slot waits and restarts;
+  session creation uses that exact autonomy, engine, model, mode and instructions.
+  An explicit task-agent change clears the pending snapshot. Once its first
+  prompt is accepted, the session owns those settings and the pending snapshot
+  is removed. Sessions record `agent_revision`, so an unprompted session is
+  reused only for the same revision (migration 106).
 - Each item's result is written to the row and the card as it is applied. A
   plan still `applying` when the core starts (it stopped halfway) is marked
   `interrupted`, keeping those results, with a notice in the chat; answering it
@@ -1170,7 +1184,7 @@ Implementation notes (`src/core/assistant`):
   sent to the chat as a message once it is answered, on a turn of origin
   `outcome` (its `user_message` item carries that origin, so the chat shows it
   as a system line, not as the user's).
-- Before a card is shown (and again on apply), every `create_task` gets its
+- Before a card is shown, every `create_task` gets its
   agent: the one it names, else the agent of the task being broken down, else
   the `defaultAgentId` setting; with none the plan is refused ("Name the agent
   for …"). The card's `agents` maps each task's ref to that agent's name and

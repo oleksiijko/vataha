@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type Agent,
   type BreakDownLink,
   type Engine,
   type ItemsQuery,
@@ -54,6 +55,7 @@ import {
   failureText,
   flowGraph,
   type PlanDeps,
+  references,
   resolveAgents,
 } from "./plan";
 import {
@@ -322,9 +324,22 @@ export function createSetupService(deps: SetupDeps): SetupService {
     );
     const plan = resolved.plan;
     const problems = [...resolved.problems, ...checkPlan(plan, deps)];
-    if (problems.length > 0) throw new HttpError(400, problems.join(" "));
+    const approvedAgents = new Map<string, Agent>();
+    const newAgents = new Set(
+      plan.items.filter((op) => op.op === "create_agent").map((op) => op.ref),
+    );
     const revisions = new Map<string, number>();
     transaction(db, () => {
+      for (const reference of plan.items.flatMap(references)) {
+        if (reference.kind !== "agent" || newAgents.has(reference.value)) continue;
+        const shown = item.agentSnapshots?.[reference.value];
+        const current = getAgent(db, reference.value);
+        if (!shown && !current) continue;
+        if (!shown || !current) throw new HttpError(409, REVISION_CONFLICT);
+        requireRevision(current.revision, shown.revision);
+        approvedAgents.set(current.id, shown);
+      }
+      if (problems.length > 0) throw new HttpError(400, problems.join(" "));
       for (const operation of plan.items) {
         if (operation.op !== "set_project_commands" || !getProject(db, operation.project)) continue;
         const expected = item.projectRevisions?.[operation.project];
@@ -361,6 +376,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
           sessions.updateProposal(item.id, { results });
         },
         revisions,
+        approvedAgents,
       );
     } catch (error) {
       // applyPlan reports failures in its results, so this is a bug; the plan must not stay
@@ -533,6 +549,19 @@ export function createSetupService(deps: SetupDeps): SetupService {
               ? [[operation.project, getProjectRevision(db, operation.project)]]
               : [],
           ),
+        ),
+        agentSnapshots: Object.fromEntries(
+          plan.items.flatMap(references).flatMap((reference) => {
+            if (
+              reference.kind !== "agent" ||
+              plan.items.some(
+                (operation) => operation.op === "create_agent" && operation.ref === reference.value,
+              )
+            )
+              return [];
+            const agent = getAgent(db, reference.value);
+            return agent ? [[agent.id, agent]] : [];
+          }),
         ),
         summary: input.summary,
         items: plan.items,

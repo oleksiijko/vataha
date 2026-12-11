@@ -72,6 +72,7 @@ export function seeder(db: Db) {
 
     agent(fields: Partial<Agent> = {}): Agent {
       const agent: Agent = {
+        revision: 0,
         id: newId(),
         name: `Agent ${newId()}`,
         engineId: "fake",

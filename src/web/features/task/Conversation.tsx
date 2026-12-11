@@ -22,6 +22,8 @@ const OLDER_MARGIN_PX = 600;
 export type ConversationHandle = {
   /** Scrolls to the newest content and follows it again. */
   jumpToLatest: () => void;
+  /** Opens a named consent card without following later messages. */
+  focusItem: (elementId: string) => boolean;
 };
 
 type ConversationProps = {
@@ -85,6 +87,16 @@ export function Conversation({
         dispatch({ type: "jumped" });
         stuck.current = true;
         toBottom();
+      },
+      focusItem: (elementId) => {
+        const target = document.getElementById(elementId);
+        const viewport = scrollRef.current;
+        if (!target || !viewport?.contains(target)) return false;
+        stuck.current = false;
+        target.scrollIntoView({ block: "center" });
+        dispatch({ type: "scrolled", distance: distanceFromBottom(viewport) });
+        target.focus({ preventScroll: true });
+        return true;
       },
     }),
     [toBottom],

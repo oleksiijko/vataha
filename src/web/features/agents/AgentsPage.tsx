@@ -2,9 +2,12 @@ import type { Agent, Engine, Task } from "@shared/contracts";
 import { Bot, MoreHorizontal, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import {
   applyLocally,
+  queryClient,
+  readAgain,
+  STATE_KEY,
   useAgents,
   useAllTasks,
   useEngines,
@@ -271,7 +274,13 @@ function DeleteAgentDialog({
       onFocusLost={onFocusLost}
       onConfirm={async () => {
         if (!shown) return;
-        await api.agents.remove(shown.id);
+        try {
+          await api.agents.remove(shown.id, shown.revision);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 409)
+            await readAgain(queryClient, { queryKey: STATE_KEY });
+          throw error;
+        }
         applyLocally({ t: "agent.removed", agentId: shown.id });
         onDeleted();
       }}

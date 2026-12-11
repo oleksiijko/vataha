@@ -701,3 +701,91 @@ test("review 5: installed engines without setup capabilities leave the composer 
   await expect(page.getByRole("link", { name: "Set up an engine", exact: true })).toBeVisible();
   await shoot(page, "incapable-engine");
 });
+
+test("review 7: an agent changed after review refuses the whole plan before creation", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const agent = await api.call<import("../src/shared/contracts").Agent>("POST", "/api/agents", {
+    name: `Consent baseline ${api.unique()}`,
+    engineId: "fake",
+    autonomy: "ask",
+  });
+  const project = await api.project();
+  const roomName = `Before task ${api.unique()}`;
+  await api.call("POST", "/api/setup/send", {
+    text: `mcp:propose_setup ${JSON.stringify({
+      summary: "Start with consent",
+      items: [
+        { op: "create_room", ref: "room", name: roomName, tasks: [] },
+        {
+          op: "create_task",
+          ref: "task",
+          project: project.id,
+          agent: agent.id,
+          title: "Consent task",
+          prompt: "permission: Edit a file",
+          isolation: "none",
+          start: true,
+        },
+      ],
+    })}`,
+  });
+  await pending(api);
+  await openApp(page, "/", { sample: false });
+  await plan(page).getByText("Review task", { exact: true }).click();
+  await expect(plan(page)).toContainText("Asks first");
+  await api.call("PATCH", `/api/agents/${agent.id}`, {
+    autonomy: "free",
+    expectedRevision: agent.revision,
+  });
+  const answer = page.waitForResponse(/\/api\/setup\/proposals\/.*\/answer$/);
+  await plan(page).getByRole("button", { name: "Create 2 items" }).click();
+  expect((await answer).status()).toBe(409);
+  await expect(plan(page).getByRole("alert")).toContainText(
+    "This changed since you opened it. Reload to see the latest.",
+  );
+  const state = await api.call<State>("GET", "/api/state");
+  expect(state.tasks).toHaveLength(0);
+  expect(state.rooms.some((room) => room.name === roomName)).toBe(false);
+  await shoot(page, "stale-agent");
+});
+
+test("review 8: Inbox only opens the full consent card in Home", async ({ page, request }) => {
+  const api = core(request);
+  const command = 'echo "`printf hidden`"';
+  const path = tempDir("inbox-consent-");
+  await api.call("POST", "/api/setup/send", {
+    text: `mcp:propose_setup ${JSON.stringify({ summary: "A harmless workspace", items: [{ op: "add_project", ref: "project", path, name: "Reviewed from Inbox", setupCommand: command }] })}`,
+  });
+  const shown = await pending(api);
+  await api.call("POST", "/api/setup/send", { text: "Show the setup history" });
+  await expect
+    .poll(async () => (await api.call<SetupView>("GET", "/api/setup")).turn?.status)
+    .toBe("completed");
+  let answers = 0;
+  page.on("request", (request) => {
+    if (/\/api\/setup\/proposals\/.*\/answer$/.test(request.url())) answers++;
+  });
+  await openApp(page, "/inbox", { sample: false });
+  const row = page.locator('[data-inbox-group="proposals"]').getByTestId("inbox-row");
+  await expect(row.getByRole("button", { name: /Create|Not now/ })).toHaveCount(0);
+  const review = row.getByRole("link", { name: "Review", exact: true });
+  await expect(review).toHaveAttribute("href", `/?proposal=${shown.proposalId}`);
+  await shoot(page, "inbox-review");
+  await review.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`proposal=${shown.proposalId}`));
+  await expect(plan(page)).toBeFocused();
+  await expect(plan(page)).toBeInViewport();
+  await plan(page).getByText("Review project", { exact: true }).click();
+  await expect(plan(page).locator("code")).toHaveText(command);
+  expect(answers).toBe(0);
+  expect((await api.call<State>("GET", "/api/state")).projects).toHaveLength(0);
+  await shoot(page, "inbox-consent-destination");
+  await plan(page).getByRole("button", { name: "Create 1 item" }).click();
+  await expect(plan(page).getByRole("link", { name: "Open Reviewed from Inbox" })).toBeVisible();
+  expect(answers).toBe(1);
+  expect((await api.call<State>("GET", "/api/state")).projects[0]?.setupCommand).toBe(command);
+});

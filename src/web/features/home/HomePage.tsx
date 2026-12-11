@@ -96,6 +96,15 @@ export function HomePage() {
     return buildBlocks(items, chatState, streamingItemId(items, chatState));
   }, [view?.items, view?.session?.id, active.data, chatState]);
 
+  const requestedProposal = params.get("proposal");
+  const focusedProposal = useRef<string | null>(null);
+  useEffect(() => {
+    if (!requestedProposal || blocks.length === 0 || focusedProposal.current === requestedProposal)
+      return;
+    if (conversation.current?.focusItem(`proposal-${requestedProposal}`))
+      focusedProposal.current = requestedProposal;
+  }, [requestedProposal, blocks]);
+
   const send = () => {
     if (guard.isRunning() || !hasEngine || !latestText.current.trim()) return;
     const parsed = sendMessageSchema.safeParse({ text: latestText.current });

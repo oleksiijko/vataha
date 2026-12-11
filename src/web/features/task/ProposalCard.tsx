@@ -60,6 +60,7 @@ export function ProposalCard({
     ...(state?.projects ?? []).map((project) => [project.id, project.name] as const),
     ...(state?.agents ?? []).map((agent) => [agent.id, agent.name] as const),
     ...(state?.tasks ?? []).map((task) => [task.id, task.title] as const),
+    ...Object.values(item.agentSnapshots ?? {}).map((agent) => [agent.id, agent.name] as const),
     ...item.items.map((operation) => [operation.ref, proposalItemName(operation)] as const),
   ]);
   const guard = useGuardedAction();
@@ -112,6 +113,8 @@ export function ProposalCard({
   return (
     <div
       ref={root}
+      id={`proposal-${item.proposalId}`}
+      tabIndex={-1}
       className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-surface p-3"
       data-item-kind="proposal"
       data-focus-row={item.proposalId}
@@ -219,7 +222,7 @@ export function ProposalCard({
                     />
                   </div>
                 </details>
-                {op.op === "create_task" && op.start && !runInOrder && (
+                {pending && op.op === "create_task" && op.start && !runInOrder && (
                   <p className="mt-1 pl-6 text-meta text-warning-foreground">
                     Starts after confirmation
                   </p>
@@ -342,11 +345,13 @@ function OperationDetails({
           <p>
             {op.autonomy === "free" ? "Works freely" : "Asks first"}
             {op.model ? ` · ${op.model}` : ""}
+            {op.engineMode ? ` · ${op.engineMode}` : ""}
           </p>
           {op.instructions && <p>{op.instructions}</p>}
         </>
       );
-    case "create_task":
+    case "create_task": {
+      const agent = op.agent ? item.agentSnapshots?.[op.agent] : undefined;
       return (
         <>
           <p>{op.prompt}</p>
@@ -369,15 +374,21 @@ function OperationDetails({
               {item.agents[op.ref]?.autonomy === "free" ? "Works freely" : "Asks first"}
             </p>
           )}
-          <p>
-            {runInOrder
-              ? "Runs as a step when you run the flow."
-              : op.start
-                ? "Starts after confirmation."
-                : "Created in To do."}
-          </p>
+          {agent && (
+            <>
+              <p>
+                Engine: {agent.engineId}
+                {agent.model ? ` · ${agent.model}` : ""}
+                {agent.engineMode ? ` · ${agent.engineMode}` : ""}
+              </p>
+              {agent.instructions && <p>{agent.instructions}</p>}
+            </>
+          )}
+          {runInOrder && <p>Runs as a step when you run the flow.</p>}
+          {!runInOrder && !op.start && <p>Created in To do.</p>}
         </>
       );
+    }
     case "create_flow":
       return op.graph ? (
         <FlowProposalDetails graph={op.graph} names={names} />

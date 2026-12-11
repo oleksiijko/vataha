@@ -149,6 +149,7 @@ export function openKit(): Kit {
           db,
           "agents",
           agentToRow({
+            revision: 0,
             id: agentId,
             name: agentName,
             engineId: "fake",

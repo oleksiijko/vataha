@@ -283,7 +283,10 @@ export const api = {
     create: (body: NewAgent) => request("POST", "/api/agents", agentSchema, { body }),
     update: (agentId: string, body: AgentPatch) =>
       request("PATCH", `/api/agents/${id(agentId)}`, agentSchema, { body }),
-    remove: (agentId: string) => request("DELETE", `/api/agents/${id(agentId)}`, noContentSchema),
+    remove: (agentId: string, expectedRevision: number) =>
+      request("DELETE", `/api/agents/${id(agentId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
   },
 
   tasks: {

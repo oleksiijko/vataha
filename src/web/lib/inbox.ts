@@ -130,7 +130,7 @@ export function useSetupProposals() {
     () => (query.data ?? []).filter((item) => item.status === "pending"),
     [query.data],
   );
-  return { proposals, error: query.error, refetch: query.refetch };
+  return { proposals, error: query.error, refetch: query.refetch, isPending: query.isPending };
 }
 
 /** Everything the Inbox lists; `isPending` and `error` are those of the app state. */

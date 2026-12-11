@@ -1,11 +1,12 @@
 import { type Agent, agentColorSchema, type Engine } from "@shared/contracts";
 import { INSTRUCTIONS_MAX } from "@shared/limits";
+import { REVISION_CONFLICT } from "@shared/revision";
 import { TriangleAlert } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
 import { AgentRecordSection } from "@/features/advisor/AgentRecordSection";
 import { ApiError, api } from "@/lib/api";
-import { applyLocally } from "@/lib/data";
+import { applyLocally, queryClient, readAgain, STATE_KEY } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
@@ -119,7 +120,7 @@ function EditorForm({
   const formId = useId();
   // Where the draft started: the patch carries only what the user changed since then.
   const [start, setStart] = useState(() => ({
-    updatedAt: agent?.updatedAt ?? null,
+    revision: agent?.revision ?? null,
     draft: agent ? draftFrom(agent) : newDraft(engines, agents),
   }));
   const [draft, setDraft] = useState<AgentDraft>(start.draft);
@@ -140,13 +141,14 @@ function EditorForm({
   }, [agent, agents, draft.engineId, engines]);
 
   const engine = engines.find((e) => e.id === draft.engineId);
-  const changedElsewhere = agent !== null && agent.updatedAt !== start.updatedAt;
+  const changedElsewhere = agent !== null && agent.revision !== start.revision;
   const dirty = toPatch(start.draft, draft) !== null;
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
   const reload = () => {
     if (!agent) return;
     setDraft(rebaseDraft(start.draft, draft, agent));
-    setStart({ updatedAt: agent.updatedAt, draft: draftFrom(agent) });
+    setStart({ revision: agent.revision, draft: draftFrom(agent) });
+    setFailure(null);
   };
   const all = validateDraft(draft, { engines });
   const shown = (field: DraftField) =>
@@ -172,15 +174,26 @@ function EditorForm({
       if (agent) {
         const patch = toPatch(start.draft, draft);
         if (patch)
-          applyLocally({ t: "agent.updated", agent: await api.agents.update(agent.id, patch) });
+          applyLocally({
+            t: "agent.updated",
+            agent: await api.agents.update(agent.id, {
+              ...patch,
+              expectedRevision: start.revision ?? 0,
+            }),
+          });
       } else {
         applyLocally({ t: "agent.updated", agent: await api.agents.create(toNewAgent(draft)) });
       }
       onClose();
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        setServerErrors({ name: describeFailure(error).message });
-        fields.current.name?.focus();
+        if (error.message === REVISION_CONFLICT) {
+          setFailure(error.message);
+          await readAgain(queryClient, { queryKey: STATE_KEY });
+        } else {
+          setServerErrors({ name: describeFailure(error).message });
+          fields.current.name?.focus();
+        }
       } else {
         setFailure(describeFailure(error).message);
       }
@@ -344,8 +357,7 @@ function EditorForm({
           className="flex items-center gap-3 border-t border-border bg-warning-tint px-5 py-2 text-ui"
         >
           <p className="min-w-0 flex-1">
-            This agent was changed in another window. Saving here changes only the fields you
-            changed.
+            This agent was changed in another window. Reload keeps the fields you changed.
           </p>
           <Button variant="outline" size="sm" onClick={reload}>
             Reload

@@ -361,7 +361,7 @@ export function createAdvisor(deps: {
         undo: {
           method: "PATCH",
           path: `/api/agents/${agent.id}`,
-          body: { autonomy: record.agent.autonomy },
+          body: { autonomy: record.agent.autonomy, expectedRevision: agent.revision },
         },
       };
     },
