@@ -17,9 +17,11 @@ import { EngineGlyph } from "@/ui/identity";
 import { PropertyRow, Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/ui/tabs";
+import type { TaskActions } from "./actions";
 import { senderName } from "./blocks";
 import { DiffView } from "./DiffView";
 import { parseFileDiff, splitDiffByFile } from "./diff";
+import { GitSection } from "./GitSection";
 import { type CheckRound, checkRounds, checksCouldNotRun } from "./transcript";
 
 export type InspectorTab = "changes" | "checks" | "details" | "room";
@@ -47,6 +49,10 @@ type InspectorProps = {
   partial: boolean;
   tab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
+  /** The page's task actions; the Git section's Mark done is the header's. */
+  actions: TaskActions;
+  /** The page owns the pull request dialog, so it outlives the inspector's layout changes. */
+  onOpenPullRequest: (from: HTMLElement) => void;
 };
 
 /** Changes, Checks, Details and Room for one task. */
@@ -59,6 +65,8 @@ export function Inspector({
   partial,
   tab,
   onTabChange,
+  actions,
+  onOpenPullRequest,
 }: InspectorProps) {
   return (
     <Tabs
@@ -73,7 +81,10 @@ export function Inspector({
         {task.roomId && <TabsTrigger value="room">Room</TabsTrigger>}
       </TabsList>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <TabsContent value="changes" className="p-4">
+        <TabsContent value="changes" className="flex flex-col gap-4 p-4">
+          {task.branch && (
+            <GitSection task={task} actions={actions} onOpenPullRequest={onOpenPullRequest} />
+          )}
           <ChangesTab task={task} />
         </TabsContent>
         <TabsContent value="checks" className="p-4">

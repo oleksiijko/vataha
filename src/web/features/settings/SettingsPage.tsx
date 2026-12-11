@@ -4,6 +4,7 @@ import { PageHeader } from "@/ui/layout";
 import { ConnectionsSection } from "./ConnectionsSection";
 import { EnginesSection } from "./EnginesSection";
 import { GeneralSection } from "./GeneralSection";
+import { GitHubSection } from "./GitHubSection";
 import { ProjectsSection } from "./ProjectsSection";
 import { readSettingsLocation, SETTINGS_SECTIONS, settingsHref } from "./sections";
 
@@ -54,6 +55,7 @@ export function SettingsPage() {
             {section === "engines" && <EnginesSection />}
             {section === "connections" && <ConnectionsSection />}
             {section === "projects" && <ProjectsSection projectId={projectId} />}
+            {section === "github" && <GitHubSection />}
             {/* "Rules and limits" (DESIGN.md) joins this list when its stream lands. */}
           </div>
         </div>
