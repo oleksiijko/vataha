@@ -867,6 +867,7 @@ export const itemSchema = z.discriminatedUnion("kind", [
   }),
   itemBase.extend({
     kind: z.literal("question"),
+    purpose: z.literal("delivery_review").optional(),
     requestId: z.string(),
     text: z.string(),
     options: z.array(z.string()),

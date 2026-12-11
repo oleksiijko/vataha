@@ -75,6 +75,7 @@ interface Queued {
   dispatchId: string;
   state: "queued" | "prepared" | "sending";
   questionId: string | null;
+  texts: string[] | null;
   text: string;
   origin: TurnOrigin;
   wakeDepth: number;
@@ -164,9 +165,10 @@ export interface SessionManagerDeps {
    * Section 22: runs while the prompt is queued, before a turn starts; it may
    * wait (an assembly part's landing), change the workspace (a sync) and return lines that go
    * ahead of the prompt. `fresh` says the preamble goes with this prompt. When it throws, its
-   * message becomes an error notice and the prompt goes as it is.
+   * message becomes an error notice and the prompt goes as it is. `replay` keeps saved text
+   * unchanged: wait for workspace operations, but do not prepare or acknowledge new context.
    */
-  beforeTurn?: (session: Session, fresh: boolean) => Promise<string | null>;
+  beforeTurn?: (session: Session, fresh: boolean, replay: boolean) => Promise<string | null>;
 }
 
 export interface SessionManagerService extends SessionManager {
@@ -334,6 +336,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
           dispatchId: dispatch.dispatchId,
           state: dispatch.state,
           questionId: dispatch.questionId,
+          texts: dispatch.texts,
           lead: dispatch.lead ?? undefined,
           wakeDepth: input.wakeDepth ?? 0,
           digest: input.digest ?? null,
@@ -771,19 +774,21 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     let failure: unknown = null;
     try {
       const text = prompt;
+      const savedTexts = running.entry.texts;
       const engine = await ensureEngine(live);
       const preamble =
-        (live.sendPreamble || running.restorePreamble) && !running.cancelRequested
+        !savedTexts && (live.sendPreamble || running.restorePreamble) && !running.cancelRequested
           ? await preambleOf(live, running, text)
           : null;
       if (!running.cancelRequested) {
         try {
           try {
-            const texts = preamble ? [preamble, text] : [text];
+            const texts = savedTexts ?? (preamble ? [preamble, text] : [text]);
             db.query(
               "UPDATE session_prompts SET state='sending',texts=?2 WHERE dispatch_id=?1",
             ).run(running.entry.dispatchId, JSON.stringify(texts));
             running.entry.state = "sending";
+            running.entry.texts = texts;
             result = await engine.prompt(texts);
           } catch (error) {
             if (!(error instanceof SessionLostError) || running.cancelRequested) throw error;
@@ -794,8 +799,9 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
               level: "warning",
               text: SESSION_LOST_NOTICE,
             });
-            const again = await preambleOf(live, running, text);
-            const texts = again ? [again, text] : [text];
+            const again = savedTexts ? null : await preambleOf(live, running, text);
+            const texts = savedTexts ?? (again ? [again, text] : [text]);
+            running.entry.texts = texts;
             db.query("UPDATE session_prompts SET texts=?2 WHERE dispatch_id=?1").run(
               running.entry.dispatchId,
               JSON.stringify(texts),
@@ -897,6 +903,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
             const lead = await deps.beforeTurn?.(
               live.session,
               live.sendPreamble || live.session.engineSessionId === null,
+              entry.texts !== null,
             );
             entry.lead = lead ?? entry.lead;
           } catch (error) {
@@ -994,6 +1001,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       dispatchId,
       state: "queued",
       questionId: null,
+      texts: null,
       wakeDepth: input.wakeDepth ?? 0,
       digest: input.digest ?? null,
       item,
@@ -1032,6 +1040,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const item = addItem(live.session.id, null, {
         kind: "question",
         requestId: newId(),
+        purpose: "delivery_review",
         text: `Delivery of this message was not confirmed. It may already have started work. Resending can repeat that work.\n\n${entry.shown ?? entry.text}`,
         options: ["Resend message", "Discard message"],
         status: "pending",
@@ -1082,7 +1091,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
               db.query("DELETE FROM session_prompts WHERE dispatch_id=?1").run(dispatch.dispatchId);
             else
               db.query(
-                "UPDATE session_prompts SET state=?2,held=?3,question_id=NULL,texts=NULL WHERE dispatch_id=?1",
+                "UPDATE session_prompts SET state=?2,held=?3,question_id=NULL WHERE dispatch_id=?1",
               ).run(
                 dispatch.dispatchId,
                 status === "answered" ? "queued" : "sending",
@@ -1177,8 +1186,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const running = live.turn;
     if (running) {
       running.cancelRequested = true;
-      // Shutdown cancels dispatched work, but must not consume input still being prepared.
-      running.discardRequested = questions === "withdraw" || running.entry.state === "sending";
+      // Shutdown is not consent to discard an unacknowledged delivery.
+      running.discardRequested ||= questions === "withdraw";
     }
     cancelPending(sessionId, questions);
     const engine = live.engine;

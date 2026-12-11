@@ -643,6 +643,14 @@ describe("(g) a core restart", () => {
           agentWaiting: false,
         });
 
+        const delivery = (await itemsOf(second)).find(
+          (item) => item.kind === "question" && item.requestId !== question.requestId,
+        );
+        if (delivery?.kind !== "question") throw new Error("Missing delivery review");
+        await api2.post(`/api/questions/${delivery.requestId}/answer`, {
+          answer: "Discard message",
+        });
+
         // The second line makes the fake engine echo the message it got.
         await api2.post(`/api/questions/${question.requestId}/answer`, {
           answer: "blue\necho-prompt",
@@ -720,6 +728,14 @@ describe("(g) a core restart", () => {
       const second = await startTestCore({ dataDir });
       try {
         const api2 = client(second);
+        const uncertain = (await itemsOf(second)).find(
+          (item) => item.kind === "question" && item.status === "pending",
+        );
+        if (uncertain?.kind !== "question") throw new Error("Missing delivery review");
+        expect(uncertain.options).toEqual(["Resend message", "Discard message"]);
+        await api2.post(`/api/questions/${uncertain.requestId}/answer`, {
+          answer: "Discard message",
+        });
         const tasks = await api2.get<Task[]>("/api/tasks");
         const stopped = tasks.find((t) => t.id === task.id);
         expect(stopped?.status).toBe("review");

@@ -1029,6 +1029,25 @@ test("preparing an unsent prompt never consumes contract or overlap notices acro
   expect(await h.service.beforeTurn(session, false)).toBeNull();
 });
 
+test("replaying saved text leaves new contract and overlap context pending", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  const session = getTaskSession(h.db, p.id);
+  if (!session) throw new Error("Missing session");
+  await h.service.update(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    contract: "New context after the interrupted dispatch",
+  });
+  assemblyStore(h.db).savePart(p.id, { nextPromptLines: ["New overlap notice"] });
+  await h.service.beforeTurn(session, false, true);
+  await h.tasks.send(p.id, "Replay the saved prompt");
+  h.sessions.finish(p.sessionId, "completed");
+  await h.service.idle();
+  const context = await h.service.beforeTurn(session, false);
+  expect(context).toContain("New context after the interrupted dispatch");
+  expect(context).toContain("New overlap notice");
+});
+
 test("dropped lines name their landing owner even when a later part edited the same file", async () => {
   const h = await harness();
   const a = await h.part("Users");

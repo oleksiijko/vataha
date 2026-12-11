@@ -181,6 +181,34 @@ describe("migrations", () => {
     expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
+  test("083 marks only persisted dispatch questions as delivery reviews", () => {
+    const before = tempDir();
+    for (const { name } of readMigrations(MIGRATIONS_DIR).filter((m) => m.name < "083")) {
+      copyFileSync(join(MIGRATIONS_DIR, name), join(before, name));
+    }
+    const db = open(tempDir(), before);
+    db.query(
+      "INSERT INTO sessions (id,kind,engine_id,cwd,mcp_key,created_at) VALUES ('ses000000001','task','fake',?1,'test-only',0)",
+    ).run(before);
+    const insert = db.query(
+      "INSERT INTO items (id,session_id,seq,kind,data,created_at,updated_at) VALUES (?1,'ses000000001',?2,'question',?3,0,0)",
+    );
+    const data = JSON.stringify({ text: "Choose", status: "pending" });
+    insert.run("itm000000001", 1, data);
+    insert.run("itm000000002", 2, data);
+    db.query(
+      "INSERT INTO session_prompts (session_id,input,dispatch_id,question_id) VALUES ('ses000000001',?1,'dsp000000001','itm000000002')",
+    ).run(JSON.stringify({ text: "Saved input", origin: "user" }));
+    migrate(db, MIGRATIONS_DIR);
+    expect(
+      db.query("SELECT id,json_extract(data,'$.purpose') AS purpose FROM items ORDER BY seq").all(),
+    ).toEqual([
+      { id: "itm000000001", purpose: null },
+      { id: "itm000000002", purpose: "delivery_review" },
+    ]);
+    expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+
   test("reopening applies nothing new", () => {
     const dir = tempDir();
     open(dir).close();

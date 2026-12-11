@@ -24,6 +24,8 @@ for (const { point, answer } of [
   { point: "after-send", answer: "Resend message" },
   { point: "after-send", answer: "Discard message" },
   { point: "after-ack", answer: null },
+  { point: "before-send", answer: "Resend message" },
+  { point: "before-ack", answer: "Resend message" },
 ] as const) {
   test(`held prompt recovery after a process crash at ${point} (${answer ?? "automatic"})`, async () => {
     const dataDir = makeTempDir();
@@ -74,13 +76,17 @@ for (const { point, answer } of [
             .split(/\r?\n/)
             .map((line) => z.array(z.string()).parse(JSON.parse(line)).join(" | "))
         : [];
+    const replays: boolean[] = [];
     const create = () =>
       createSessionManager({
         db,
         bus,
         engines,
         dataDir,
-        beforeTurn: async () => null,
+        beforeTurn: async (_session, _fresh, replay) => {
+          replays.push(replay);
+          return null;
+        },
         launchExtras: () => ({ args: [], env: { VATAHA_FAKE_PROMPT_LOG: receiptFile } }),
       });
     let manager = create();
@@ -94,7 +100,13 @@ for (const { point, answer } of [
       "echo-prompt\nFIRST_HELD_INPUT",
       "echo-prompt\nSECOND_HELD_INPUT",
     ];
-    const delivered: [string, string] = [`PERSISTED_INSTRUCTIONS | ${expected[0]}`, expected[1]];
+    const context = "ORIGINAL_CONTEXT\n\n";
+    const delivered: [string, string] = [
+      `PERSISTED_INSTRUCTIONS | ${context}${expected[0]}`,
+      expected[1],
+    ];
+    // Before launch no full text blocks have been persisted yet.
+    if (point === "before-launch") delivered[0] = `PERSISTED_INSTRUCTIONS | ${expected[0]}`;
     expect(manager.queuedTexts(sessionId)).toEqual(
       point === "after-ack" ? expected.slice(1) : expected,
     );
@@ -102,7 +114,7 @@ for (const { point, answer } of [
     expect(manager.recoverDispatches()).toEqual([]);
     if (answer) {
       expect(ready).toEqual([]);
-      expect(received()).toEqual(delivered.slice(0, 1));
+      expect(received()).toEqual(point === "before-send" ? [] : delivered.slice(0, 1));
       const questions = () =>
         manager
           .pageItems(sessionId, { limit: 500 })
@@ -118,7 +130,7 @@ for (const { point, answer } of [
       expect(manager.recoverDispatches()).toEqual([]);
       expect(questions()).toHaveLength(1);
       expect(manager.queuedTexts(sessionId)).toEqual(expected);
-      expect(received()).toEqual(delivered.slice(0, 1));
+      expect(received()).toEqual(point === "before-send" ? [] : delivered.slice(0, 1));
       manager.answerQuestion(question.requestId, answer);
     } else {
       expect(ready.map((session) => session.id)).toEqual([sessionId]);
@@ -130,8 +142,11 @@ for (const { point, answer } of [
       await Bun.sleep(10);
     }
     expect(received()).toEqual(
-      answer === "Resend message" ? [delivered[0], ...expected] : delivered,
+      answer === "Resend message"
+        ? [...(point === "before-send" ? [] : [delivered[0]]), ...delivered]
+        : delivered,
     );
+    if (answer === "Resend message") expect(replays).toEqual([true, false]);
     expect(manager.queuedTexts(sessionId)).toEqual([]);
     expect(manager.recoverDispatches()).toEqual([]);
     expect(db.query("SELECT id FROM session_prompts").all()).toEqual([]);

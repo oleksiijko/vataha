@@ -75,6 +75,7 @@ export function Composer({
 }: ComposerProps) {
   const request = requests[0] ?? null;
   const question = request?.kind === "question" ? request : null;
+  const deliveryReview = question?.purpose === "delivery_review";
   const archived = task.archivedAt !== null;
   const begun = items.some((item) => item.turnId !== null);
 
@@ -98,18 +99,20 @@ export function Composer({
             position={requests.length > 1 ? `1 of ${requests.length}` : null}
           />
         )}
-        <MessageBox
-          handle={handle}
-          task={task}
-          agent={agent}
-          engine={engine}
-          question={question}
-          heldCount={heldCount}
-          begun={begun}
-          starting={task.status === "working" && !begun}
-          actions={actions}
-          onSent={onSent}
-        />
+        {!deliveryReview && (
+          <MessageBox
+            handle={handle}
+            task={task}
+            agent={agent}
+            engine={engine}
+            question={question}
+            heldCount={heldCount}
+            begun={begun}
+            starting={task.status === "working" && !begun}
+            actions={actions}
+            onSent={onSent}
+          />
+        )}
       </div>
     </div>
   );
@@ -209,9 +212,13 @@ function RequestCard({
   }, [optionIds]);
 
   const firstAllow = options.findIndex((o) => o.allow);
+  const deliveryReview = request.kind === "question" && request.purpose === "delivery_review";
+  const savingLabel = deliveryReview ? "Saving…" : "Sending…";
+  let label = request.kind === "permission" ? "Permission request" : "Question";
+  if (deliveryReview) label = "Delivery review";
   return (
     <section
-      aria-label={request.kind === "permission" ? "Permission request" : "Question"}
+      aria-label={label}
       data-testid="request-card"
       className="flex flex-col gap-3 rounded-xl border border-warning/40 bg-warning-tint p-3 [overflow-wrap:anywhere]"
     >
@@ -220,7 +227,9 @@ function RequestCard({
           <PermissionText permission={request} items={items} />
         ) : (
           <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-meta text-warning-foreground">The agent asks</span>
+            <span className="text-meta text-warning-foreground">
+              {deliveryReview ? "Review message delivery" : "The agent asks"}
+            </span>
             <p className="text-body whitespace-pre-wrap">{request.text}</p>
           </div>
         )}
@@ -237,7 +246,7 @@ function RequestCard({
               className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal"
               onClick={() => void answer(option.id)}
             >
-              {answering === option.id ? "Sending…" : option.label}
+              {answering === option.id ? savingLabel : option.label}
               {index < 9 && (
                 <Kbd className="ml-0.5 border-current/20 bg-transparent text-current opacity-70">
                   {index + 1}
@@ -247,7 +256,12 @@ function RequestCard({
           ))}
         </div>
       )}
-      {request.kind === "question" && (
+      {deliveryReview && (
+        <p className="text-meta text-muted-foreground">
+          Resend repeats the saved message. Discard removes it from the queue.
+        </p>
+      )}
+      {request.kind === "question" && !deliveryReview && (
         <p className="text-meta text-muted-foreground">
           {options.length > 0
             ? "Pick one, or type your own answer below."

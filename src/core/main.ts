@@ -227,7 +227,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
           createPermissionPolicy({ db, rulesFor: projectConfig.rulesFor }),
         ),
         launchExtras: launch.extrasFor,
-        beforeTurn: async (session, fresh) => assemblies?.beforeTurn(session, fresh) ?? null,
+        beforeTurn: async (session, fresh, replay) =>
+          assemblies?.beforeTurn(session, fresh, replay) ?? null,
         // A task session's preamble is followed by the project's instructions, then the
         // project notes, both read when it is sent; the task's prompt comes last.
         preambleContext: async (session, prompt) => {

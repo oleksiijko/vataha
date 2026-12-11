@@ -352,12 +352,18 @@ export function runningEntry(entries: readonly WorkEntry[]): WorkEntry | null {
 
 export type PendingRequest = Permission | Question;
 
-/** Permissions and questions waiting for the user, oldest first. */
+/** Resolve uncertain delivery before answers that would enqueue more input. */
 export function pendingRequests(items: readonly Item[]): PendingRequest[] {
-  return items.filter(
-    (item): item is PendingRequest =>
-      (item.kind === "permission" || item.kind === "question") && item.status === "pending",
-  );
+  return items
+    .filter(
+      (item): item is PendingRequest =>
+        (item.kind === "permission" || item.kind === "question") && item.status === "pending",
+    )
+    .sort(
+      (a, b) =>
+        Number(b.kind === "question" && b.purpose === "delivery_review") -
+        Number(a.kind === "question" && a.purpose === "delivery_review"),
+    );
 }
 
 /** The newest plan the agent published. */

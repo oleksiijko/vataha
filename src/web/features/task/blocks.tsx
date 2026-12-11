@@ -559,7 +559,9 @@ function QuestionBlock({ item }: { item: ItemOfKind<"question"> }) {
   return (
     <div className="flex flex-col gap-2" data-item-kind="question">
       <div className="flex flex-col gap-1">
-        <span className="text-label text-muted-foreground">Question</span>
+        <span className="text-label text-muted-foreground">
+          {item.purpose === "delivery_review" ? "Message delivery" : "Question"}
+        </span>
         <p className="text-body whitespace-pre-wrap">{item.text}</p>
       </div>
       {item.status === "answered" && item.answer !== null && (
@@ -572,7 +574,11 @@ function QuestionBlock({ item }: { item: ItemOfKind<"question"> }) {
       )}
       {item.status === "pending" && (
         <p className="text-meta text-muted-foreground">
-          {readOnly ? "Not answered." : "Waiting for your answer below."}
+          {readOnly
+            ? "Not answered."
+            : item.purpose === "delivery_review"
+              ? "Choose Resend or Discard below."
+              : "Waiting for your answer below."}
         </p>
       )}
       {item.status === "cancelled" && (

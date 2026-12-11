@@ -1,9 +1,11 @@
 // Fault fixture run in its own process by dispatch-recovery.test.ts.
+import { spyOn } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { createBus } from "../bus";
 import { openDatabase } from "../db/db";
+import { AcpSession } from "../engines/acp-session";
 import { createEngineRegistry, fakeEngine } from "../engines/registry";
 import { createSessionManager } from "./session-manager";
 
@@ -11,7 +13,15 @@ const [dataDir, repo, point] = z
   .tuple([
     z.string().min(1),
     z.string().min(1),
-    z.enum(["before-launch", "launch-extras", "after-spawn", "after-send", "after-ack"]),
+    z.enum([
+      "before-launch",
+      "launch-extras",
+      "after-spawn",
+      "after-send",
+      "after-ack",
+      "before-send",
+      "before-ack",
+    ]),
   ])
   .parse(process.argv.slice(2));
 const db = openDatabase(dataDir);
@@ -30,6 +40,13 @@ function crash(): never {
   // A process exit leaves SQLite to recover its actual transaction/WAL state.
   process.exit(77);
 }
+const prompt = AcpSession.prototype.prompt;
+spyOn(AcpSession.prototype, "prompt").mockImplementation(async function (this: AcpSession, texts) {
+  if (point === "before-send") crash();
+  const result = await prompt.call(this, texts);
+  if (point === "before-ack") crash();
+  return result;
+});
 const manager = createSessionManager({
   db,
   bus,
@@ -38,7 +55,7 @@ const manager = createSessionManager({
   beforeTurn: async () => {
     await gate.promise;
     if (point === "before-launch") crash();
-    return null;
+    return "ORIGINAL_CONTEXT";
   },
   launchExtras: () => {
     if (point === "launch-extras") crash();

@@ -1578,14 +1578,14 @@ export function createAssemblyService(deps: AssemblyDeps) {
       await queuePart(assemblyId, partId);
       return get(assemblyId);
     },
-    async beforeTurn(session: Session, fresh: boolean): Promise<string | null> {
+    async beforeTurn(session: Session, fresh: boolean, replay = false): Promise<string | null> {
       const taskId = session.taskId;
       if (!taskId || !store.part(taskId)) return null;
       const parentId = getTask(db, taskId)?.parentTaskId ?? "";
       await recovery;
       while (running.has(taskId) || stopping.has(taskId) || stopping.has(parentId))
         await Promise.all([running.get(taskId), stopping.get(taskId), stopping.get(parentId)]);
-      if (disposed) return null;
+      if (disposed || replay) return null;
       const held = Promise.withResolvers<void>();
       running.set(taskId, held.promise);
       try {

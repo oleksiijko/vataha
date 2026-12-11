@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -9,6 +9,7 @@ import { z } from "zod";
 import { type Bus, createBus } from "../bus";
 import { type Db, openDatabase } from "../db/db";
 import { getSession, getTurn, insertRow, listItems, listTurns, turnToRow } from "../db/rows";
+import { AcpSession } from "../engines/acp-session";
 import { createEngineRegistry, FAKE_AGENT_PATH, fakeEngine } from "../engines/registry";
 import type { EngineRegistry } from "../engines/types";
 import { startServer } from "../http/server";
@@ -129,6 +130,38 @@ describe("SessionManager", () => {
     expect(h.sessions.recoverDispatches()).toEqual([]);
     expect(ofKind(h.items(session.id), "question")).toEqual([]);
     await h.sessions.cancel(session.id);
+  });
+
+  test("shutdown retains an unacknowledged sending prompt for Resend or Discard", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const sending = spyOn(AcpSession.prototype, "prompt").mockImplementation(async () => {
+      entered.resolve();
+      await gate.promise;
+      throw new Error("Engine closed before receipt");
+    });
+    const h = setup();
+    const session = h.create({ preamble: "REQUIRED_PREAMBLE" });
+    const inputs = ["echo-prompt\nFIRST", "echo-prompt\nSECOND"];
+    try {
+      for (const text of inputs)
+        await h.sessions.prompt(session.id, { text, origin: "user", shown: null });
+      await entered.promise;
+      const stopped = h.sessions.stopAll();
+      gate.resolve();
+      await stopped;
+      expect(ofKind(h.items(session.id), "agent_message")).toEqual([]);
+      const restarted = await h.restart();
+      expect(restarted.queuedTexts(session.id)).toEqual(inputs);
+      expect(restarted.recoverDispatches()).toEqual([]);
+      const questions = ofKind(h.items(session.id), "question");
+      expect(questions).toHaveLength(1);
+      expect(questions[0]?.options).toEqual(["Resend message", "Discard message"]);
+      expect(questions[0]?.text).toContain(inputs[0] ?? "");
+    } finally {
+      gate.resolve();
+      sending.mockRestore();
+    }
   });
 
   test("shutdown retains a prepared prompt that never reached the engine", async () => {
@@ -646,6 +679,12 @@ describe("SessionManager", () => {
     const notices = () =>
       ofKind(h.items(session.id), "notice").filter((n) => n.text === PERMISSION_RESTART_NOTE);
     expect(notices()).toHaveLength(1);
+    const delivery = ofKind(h.items(session.id), "question").find(
+      (item) => item.status === "pending",
+    );
+    expect(delivery?.options).toEqual(["Resend message", "Discard message"]);
+    if (!delivery) throw new Error("Missing delivery review");
+    h.sessions.answerQuestion(delivery.requestId, "Discard message");
     expect(h.sessions.isBusy(session.id)).toBe(false);
     expect(() => h.sessions.answerPermission(asked.requestId, "allow-once")).toThrow();
 
