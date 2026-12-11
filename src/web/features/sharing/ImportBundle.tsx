@@ -1,17 +1,23 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
+import { skillEngine } from "@shared/agent-skills";
 import type { ImportResult } from "@shared/config";
+import type { Engine } from "@shared/contracts";
+import { engineKind, KNOWN_ENGINE_KINDS } from "@shared/engine-kind";
 import { BUNDLE_MAX_BYTES } from "@shared/limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { EngineNotice } from "@/features/agents/AgentEditor";
 import { AgentSummary } from "@/features/agents/AgentSummary";
+import { engineReadiness } from "@/features/agents/agent-form";
 import { ApiError, api } from "@/lib/api";
 import { readAgain, STATE_KEY, useEngines } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import type { GuardedAction } from "@/lib/guarded-action";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
+import { ConfirmDialog } from "@/ui/confirm-dialog";
 import {
   DialogContent,
   DialogDescription,
@@ -20,7 +26,7 @@ import {
   DialogTitle,
 } from "@/ui/dialog";
 import { FailureMessage } from "@/ui/failure";
-import { Field } from "@/ui/field";
+import { CommandField, Field } from "@/ui/field";
 import { Hint } from "@/ui/help";
 import { InlineCode } from "@/ui/inline-code";
 import { fieldClass } from "@/ui/input";
@@ -41,6 +47,7 @@ export function ImportBundle({
   const client = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
   const [raw, setRaw] = useState("");
+  const [replacement, setReplacement] = useState<string | null>(null);
   const [settledText, setSettledText] = useState("");
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState<unknown>(null);
@@ -104,7 +111,9 @@ export function ImportBundle({
     void guard.run(async () => {
       if (file.size > BUNDLE_MAX_BYTES)
         throw new Error("A bundle must be 2 MB or smaller. Choose a smaller file.");
-      acceptText(await file.slice(0, BUNDLE_MAX_BYTES + 1).text());
+      const text = await file.slice(0, BUNDLE_MAX_BYTES + 1).text();
+      if (raw.length > 0 && text !== raw) setReplacement(text);
+      else acceptText(text);
     }, setFailure);
   };
   const current =
@@ -211,6 +220,10 @@ export function ImportBundle({
       </DialogHeader>
       <div className="min-h-0 overflow-y-auto pr-1">
         <fieldset disabled={guard.busy} className="min-w-0 space-y-4">
+          <p className="rounded-lg bg-warning-tint p-3 text-ui text-warning-foreground">
+            Third-party content: review instructions and commands before running this crew.
+            Importing saves settings; it does not run commands.
+          </p>
           <div className="flex items-center gap-2">
             <Button variant="outline" onClick={() => fileInput.current?.click()}>
               <Upload />
@@ -252,6 +265,9 @@ export function ImportBundle({
           {preview.isError && raw === settledText && (
             <div role="alert">
               <FailureMessage failure={describeFailure(preview.error)} />
+              <Button variant="outline" onClick={previewAgain}>
+                Retry
+              </Button>
             </div>
           )}
           {raw === settledText && preview.data && (
@@ -292,12 +308,19 @@ export function ImportBundle({
                       <option value="" disabled>
                         Choose a local engine
                       </option>
-                      {(engines.data ?? []).map((engine) => (
-                        <option key={engine.id} value={engine.id}>
-                          {engine.label} ·{" "}
-                          {engine.driver === "exec" ? "Command line" : "Agent protocol"}
-                        </option>
-                      ))}
+                      {(engines.data ?? [])
+                        .filter(
+                          (engine) =>
+                            !source.kind ||
+                            !KNOWN_ENGINE_KINDS.has(source.kind) ||
+                            engineKind(engine) === source.kind,
+                        )
+                        .map((engine) => (
+                          <option key={engine.id} value={engine.id}>
+                            {engine.label} ·{" "}
+                            {engine.driver === "exec" ? "Command line" : "Agent protocol"}
+                          </option>
+                        ))}
                     </select>
                   </Field>
                 ))}
@@ -341,6 +364,20 @@ export function ImportBundle({
           )}
         </fieldset>
       </div>
+      <ConfirmDialog
+        open={replacement !== null}
+        onOpenChange={(open) => {
+          if (!open) setReplacement(null);
+        }}
+        title="Replace this bundle?"
+        confirmLabel="Replace bundle"
+        actionGuard={guard}
+        onConfirm={async () => {
+          if (replacement !== null) acceptText(replacement);
+        }}
+      >
+        <p>The current input and engine mapping will be discarded.</p>
+      </ConfirmDialog>
       <DialogFooter className="shrink-0 border-t border-border pt-3">
         <Button variant="ghost" size="lg" disabled={guard.busy} onClick={onClose}>
           Cancel
@@ -382,42 +419,119 @@ function ImportPreview({ result }: { result: ImportResult }) {
           ))}
         </ul>
       )}
-      {plan.agents.map((agent) => (
-        <details key={agent.key} className="rounded-lg border border-border p-3">
-          <summary className="cursor-pointer">
-            <Badge variant="outline">
-              {agent.action === "skip" ? "Already present" : "Create agent"}
-            </Badge>{" "}
-            <bdi>{agent.finalName}</bdi>
-          </summary>
-          <AgentSummary
-            settings={{ ...agent, name: agent.finalName }}
-            engine={engines.find((engine) => engine.id === agent.engineId)}
+      {plan.engines.map((source) => {
+        const engine = engines.find((entry) => entry.id === source.targetId);
+        const readiness = engineReadiness(engine);
+        return engine && readiness.kind !== "ready" ? (
+          <EngineNotice
+            key={source.id}
+            id={`import-readiness-${source.id}`}
+            engine={engine}
+            readiness={readiness}
           />
-          {agent.args.length > 0 && (
-            <div className="mt-2 space-y-1">
-              <p className="font-medium">Extra engine arguments</p>
-              <InlineCode text={JSON.stringify(agent.args)} />
-            </div>
-          )}
-        </details>
+        ) : null;
+      })}
+      {plan.agents.map((agent) => (
+        <div key={agent.key} className="space-y-2">
+          <ImportAgentWarnings
+            agent={agent}
+            engine={engines.find((entry) => entry.id === agent.engineId)}
+          />
+          <details className="rounded-lg border border-border p-3">
+            <summary className="cursor-pointer">
+              <Badge variant="outline">
+                {agent.action === "skip" ? "Already present" : "Create agent"}
+              </Badge>{" "}
+              <bdi>{agent.finalName}</bdi>
+            </summary>
+            <AgentSummary
+              settings={{ ...agent, name: agent.finalName }}
+              engine={engines.find((engine) => engine.id === agent.engineId)}
+            />
+            {agent.args.length > 0 && (
+              <div className="mt-2 space-y-1">
+                <p className="font-medium">Extra engine arguments</p>
+                <InlineCode text={JSON.stringify(agent.args)} />
+              </div>
+            )}
+          </details>
+        </div>
       ))}
       {plan.flows.map((flow) => (
-        <details key={flow.finalName} className="rounded-lg border border-border p-3">
-          <summary className="cursor-pointer">
-            <Badge variant="outline">
-              {flow.action === "skip" ? "Already present" : "Create flow"}
-            </Badge>{" "}
-            <bdi>{flow.finalName}</bdi> · {flow.graph.blocks.length} blocks
-          </summary>
-          <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap font-mono text-meta">
-            {JSON.stringify(flow.graph, null, 2)}
-          </pre>
-        </details>
+        <div key={flow.finalName} className="space-y-3 rounded-lg border border-border p-3">
+          <details>
+            <summary className="cursor-pointer">
+              <Badge variant="outline">
+                {flow.action === "skip" ? "Already present" : "Create flow"}
+              </Badge>{" "}
+              <bdi>{flow.finalName}</bdi> · {flow.graph.blocks.length} blocks
+            </summary>
+            <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap font-mono text-meta">
+              {JSON.stringify(flow.graph, null, 2)}
+            </pre>
+          </details>
+          {flow.graph.blocks
+            .filter((block) => block.type === "command")
+            .map((block) => (
+              <CommandField
+                key={block.id}
+                id={`import-command-${encodeURIComponent(flow.finalName)}-${block.id}`}
+                label={`${flow.finalName} · ${block.name}`}
+                value={block.command}
+                readOnly
+              />
+            ))}
+        </div>
       ))}
       {counts.length === 0 && plan.problems.length === 0 && (
         <p className="text-muted-foreground">This bundle has no agents or flows.</p>
       )}
     </section>
   );
+}
+
+function ImportAgentWarnings({
+  agent,
+  engine,
+}: {
+  agent: ImportResult["plan"]["agents"][number];
+  engine: Engine | undefined;
+}) {
+  const supported = !!engine && skillEngine(engine) !== null;
+  const discovery = useQuery({
+    queryKey: ["engine-skills", engine?.id, undefined],
+    queryFn: ({ signal }) => api.engines.skills(engine?.id ?? "", undefined, signal),
+    enabled: supported && agent.skills.length > 0,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const warnings: string[] = [];
+  if (engine && agent.model && !engine.models.some((model) => model.id === agent.model))
+    warnings.push(
+      `Requested model "${agent.model}" is not in the local catalog. Verify it before running.`,
+    );
+  if (agent.skills.length) {
+    if (!supported) warnings.push("This engine ignores skill selections.");
+    else if (discovery.isPending) warnings.push("Checking local skills…");
+    else if (discovery.isError)
+      warnings.push(`Could not check local skills: ${describeFailure(discovery.error).message}`);
+    else {
+      warnings.push(...discovery.data.warnings);
+      for (const skill of agent.skills)
+        if (!discovery.data.skills.some((entry) => entry.name === skill))
+          warnings.push(
+            `Skill /${skill} was not found locally. It must exist in the engine's environment before running.`,
+          );
+    }
+  }
+  return warnings.length ? (
+    <ul
+      aria-label={`Warnings for ${agent.finalName}`}
+      className="space-y-1 rounded-lg bg-warning-tint p-3 text-warning-foreground"
+    >
+      {warnings.map((warning) => (
+        <li key={warning}>{warning}</li>
+      ))}
+    </ul>
+  ) : null;
 }

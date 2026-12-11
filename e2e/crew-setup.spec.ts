@@ -523,3 +523,151 @@ test("import engine mapping ignores inherited object properties", async ({ page,
     await expect(page.getByRole("button", { name: "Confirm import" })).toBeEnabled();
   }
 });
+
+test("import keeps its third-party content note visible", async ({ page }) => {
+  await openApp(page, "/agents", { sample: false });
+  await share(page, "Import…");
+  await expect(page.getByText(/Third-party content/)).toBeVisible();
+});
+
+test("import lists every Flow command verbatim outside collapsed details", async ({ page }) => {
+  const commands = ["bun test --filter='a b'", "printf '%s' '<unsafe>& text'"];
+  const document = {
+    format: "vataha",
+    version: 1,
+    engines: [],
+    agents: [],
+    flows: [
+      {
+        name: "Review commands",
+        graph: {
+          blocks: commands.map((command, index) => ({
+            id: `cmd${index}`,
+            name: `Check ${index}`,
+            type: "command",
+            command,
+            position: { x: index * 200, y: 0 },
+          })),
+          edges: [{ id: "next", from: "cmd0", to: "cmd1", label: "ok" }],
+          startBlockId: "cmd0",
+          maxSteps: 5,
+        },
+      },
+    ],
+  };
+  await openApp(page, "/agents", { sample: false, theme: "auto" });
+  await share(page, "Import…");
+  await page.getByLabel("Paste a bundle").fill(JSON.stringify(document));
+  for (const [index, command] of commands.entries()) {
+    const field = page.getByRole("textbox", {
+      name: `Review commands · Check ${index}`,
+      exact: true,
+    });
+    await expect(field).toBeVisible();
+    await expect(field).toHaveValue(command);
+    await expect(field).toHaveAttribute("readonly", "");
+  }
+  await shoot(page, "crew-import-commands");
+});
+
+test("import retries a failed preview without editing the bundle", async ({ page }) => {
+  let failed = false;
+  await page.route("**/api/import", async (route) => {
+    if (!failed) {
+      failed = true;
+      await route.fulfill({ status: 503, json: { error: "Preview temporarily unavailable" } });
+    } else await route.continue();
+  });
+  await openApp(page, "/agents", { sample: false, theme: "auto" });
+  await share(page, "Import…");
+  await page
+    .getByLabel("Paste a bundle")
+    .fill(JSON.stringify({ format: "vataha", version: 1, agents: [], flows: [] }));
+  await expect(page.getByRole("alert")).toContainText("Preview temporarily unavailable");
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+  await shoot(page, "crew-import-preview-error");
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Import preview" })).toContainText(
+    "no agents or flows",
+  );
+});
+
+for (const method of ["file", "drop"] as const) {
+  test(`import confirms before replacing edited input by ${method}`, async ({ page }) => {
+    await openApp(page, "/agents", { sample: false, theme: "auto" });
+    await share(page, "Import…");
+    const original = '{"edited":"keep my work"}';
+    const replacement = JSON.stringify({ format: "vataha", version: 1, agents: [], flows: [] });
+    await page.getByLabel("Paste a bundle").fill(original);
+    const replace = async () => {
+      if (method === "file")
+        await page.getByLabel("Bundle file").setInputFiles({
+          name: "new.json",
+          mimeType: "application/json",
+          buffer: Buffer.from(replacement),
+        });
+      else {
+        const data = await page.evaluateHandle((text) => {
+          const transfer = new DataTransfer();
+          transfer.items.add(new File([text], "new.json", { type: "application/json" }));
+          return transfer;
+        }, replacement);
+        await page.getByTestId("import-bundle").dispatchEvent("drop", { dataTransfer: data });
+        await data.dispose();
+      }
+    };
+    await replace();
+    const dialog = page.getByRole("alertdialog", { name: "Replace this bundle?" });
+    await expect(dialog).toBeVisible();
+    await shoot(page, `crew-import-replace-${method}`);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(page.getByLabel("Paste a bundle")).toHaveValue(original);
+    await replace();
+    await dialog.getByRole("button", { name: "Replace bundle", exact: true }).click();
+    await expect(page.getByLabel("Paste a bundle")).toHaveValue(replacement);
+  });
+}
+
+test("import offers only matching engine kinds and shows readiness and unknown settings", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const agent = await api.agent(`Warning source ${unique()}`);
+  const document = await api.call<ExportDocument>("POST", "/api/export", {
+    agentIds: [agent.id],
+    flowIds: [],
+  });
+  document.agents = document.agents.map((entry) => ({
+    ...entry,
+    name: `Warnings ${unique()}`,
+    model: "unknown-model",
+    skills: ["unknown-skill"],
+  }));
+  const state = await api.call<import("../src/shared/contracts").State>("GET", "/api/state");
+  state.engines = state.engines.map((engine) =>
+    engine.id === "fake"
+      ? {
+          ...engine,
+          status: {
+            installed: false,
+            version: null,
+            problem: null,
+            loggedIn: null,
+            notice: null,
+            checkedAt: Date.now(),
+          },
+        }
+      : engine,
+  );
+  await openApp(page, "/agents", { state, theme: "auto" });
+  await share(page, "Import…");
+  await page.getByLabel("Paste a bundle").fill(JSON.stringify(document));
+  const mapping = page.getByRole("combobox", { name: "Fake engine · fake", exact: true });
+  await expect(mapping).toBeVisible();
+  await expect.soft(mapping.getByRole("option")).toHaveCount(2);
+  await expect.soft(page.getByText(/isn't installed on this computer/)).toBeVisible();
+  await expect.soft(page.getByText(/unknown-model.*not in.*catalog/)).toBeVisible();
+  await expect.soft(page.getByText(/unknown-skill.*not found/)).toBeVisible();
+  await shoot(page, "crew-import-settings-warnings");
+});

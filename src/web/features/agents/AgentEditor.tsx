@@ -546,7 +546,7 @@ function EngineField({
 }
 
 /** An engine that can't run yet, said plainly next to the choice, with the fix. */
-function EngineNotice({
+export function EngineNotice({
   id,
   engine,
   readiness,

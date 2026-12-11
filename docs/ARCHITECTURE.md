@@ -2420,7 +2420,10 @@ until the user turns it on (`notifications` in `/api/settings`).
 /api/export` exports everything; `POST /api/export` accepts `{ agentIds, flowIds }`
 and includes the selected flows' Agent dependencies. Instructions, skills and
 extra arguments travel; environment variables, credentials, tasks and history do not.
-Documents are capped at 2 MB, with separate entry and field limits.
+Documents are capped at 2 MB, with separate entry and field limits. Export
+validates the expanded selection through the import parser before returning it.
+`shared/engine-kind.ts` supplies one engine-kind identity for export, import
+validation and UI mapping candidates, including account engines.
 
 `POST /api/import` accepts `{ document, dryRun, engineMapping, fingerprint? }`.
 A dry run writes nothing and returns the complete plan and its deterministic
@@ -2435,6 +2438,10 @@ whole import. Inserts and events are atomic: events publish only after commit.
 Flows use `FlowBundleStore.insert`, which reuses `createFlow` validation without
 publishing inside the transaction. The Agents and Flows Share menu uses this
 same preview/confirmation API for file, paste and drop imports.
+
+Lost import answers retain the attempted document, mapping and fingerprint for
+reconciliation. Only an identical, still-importable preview permits a retry; a
+changed plan keeps a visible warning and confirmation blocked across edits.
 
 Routes: `GET/PUT /api/projects/:id/config`, `POST
 /api/projects/:id/config/approve`, `POST /api/projects/:id/config/save`,
@@ -2713,7 +2720,3 @@ Performance measurements and the unmet 25 ms target are in `docs/HARDENING.md`.
   reads or writes shared drafts; the legacy localStorage copy is discarded.
   Clearing updates memory and tab storage; creation clears it. Failed storage
   warns while retaining the in-memory draft. No new draft service.
-
-Lost import answers retain the attempted document, mapping and fingerprint for
-reconciliation. Only an identical, still-importable preview permits a retry; a
-changed plan keeps a visible warning and confirmation blocked across edits.

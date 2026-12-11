@@ -1042,8 +1042,8 @@ the raw message available under "Details".
 
 - Task Details, the header and composer use retained Session launch settings.
   Before first run they follow the Agent. The launch dialog shows engine,
-  driver, model, mode/effort, effective autonomy, instructions and skills;
-  changed defaults are identified separately. Its explicit next-run action
+  driver, requested and negotiated model/mode, effective autonomy, instructions
+  and skills. Unknown effective values say unknown; changed defaults are separate. Its explicit next-run action
   previews the new settings, preserves history and starts a new Session.
   Between turns the same dialog offers another Agent without requiring deletion.
 - The header puts the launch chip beside task status instead of repeating
@@ -1066,7 +1066,13 @@ the raw message available under "Details".
   one file, drop or paste, shows full expandable text/graph details, engine
   mapping, final names and warnings, and requires Confirm import. Cancel writes
   nothing; a changed fingerprint requires Preview again. The footer stays
-  outside the scrolling review at 390 px. No third-party text is rendered as HTML.
+  outside the scrolling review at 390 px. A persistent third-party note and every
+  Flow command remain outside collapsed details, using read-only `CommandField`.
+  Failed previews offer Retry; replacing nonempty input by file or drop asks
+  before discarding the input and mapping. Mapping offers only compatible kinds,
+  with visible readiness, unknown-model and unknown-skill warnings. Lost answers
+  keep a visible warning and block confirmation until the attempted plan is
+  reconciled. No third-party text is rendered as HTML.
 - Agent edits and deletes are revision checked. A stale save keeps the draft
   and offers Reload; deletion reloads the shown Agent before another attempt.
   These replace the earlier assumption that a partial patch alone protects

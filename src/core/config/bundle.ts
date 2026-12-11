@@ -25,6 +25,7 @@ import {
   nameInput,
   visibleAs,
 } from "@shared/contracts";
+import { engineKind, KNOWN_ENGINE_KINDS } from "@shared/engine-kind";
 import { blockAgentIds, graphProblems, mapAgentIds } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
@@ -50,17 +51,6 @@ interface BundleDeps {
   launch: AgentLaunchStore;
   engines: Pick<EngineRegistry, "list">;
 }
-const KNOWN_KINDS = new Set([
-  "claude-code",
-  "codex",
-  "gemini",
-  "cursor",
-  "antigravity",
-  "grok-build",
-  "fake",
-]);
-const kindOf = (engine: Engine) =>
-  engine.exec?.adapter ?? (KNOWN_KINDS.has(engine.id) ? engine.id : null);
 const agentRefs = (graph: FlowGraph) => graph.blocks.flatMap(blockAgentIds);
 
 function checkSize(document: unknown) {
@@ -117,7 +107,7 @@ export function exportDocument(deps: BundleDeps, selection?: ExportSelection): E
   const available = deps.engines.list();
   const engines = [...new Set(agents.map((agent) => agent.engineId))].map((id): BundleEngine => {
     const engine = available.find((entry) => entry.id === id);
-    return { id, kind: engine ? kindOf(engine) : null, label: engine?.label ?? id };
+    return { id, kind: engine ? engineKind(engine) : null, label: engine?.label ?? id };
   });
   const document: ExportDocument = {
     format: EXPORT_FORMAT,
@@ -253,22 +243,22 @@ function prepare(
     const source = descriptors.get(sourceId) ?? {
       id: sourceId,
       label: sourceId,
-      kind: KNOWN_KINDS.has(sourceId) ? sourceId : null,
+      kind: KNOWN_ENGINE_KINDS.has(sourceId) ? sourceId : null,
     };
-    const known = source.kind !== null && KNOWN_KINDS.has(source.kind);
+    const known = source.kind !== null && KNOWN_ENGINE_KINDS.has(source.kind);
     const explicit = Object.hasOwn(mapping, sourceId) ? mapping[sourceId] : undefined;
     const exact = current.engines.find(
-      (engine) => engine.id === sourceId && kindOf(engine) === source.kind,
+      (engine) => engine.id === sourceId && engineKind(engine) === source.kind,
     );
     const builtin = current.engines.find(
-      (engine) => engine.builtin && kindOf(engine) === source.kind,
+      (engine) => engine.builtin && engineKind(engine) === source.kind,
     );
     let engine = explicit
       ? (current.engines.find((entry) => entry.id === explicit) ?? null)
       : known
         ? (exact ?? builtin ?? null)
         : null;
-    if (engine && known && kindOf(engine) !== source.kind) {
+    if (engine && known && engineKind(engine) !== source.kind) {
       plan.problems.push(
         `“${source.label}” needs an engine of kind ${source.kind}. Choose a matching engine.`,
       );
