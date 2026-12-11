@@ -1443,6 +1443,12 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
 
 ### Implemented UI entry points (advisor-ui)
 
+- `web/lib/guarded-action.ts` exports `useGuardedAction`: share its returned
+  guard across competing writes to one object. `run(action, onError)` takes a
+  synchronous ref lock before calling the async action, keeps it through error
+  handling, and releases it when settled. `busy` drives disabled controls;
+  `isRunning()` guards synchronous handlers. `ConfirmDialog.actionGuard` shares
+  an owner's guard, with a local guard by default.
 - `/advisor`: `features/advisor/AdvisorPage.tsx`; `TipRow` is shared with the
   Agents sheet's `AgentRecordSection`. Counting copy lives in `advisor-model`;
   duration formatting is shared with the core in `shared/advisor-display.ts`.

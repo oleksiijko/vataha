@@ -40,6 +40,58 @@ async function noOverflow(page: Page) {
   );
 }
 
+test("a confirmation sends one delete for two clicks before the next render", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const scope = projectSchema.parse(
+    await api.call("POST", "/api/projects", {
+      name: "Guarded delete",
+      path: tempDir("guarded-delete-"),
+    }),
+  );
+  const note = noteViewSchema.parse(
+    await api.call("POST", `/api/projects/${scope.id}/notes`, {
+      kind: "decision",
+      title: "Delete once",
+    }),
+  );
+  await openApp(page, `/projects/${scope.id}`, { sample: false });
+  await page.getByRole("button", { name: "Delete once", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+  let calls = 0;
+  page.on("request", (req) => {
+    if (req.method() === "DELETE" && req.url().endsWith(`/api/notes/${note.id}`)) calls++;
+  });
+  const target = `**/api/notes/${note.id}`;
+  await page.route(target, (route) =>
+    route.fulfill({ status: 409, json: { error: "The note is busy. Try again." } }),
+  );
+  const confirm = page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Delete note", exact: true });
+  await confirm.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
+  await expect(page.getByRole("alertdialog").getByRole("alert")).toContainText(
+    "The note is busy. Try again.",
+  );
+  expect(calls).toBe(1);
+  await page.unroute(target);
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Delete note", exact: true })
+    .evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(page.getByText("No notes yet. Agents add them as they work.")).toBeVisible();
+  expect(calls).toBe(2);
+});
+
 test("approval refreshes a review whose effective baseline changed", async ({ page, request }) => {
   const api = core(request);
   const scope = projectSchema.parse(

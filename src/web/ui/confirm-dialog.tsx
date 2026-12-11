@@ -1,6 +1,7 @@
 import type * as React from "react";
 import { useState } from "react";
 import { describeFailure } from "@/lib/failure";
+import { type GuardedAction, useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -26,6 +27,8 @@ type ConfirmDialogProps = {
    * which puts focus back in the list. True when it moved focus.
    */
   onFocusLost?: () => boolean;
+  /** Share with other actions that write the same object. */
+  actionGuard?: GuardedAction;
 };
 
 /** Asks before a destructive action; the core's refusal is shown under the button, not in a toast. */
@@ -37,28 +40,30 @@ export function ConfirmDialog({
   confirmLabel,
   onConfirm,
   onFocusLost,
+  actionGuard,
 }: ConfirmDialogProps) {
-  const [busy, setBusy] = useState(false);
+  const localGuard = useGuardedAction();
+  const guard = actionGuard ?? localGuard;
+  const { busy } = guard;
   const [error, setError] = useState<string | null>(null);
 
   const change = (next: boolean) => {
-    if (busy) return;
+    if (guard.isRunning()) return;
     if (!next) setError(null);
     onOpenChange(next);
   };
 
-  const confirm = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await onConfirm();
-      onOpenChange(false);
-    } catch (failure) {
-      setError(describeFailure(failure).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const confirm = () =>
+    guard.run(
+      async () => {
+        setError(null);
+        await onConfirm();
+        onOpenChange(false);
+      },
+      (failure) => {
+        setError(describeFailure(failure).message);
+      },
+    );
 
   return (
     <Dialog open={open} onOpenChange={change}>
