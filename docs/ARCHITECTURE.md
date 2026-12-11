@@ -1654,7 +1654,9 @@ tests in Chromium, Firefox and WebKit.
   Security). Only the `=` form works: `--config <path>` takes the path as the
   script, and a malformed flag is ignored without a word. Checked on macOS
   with Bun 1.4.3; Windows paths in `--config=` are not checked yet. The core's
-  own Bun still reads the folder `vataha` is started in.
+  own start reads neither: the CLI's shebang passes `--no-env-file` and
+  `--config=/dev/null`, and the CLI and `src/core/main.ts` refuse to start
+  beside a `.env` file without `--no-env-file` (section 12, Security).
 - The only commands that go through a shell are the ones the user typed (setup
   and check). `platform/shell.ts` runs them with `sh -c` on macOS and Linux
   and `cmd.exe /d /s /c` on Windows, the shell found on the command's own
@@ -1688,10 +1690,10 @@ tests in Chromium, Firefox and WebKit.
   for every engine to exit, and a test removes its folders only after that.
 - The UI uses no browser feature that one of the four browsers lacks. Anything
   optional, such as notifications, is feature-tested first.
-- The CLI's shebang (section 12) is verified on macOS. On Windows the start
-  goes through a shim (npm's cmd-shim or Bun's own) and `/dev/null` does not
-  exist; whether `.env` and `bunfig.toml` stay unread there is verified by its
-  own CI job, not assumed.
+- The CLI's shebang (section 12) is verified on macOS. The core's start on
+  Windows is not verified yet: there it goes through a shim (npm's cmd-shim or
+  Bun's own) and `/dev/null` does not exist, so whether `.env` and
+  `bunfig.toml` stay unread is unknown. No CI job checks it.
 
 ## 19. Configuration and rules
 
