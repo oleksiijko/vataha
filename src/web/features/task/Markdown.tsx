@@ -12,6 +12,10 @@ function textOf(node: Element | ElementContent): string {
   return "";
 }
 
+// A single line of words and punctuation cannot contain Markdown constructs or GFM links.
+// Keep prose cheap when a page of old messages is mounted; everything else uses the parser.
+const PLAIN_PROSE = /^[\p{L}][\p{L}\p{N} ,;:!?"'()-]*[.!?]?$/u;
+
 const COMPONENTS: Components = {
   p: ({ node: _, ...props }) => <p {...props} />,
   a: ({ node: _, ...props }) => (
@@ -89,6 +93,9 @@ export const Markdown = memo(function Markdown({
   text: string;
   className?: string;
 }) {
+  if (!className && PLAIN_PROSE.test(text)) {
+    return <p className="text-body break-words">{text}</p>;
+  }
   return (
     <div className={cn("flex flex-col gap-3 text-body break-words", className)}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>

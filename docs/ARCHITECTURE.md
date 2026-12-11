@@ -2312,3 +2312,9 @@ not its intermediate shell. Fake ACP and exec engines watch their immediate pare
 reaper stops tracked engine groups. `killProcess` is the single-process crash-test
 counterpart to `stopProcessTree`. The runner-death test starts all ten servers,
 kills only Playwright and proves that the fake engine exits and every port is free.
+
+Long chat rendering (`web/features/task/blocks.tsx`, `Markdown.tsx`) retains every
+loaded row. Text and work rows carry their own pagination anchors. Plain single-line
+prose takes a conservative native-text path; Markdown, links and streaming text still
+use react-markdown. `web/lib/time.ts:useNow(null)` disables clocks for finished work.
+Performance measurements and the unmet 25 ms target are in `docs/HARDENING.md`.

@@ -399,6 +399,9 @@ December 2026):
 - **As built (hardening):** after a restart, unfinished work shows Interrupted
   in Needs you with Continue, including cancelled permission requests. A saved
   question stays answerable and does not hide the interrupted turn.
+- **As built (hardening):** completed work rows have no clock timer. Plain prose
+  avoids the Markdown parser and a redundant wrapper; work chevrons use CSS to
+  keep long transcripts small. Every loaded message stays mounted and searchable.
 - **Inspector tabs are Changes, Checks, Details and Room.** Checks lists each
   round (command, result, output tail) and has its own "Checks could not run"
   state; Room shows the latest messages and links to the room. Both were asked
