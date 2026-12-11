@@ -211,9 +211,12 @@ export function stopOnCoreExit(proc: ChildProcess): () => void {
     process.on("exit", stopAllNow);
     for (const signal of STOP_SIGNALS) {
       process.on(signal, () => {
-        stopAllNow();
-        if (process.listenerCount(signal) === 1)
+        // Let a core's async shutdown record interruptions before its engines exit.
+        // The exit hook still reaps them once shutdown finishes.
+        if (process.listenerCount(signal) === 1) {
+          stopAllNow();
           process.exit(128 + (constants.signals[signal] ?? 0));
+        }
       });
     }
   }

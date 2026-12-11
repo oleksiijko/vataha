@@ -41,7 +41,6 @@ import {
   listRoomMembers,
   listTasks,
   listTurns,
-  listTurnsByStatus,
   taskEventToRow,
   taskToRow,
 } from "../db/rows";
@@ -797,14 +796,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
     const session = getTaskSession(db, taskId);
     const resumable =
-      (task.status === "needs_you" &&
-        (task.attention?.kind === "failed" ||
-          task.attention?.kind === "interrupted" ||
-          task.attention?.kind === "budget")) ||
-      // Stopped by a restart that cancelled the permission its turn waited on.
-      (task.status === "review" &&
-        session !== null &&
-        listTurns(db, session.id).at(-1)?.status === "interrupted");
+      task.status === "needs_you" &&
+      (task.attention?.kind === "failed" ||
+        task.attention?.kind === "interrupted" ||
+        task.attention?.kind === "budget");
     if (mode === "resume" && !resumable) {
       throw conflict("Only a failed or interrupted task, or one past its budget, can continue.");
     }
@@ -1069,6 +1064,22 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       );
       return;
     }
+    // A saved question can still be busy, but cannot make an interrupted turn live again.
+    if (turn.status === "interrupted") {
+      write(
+        taskId,
+        {
+          status: "needs_you",
+          attention: {
+            kind: "interrupted",
+            detail: "The turn was interrupted. Continue when ready.",
+          },
+          activity: null,
+        },
+        { force: true },
+      );
+      return;
+    }
     // Forced writes: the turn's usage changed the task payload even when its status did not.
     if (sessions.isBusy(turn.sessionId)) {
       const waiting = firstPending(live);
@@ -1104,16 +1115,6 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           { force: true },
         );
         return;
-      case "interrupted":
-        write(
-          taskId,
-          {
-            status: "needs_you",
-            attention: { kind: "interrupted", detail: "The turn was interrupted." },
-            activity: null,
-          },
-          { force: true },
-        );
     }
   }
 
@@ -1174,37 +1175,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   // ─── Boot ──────────────────────────────────────────────────────────────────────────────
 
-  // A question survives a restart; its answer goes to the agent as a message.
+  // Questions remain answerable, but work whose last turn was cut short needs Continue.
   const questions = listPendingRequests(db, "question");
-  const runningTurns = listTurnsByStatus(db, "running");
-  // No engine child survives a restart: work that was running, or waiting on an answer, ended.
   for (const task of listTasks(db, { includeArchived: true })) {
-    if (task.kind === "flow") continue;
+    if (task.kind === "flow" || task.status === "done") continue;
     const sessionId = getTaskSession(db, task.id)?.id;
     const asked = questions.filter((q) => q.sessionId === sessionId);
-    if (asked.length > 0) {
-      const live = liveOf(task.id);
-      for (const q of asked) live.pending.set(q.requestId, questionAttention(q.text));
-      write(task.id, { status: "needs_you", attention: firstPending(live), activity: null });
-      continue;
-    }
-    if (task.status === "needs_you" && task.attention?.kind === "permission") {
-      // The session manager cancelled the request and left a notice: the task stops as after
-      // Stop, and the boot announcement of the turn the restart interrupted changes nothing.
-      const turn = runningTurns.find((t) => t.sessionId === sessionId);
-      if (turn) liveOf(task.id).endedTurnId = turn.id;
-      finalize(task.id);
-      continue;
-    }
+    const live = liveOf(task.id);
+    for (const q of asked) live.pending.set(q.requestId, questionAttention(q.text));
+    const lastTurn = sessionId ? listTurns(db, sessionId).at(-1) : null;
     if (
+      lastTurn?.status === "running" ||
+      lastTurn?.status === "interrupted" ||
       task.status === "working" ||
-      (task.status === "needs_you" && task.attention?.kind === "question")
+      (task.status === "needs_you" && task.attention?.kind === "permission")
     ) {
       write(task.id, {
         status: "needs_you",
-        attention: { kind: "interrupted", detail: "Vataha stopped while this task was running." },
+        attention: {
+          kind: "interrupted",
+          detail: "Vataha stopped while this task was running. Continue when ready.",
+        },
         activity: null,
       });
+    } else if (asked.length > 0) {
+      write(task.id, { status: "needs_you", attention: firstPending(live), activity: null });
     }
   }
   booted = true;

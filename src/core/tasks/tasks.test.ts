@@ -616,6 +616,16 @@ describe("status", () => {
     });
   });
 
+  test("a restart respects work explicitly accepted after an interruption", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "interrupted");
+    h.tasks.markDone(task.id);
+    await h.restart();
+    expect(h.task(task.id)).toMatchObject({ status: "done", attention: null });
+  });
+
   test("a restart turns running work and open requests into interruptions", async () => {
     const h = await harness();
     const running = await h.create();

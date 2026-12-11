@@ -396,6 +396,9 @@ December 2026):
   render and layout boundaries, so loading history stays responsive without
   unmounting messages or closing open tool details. The task page and flow
   chat sheet share this behavior and preserve the visible scroll position.
+- **As built (hardening):** after a restart, unfinished work shows Interrupted
+  in Needs you with Continue, including cancelled permission requests. A saved
+  question stays answerable and does not hide the interrupted turn.
 - **Inspector tabs are Changes, Checks, Details and Room.** Checks lists each
   round (command, result, output tail) and has its own "Checks could not run"
   state; Room shows the latest messages and links to the room. Both were asked

@@ -637,7 +637,7 @@ describe("(g) a core restart", () => {
           (await api2.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
         const waiting = await taskOf();
         expect(waiting?.status).toBe("needs_you");
-        expect(waiting?.attention).toEqual({ kind: "question", detail: "Which colour?" });
+        expect(waiting?.attention?.kind).toBe("interrupted");
         expect((await itemsOf(second)).find((i) => i.kind === "question")).toMatchObject({
           status: "pending",
           agentWaiting: false,
@@ -722,10 +722,10 @@ describe("(g) a core restart", () => {
         const api2 = client(second);
         const tasks = await api2.get<Task[]>("/api/tasks");
         const stopped = tasks.find((t) => t.id === task.id);
-        expect(stopped?.status).toBe("review");
-        expect(stopped?.attention).toBeNull();
+        expect(stopped?.status).toBe("needs_you");
+        expect(stopped?.attention?.kind).toBe("interrupted");
         // The Inbox lists the tasks that need the user.
-        expect(tasks.filter((t) => t.status === "needs_you")).toEqual([]);
+        expect(tasks.filter((t) => t.status === "needs_you").map((t) => t.id)).toContain(task.id);
         const after = await itemsOf(second);
         expect(after.find((i) => i.kind === "permission")).toMatchObject({
           status: "cancelled",

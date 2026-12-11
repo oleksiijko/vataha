@@ -85,6 +85,7 @@ interface Queued {
 interface RunningTurn {
   turn: Turn;
   cancelRequested: boolean;
+  interrupted: boolean;
   done: Promise<void>;
 }
 
@@ -670,7 +671,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         ...(entry.origin !== "user" && { origin: entry.origin }),
       });
     }
-    const running: RunningTurn = { turn, cancelRequested: false, done: Promise.resolve() };
+    const running: RunningTurn = {
+      turn,
+      cancelRequested: false,
+      interrupted: false,
+      done: Promise.resolve(),
+    };
     live.turn = running;
     running.done = runTurn(live, running, entry.text);
     return turn;
@@ -744,7 +750,13 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
   ): void {
     closeText(live);
     const cancelled = running.cancelRequested || result?.stopReason === "cancelled";
-    const status = cancelled ? "cancelled" : failure ? "failed" : "completed";
+    const status = running.interrupted
+      ? "interrupted"
+      : cancelled
+        ? "cancelled"
+        : failure
+          ? "failed"
+          : "completed";
     if (status === "failed") {
       const reason = messageOf(failure);
       addItem(live.session.id, running.turn.id, {
@@ -765,7 +777,9 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const turn: Turn = {
       ...running.turn,
       status,
-      stopReason: result?.stopReason ?? (cancelled ? "cancelled" : null),
+      stopReason: running.interrupted
+        ? null
+        : (result?.stopReason ?? (cancelled ? "cancelled" : null)),
       usage: result?.usage ?? (failure instanceof TurnFailedError ? failure.usage : null),
       endedAt: Date.now(),
     };
@@ -1020,6 +1034,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     stop,
 
     async stopAll() {
+      // A core shutdown is not the user's Stop action. Persist the distinction before
+      // releasing permission callbacks, which can otherwise finish a turn synchronously.
+      for (const live of lives.values()) {
+        if (live.turn) live.turn.interrupted = true;
+      }
       await Promise.all([...lives.keys()].map((id) => stop(id, "release")));
     },
 
