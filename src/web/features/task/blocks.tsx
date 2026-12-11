@@ -29,13 +29,13 @@ import { relativeTime, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
-import { toastFailure } from "@/ui/failure";
 import { InlineCode } from "@/ui/inline-code";
 import { Truncated } from "@/ui/layout";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import { DiffView } from "./DiffView";
 import { type DiffRow, diffCounts, lineDiff } from "./diff";
 import { Markdown } from "./Markdown";
+import { ProposalCard } from "./ProposalCard";
 import {
   type Block,
   type CheckRound,
@@ -57,6 +57,7 @@ import {
 
 /** One block of the conversation. Memoised: a streaming delta re-renders only its block. */
 export const BlockView = memo(function BlockView({ block }: { block: Block }) {
+  const readOnly = use(ReadOnlyChat);
   switch (block.kind) {
     case "user":
       return <UserBubble item={block.item} queue={block.queue} />;
@@ -80,10 +81,12 @@ export const BlockView = memo(function BlockView({ block }: { block: Block }) {
       return <SetupLine command={block.command} level={block.item.level} />;
     case "continued":
       return <CentredLine icon={PlayIcon}>You asked the agent to continue</CentredLine>;
+    case "outcome":
+      return <CentredLine icon={CheckIcon}>Plan result sent to the assistant</CentredLine>;
     case "notice":
       return <NoticeLine item={block.item} />;
     case "proposal":
-      return <ProposalCard item={block.item} />;
+      return <ProposalCard item={block.item} readOnly={readOnly} />;
   }
 }, sameBlock);
 
@@ -898,119 +901,5 @@ function NoticeLine({ item }: { item: ItemOfKind<"notice"> }) {
       title={automatic ? `${first.replace(" by rule: ", " automatically: ")}` : first}
       body={body}
     />
-  );
-}
-
-// ─── Proposals ───────────────────────────────────────────────────────────────────────────
-
-const OP_LABEL: Record<ItemOfKind<"proposal">["items"][number]["op"], string> = {
-  add_project: "Add project",
-  create_agent: "Create agent",
-  create_task: "Create task",
-  create_flow: "Create flow",
-  create_room: "Create room",
-  set_project_commands: "Set commands",
-  add_connection: "Add connection",
-};
-
-function proposalItemName(op: ItemOfKind<"proposal">["items"][number]): string {
-  switch (op.op) {
-    case "add_project":
-      return op.name ?? op.path;
-    case "create_agent":
-    case "create_flow":
-    case "create_room":
-    case "add_connection":
-      return op.name;
-    case "create_task":
-      return op.title ?? op.prompt.split("\n")[0] ?? "";
-    case "set_project_commands":
-      return [
-        op.setupCommand !== undefined && `Setup: ${op.setupCommand ?? "none"}`,
-        op.checkCommand !== undefined && `Check: ${op.checkCommand ?? "none"}`,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-  }
-}
-
-const PROPOSAL_STATUS: Record<Exclude<ItemOfKind<"proposal">["status"], "pending">, string> = {
-  applying: "Creating…",
-  applied: "Created",
-  failed: "Stopped at the item that failed; the ones before it exist.",
-  dismissed: "Dismissed",
-  cancelled: "Withdrawn",
-  interrupted: "Interrupted when Vataha stopped; the items marked Created exist.",
-};
-
-function ProposalCard({ item }: { item: ItemOfKind<"proposal"> }) {
-  const readOnly = use(ReadOnlyChat);
-  const [busy, setBusy] = useState<"apply" | "dismiss" | null>(null);
-  const answer = async (decision: "apply" | "dismiss") => {
-    setBusy(decision);
-    try {
-      // The items as proposed; editing them is the setup chat's card, in Home.
-      await api.requests.answerProposal(item.proposalId, { decision });
-    } catch (error) {
-      toastFailure("Could not answer the proposal", error);
-    } finally {
-      setBusy(null);
-    }
-  };
-  const results = new Map(item.results?.map((r) => [r.ref, r]) ?? []);
-  return (
-    <div
-      className="flex flex-col gap-3 rounded-xl border border-border p-4"
-      data-item-kind="proposal"
-    >
-      <p className="text-body">{item.summary}</p>
-      <ul className="flex flex-col gap-1 text-ui">
-        {item.items.map((op) => {
-          const result = results.get(op.ref);
-          return (
-            <li key={op.ref} className="flex items-center gap-2">
-              <span className="text-muted-foreground">{OP_LABEL[op.op]}</span>
-              <Truncated className="min-w-0">{proposalItemName(op)}</Truncated>
-              {result && (
-                <Badge
-                  variant={
-                    result.status === "created" || result.status === "updated"
-                      ? "success"
-                      : result.status === "failed"
-                        ? "danger"
-                        : "outline"
-                  }
-                  title={result.error ?? undefined}
-                >
-                  {result.status === "created"
-                    ? "Created"
-                    : result.status === "updated"
-                      ? "Updated"
-                      : result.status === "failed"
-                        ? "Failed"
-                        : "Skipped"}
-                </Badge>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {item.status === "pending" && readOnly ? (
-        <p className="text-meta text-muted-foreground">Not answered.</p>
-      ) : item.status === "pending" ? (
-        <div className="flex gap-2">
-          <Button disabled={busy !== null} onClick={() => void answer("apply")}>
-            {busy === "apply"
-              ? "Creating…"
-              : `Create ${item.items.length} ${item.items.length === 1 ? "item" : "items"}`}
-          </Button>
-          <Button variant="outline" disabled={busy !== null} onClick={() => void answer("dismiss")}>
-            Not now
-          </Button>
-        </div>
-      ) : (
-        <p className="text-meta text-muted-foreground">{PROPOSAL_STATUS[item.status]}</p>
-      )}
-    </div>
   );
 }

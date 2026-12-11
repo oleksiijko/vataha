@@ -143,7 +143,7 @@ recorded in `_migrations`; an applied migration is never edited.
 | Table             | Columns (keys first)                                                                                                                                                                                                                                                                                                                                             |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `projects`        | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                      |
-| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `created_at`, `updated_at`                                                                                                                                                                                                    |
+| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `revision`, `created_at`, `updated_at`                                                                                                                                                                                        |
 | `tasks`           | `id`, `kind` (`single`\|`flow`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at` |
 | `sessions`        | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                      |
 | `turns`           | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`\|`outcome`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                            |
@@ -1275,7 +1275,8 @@ off and no MCP servers but those Vataha hands it. Today that is Claude Code:
 `{ claudeCode: { options: { tools: [], strictMcpConfig: true } } }`, which
 claude-agent-acp 0.117.0 passes to the Claude Agent SDK as `--tools=` and
 `--strict-mcp-config`, for the user's `claude` and for the adapter's own alike.
-No other built-in engine carries `toolsOff` (none has an option Vataha could
+`src/shared/setup-engine.ts` defines the installed/ACP/`toolsOff` availability
+rule used by both core selection and Home. No other built-in engine carries `toolsOff` (none has an option Vataha could
 check that turns its own tools off), so they cannot run it; nor can an exec
 engine.
 
@@ -1318,6 +1319,40 @@ Implementation notes (`src/core/assistant`):
   reset waits for it and goes to the new chat; a plan proposed during it is
   refused. A new session (new key)
   is created right away when an engine is installed.
+- `GET /api/setup` accepts the ordinary item pagination query (`before`, `limit`)
+  and returns `session`, `items`, `hasMore` and the latest `turn` (null before the
+  first turn, including a notice-only session). Creating or resetting the setup
+  session emits `setup.changed`, so other open pages discover its new identity.
+- `GET /api/setup/proposals` returns the current session's pending and applying
+  cards independently of transcript pagination. Home and Inbox use this query;
+  proposal frames, session replacement and reconnect refresh it. Inbox links
+  `/?proposal=<id>` to the full Home card and never answers from its summary.
+- Flow templates are expanded by the core before the proposal is stored. Its
+  immutable operations carry the complete graph that the UI reviews and apply
+  saves, including role bindings and access. Template changes cannot change an
+  already displayed plan.
+- A proposal id identifies an immutable proposed plan. Home sends that displayed
+  id with exactly its checked operations, in their displayed order. The pending
+  row is claimed atomically; a replaced or answered id is refused with 409.
+  Project-command proposals also capture `projectRevisions` on the proposal
+  item. Apply checks the captured revisions with the shared `requireRevision`
+  helper in the claim transaction, before creating anything. Each command write
+  uses the same revision precondition as the ordinary project API; subsequent
+  operations carry forward only this plan's own successful writes. A stale or
+  legacy command proposal without a captured revision needs a fresh proposal.
+- Proposals also capture existing agents in `agentSnapshots`. Apply compares
+  every selected agent's revision in the same claim transaction, before any
+  creation; changed or missing baselines return the shared 409 sentence. Agent
+  PATCH and DELETE carry `expectedRevision`; ordinary edits and Advisor writes
+  advance `agents.revision` transactionally (migration 105). The live store
+  orders agent frames by revision, including equal timestamps.
+- A confirmed task start carries that validated Agent into the task service.
+  `task_start_agents` persists it across workspace/slot waits and restarts;
+  session creation uses that exact autonomy, engine, model, mode and instructions.
+  An explicit task-agent change clears the pending snapshot. Once its first
+  prompt is accepted, the session owns those settings and the pending snapshot
+  is removed. Sessions record `agent_revision`, so an unprompted session is
+  reused only for the same revision (migration 106).
 - Each item's result is written to the row and the card as it is applied. A
   plan still `applying` when the core starts (it stopped halfway) is marked
   `interrupted`, keeping those results, with a notice in the chat; answering it
@@ -1329,7 +1364,7 @@ Implementation notes (`src/core/assistant`):
   sent to the chat as a message once it is answered, on a turn of origin
   `outcome` (its `user_message` item carries that origin, so the chat shows it
   as a system line, not as the user's).
-- Before a card is shown (and again on apply), every `create_task` gets its
+- Before a card is shown, every `create_task` gets its
   agent: the one it names, else the agent of the task being broken down, else
   the `defaultAgentId` setting; with none the plan is refused ("Name the agent
   for …"). The card's `agents` maps each task's ref to that agent's name and
@@ -1403,7 +1438,7 @@ core on a free port with a fresh data folder and only the fake engine;
 | Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                                                                      |
 | Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                                                                        |
 | Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs?flowId=&before=&limit=`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay` |
-| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                                                                                         |
+| Setup       | `GET /api/setup` (session + paged items + latest turn), `GET /api/setup/proposals` (active cards), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                          |
 | Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                                                                  |
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                                                                     |
 | Git         | `POST /api/tasks/:id/{commit,push,pull-request,git/refresh}`, `GET /api/tasks/:id/pull-request/draft`, `GET /api/github`, `PUT/DELETE /api/github/token`                                                                                          |
@@ -1615,7 +1650,7 @@ merges them and reruns every check before the next wave starts.
 | 1    | Rooms & MCP                                         | `src/core/rooms`, `src/core/mcp`, `src/core/connections`                                                                |
 | 1    | Design system & shell                               | `src/web/app`, `src/web/ui`, `src/web/lib`                                                                              |
 | 2    | Flows (core): runner, all blocks, templates, replay | `src/core/flows`, `src/shared/flow-templates.ts`                                                                        |
-| 2    | Setup chat and break down (core)                    | `src/core/assistant`                                                                                                    |
+| 2    | Setup chat and break down (core + Home)             | `src/core/assistant`, `src/web/features/home`                                                                           |
 | 2    | Notes (core)                                        | `src/core/notes`, the three note tools                                                                                  |
 | 2    | Board, Home, Agents, Settings                       | `src/web/features/{board,home,agents,settings}`                                                                         |
 | 2    | Task chat & inspector                               | `src/web/features/chat`                                                                                                 |
@@ -1633,8 +1668,43 @@ A stream is finished when `bun run check` (typecheck, lint, tests) passes, its
 behaviour is covered by tests against the fake engine, and — for UI — it has
 been opened in a browser in both themes and exercised by hand or by Playwright.
 
+### Shared chat and state entry points
+
+- `web/features/task/Conversation.tsx` renders Home, Task and the flow run's
+  `TaskChatSheet` through one `BlockPage` / `BlockView` family. Callers supply
+  activity, notice offers and read-only state; replay and archived tasks suppress
+  live activity and proposal actions. Stable pages retain open rows and scroll
+  anchors when history is prepended. Home retains focus on active consent cards.
+- `web/lib/store.ts` exports one `upsertNewer` policy for tasks, agents, flows and
+  run lists: compare revisions when both records carry them, otherwise timestamps.
+  `mergeFlowRunView` also preserves newer run revisions while merging events.
+- `web/lib/data.ts` owns `reloadAfterConflict`, shared by setup proposals and
+  flow actions. It reloads refused writes without retrying or discarding drafts.
+  `web/lib/media.ts` owns the media-query subscription used by task and flow views.
+
 ### Implemented UI entry points (advisor-ui)
 
+- `features/task/transcript.ts` groups tool work and renders setup outcome
+  messages as system lines; internal outcome instructions and ids stay out of
+  the shared chat.
+- `/` is `features/home/HomePage.tsx`. `SetupComposer` uses the task draft
+  storage and `ui/textarea.tsx`'s shared `useAutoGrow` fallback. `GetStartedCard`
+  derives progress with `home.ts` and persists only `getStartedDismissed` through
+  the ordinary settings API. Both `describe` and Flows' `prompt` entry parameters
+  append to an unsent draft and are then consumed.
+- `features/task/ProposalCard.tsx` is the Home/task consent card;
+  `proposals.ts` owns operation labels, exact checked-row selection and result
+  links. It uses the shared action guard through conflict refresh.
+- `web/lib/data.ts` owns `useSetup` for Home and Inbox. `setup-store.ts` folds
+  each live frame once and merges snapshots without regressing streamed text,
+  answered plans or completed turns. Session replacement discards old history;
+  the store owns the setup-session watch and refetches after attaching it.
+- `e2e/home-server.ts` exposes only the fake engine (or none), with isolated
+  temporary data. Home's natural-language proposal scripts live in the fake
+  agent, which calls the real setup MCP tools. Streaming tests gate the fake
+  after its first chunk until the browser has inspected the partial response.
+  Its groups use base port +900
+  and +1000 (skipping refused browser ports); no production code invents test plans.
 - `web/lib/guarded-action.ts` exports `useGuardedAction`: share its returned
   guard across competing writes to one object. `run(action, onError)` takes a
   synchronous ref lock before calling the async action, keeps it through error
@@ -1664,7 +1734,7 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
 - `e2e/advisor-server.ts` seeds real history using `core/advisor/test-kit.ts`
   and starts the real core with fake engines in a throwaway data directory.
   `e2e/advisor.core.spec.ts` exercises the UI against that core on the
-  `core-advisor` port (`VATAHA_E2E_PORT + 600`).
+  `core-advisor` port (`VATAHA_E2E_PORT + 700`, skipping refused browser ports).
 
 ## 16. Advisor
 

@@ -10,8 +10,10 @@ import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type Agent,
   type BreakDownLink,
   type Engine,
+  type ItemsQuery,
   type ProposalAnswer,
   type ProposalItem,
   type ProposalStatus,
@@ -25,17 +27,23 @@ import {
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { NAME_MAX, PAGE_MAX } from "@shared/limits";
+import { REVISION_CONFLICT } from "@shared/revision";
+import { setupEngineAvailability } from "@shared/setup-engine";
 import { z } from "zod";
+import { transaction } from "../db/db";
 import {
   getAgent,
   getItem,
   getProject,
+  getProjectRevision,
   getSession,
   getSetting,
   getSetupSession,
   getTask,
+  listTurns,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
+import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { ToolError } from "../mcp/server";
 import type { ItemPager, SessionManager } from "../sessions/types";
@@ -45,7 +53,9 @@ import {
   applyPlan,
   checkPlan,
   failureText,
+  flowGraph,
   type PlanDeps,
+  references,
   resolveAgents,
 } from "./plan";
 import {
@@ -66,7 +76,9 @@ export interface SetupDeps extends PlanDeps {
 
 export interface SetupService {
   /** `GET /api/setup`. */
-  view(): SetupView;
+  view(query?: ItemsQuery): SetupView;
+  /** Pending and applying plans, independent of transcript pages. */
+  activeProposals(): ProposalItem[];
   /** Creates the setup session on first use. */
   send(text: string): Promise<SetupView>;
   /** Ends the session (its MCP key stops working) and starts a new one when an engine is installed. */
@@ -107,11 +119,10 @@ const ANSWERED: Record<Exclude<ProposalStatus, "pending" | "interrupted">, strin
   cancelled: "This plan was replaced by a newer one, or the chat was reset.",
 };
 
-/** The setup chat acts only through its own tools, so it runs only where the others can be turned off. */
-const canRunSetup = (engine: Engine) => engine.driver === "acp" && engine.toolsOff !== undefined;
-
 const noEngine = (engines: Engine[]) => {
-  const names = engines.filter(canRunSetup).map((e) => e.label);
+  const names = engines
+    .filter((engine) => setupEngineAvailability(engine) !== "unsupported")
+    .map((e) => e.label);
   return new HttpError(
     409,
     names.length > 0
@@ -205,7 +216,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
   /** The default engine when it can run the chat, otherwise the first installed one that can. */
   async function pickEngine(): Promise<string> {
     const engines = await checkedEngines();
-    const usable = engines.filter((e) => canRunSetup(e) && e.status?.installed === true);
+    const usable = engines.filter((engine) => setupEngineAvailability(engine) === "ready");
     const preferred = getSetting(db, "defaultEngineId");
     const chosen = usable.find((e) => e.id === preferred) ?? usable[0];
     if (!chosen) throw noEngine(engines);
@@ -225,7 +236,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
     }
     creating ??= (async () => {
       const engineId = await pickEngine();
-      return sessions.create({
+      const session = sessions.create({
         kind: "setup",
         taskId: null,
         engineId,
@@ -238,21 +249,24 @@ export function createSetupService(deps: SetupDeps): SetupService {
         preamble: SETUP_PREAMBLE,
         agentId: null,
       });
+      deps.bus.emit("setup.changed", {});
+      return session;
     })().finally(() => {
       creating = null;
     });
     return creating;
   }
 
-  function view(): SetupView {
+  function view(query?: ItemsQuery): SetupView {
     const session = getSetupSession(db);
+    const page = session
+      ? deps.pageItems(session.id, query ?? { limit: PAGE_MAX })
+      : { items: [], hasMore: false };
     return {
       session,
-      items: session
-        ? deps
-            .pageItems(session.id, { limit: PAGE_MAX })
-            .items.map((item) => (item.kind === "proposal" ? withoutUrlSecrets(item) : item))
-        : [],
+      turn: session ? (listTurns(db, session.id).at(-1) ?? null) : null,
+      hasMore: page.hasMore,
+      items: page.items.map((item) => (item.kind === "proposal" ? withoutUrlSecrets(item) : item)),
     };
   }
 
@@ -310,8 +324,31 @@ export function createSetupService(deps: SetupDeps): SetupService {
     );
     const plan = resolved.plan;
     const problems = [...resolved.problems, ...checkPlan(plan, deps)];
-    if (problems.length > 0) throw new HttpError(400, problems.join(" "));
-    if (!claim(row.id, "applying")) throw alreadyAnswered(row.id);
+    const approvedAgents = new Map<string, Agent>();
+    const newAgents = new Set(
+      plan.items.filter((op) => op.op === "create_agent").map((op) => op.ref),
+    );
+    const revisions = new Map<string, number>();
+    transaction(db, () => {
+      for (const reference of plan.items.flatMap(references)) {
+        if (reference.kind !== "agent" || newAgents.has(reference.value)) continue;
+        const shown = item.agentSnapshots?.[reference.value];
+        const current = getAgent(db, reference.value);
+        if (!shown && !current) continue;
+        if (!shown || !current) throw new HttpError(409, REVISION_CONFLICT);
+        requireRevision(current.revision, shown.revision);
+        approvedAgents.set(current.id, shown);
+      }
+      if (problems.length > 0) throw new HttpError(400, problems.join(" "));
+      for (const operation of plan.items) {
+        if (operation.op !== "set_project_commands" || !getProject(db, operation.project)) continue;
+        const expected = item.projectRevisions?.[operation.project];
+        if (expected === undefined) throw new HttpError(409, REVISION_CONFLICT);
+        requireRevision(getProjectRevision(db, operation.project), expected);
+        revisions.set(operation.project, expected);
+      }
+      if (!claim(row.id, "applying")) throw alreadyAnswered(row.id);
+    });
 
     const edited =
       answer.items !== undefined && JSON.stringify(plan.items) !== JSON.stringify(item.items);
@@ -327,13 +364,20 @@ export function createSetupService(deps: SetupDeps): SetupService {
       "Parts";
     let applied: Applied;
     try {
-      applied = await applyPlan(plan, deps, flowName, (results) => {
-        db.query("UPDATE setup_proposals SET results = ?2 WHERE id = ?1").run(
-          row.id,
-          JSON.stringify(results),
-        );
-        sessions.updateProposal(item.id, { results });
-      });
+      applied = await applyPlan(
+        plan,
+        deps,
+        flowName,
+        (results) => {
+          db.query("UPDATE setup_proposals SET results = ?2 WHERE id = ?1").run(
+            row.id,
+            JSON.stringify(results),
+          );
+          sessions.updateProposal(item.id, { results });
+        },
+        revisions,
+        approvedAgents,
+      );
     } catch (error) {
       // applyPlan reports failures in its results, so this is a bug; the plan must not stay
       // "applying" for ever.
@@ -418,6 +462,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
       db.query("DELETE FROM sessions WHERE id = ?1").run(id);
       if (cwd?.startsWith(SETUP_FOLDER_PREFIX)) rmSync(cwd, { recursive: true, force: true });
     }
+    deps.bus.emit("setup.changed", {});
     try {
       await ensureSession();
     } catch (error) {
@@ -442,6 +487,19 @@ export function createSetupService(deps: SetupDeps): SetupService {
 
   return {
     view,
+    activeProposals() {
+      const session = getSetupSession(db);
+      if (!session) return [];
+      return db
+        .query<ProposalRow, [string]>(
+          "SELECT * FROM setup_proposals WHERE session_id = ?1 AND status IN ('pending', 'applying') ORDER BY created_at, id",
+        )
+        .all(session.id)
+        .flatMap((row) => {
+          const item = getItem(db, row.item_id);
+          return item?.kind === "proposal" ? [withoutUrlSecrets(item)] : [];
+        });
+    },
     send: say,
 
     reset() {
@@ -470,11 +528,41 @@ export function createSetupService(deps: SetupDeps): SetupService {
           ].join("\n"),
         );
       }
+      // Freeze template behavior in the consent itself; apply uses this exact graph.
+      plan.items = plan.items.map((operation) => {
+        if (operation.op !== "create_flow" || !operation.template || !deps.flows) return operation;
+        return {
+          op: operation.op,
+          ref: operation.ref,
+          name: operation.name,
+          graph: flowGraph(operation, (id) => id, deps.flows),
+        };
+      });
       // One open plan per chat: a newer one replaces it, once it is stored.
       const replaced = pendingRows(session.id);
       const proposalId = newId();
       const item = sessions.addProposal(session.id, {
         proposalId,
+        projectRevisions: Object.fromEntries(
+          plan.items.flatMap((operation) =>
+            operation.op === "set_project_commands" && getProject(db, operation.project)
+              ? [[operation.project, getProjectRevision(db, operation.project)]]
+              : [],
+          ),
+        ),
+        agentSnapshots: Object.fromEntries(
+          plan.items.flatMap(references).flatMap((reference) => {
+            if (
+              reference.kind !== "agent" ||
+              plan.items.some(
+                (operation) => operation.op === "create_agent" && operation.ref === reference.value,
+              )
+            )
+              return [];
+            const agent = getAgent(db, reference.value);
+            return agent ? [[agent.id, agent]] : [];
+          }),
+        ),
         summary: input.summary,
         items: plan.items,
         agents: resolved.agents,

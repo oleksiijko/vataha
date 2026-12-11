@@ -33,6 +33,16 @@ export function apiOf(core: TestCore) {
         body = { ...fields, expectedRevision: current.revision };
       }
     }
+    const agentId = /^\/api\/agents\/([^/]+)$/.exec(path)?.[1];
+    if (agentId && (method === "PATCH" || method === "DELETE")) {
+      const fields = (body ?? {}) as Record<string, unknown>;
+      if (!("expectedRevision" in fields)) {
+        const agent = (
+          await request<import("@shared/contracts").Agent[]>("GET", "/api/agents")
+        ).find((entry) => entry.id === agentId);
+        if (agent) body = { ...fields, expectedRevision: agent.revision };
+      }
+    }
     const res = await core.api(path, {
       method,
       ...(body === undefined

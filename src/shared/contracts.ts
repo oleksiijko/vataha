@@ -119,6 +119,7 @@ export type AgentColor = z.infer<typeof agentColorSchema>;
 
 export const agentSchema = z.object({
   id: idSchema,
+  revision: revisionSchema,
   name: z.string(),
   engineId: z.string(),
   /** null when the engine reports no models; the picker is hidden then. */
@@ -800,6 +801,10 @@ const itemBase = z.object({
 export const proposalItemSchema = itemBase.extend({
   kind: z.literal("proposal"),
   proposalId: idSchema,
+  /** Configuration revisions captured when project-command changes were proposed. */
+  projectRevisions: z.record(idSchema, revisionSchema).optional(),
+  /** Existing agent configurations shown by this consent, keyed by id. */
+  agentSnapshots: z.record(idSchema, agentSchema).optional(),
   summary: z.string(),
   /** As proposed; once applied, as the user edited them. */
   items: z.array(setupOperationSchema),
@@ -1516,7 +1521,8 @@ export type NewAgent = z.infer<typeof newAgentSchema>;
 export const agentPatchSchema = z
   .object(agentFields)
   .partial()
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+  .extend({ expectedRevision: revisionSchema.optional() })
+  .refine(({ expectedRevision: _revision, ...fields }) => hasAnyField(fields), NOTHING_TO_UPDATE);
 export type AgentPatch = z.infer<typeof agentPatchSchema>;
 
 // ─── API: tasks ──────────────────────────────────────────────────────────────────────────
@@ -1853,6 +1859,9 @@ export type FlowReplayPage = z.infer<typeof flowReplayPageSchema>;
 export const setupViewSchema = z.object({
   session: sessionSchema.nullable(),
   items: z.array(itemSchema),
+  hasMore: z.boolean().default(false),
+  /** Latest turn, including a completed one; a notice-only session has none. */
+  turn: turnSchema.nullable().default(null),
 });
 export type SetupView = z.infer<typeof setupViewSchema>;
 
@@ -2247,7 +2256,7 @@ export const applyTipResultSchema = z.object({
   undo: z.object({
     method: z.literal("PATCH"),
     path: z.string(),
-    body: z.object({ autonomy: autonomySchema }),
+    body: z.object({ autonomy: autonomySchema, expectedRevision: revisionSchema }),
   }),
 });
 export type ApplyTipResult = z.infer<typeof applyTipResultSchema>;
@@ -2286,6 +2295,8 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
     delta: z.string(),
   }),
   z.object({ t: z.literal("turn.updated"), turn: turnSchema }),
+  /** The setup session was created or reset; read its new identity and history. */
+  z.object({ t: z.literal("setup.changed") }),
   z.object({ t: z.literal("room.updated"), room: roomWithMembersSchema }),
   z.object({ t: z.literal("room.message"), message: roomMessageSchema }),
   z.object({ t: z.literal("room.removed"), roomId: idSchema }),

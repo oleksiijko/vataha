@@ -1,4 +1,3 @@
-import type { Task } from "@shared/contracts";
 import { ArrowDownIcon } from "lucide-react";
 import {
   type ReactNode,
@@ -16,7 +15,7 @@ import { Button } from "@/ui/button";
 import { LiveLine } from "@/ui/status";
 import { BlockPage, ChatOffers, ReadOnlyChat } from "./blocks";
 import { distanceFromBottom, INITIAL_PIN, pinReducer } from "./pin";
-import { type Block, blockPages, noticeOffers } from "./transcript";
+import { type Block, blockPages, type NoticeOffers } from "./transcript";
 
 /** How close to the top the next older page starts loading. */
 const OLDER_MARGIN_PX = 600;
@@ -24,22 +23,25 @@ const OLDER_MARGIN_PX = 600;
 export type ConversationHandle = {
   /** Scrolls to the newest content and follows it again. */
   jumpToLatest: () => void;
+  /** Opens a named consent card without following later messages. */
+  focusItem: (elementId: string) => boolean;
 };
 
 type ConversationProps = {
   handle: RefObject<ConversationHandle | null>;
-  task: Task;
+  working: boolean;
+  activity?: string | null;
+  readOnly?: boolean;
+  offers: NoticeOffers;
   blocks: Block[];
   /** When anything last happened, for "quiet for 2m". */
   lastEventAt: number;
-  hasMore: boolean;
-  loadOlder: () => Promise<void>;
-  loadingOlder: boolean;
-  olderError: unknown;
+  hasMore?: boolean;
+  loadOlder?: () => Promise<void>;
+  loadingOlder?: boolean;
+  olderError?: unknown;
   /** Above the messages: the empty state, a failed start. */
   header?: ReactNode;
-  /** Replay suppresses live activity and actions without changing the task itself. */
-  readOnly?: boolean;
 };
 
 /**
@@ -49,7 +51,10 @@ type ConversationProps = {
  */
 export function Conversation({
   handle,
-  task,
+  working,
+  activity = null,
+  readOnly = false,
+  offers,
   blocks,
   lastEventAt,
   hasMore,
@@ -57,7 +62,6 @@ export function Conversation({
   loadingOlder,
   olderError,
   header,
-  readOnly = false,
 }: ConversationProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -71,9 +75,6 @@ export function Conversation({
    * continues across the page boundary).
    */
   const restore = useRef<{ node: HTMLElement | null; offset: number; height: number } | null>(null);
-  const offer = noticeOffers(task);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the two flags are the identity
-  const offers = useMemo(() => offer, [offer.continue, offer.send]);
 
   const toBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -88,6 +89,16 @@ export function Conversation({
         stuck.current = true;
         toBottom();
       },
+      focusItem: (elementId) => {
+        const target = document.getElementById(elementId);
+        const viewport = scrollRef.current;
+        if (!target || !viewport?.contains(target)) return false;
+        stuck.current = false;
+        target.scrollIntoView({ block: "center" });
+        dispatch({ type: "scrolled", distance: distanceFromBottom(viewport) });
+        target.focus({ preventScroll: true });
+        return true;
+      },
     }),
     [toBottom],
   );
@@ -95,7 +106,7 @@ export function Conversation({
   const requestOlder = useCallback(() => {
     const el = scrollRef.current;
     // One page at a time: the next waits until this one is on screen.
-    if (!el || !hasMore || loadingOlder || restore.current) return;
+    if (!el || !hasMore || !loadOlder || loadingOlder || restore.current) return;
     const node = contentRef.current?.querySelector<HTMLElement>("[data-block]") ?? null;
     restore.current = {
       node,
@@ -172,7 +183,6 @@ export function Conversation({
   }, [hasMore, olderError, requestOlder]);
 
   const pages = useMemo(() => blockPages(blocks), [blocks]);
-  const working = !readOnly && task.status === "working";
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -210,20 +220,20 @@ export function Conversation({
             </div>
           )}
           {header}
-          <ReadOnlyChat value={readOnly || task.archivedAt !== null}>
+          <ReadOnlyChat value={readOnly}>
             <ChatOffers value={offers}>
               {[...pages].map(([key, page]) => (
                 <BlockPage key={key} blocks={page} />
               ))}
             </ChatOffers>
           </ReadOnlyChat>
-          {working && (
+          {working && !readOnly && (
             <div className="flex h-6 items-center gap-2" data-testid="live-line">
               <span
                 aria-hidden
                 className="size-1.5 shrink-0 animate-status-pulse rounded-full bg-info"
               />
-              <LiveLine text={task.activity} lastEventAt={lastEventAt} />
+              <LiveLine text={activity} lastEventAt={lastEventAt} />
             </div>
           )}
         </div>
@@ -262,5 +272,3 @@ function signature(block: Block): string {
       return "item" in block ? `${block.item.updatedAt}` : "";
   }
 }
-
-/** The first-load placeholder: a few message shapes. */

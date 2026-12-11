@@ -210,6 +210,40 @@ place of its live line.
 - With no engine installed the composer is disabled and its place shows one
   action: "Set up an engine".
 
+As built (home-ui):
+
+- Home reuses the task conversation, work groups, notices, streaming cursor and
+  history scrolling directly. Plan cards are shared with task history too.
+- Each plan row has a collapsed Review disclosure for its full name, prompt,
+  commands and other creation details. This keeps consent reviewable without
+  making the conversation a form. Invalid subsets retain their checkboxes and
+  show the core's refusal; a stale answer reloads the card without retrying it.
+  Agent details remain the configuration captured with the proposal; a changed
+  agent requires a new plan. The core stores only confirmed rows after apply, so
+  unchecked rows leave the result card. Each created or updated result has an Open link.
+- Executable values use literal `InlineCode`, preserving backticks, quotes and
+  whitespace; connection arguments appear separately, including empty arguments.
+- Break-down cards offer Run in order and name the actual result: one flow with
+  N steps or N tasks. They disclose source-task archival before confirmation.
+  Flow steps share one Open flow result link.
+- Flow review shows the expanded saved graph: role/agent bindings, read/write
+  access, instructions, start block, step/round limits, predicates and labelled
+  edges. A legacy template without its expanded graph requires a fresh plan.
+- Pending plans come from a separate query, so transcript pagination cannot hide
+  consent in Home or Inbox. Home includes an active card missing from its page.
+- Chat availability requires an installed ACP engine that can turn off its own
+  tools, using the core's shared capability rule. An incompatible installed
+  engine still offers Set up an engine.
+- Get started uses installed-engine, project and task state. Its dismissal is
+  saved in the `getStartedDismissed` user setting; completion is never cached as
+  a guess. The project and task steps open the existing creation dialogs.
+- `/?describe=…` and Flows' `/?prompt=…` both prefill the composer, appending to
+  an existing draft to preserve unsent work. The consumed parameter is removed
+  so reload does not append it again. Drafts use the task composer's storage.
+- Start over is a secondary header action with a confirmation naming the
+  conversation, draft and unanswered plans that will be lost. Created objects
+  stay. The action is unavailable while a plan is being applied.
+
 ### Inbox
 
 - A list grouped by what is needed: Questions and permissions, Failed or
@@ -225,7 +259,10 @@ As built (ui-board), and why it differs:
   column, and the Inbox lists only what blocks work. Two groups were added in
   its place: "Checks failed" (a task in Review whose checks still fail, with
   Review and Mark done) and "Setup proposals" (the setup chat's open
-  proposals, with Create, Not now and a link to Home).
+  proposals, with a Review link to the exact consent card in Home).
+- Setup proposal summaries offer Review only; creation and dismissal happen on
+  the complete Home card. The destination focuses that card, even outside the
+  newest transcript page, without following later messages.
 - "Waiting for approval" rows offer Open only, not Approve / Stop: approving a
   gate needs the flow run's id, which the task does not carry; the run view
   approves.
@@ -795,7 +832,8 @@ As built (ui-rooms), and why it differs:
   shared `ConfirmDialog` in `ui/confirm-dialog.tsx`).
 - If the agent is changed in another window while the sheet is open, a bar
   says so with Reload, which keeps the fields you changed. Saving sends only
-  the fields you changed, so it never overwrites the other window's edits.
+  those fields with the opened revision. A stale save refreshes state, retains
+  the draft and offers Reload without retrying.
 - A name clash is the core's to judge (its 409 is shown on the field): the
   core folds case for ASCII only, so a client check would refuse names the
   core accepts.

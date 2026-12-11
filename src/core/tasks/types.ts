@@ -1,4 +1,12 @@
-import type { BlockAccess, Changes, NewTask, Task, TaskKind, TaskPatch } from "@shared/contracts";
+import type {
+  Agent,
+  BlockAccess,
+  Changes,
+  NewTask,
+  Task,
+  TaskKind,
+  TaskPatch,
+} from "@shared/contracts";
 
 /** What `TaskService.create` accepts: the API body plus fields only the core may set. */
 export interface CreateTaskInput extends NewTask {
@@ -114,7 +122,7 @@ export interface TaskRuntime extends TaskService {
    * Past the project's limit of working tasks (section 19) the task stays `todo` with the
    * activity "Waiting for a free slot", and `done` resolves at once.
    */
-  begin(taskId: string): { task: Task; done: Promise<void> };
+  begin(taskId: string, approved?: { agent: Agent }): { task: Task; done: Promise<void> };
   /** The same for `resume`: a never-prompted task runs the start steps again. */
   beginResume(
     taskId: string,

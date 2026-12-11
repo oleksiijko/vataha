@@ -47,6 +47,7 @@ import {
   forwardAction,
   lastActivityAt,
   latestPlan,
+  noticeOffers,
   pendingRequests,
   queueState,
   streamingItemId,
@@ -348,7 +349,10 @@ function TaskView({ task }: { task: Task }) {
     body = (
       <Conversation
         handle={conversation}
-        task={task}
+        working={task.status === "working"}
+        activity={task.activity}
+        readOnly={task.archivedAt !== null}
+        offers={noticeOffers(task)}
         blocks={blocks}
         lastEventAt={lastEventAt}
         hasMore={session.hasMore}

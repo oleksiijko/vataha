@@ -53,6 +53,7 @@ async function harness(): Promise<Harness> {
   };
   insertRow(db, "projects", projectToRow(project));
   const agent: Agent = {
+    revision: 0,
     id: newId(),
     name: "Builder",
     engineId: "fake",

@@ -329,7 +329,7 @@ test.describe("inbox", () => {
     await expect(roomRows).toContainText(held.title);
   });
 
-  test("a setup proposal is applied or dismissed in place", async ({ page }) => {
+  test("a setup proposal can only be reviewed in Home", async ({ page }) => {
     const proposal: ItemOfKind<"proposal"> = {
       ...base("ses000000003", 4),
       kind: "proposal",
@@ -348,6 +348,7 @@ test.describe("inbox", () => {
         json: { session: null, items: [proposal] },
       }),
     );
+    await page.route("**/api/setup/proposals", (route) => route.fulfill({ json: [proposal] }));
     const answers: unknown[] = [];
     await page.route("**/api/setup/proposals/*/answer", (route) => {
       answers.push(route.request().postDataJSON());
@@ -357,9 +358,10 @@ test.describe("inbox", () => {
     const row = page.locator('[data-inbox-group="proposals"]').getByTestId("inbox-row");
     await expect(row).toContainText("Set up the web crew");
     await expect(row).toContainText("The setup assistant proposes 2 agents and 1 task.");
-    await row.getByRole("button", { name: "Create all 3" }).click();
-    await row.getByRole("button", { name: "Not now" }).click();
-    await expect.poll(() => answers).toEqual([{ decision: "apply" }, { decision: "dismiss" }]);
+    await expect(row.getByRole("button", { name: /Create|Not now/ })).toHaveCount(0);
+    await row.getByRole("link", { name: "Review", exact: true }).click();
+    await expect(page).toHaveURL(/\/\?proposal=prp000000001$/);
+    expect(answers).toEqual([]);
   });
 
   test("when nothing waits it says so in one line", async ({ page }) => {

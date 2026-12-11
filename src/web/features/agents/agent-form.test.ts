@@ -54,6 +54,7 @@ function engine(id: string, patch: Partial<Engine> = {}): Engine {
 
 function agent(id: string, patch: Partial<Agent> = {}): Agent {
   return {
+    revision: 0,
     id,
     name: `Agent ${id}`,
     engineId: "fake",

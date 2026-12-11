@@ -83,6 +83,7 @@ const project: Project = {
 };
 
 const agent: Agent = {
+  revision: 0,
   id: newId(),
   name: "Builder",
   engineId: "claude-code",

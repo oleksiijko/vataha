@@ -153,6 +153,7 @@ export function getProject(db: Db, id: string): Project | null {
 
 export interface AgentRow {
   id: string;
+  revision: number;
   name: string;
   engine_id: string;
   model: string | null;
@@ -169,6 +170,7 @@ export function agentFromRow(row: AgentRow): Agent {
     agentSchema,
     {
       id: row.id,
+      revision: row.revision,
       name: row.name,
       engineId: row.engine_id,
       model: row.model,
@@ -187,6 +189,7 @@ export function agentFromRow(row: AgentRow): Agent {
 export function agentToRow(a: Agent): AgentRow {
   return {
     id: a.id,
+    revision: a.revision,
     name: a.name,
     engine_id: a.engineId,
     model: a.model,
@@ -425,6 +428,17 @@ export function listTaskSessionIds(db: Db, taskId: string): string[] {
     )
     .all(taskId)
     .map((row) => row.id);
+}
+
+/** Setup consent and ordinary project writes share the configuration's revision. */
+export function getProjectRevision(db: Db, projectId: string): number {
+  return (
+    db
+      .query<{ revision: number }, [string]>(
+        "SELECT revision FROM project_config WHERE project_id = ?1",
+      )
+      .get(projectId)?.revision ?? 0
+  );
 }
 
 /** The newest setup-chat session. */

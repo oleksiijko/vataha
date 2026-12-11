@@ -9,6 +9,7 @@ import {
   buildBlocks,
   lastActivityAt,
   latestPlan,
+  noticeOffers,
   pendingRequests,
   queueState,
   streamingItemId,
@@ -150,9 +151,11 @@ function TaskChat({ task, at }: { task: Task; at: number | null }) {
     <>
       <Conversation
         handle={conversation}
-        task={task}
+        working={task.status === "working"}
+        activity={task.activity}
+        offers={noticeOffers(task)}
         blocks={blocks}
-        readOnly={at !== null}
+        readOnly={at !== null || task.archivedAt !== null}
         lastEventAt={lastActivityAt(items, task.updatedAt)}
         hasMore={session.hasMore}
         loadOlder={session.loadOlder}

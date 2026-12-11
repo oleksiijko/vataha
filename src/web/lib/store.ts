@@ -66,6 +66,7 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
     case "item.upsert":
     case "item.delta":
     case "turn.updated":
+    case "setup.changed":
       return state;
   }
 }
@@ -96,7 +97,12 @@ export function upsertNewer<T extends { id: string; updatedAt: number; revision?
   next: T,
 ): T[] {
   const current = list.find((entry) => entry.id === next.id);
-  if (current && (current.revision ?? current.updatedAt) > (next.revision ?? next.updatedAt))
+  if (
+    current &&
+    (current.revision !== undefined && next.revision !== undefined
+      ? current.revision > next.revision
+      : current.updatedAt > next.updatedAt)
+  )
     return list;
   return upsert(list, next);
 }

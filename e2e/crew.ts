@@ -329,6 +329,16 @@ export function core(request: APIRequestContext) {
         data = { ...fields, expectedRevision: current.revision };
       }
     }
+    const agentId = /^\/api\/agents\/([^/]+)$/.exec(path)?.[1];
+    if (agentId && (method === "PATCH" || method === "DELETE")) {
+      const fields = (data ?? {}) as Record<string, unknown>;
+      if (!("expectedRevision" in fields)) {
+        const agent = (await call<Agent[]>("GET", "/api/agents")).find(
+          (entry) => entry.id === agentId,
+        );
+        if (agent) data = { ...fields, expectedRevision: agent.revision };
+      }
+    }
     const response = await request.fetch(path, { method, headers, data });
     if (!response.ok())
       throw new Error(`${method} ${path}: ${response.status()} ${await response.text()}`);

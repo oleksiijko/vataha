@@ -161,7 +161,7 @@ describe("the advisor service", () => {
     expect(result.undo).toEqual({
       method: "PATCH",
       path: `/api/agents/${mira.id}`,
-      body: { autonomy: "ask" },
+      body: { autonomy: "ask", expectedRevision: result.agent.revision },
     });
     expect(getAgent(db, mira.id)?.autonomy).toBe("free");
     expect(announced.map((a) => a.autonomy)).toEqual(["free"]);

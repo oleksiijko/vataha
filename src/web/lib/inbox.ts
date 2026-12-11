@@ -1,11 +1,7 @@
 import type { ConfigReview } from "@shared/config";
-import type { ItemOfKind, RoomWithMembers, SetupView, State, Task } from "@shared/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
-import { ApiError, api } from "./api";
-import { useConfigReviews, useStateQuery } from "./data";
-import { upsertItems } from "./items";
-import { subscribe, watch } from "./live";
+import type { ItemOfKind, RoomWithMembers, State, Task } from "@shared/contracts";
+import { useMemo } from "react";
+import { useActiveSetupProposals, useConfigReviews, useStateQuery } from "./data";
 
 /**
  * The Inbox: everything that waits for the user, in one list. The list and the sidebar
@@ -128,57 +124,13 @@ export function inboxEntries(
 
 // ─── Setup proposals ─────────────────────────────────────────────────────────────────────
 
-const SETUP_KEY = ["inbox", "setup"] as const;
-
-/** The setup chat, or null when this core has no setup chat (its route answers 404). */
-async function loadSetup(signal: AbortSignal): Promise<SetupView | null> {
-  try {
-    return await api.setup.get(signal);
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return null;
-    throw error;
-  }
-}
-
-const isPendingProposal = (item: SetupView["items"][number]): item is Proposal =>
-  item.kind === "proposal" && item.status === "pending";
-
-/**
- * Pending proposals of the setup chat, kept current: the setup session is watched, and a
- * proposal from a session not known yet (the chat started after this loaded) refetches.
- */
 export function useSetupProposals() {
-  const client = useQueryClient();
-  const query = useQuery({
-    queryKey: SETUP_KEY,
-    queryFn: ({ signal }) => loadSetup(signal),
-    // The setup session may start while this page is open elsewhere; look again on mount.
-    staleTime: 0,
-  });
-  const sessionId = query.data?.session?.id ?? null;
-
-  useEffect(() => (sessionId ? watch(sessionId) : undefined), [sessionId]);
-  useEffect(
-    () =>
-      subscribe((frame) => {
-        if (frame.t !== "item.upsert" || frame.item.kind !== "proposal") return;
-        if (frame.item.sessionId !== sessionId) {
-          void client.invalidateQueries({ queryKey: SETUP_KEY });
-          return;
-        }
-        const item = frame.item;
-        client.setQueryData<SetupView | null>(SETUP_KEY, (view) =>
-          view ? { ...view, items: upsertItems(view.items, [item]) } : view,
-        );
-      }),
-    [client, sessionId],
-  );
-
+  const query = useActiveSetupProposals();
   const proposals = useMemo(
-    () => (query.data?.items ?? []).filter(isPendingProposal),
+    () => (query.data ?? []).filter((item) => item.status === "pending"),
     [query.data],
   );
-  return { proposals, error: query.error, refetch: query.refetch };
+  return { proposals, error: query.error, refetch: query.refetch, isPending: query.isPending };
 }
 
 /** Everything the Inbox lists; `isPending` and `error` are those of the app state. */

@@ -5,9 +5,11 @@ import type { Agent, Project, Room, Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { CHECK_MAX_ROUNDS } from "@shared/limits";
 import { type Bus, createBus } from "../bus";
+import { defaultSettings } from "../config/project-file";
 import { type Db, openDatabase } from "../db/db";
 import {
   agentToRow,
+  getAgent,
   getRoomWithMembers,
   getTask,
   insertRow,
@@ -55,6 +57,7 @@ interface HarnessOptions {
   checkCommand?: string | null;
   checkTimeoutMs?: number;
   haltWaitMs?: number;
+  maxWorkingTasks?: number;
 }
 
 async function harness(options: HarnessOptions = {}): Promise<Harness> {
@@ -74,6 +77,7 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
   };
   insertRow(db, "projects", projectToRow(project));
   const agent: Agent = {
+    revision: 0,
     id: newId(),
     name: "Builder",
     engineId: "fake",
@@ -99,6 +103,16 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
       dataDir,
       checkTimeoutMs: options.checkTimeoutMs,
       haltWaitMs: options.haltWaitMs,
+      settingsFor: (project) => {
+        const settings = defaultSettings(project);
+        return {
+          ...settings,
+          limits: {
+            ...settings.limits,
+            maxWorkingTasks: options.maxWorkingTasks ?? settings.limits.maxWorkingTasks,
+          },
+        };
+      },
     });
   const h: Harness = {
     db,
@@ -1382,3 +1396,55 @@ describe("task events", () => {
     expect(listTaskEvents(h.db, { projectId: newId() })).toEqual([]);
   });
 });
+
+test("an approved start launches the captured agent configuration", async () => {
+  const h = await harness({ git: false });
+  h.db
+    .query(
+      "UPDATE agents SET autonomy = 'ask', instructions = 'Approved instructions' WHERE id = ?1",
+    )
+    .run(h.agent.id);
+  const approved = getAgent(h.db, h.agent.id);
+  if (!approved) throw new Error("Missing fixture agent");
+  const task = await h.create();
+  h.db
+    .query(
+      "UPDATE agents SET autonomy = 'free', instructions = 'Changed after consent' WHERE id = ?1",
+    )
+    .run(h.agent.id);
+  await h.tasks.begin(task.id, { agent: approved }).done;
+  const launched = h.sessions.created.find((session) => session.taskId === task.id);
+  expect(launched?.autonomy).toBe("ask");
+  expect(launched?.preamble).toContain("Approved instructions");
+  expect(launched?.preamble).not.toContain("Changed after consent");
+});
+
+for (const restart of [false, true]) {
+  test(`approved starts retain their agent while queued${restart ? " across restart" : ""}`, async () => {
+    const h = await harness({ maxWorkingTasks: 1 });
+    const first = await h.create({ title: "Occupies the slot" });
+    await h.start(first.id);
+    const firstSession = h.sessionOf(first.id);
+    h.db.query("UPDATE agents SET autonomy = 'ask' WHERE id = ?1").run(h.agent.id);
+    const approved = getAgent(h.db, h.agent.id);
+    if (!approved) throw new Error("Missing fixture agent");
+    const second = await h.create({ title: "Approved and waiting" });
+    await h.tasks.begin(second.id, { agent: approved }).done;
+    expect(h.task(second.id).status).toBe("todo");
+    h.db.query("UPDATE agents SET autonomy = 'free' WHERE id = ?1").run(h.agent.id);
+    if (restart) await h.restart();
+    if (h.sessions.running(firstSession)) h.sessions.finish(firstSession, "completed");
+    h.tasks.releaseSlots();
+    for (
+      let attempt = 0;
+      !h.sessions.created.some((session) => session.taskId === second.id);
+      attempt++
+    ) {
+      if (attempt > 100) throw new Error("The queued task did not start");
+      await Bun.sleep(20);
+    }
+    expect(h.sessions.created.find((session) => session.taskId === second.id)?.autonomy).toBe(
+      "ask",
+    );
+  });
+}

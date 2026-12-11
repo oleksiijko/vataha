@@ -80,6 +80,17 @@ describe("queueState", () => {
 });
 
 describe("buildBlocks", () => {
+  test("setup outcomes are system lines, never user bubbles or protocol text", () => {
+    const outcome = item("user_message", {
+      text: "The plan was answered. task task00000001 created",
+      origin: "outcome",
+      queued: false,
+    });
+    expect(buildBlocks([outcome], idle, null)).toEqual([
+      { kind: "outcome", key: outcome.id, item: outcome },
+    ]);
+  });
+
   test("consecutive thoughts and tool calls fold into one work group", () => {
     const items: Item[] = [
       item("user_message", { text: "fix it", queued: false }),

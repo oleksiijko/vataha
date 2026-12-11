@@ -57,6 +57,7 @@ import {
   type ProjectPatch,
   type ProposalAnswer,
   projectSchema,
+  proposalItemSchema,
   proposalOutcomeSchema,
   publicConnectionSchema,
   pullRequestDraftSchema,
@@ -192,12 +193,6 @@ const taskAction = (taskId: string, action: string, body?: unknown) =>
   request("POST", `/api/tasks/${id(taskId)}/${action}`, taskSchema, { body });
 const roomAction = (roomId: string, action: string, body?: unknown) =>
   request("POST", `/api/rooms/${id(roomId)}/${action}`, roomWithMembersSchema, { body });
-/** For Wave 2 actions whose answers are not specified yet. */
-const ignore = async (promise: Promise<unknown>): Promise<void> => {
-  await promise;
-};
-const done = z.unknown();
-
 export const api = {
   health: (signal?: AbortSignal) => request("GET", "/api/health", healthSchema, { signal }),
   state: (signal?: AbortSignal) => request("GET", "/api/state", stateSchema, { signal }),
@@ -301,7 +296,10 @@ export const api = {
     create: (body: NewAgent) => request("POST", "/api/agents", agentSchema, { body }),
     update: (agentId: string, body: AgentPatch) =>
       request("PATCH", `/api/agents/${id(agentId)}`, agentSchema, { body }),
-    remove: (agentId: string) => request("DELETE", `/api/agents/${id(agentId)}`, noContentSchema),
+    remove: (agentId: string, expectedRevision: number) =>
+      request("DELETE", `/api/agents/${id(agentId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
   },
 
   tasks: {
@@ -435,9 +433,17 @@ export const api = {
   },
 
   setup: {
-    get: (signal?: AbortSignal) => request("GET", "/api/setup", setupViewSchema, { signal }),
-    send: (body: SendMessage) => ignore(request("POST", "/api/setup/send", done, { body })),
-    reset: () => ignore(request("POST", "/api/setup/reset", done)),
+    proposals: (signal?: AbortSignal) =>
+      request("GET", "/api/setup/proposals", z.array(proposalItemSchema), { signal }),
+    get: (signal?: AbortSignal, before?: number) =>
+      request(
+        "GET",
+        `/api/setup${before === undefined ? "" : `?before=${before}`}`,
+        setupViewSchema,
+        { signal },
+      ),
+    send: (body: SendMessage) => request("POST", "/api/setup/send", setupViewSchema, { body }),
+    reset: () => request("POST", "/api/setup/reset", setupViewSchema),
   },
 
   connections: {

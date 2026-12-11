@@ -36,7 +36,7 @@ export function InboxPage() {
     </div>
   );
 
-  if (state.isPending || reviews.isPending) {
+  if (state.isPending || reviews.isPending || setup.isPending) {
     return frame(
       <>
         <PageHeader title="Inbox" />
@@ -524,6 +524,10 @@ const OP_WORD: Record<Proposal["items"][number]["op"], string> = {
 
 /** "2 agents and 1 task". */
 function proposalContents(proposal: Proposal): string {
+  if (proposal.breakDown)
+    return proposal.breakDown.runInOrder
+      ? `a flow with ${proposal.items.length} steps, run in order`
+      : `${proposal.items.length} tasks`;
   const counts = new Map<string, number>();
   for (const item of proposal.items) {
     const word = OP_WORD[item.op];
@@ -536,9 +540,7 @@ function proposalContents(proposal: Proposal): string {
 }
 
 function ProposalRow({ proposal }: { proposal: Proposal }) {
-  const { busy, run } = useAnswer();
   const contents = proposalContents(proposal);
-  const count = proposal.items.length;
   return (
     <RowFrame
       glyph={<StatusGlyph status="needs_you" />}
@@ -550,33 +552,8 @@ function ProposalRow({ proposal }: { proposal: Proposal }) {
       }
       since={proposal.createdAt}
     >
-      <Button
-        size="sm"
-        disabled={busy}
-        disabledReason={count === 0 ? "This proposal has nothing to create" : undefined}
-        onClick={() =>
-          void run("Could not apply the proposal", () =>
-            // The items as proposed; editing them is the setup chat's card, in Home.
-            api.requests.answerProposal(proposal.proposalId, { decision: "apply" }),
-          )
-        }
-      >
-        {count === 1 ? "Create it" : `Create all ${count}`}
-      </Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        disabled={busy}
-        onClick={() =>
-          void run("Could not decline the proposal", () =>
-            api.requests.answerProposal(proposal.proposalId, { decision: "dismiss" }),
-          )
-        }
-      >
-        Not now
-      </Button>
-      <Button variant="ghost" size="sm" asChild>
-        <Link to="/">Open in Home</Link>
+      <Button size="sm" asChild>
+        <Link to={`/?proposal=${encodeURIComponent(proposal.proposalId)}`}>Review</Link>
       </Button>
     </RowFrame>
   );

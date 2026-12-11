@@ -372,7 +372,7 @@ test("Describe it opens the Home draft and template agent failures can be retrie
   });
   await openApp(page, `/flows/${flow.id}`, { sample: false });
   await page.getByRole("link", { name: "Describe it", exact: true }).click();
-  await expect(page.getByRole("textbox", { name: "Message the setup chat" })).toHaveValue(
+  await expect(page.getByRole("textbox", { name: "Message the setup assistant" })).toHaveValue(
     "Create a flow that ",
   );
   await shoot(page, "29-describe-draft");

@@ -9,12 +9,6 @@ test("killing the Playwright runner releases every core port and its fake engine
   const root = makeTempDir("vataha-runner-death-");
   const ready = join(root, "ready.json");
   const port = Number(process.env.VATAHA_E2E_PORT ?? 4871);
-  const ports = [port];
-  while (ports.length < 10) {
-    let next = (ports.at(-1) ?? port) + 100;
-    while (next === 5060 || next === 5061) next += 100;
-    ports.push(next);
-  }
   const runner = Bun.spawn(
     [
       process.execPath,
@@ -45,8 +39,11 @@ test("killing the Playwright runner releases every core port and its fake engine
         `Runner did not become ready: ${(await output).slice(-2_000)} ${(await errors).slice(-2_000)}`,
       );
     }
-    const { enginePid } = z
-      .object({ enginePid: z.number().int().min(2) })
+    const { enginePid, ports } = z
+      .object({
+        enginePid: z.number().int().min(2),
+        ports: z.array(z.number().int().min(1024).max(65535)).min(1),
+      })
       .parse(JSON.parse(readFileSync(ready, "utf8")));
     expect(isProcessRunning(enginePid)).toBe(true);
     // Kill only the runner. A tree kill here would hide the orphan bug.

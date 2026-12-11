@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import config from "../../playwright.config";
 import { itemsPageSchema } from "../../src/shared/contracts";
 import { core } from "../crew";
 
@@ -20,6 +21,9 @@ test("keep a core and fake engine running until the runner is killed", async ({ 
     .toBe(true);
   const root = process.env.VATAHA_E2E_DATA_DIR;
   if (!root) throw new Error("Missing probe data folder");
-  writeFileSync(join(root, "ready.json"), JSON.stringify({ enginePid }));
+  const ports = [config.webServer ?? []]
+    .flat()
+    .map((server) => Number(new URL(server.url ?? "").port));
+  writeFileSync(join(root, "ready.json"), JSON.stringify({ enginePid, ports }));
   await new Promise(() => {});
 });
