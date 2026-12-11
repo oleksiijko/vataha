@@ -16,7 +16,14 @@ const port = Number(process.env.VATAHA_E2E_PORT ?? 4791);
  * ports: the n-th group listens on `VATAHA_E2E_PORT + 100 n` (100 up, not 1: the e2e ports
  * of parallel worktrees sit next to each other, 4821, 4822…).
  */
-const CORE_GROUPS: { name: string; file: RegExp; tagged?: true; workers?: number }[] = [
+const CORE_GROUPS: {
+  name: string;
+  file: RegExp;
+  tagged?: true;
+  workers?: number;
+  /** Its core reaches the fake GitHub below instead of GitHub. */
+  github?: true;
+}[] = [
   // Serial files on one core: run again, a file waits for its previous run to finish.
   { name: "board", file: /board\.core\.spec\.ts$/, workers: 1 },
   { name: "task", file: /task\.core\.spec\.ts$/, workers: 1 },
@@ -24,10 +31,15 @@ const CORE_GROUPS: { name: string; file: RegExp; tagged?: true; workers?: number
   { name: "agents", file: /agents\.spec\.ts$/, tagged: true },
   // Its tests share the fake engine's driver setting and restore it, one at a time.
   { name: "settings", file: /settings\.spec\.ts$/, tagged: true, workers: 1 },
+  // One fake GitHub for the file: its pull requests are numbered in order.
+  { name: "git", file: /git\.core\.spec\.ts$/, workers: 1, github: true },
 ];
 
+/** The fake GitHub (e2e/fake-github-server.ts), on the port after the last group's. */
+const githubUrl = `http://127.0.0.1:${port + 100 * (CORE_GROUPS.length + 1)}`;
+
 /** A core serving the built UI (`bun run e2e` builds it first), with the test engines. */
-const server = (serverPort: number, dataDir: string) => ({
+const server = (serverPort: number, dataDir: string, env: Record<string, string> = {}) => ({
   command: "bun --no-env-file src/cli/index.ts --no-open",
   url: `http://127.0.0.1:${serverPort}/api/health`,
   reuseExistingServer: false,
@@ -36,14 +48,18 @@ const server = (serverPort: number, dataDir: string) => ({
     VATAHA_DATA_DIR: dataDir,
     // The scripted engines, so specs run real turns without any agent CLI installed.
     VATAHA_FAKE_ENGINE: "1",
+    ...env,
   },
   gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
   stdout: "pipe" as const,
 });
 
-/** A project's core: its port, its data folder (`metadata.dataDir`, read by `token()`). */
-const served = (serverPort: number, dataDir: string): Project => ({
-  metadata: { dataDir },
+/**
+ * A project's core: its port, its data folder (`metadata.dataDir`, read by `token()`) and,
+ * for a group that has one, the fake GitHub's address (`metadata.githubUrl`).
+ */
+const served = (serverPort: number, dataDir: string, githubUrl?: string): Project => ({
+  metadata: { dataDir, ...(githubUrl && { githubUrl }) },
   use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${serverPort}` },
 });
 
@@ -74,12 +90,26 @@ export default defineConfig({
         testMatch: group.file,
         ...(group.tagged && { grep: /@core/ }),
         ...(group.workers && { workers: group.workers }),
-        ...served(group.port, group.dataDir),
+        ...served(group.port, group.dataDir, group.github && githubUrl),
       }),
     ),
   ],
   webServer: [
     server(port, join(root, "chromium")),
-    ...groups.map((group) => server(group.port, group.dataDir)),
+    ...groups.map((group) =>
+      server(
+        group.port,
+        group.dataDir,
+        group.github ? { VATAHA_GITHUB_API_URL: githubUrl } : undefined,
+      ),
+    ),
+    {
+      command: "bun --no-env-file e2e/fake-github-server.ts",
+      url: `${githubUrl}/__control/health`,
+      reuseExistingServer: false,
+      env: { FAKE_GITHUB_PORT: new URL(githubUrl).port },
+      gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
+      stdout: "pipe" as const,
+    },
   ],
 });

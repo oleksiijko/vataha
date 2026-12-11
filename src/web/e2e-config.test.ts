@@ -20,6 +20,7 @@ test("each real-core group has its own core and never waits on another project",
     ["core-rooms", "http://127.0.0.1:5200", join(root, "rooms")],
     ["core-agents", "http://127.0.0.1:5300", join(root, "agents")],
     ["core-settings", "http://127.0.0.1:5400", join(root, "settings")],
+    ["core-git", "http://127.0.0.1:5500", join(root, "git")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
@@ -27,7 +28,21 @@ test("each real-core group has its own core and never waits on another project",
   expect(projects.filter((project) => String(project.grep) === "/@core/").length).toBe(3);
 
   const servers = [config.webServer ?? []].flat();
-  expect(servers.map((server) => [server.url, server.env?.VATAHA_DATA_DIR])).toEqual(
+  const cores = servers.filter((server) => server.url?.endsWith("/api/health"));
+  expect(cores.map((server) => [server.url, server.env?.VATAHA_DATA_DIR])).toEqual(
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
+  // Only the git group's core reaches the fake GitHub, on the port after the last group's.
+  const github = "http://127.0.0.1:5600";
+  expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
+  expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual([
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    github,
+  ]);
+  expect(projects.at(-1)?.metadata?.githubUrl).toBe(github);
 });
