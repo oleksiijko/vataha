@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { readAgain, useAgents, useEngines, useProjectConfig, useProjectRules } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { useKeepFocus } from "@/lib/keep-focus";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
@@ -40,7 +41,8 @@ export function RulesSection({ projectId }: { projectId: string }) {
     rules: PermissionRule[];
     revision: number;
   } | null>(null);
-  const [busy, setBusy] = useState(false);
+  const guard = useGuardedAction();
+  const busy = guard.busy;
   const page = useRef<HTMLDivElement>(null);
   const restoreFocus = useKeepFocus(page);
   const refresh = () =>
@@ -57,19 +59,20 @@ export function RulesSection({ projectId }: { projectId: string }) {
     }
   };
   const move = async (index: number, offset: number) => {
-    if (!query.data || busy) return;
-    setBusy(true);
-    try {
-      const next = [...query.data.rules];
-      const rule = next.splice(index, 1)[0];
-      if (!rule) return;
-      next.splice(index + offset, 0, rule);
-      await saveRules(query.data, next);
-    } catch (error) {
-      toastFailure("Could not move the rule", error);
-    } finally {
-      setBusy(false);
-    }
+    if (!query.data) return;
+    const base = query.data;
+    await guard.run(
+      async () => {
+        const next = [...base.rules];
+        const rule = next.splice(index, 1)[0];
+        if (!rule) return;
+        next.splice(index + offset, 0, rule);
+        await saveRules(base, next);
+      },
+      (error) => {
+        toastFailure("Could not move the rule", error);
+      },
+    );
   };
   const error = query.error ?? config.error;
   return (
@@ -102,13 +105,15 @@ export function RulesSection({ projectId }: { projectId: string }) {
                   </Hint>
                 </div>
                 <Button
-                  onClick={() =>
-                    setEditing({
-                      index: -1,
-                      rules: query.data.rules,
-                      revision: query.data.revision,
-                    })
-                  }
+                  disabled={busy}
+                  onClick={() => {
+                    if (!guard.isRunning())
+                      setEditing({
+                        index: -1,
+                        rules: query.data.rules,
+                        revision: query.data.revision,
+                      });
+                  }}
                 >
                   <Plus />
                   Add rule
@@ -155,13 +160,14 @@ export function RulesSection({ projectId }: { projectId: string }) {
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem
-                            onSelect={() =>
-                              setEditing({
-                                index,
-                                rules: query.data.rules,
-                                revision: query.data.revision,
-                              })
-                            }
+                            onSelect={() => {
+                              if (!guard.isRunning())
+                                setEditing({
+                                  index,
+                                  rules: query.data.rules,
+                                  revision: query.data.revision,
+                                });
+                            }}
                           >
                             Edit rule
                           </DropdownMenuItem>
@@ -177,13 +183,14 @@ export function RulesSection({ projectId }: { projectId: string }) {
                           )}
                           <DropdownMenuItem
                             variant="destructive"
-                            onSelect={() =>
-                              setRemoving({
-                                index,
-                                rules: query.data.rules,
-                                revision: query.data.revision,
-                              })
-                            }
+                            onSelect={() => {
+                              if (!guard.isRunning())
+                                setRemoving({
+                                  index,
+                                  rules: query.data.rules,
+                                  revision: query.data.revision,
+                                });
+                            }}
                           >
                             Delete rule
                           </DropdownMenuItem>
@@ -194,12 +201,13 @@ export function RulesSection({ projectId }: { projectId: string }) {
                 </ol>
               )}
             </section>
-            <LimitsForm config={config.data} />
+            <LimitsForm config={config.data} actionGuard={guard} />
           </>
         )
       )}
       {editing && (
         <RuleEditor
+          actionGuard={guard}
           rule={editing.rules[editing.index] ?? null}
           onClose={() => setEditing(null)}
           onSave={(rule) => {
@@ -215,6 +223,7 @@ export function RulesSection({ projectId }: { projectId: string }) {
         onOpenChange={(open) => {
           if (!open) setRemoving(null);
         }}
+        actionGuard={guard}
         title="Delete this rule?"
         confirmLabel="Delete rule"
         onFocusLost={restoreFocus}

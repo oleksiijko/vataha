@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { readAgain } from "@/lib/data";
 import { type FieldErrors, fieldErrorsFromApi, fieldErrorsFromIssues } from "@/lib/field-errors";
+import type { GuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { FailureMessage } from "@/ui/failure";
 import { Field, fieldControlProps } from "@/ui/field";
@@ -18,7 +19,13 @@ import { Hint } from "@/ui/help";
 import { Input } from "@/ui/input";
 import { limitEdits, limitsDraft } from "./limits-model";
 
-export function LimitsForm({ config }: { config: ProjectConfigView }) {
+export function LimitsForm({
+  config,
+  actionGuard: guard,
+}: {
+  config: ProjectConfigView;
+  actionGuard: GuardedAction;
+}) {
   const client = useQueryClient();
   const [baseConfig, setBaseConfig] = useState(config);
   const [base, setBase] = useState(config.stored.limits ?? {});
@@ -33,6 +40,14 @@ export function LimitsForm({ config }: { config: ProjectConfigView }) {
     setDraft(limitsDraft(config.stored.limits ?? {}));
     setErrors({});
   };
+  const saveError = (error: unknown) =>
+    setErrors(
+      fieldErrorsFromApi(
+        error,
+        LIMIT_KEYS,
+        (message) => LIMIT_KEYS.find((key) => message.startsWith(`limits.${key}:`)) ?? null,
+      ),
+    );
   const save = useMutation({
     mutationFn: () => api.config.update(baseConfig, { limits: edits }),
     onSuccess: (next) => {
@@ -41,17 +56,9 @@ export function LimitsForm({ config }: { config: ProjectConfigView }) {
       setDraft(limitsDraft(next.stored.limits ?? {}));
       toast.success("Limits saved");
     },
-    onError: (error) =>
-      setErrors(
-        fieldErrorsFromApi(
-          error,
-          LIMIT_KEYS,
-          (message) => LIMIT_KEYS.find((key) => message.startsWith(`limits.${key}:`)) ?? null,
-        ),
-      ),
     onSettled: () => readAgain(client, { queryKey: ["project-config", config.projectId] }),
   });
-  if (changedElsewhere && !changed && !save.isPending) reload();
+  if (changedElsewhere && !changed && !guard.busy) reload();
   return (
     <section aria-labelledby="limits-title" className="grid gap-4">
       <div className="flex items-center gap-2">
@@ -74,10 +81,10 @@ export function LimitsForm({ config }: { config: ProjectConfigView }) {
             return;
           }
           setErrors({});
-          save.mutate();
+          void guard.run(() => save.mutateAsync(), saveError);
         }}
       >
-        <fieldset disabled={save.isPending} className="grid gap-3 sm:grid-cols-2">
+        <fieldset disabled={guard.busy} className="grid gap-3 sm:grid-cols-2">
           {LIMIT_KEYS.map((key) => {
             const fallback = DEFAULT_LIMITS[key];
             const placeholder =
@@ -119,9 +126,9 @@ export function LimitsForm({ config }: { config: ProjectConfigView }) {
           type="submit"
           variant="outline"
           className="justify-self-end"
-          disabled={save.isPending || !changed}
+          disabled={guard.busy || !changed}
         >
-          {save.isPending ? "Saving…" : "Save limits"}
+          {guard.busy ? "Saving…" : "Save limits"}
         </Button>
       </form>
     </section>

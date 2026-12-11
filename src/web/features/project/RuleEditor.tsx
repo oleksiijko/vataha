@@ -9,6 +9,7 @@ import { Plus, X } from "lucide-react";
 import { useState } from "react";
 import { useAgents } from "@/lib/data";
 import { type FieldErrors, fieldErrorsFromApi, fieldErrorsFromIssues } from "@/lib/field-errors";
+import type { GuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { FailureMessage } from "@/ui/failure";
@@ -33,10 +34,12 @@ export function RuleEditor({
   rule,
   onSave,
   onClose,
+  actionGuard: guard,
 }: {
   rule: PermissionRule | null;
   onSave: (rule: PermissionRule) => Promise<unknown>;
   onClose: () => void;
+  actionGuard: GuardedAction;
 }) {
   const agents = useAgents().data ?? [];
   const [base] = useState<PermissionRule>(
@@ -44,7 +47,7 @@ export function RuleEditor({
   );
   const [draft, setDraft] = useState(base);
   const [errors, setErrors] = useState<FieldErrors<(typeof FIELDS)[number]>>({});
-  const [busy, setBusy] = useState(false);
+  const busy = guard.busy;
   const [discarding, setDiscarding] = useState(false);
   const dirty = JSON.stringify(draft) !== JSON.stringify(base);
   const set = (patch: Partial<PermissionRule>) => {
@@ -57,26 +60,26 @@ export function RuleEditor({
       setErrors(fieldErrorsFromIssues(parsed.error.issues, FIELDS));
       return;
     }
-    setBusy(true);
-    try {
-      await onSave(parsed.data);
-      onClose();
-    } catch (error) {
-      setErrors(
-        fieldErrorsFromApi(error, FIELDS, (message) =>
-          message.startsWith("Rule ") ? "match" : null,
-        ),
-      );
-    } finally {
-      setBusy(false);
-    }
+    await guard.run(
+      async () => {
+        await onSave(parsed.data);
+        onClose();
+      },
+      (error) => {
+        setErrors(
+          fieldErrorsFromApi(error, FIELDS, (message) =>
+            message.startsWith("Rule ") ? "match" : null,
+          ),
+        );
+      },
+    );
   };
   return (
     <>
       <Sheet
         open
         onOpenChange={(open) => {
-          if (!open && !busy) {
+          if (!open && !guard.isRunning()) {
             if (dirty) setDiscarding(true);
             else onClose();
           }

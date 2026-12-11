@@ -5,11 +5,13 @@ import {
   type ProjectConfigView,
 } from "@shared/config";
 import { describeRule, formatLimit } from "@shared/config-display";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { readAgain } from "@/lib/data";
-import { describeFailure } from "@/lib/failure";
+import { describeFailure, type Failure } from "@/lib/failure";
+import type { GuardedAction } from "@/lib/guarded-action";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { CopyButton } from "@/ui/copy-button";
@@ -30,16 +32,27 @@ const FILE_STATE: Record<ProjectConfigView["file"]["state"], string> = {
 export function ProjectFileSection({
   config,
   onRefresh,
+  actionGuard: guard,
 }: {
   config: ProjectConfigView;
   onRefresh: () => void;
+  actionGuard: GuardedAction;
 }) {
   const client = useQueryClient();
-  const save = useMutation({
-    mutationFn: () => api.config.saveToRepository(config.projectId, config.revision),
-    onSuccess: () => toast.success("Saved to repository"),
-    onSettled: () => readAgain(client, { queryKey: ["project-config", config.projectId] }),
-  });
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const save = () =>
+    guard.run(
+      async () => {
+        setFailure(null);
+        try {
+          await api.config.saveToRepository(config.projectId, config.revision);
+          toast.success("Saved to repository");
+        } finally {
+          await readAgain(client, { queryKey: ["project-config", config.projectId] });
+        }
+      },
+      (error) => setFailure(describeFailure(error)),
+    );
   const entries: { label: string; value: string }[] = [];
   const file = config.stored;
   if (file.setupCommand) entries.push({ label: "Setup command", value: file.setupCommand });
@@ -94,16 +107,16 @@ export function ProjectFileSection({
       ) : (
         <p className="text-ui text-muted-foreground">Using default settings.</p>
       )}
-      {config.review && <ConfigReviewCard review={config.review} />}
-      {save.error && (
+      {config.review && <ConfigReviewCard review={config.review} actionGuard={guard} />}
+      {failure && (
         <div role="alert" className="text-ui text-danger-foreground">
-          <FailureMessage failure={describeFailure(save.error)} />
+          <FailureMessage failure={failure} />
         </div>
       )}
       <div className="flex flex-wrap gap-2">
         {(config.file.state === "missing" || config.file.state === "deleted") && (
-          <Button variant="outline" disabled={save.isPending} onClick={() => save.mutate()}>
-            {save.isPending ? "Saving…" : "Save to repository"}
+          <Button variant="outline" disabled={guard.busy} onClick={() => void save()}>
+            {guard.busy ? "Saving…" : "Save to repository"}
           </Button>
         )}
         <Button variant="ghost" onClick={onRefresh}>

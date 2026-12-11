@@ -2,12 +2,14 @@ import type { Project } from "@shared/contracts";
 import { ProjectFormView } from "@/features/settings/ProjectsSection";
 import { useProjectConfig } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { ErrorState, ListSkeleton } from "@/ui/states";
 import { ProjectFileSection } from "./ProjectFileSection";
 
 export function ProjectSettings({ project }: { project: Project }) {
   const query = useProjectConfig(project.id);
+  const guard = useGuardedAction();
   if (query.isPending) return <ListSkeleton rows={8} withLeading={false} />;
   if (query.error)
     return (
@@ -32,9 +34,14 @@ export function ProjectSettings({ project }: { project: Project }) {
           checkCommand: config.effective.checkCommand,
         }}
         config={config}
+        actionGuard={guard}
         onConfigSaved={() => void query.refetch()}
       />
-      <ProjectFileSection config={config} onRefresh={() => void query.refetch()} />
+      <ProjectFileSection
+        actionGuard={guard}
+        config={config}
+        onRefresh={() => void query.refetch()}
+      />
     </div>
   );
 }

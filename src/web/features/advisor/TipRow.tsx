@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { applyLocally, readAgain } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/ui/dialog";
@@ -23,6 +24,7 @@ import { TIP_DEFINITIONS, tipHref } from "./advisor-model";
 
 export function TipRow({ tip, subject }: { tip: Tip; subject: string }) {
   const client = useQueryClient();
+  const guard = useGuardedAction();
   const [counting, setCounting] = useState(false);
   const countingTrigger = useRef<HTMLButtonElement>(null);
   const countingContent = useRef<HTMLDivElement>(null);
@@ -31,38 +33,34 @@ export function TipRow({ tip, subject }: { tip: Tip; subject: string }) {
     mutationFn: () => api.advisor.apply(tip.id),
     onSuccess: (result) => {
       applyLocally({ t: "agent.updated", agent: result.agent });
-      let undoing = false;
-      const undo = async () => {
-        if (undoing) return;
-        undoing = true;
-        try {
-          const agent = await api.agents.update(result.agent.id, result.undo.body);
-          applyLocally({ t: "agent.updated", agent });
-          await refresh();
-          toast.success(`${agent.name} is set to Ask first`);
-        } catch (error) {
-          undoing = false;
-          toast.error("Could not undo the change", {
-            description: <FailureMessage failure={describeFailure(error)} />,
-            action: { label: "Retry Undo", onClick: () => void undo() },
-          });
-        }
-      };
+      const undo = () =>
+        guard.run(
+          async () => {
+            const agent = await api.agents.update(result.agent.id, result.undo.body);
+            applyLocally({ t: "agent.updated", agent });
+            await refresh();
+            toast.success(`${agent.name} is set to Ask first`);
+          },
+          (error) => {
+            toast.error("Could not undo the change", {
+              description: <FailureMessage failure={describeFailure(error)} />,
+              action: { label: "Retry Undo", onClick: () => void undo() },
+            });
+          },
+        );
       toast.success(`${result.agent.name} is set to Work freely`, {
         action: { label: "Undo", onClick: () => void undo() },
         duration: 10_000,
       });
     },
-    onError: (error) => toastFailure("Could not apply the tip", error),
     onSettled: refresh,
   });
   const dismiss = useMutation({
     mutationFn: () => api.advisor.dismiss(tip.id),
     onSuccess: () => toast.success("Dismissed for a week"),
-    onError: (error) => toastFailure("Could not dismiss the tip", error),
     onSettled: refresh,
   });
-  const busy = apply.isPending || dismiss.isPending;
+  const busy = guard.busy;
   return (
     <div
       data-testid="advisor-tip"
@@ -88,10 +86,21 @@ export function TipRow({ tip, subject }: { tip: Tip; subject: string }) {
             </IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => dismiss.mutate()}>
+            <DropdownMenuItem
+              onSelect={() =>
+                void guard.run(
+                  () => dismiss.mutateAsync(),
+                  (error) => toastFailure("Could not dismiss the tip", error),
+                )
+              }
+            >
               Dismiss for a week
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setCounting(true)}>
+            <DropdownMenuItem
+              onSelect={() => {
+                if (!guard.isRunning()) setCounting(true);
+              }}
+            >
               How this is counted
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -114,7 +123,12 @@ export function TipRow({ tip, subject }: { tip: Tip; subject: string }) {
             variant="outline"
             size="sm"
             disabled={busy}
-            onClick={() => apply.mutate()}
+            onClick={() =>
+              void guard.run(
+                () => apply.mutateAsync(),
+                (error) => toastFailure("Could not apply the tip", error),
+              )
+            }
           >
             {apply.isPending ? "Applying…" : "Set to Work freely"}
           </Button>

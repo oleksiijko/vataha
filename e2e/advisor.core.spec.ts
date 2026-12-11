@@ -40,6 +40,113 @@ async function noOverflow(page: Page) {
   );
 }
 
+for (const decision of ["Approve", "Reject"] as const) {
+  test(`${decision} excludes a simultaneous competing review decision`, async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const scope = projectSchema.parse(
+      await api.call("POST", "/api/projects", {
+        name: `${decision} once`,
+        path: tempDir("review-once-"),
+      }),
+    );
+    mkdirSync(join(scope.path, ".vataha"));
+    writeFileSync(
+      join(scope.path, ".vataha/project.json"),
+      JSON.stringify({ checkCommand: "bun test" }),
+    );
+    await openApp(page, `/projects/${scope.id}?view=settings`, { sample: false });
+    const card = page.getByTestId("config-review");
+    await expect(card.getByRole("button", { name: decision, exact: true })).toBeVisible();
+    let calls = 0;
+    page.on("request", (req) => {
+      if (req.url().endsWith("/config/approve")) calls++;
+    });
+    await card.evaluate((element, first) => {
+      const buttons = [...element.querySelectorAll("button")];
+      const selected = buttons.find((button) => button.textContent === first);
+      const other = buttons.find(
+        (button) => button.textContent === (first === "Approve" ? "Reject" : "Approve"),
+      );
+      selected?.click();
+      selected?.click();
+      other?.click();
+    }, decision);
+    await expect(card).toHaveCount(0);
+    expect(calls).toBe(1);
+    const config = projectConfigViewSchema.parse(
+      await api.call("GET", `/api/projects/${scope.id}/config`),
+    );
+    expect(config.file.state).toBe(decision === "Approve" ? "approved" : "dismissed");
+  });
+}
+
+for (const target of ["note", "rule", "settings", "limits", "file"] as const) {
+  test(`${target} saves once when submitted twice in the same turn`, async ({ page, request }) => {
+    const api = core(request);
+    const scope = projectSchema.parse(
+      await api.call("POST", "/api/projects", {
+        name: `${target} once`,
+        path: tempDir("save-once-"),
+      }),
+    );
+    const view =
+      target === "note" ? "notes" : target === "rule" || target === "limits" ? "rules" : "settings";
+    await openApp(page, `/projects/${scope.id}?view=${view}`, { sample: false });
+    const label = {
+      note: "Save note",
+      rule: "Save rule",
+      settings: "Save",
+      limits: "Save limits",
+      file: "Save to repository",
+    }[target];
+    if (target === "note") {
+      await page.getByRole("button", { name: "Add note", exact: true }).click();
+      await page.getByRole("dialog").getByLabel("Title", { exact: true }).fill("Saved once");
+    } else if (target === "rule") {
+      await page.getByRole("button", { name: "Add rule", exact: true }).click();
+      await page.getByRole("dialog").getByLabel("Program", { exact: true }).fill("git");
+    } else if (target === "settings") {
+      await page
+        .getByRole("form", { name: "Project settings" })
+        .getByLabel(/^Check command/)
+        .fill("bun test");
+    } else if (target === "limits") {
+      await page.getByLabel("Check rounds", { exact: true }).fill("4");
+    }
+    let calls = 0;
+    page.on("request", (req) => {
+      if (
+        ["POST", "PUT"].includes(req.method()) &&
+        req.url().includes(`/api/projects/${scope.id}/`)
+      )
+        calls++;
+    });
+    const button = page.getByRole("button", { name: label, exact: true });
+    await expect(button).toBeEnabled();
+    await button.evaluate((control: HTMLButtonElement, target) => {
+      control.click();
+      control.click();
+      if (target === "settings") {
+        [...document.querySelectorAll("button")]
+          .find((button) => button.textContent === "Save to repository")
+          ?.click();
+      }
+    }, target);
+    if (target === "note" || target === "rule")
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    else if (target === "file")
+      await expect(page.getByText("Using the approved project file")).toBeVisible();
+    else
+      await expect(
+        page.getByText(target === "limits" ? "Limits saved" : "Saved.", { exact: true }),
+      ).toBeVisible();
+    expect(calls).toBe(1);
+  });
+}
+
 test("a confirmation sends one delete for two clicks before the next render", async ({
   page,
   request,
@@ -171,7 +278,16 @@ test("Advisor reports history, explains tips, applies and really undoes, and dis
   await core(request).call("PUT", `/api/projects/${scope.id}/rules`, { rules: [] });
   await expect(tip).toBeVisible();
 
-  await tip.getByRole("button", { name: "Set to Work freely" }).click();
+  let applyCalls = 0;
+  page.on("request", (req) => {
+    if (req.url().endsWith("/apply")) applyCalls++;
+  });
+  await tip
+    .getByRole("button", { name: "Set to Work freely" })
+    .evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
   await expect(tip).toHaveCount(0);
   await expect
     .poll(
@@ -182,7 +298,17 @@ test("Advisor reports history, explains tips, applies and really undoes, and dis
           .find((a) => a.id === mira.id)?.autonomy,
     )
     .toBe("free");
-  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  expect(applyCalls).toBe(1);
+  let undoCalls = 0;
+  page.on("request", (req) => {
+    if (req.method() === "PATCH" && req.url().endsWith(`/api/agents/${mira.id}`)) undoCalls++;
+  });
+  await page
+    .getByRole("button", { name: "Undo", exact: true })
+    .evaluate((button: HTMLButtonElement) => {
+      button.click();
+      button.click();
+    });
   await expect(tip).toBeVisible();
   await expect
     .poll(
@@ -193,9 +319,18 @@ test("Advisor reports history, explains tips, applies and really undoes, and dis
           .find((a) => a.id === mira.id)?.autonomy,
     )
     .toBe("ask");
+  expect(undoCalls).toBe(1);
   await tip.getByRole("button", { name: "More for Mira" }).click();
-  await page.getByRole("menuitem", { name: "Dismiss for a week" }).click();
+  let dismissCalls = 0;
+  page.on("request", (req) => {
+    if (req.url().endsWith("/dismiss")) dismissCalls++;
+  });
+  await page.getByRole("menuitem", { name: "Dismiss for a week" }).evaluate((item: HTMLElement) => {
+    item.click();
+    item.click();
+  });
   await expect(tip).toHaveCount(0);
+  expect(dismissCalls).toBe(1);
   await page.reload();
   await expect(page.getByTestId("advisor-tip").filter({ hasText: "Mira finished" })).toHaveCount(0);
   await page.getByRole("radio", { name: "30 days" }).click();

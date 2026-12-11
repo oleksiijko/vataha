@@ -1,36 +1,53 @@
 import type { ConfigDecision, ConfigReview } from "@shared/config";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { readAgain, STATE_KEY } from "@/lib/data";
-import { describeFailure } from "@/lib/failure";
+import { describeFailure, type Failure } from "@/lib/failure";
+import { type GuardedAction, useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { FailureMessage } from "@/ui/failure";
 import { InlineCode } from "@/ui/inline-code";
 
 /** Shared by the project file and the Inbox: approve exactly the version shown. */
-export function ConfigReviewCard({ review }: { review: ConfigReview }) {
+export function ConfigReviewCard({
+  review,
+  actionGuard,
+}: {
+  review: ConfigReview;
+  actionGuard?: GuardedAction;
+}) {
   const client = useQueryClient();
-  const decide = useMutation({
-    mutationFn: (decision: ConfigDecision["decision"]) =>
-      api.config.decide(review.projectId, {
-        hash: review.hash,
-        expectedRevision: review.baselineRevision,
-        decision,
-      }),
-    onSuccess: (_, decision) =>
-      toast.success(decision === "approve" ? "Configuration approved" : "Configuration rejected"),
-    onSettled: async () => {
-      await Promise.all([
-        readAgain(client, { queryKey: ["config-reviews"] }),
-        readAgain(client, { queryKey: ["project-config", review.projectId] }),
-        readAgain(client, { queryKey: ["project-rules", review.projectId] }),
-        readAgain(client, { queryKey: ["advisor"] }),
-        readAgain(client, { queryKey: STATE_KEY }),
-      ]);
-    },
-  });
+  const localGuard = useGuardedAction();
+  const guard = actionGuard ?? localGuard;
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const decide = (decision: ConfigDecision["decision"]) =>
+    guard.run(
+      async () => {
+        setFailure(null);
+        try {
+          await api.config.decide(review.projectId, {
+            hash: review.hash,
+            expectedRevision: review.baselineRevision,
+            decision,
+          });
+          toast.success(
+            decision === "approve" ? "Configuration approved" : "Configuration rejected",
+          );
+        } finally {
+          await Promise.all([
+            readAgain(client, { queryKey: ["config-reviews"] }),
+            readAgain(client, { queryKey: ["project-config", review.projectId] }),
+            readAgain(client, { queryKey: ["project-rules", review.projectId] }),
+            readAgain(client, { queryKey: ["advisor"] }),
+            readAgain(client, { queryKey: STATE_KEY }),
+          ]);
+        }
+      },
+      (error) => setFailure(describeFailure(error)),
+    );
   return (
     <article
       data-testid="config-review"
@@ -87,9 +104,9 @@ export function ConfigReviewCard({ review }: { review: ConfigReview }) {
           ))}
         </dl>
       )}
-      {decide.error && (
+      {failure && (
         <div role="alert" className="text-danger-foreground">
-          <FailureMessage failure={describeFailure(decide.error)} />
+          <FailureMessage failure={failure} />
         </div>
       )}
       <div className="flex flex-wrap gap-2">
@@ -97,8 +114,8 @@ export function ConfigReviewCard({ review }: { review: ConfigReview }) {
           <Button
             size="sm"
             variant="outline"
-            disabled={decide.isPending}
-            onClick={() => decide.mutate("approve")}
+            disabled={guard.busy}
+            onClick={() => void decide("approve")}
           >
             {review.deleted ? "Confirm deletion" : "Approve"}
           </Button>
@@ -106,8 +123,8 @@ export function ConfigReviewCard({ review }: { review: ConfigReview }) {
         <Button
           size="sm"
           variant="ghost"
-          disabled={decide.isPending}
-          onClick={() => decide.mutate("dismiss")}
+          disabled={guard.busy}
+          onClick={() => void decide("dismiss")}
         >
           {review.deleted ? "Keep the approved version" : "Reject"}
         </Button>

@@ -23,6 +23,7 @@ import { api } from "@/lib/api";
 import { applyLocally, useProjectConfig, useProjects } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { sortErrors } from "@/lib/form-errors";
+import { type GuardedAction, useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { CopyButton } from "@/ui/copy-button";
@@ -236,11 +237,15 @@ export function ProjectFormView({
   project,
   config,
   onConfigSaved,
+  actionGuard,
 }: {
   project: Project;
   config: ProjectConfigView;
   onConfigSaved?: () => void;
+  actionGuard?: GuardedAction;
 }) {
+  const localGuard = useGuardedAction();
+  const guard = actionGuard ?? localGuard;
   // The project as the form was filled from it; `project` is the live one.
   const [base, setBase] = useState(project);
   const [baseConfig, setBaseConfig] = useState(config);
@@ -253,6 +258,13 @@ export function ProjectFormView({
   const [copyError, setCopyError] = useState<string>();
   const copyChanged = copyFiles !== baseCopyFiles;
   const copyChangedElsewhere = config.effective.copyFiles.join("\n") !== baseCopyFiles;
+  const saveError = (error: unknown) => {
+    const message = describeFailure(error).message;
+    if (message.startsWith("copyFiles")) setCopyError(message);
+    const sorted = sortErrors(message, projectFieldOf);
+    const { path: _path, ...fields } = sorted.fields;
+    setErrors({ ...fields, form: sorted.form ?? undefined });
+  };
   const save = useMutation({
     mutationFn: async (patch: NonNullable<ReturnType<typeof toProjectPatch>>) => {
       const changesConfig =
@@ -306,13 +318,6 @@ export function ProjectFormView({
       setBaseCopyFiles(copyFiles);
       setSaved(true);
     },
-    onError: (error) => {
-      const message = describeFailure(error).message;
-      if (message.startsWith("copyFiles")) setCopyError(message);
-      const sorted = sortErrors(message, projectFieldOf);
-      const { path: _path, ...fields } = sorted.fields;
-      setErrors({ ...fields, form: sorted.form ?? undefined });
-    },
   });
 
   const patch = toProjectPatch(form, base);
@@ -331,7 +336,7 @@ export function ProjectFormView({
     save.reset();
   };
   // Nothing edited here: follow the other window's change (state set during render).
-  if (changedElsewhere && !patch && !copyChanged && !save.isPending) {
+  if (changedElsewhere && !patch && !copyChanged && !guard.busy) {
     setBaseConfig(config);
     setCopyFiles(config.effective.copyFiles.join("\n"));
     setBaseCopyFiles(config.effective.copyFiles.join("\n"));
@@ -356,7 +361,7 @@ export function ProjectFormView({
     setCopyError(parsed.success ? undefined : parsed.error.issues[0]?.message);
     if (!parsed.success) return;
     if (Object.values(found).some(Boolean) || (!patch && !copyChanged)) return;
-    save.mutate(patch ?? {});
+    void guard.run(() => save.mutateAsync(patch ?? {}), saveError);
   };
 
   return (
@@ -369,7 +374,7 @@ export function ProjectFormView({
         submit();
       }}
     >
-      <fieldset disabled={save.isPending} className="grid gap-4">
+      <fieldset disabled={guard.busy} className="grid gap-4">
         <Field id="project-detail-name" label="Name" error={errors.name}>
           <Input
             {...fieldControlProps("project-detail-name", errors.name)}
@@ -448,8 +453,8 @@ export function ProjectFormView({
             Discard changes
           </Button>
         )}
-        <Button type="submit" disabled={(!patch && !copyChanged) || save.isPending}>
-          {save.isPending ? "Saving…" : "Save"}
+        <Button type="submit" disabled={(!patch && !copyChanged) || guard.busy}>
+          {guard.busy ? "Saving…" : "Save"}
         </Button>
       </div>
     </form>

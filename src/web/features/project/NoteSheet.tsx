@@ -7,6 +7,7 @@ import { Link } from "react-router";
 import { api } from "@/lib/api";
 import { readAgain, useAllTasks } from "@/lib/data";
 import { type FieldErrors, fieldErrorsFromApi, fieldErrorsFromIssues } from "@/lib/field-errors";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { CopyButton } from "@/ui/copy-button";
@@ -33,6 +34,7 @@ export function NoteSheet({
   restoreFocus: () => boolean;
 }) {
   const client = useQueryClient();
+  const guard = useGuardedAction();
   const tasks = useAllTasks().data ?? [];
   const [editing, setEditing] = useState(note === null);
   const [base, setBase] = useState(note);
@@ -42,6 +44,16 @@ export function NoteSheet({
   const [deleting, setDeleting] = useState<NoteView | null>(null);
   const dirty = editing && JSON.stringify(draft) !== JSON.stringify(noteInput(base));
   const refresh = () => readAgain(client, { queryKey: ["notes", projectId] });
+  const saveError = async (error: unknown) => {
+    setErrors(
+      fieldErrorsFromApi(error, FIELDS, (message) => {
+        if (/title/i.test(message)) return "title";
+        if (/file|path|refs|line|folder/i.test(message)) return "refs";
+        return null;
+      }),
+    );
+    await refresh();
+  };
   const save = useMutation({
     mutationFn: (input: NoteInput) =>
       base
@@ -50,16 +62,6 @@ export function NoteSheet({
     onSuccess: async () => {
       await refresh();
       onClose();
-    },
-    onError: async (error) => {
-      setErrors(
-        fieldErrorsFromApi(error, FIELDS, (message) => {
-          if (/title/i.test(message)) return "title";
-          if (/file|path|refs|line|folder/i.test(message)) return "refs";
-          return null;
-        }),
-      );
-      await refresh();
     },
   });
   const set = (patch: Partial<NoteInput>) => {
@@ -72,7 +74,7 @@ export function NoteSheet({
       <Sheet
         open
         onOpenChange={(open) => {
-          if (!open && !save.isPending) {
+          if (!open && !guard.isRunning()) {
             if (dirty) setDiscarding(true);
             else onClose();
           }
@@ -98,11 +100,11 @@ export function NoteSheet({
                   setErrors(fieldErrorsFromIssues(parsed.error.issues, FIELDS));
                   return;
                 }
-                save.mutate(parsed.data);
+                void guard.run(() => save.mutateAsync(parsed.data), saveError);
               }}
             >
               <fieldset
-                disabled={save.isPending}
+                disabled={guard.busy}
                 className="grid min-h-0 gap-4 overflow-y-auto px-0.5 pb-2"
               >
                 <Field id="note-kind" label="Kind" error={errors.kind}>
@@ -236,7 +238,7 @@ export function NoteSheet({
                 <Button
                   type="button"
                   variant="ghost"
-                  disabled={save.isPending}
+                  disabled={guard.busy}
                   onClick={() => {
                     if (note) {
                       setEditing(false);
@@ -246,8 +248,8 @@ export function NoteSheet({
                 >
                   Cancel
                 </Button>
-                <Button type="submit" disabled={save.isPending}>
-                  {save.isPending ? "Saving…" : "Save note"}
+                <Button type="submit" disabled={guard.busy}>
+                  {guard.busy ? "Saving…" : "Save note"}
                 </Button>
               </div>
             </form>
@@ -349,6 +351,7 @@ export function NoteSheet({
         onOpenChange={(open) => {
           if (!open) setDeleting(null);
         }}
+        actionGuard={guard}
         title="Delete this note?"
         confirmLabel="Delete note"
         onFocusLost={restoreFocus}
