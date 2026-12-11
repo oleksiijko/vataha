@@ -1,8 +1,8 @@
 import type { Agent, Project, Task, TaskStatus } from "@shared/contracts";
 import { MoreHorizontal, Search } from "lucide-react";
 import type * as React from "react";
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Link } from "react-router";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Link, useNavigate } from "react-router";
 import { openAddProject, openNewTask } from "@/app/dialog-store";
 import { SHORTCUTS } from "@/app/nav";
 import { useCurrentProject } from "@/lib/current-project";
@@ -22,6 +22,7 @@ import { PageHeader } from "@/ui/layout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState } from "@/ui/states";
+import { BoardFloorSwitch, preferredBoardView } from "./BoardFloorSwitch";
 import {
   BOARD_COLUMNS,
   type BoardFilter,
@@ -54,8 +55,13 @@ const NEW_TASK_LABEL = (
 
 /** Board: the current project's tasks by status. */
 export function BoardPage() {
+  const navigate = useNavigate();
   const state = useStateQuery();
   const project = useCurrentProject();
+  useEffect(() => {
+    if (project && preferredBoardView(project.id) === "floor")
+      navigate("/floor", { replace: true });
+  }, [project, navigate]);
   const page = useRef<HTMLDivElement>(null);
   const restoreFocus = useKeepFocus(page);
   // One element around every state, so the place kept for the keyboard survives them.
@@ -68,7 +74,7 @@ export function BoardPage() {
   if (state.isPending) {
     return frame(
       <>
-        <PageHeader title="Board" />
+        <PageHeader title={<BoardFloorSwitch view="board" />} />
         <BoardSkeleton />
       </>,
     );
@@ -76,7 +82,7 @@ export function BoardPage() {
   if (state.isError) {
     return frame(
       <>
-        <PageHeader title="Board" />
+        <PageHeader title={<BoardFloorSwitch view="board" />} />
         <ErrorState
           title="Could not load the board"
           description="Vataha's core did not answer. It may still be starting."
@@ -99,7 +105,7 @@ export function BoardPage() {
   if (!project) {
     return frame(
       <>
-        <PageHeader title="Board" />
+        <PageHeader title={<BoardFloorSwitch view="board" />} />
         <EmptyState
           headline="Add a project first"
           description="A project is a folder on this computer where agents do their work."
@@ -115,7 +121,10 @@ export function BoardPage() {
   if (projectTasks.length === 0) {
     return frame(
       <>
-        <PageHeader title="Board" action={<ProjectMenu projectId={project.id} />} />
+        <PageHeader
+          title={<BoardFloorSwitch view="board" />}
+          action={<ProjectMenu projectId={project.id} />}
+        />
         {agents.length === 0 ? (
           <EmptyState
             headline="Create an agent first"
@@ -198,7 +207,7 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
   return (
     <>
       <PageHeader
-        title="Board"
+        title={<BoardFloorSwitch view="board" />}
         action={
           <>
             <ProjectMenu projectId={project.id} />

@@ -280,3 +280,22 @@
   }
 }
 /* biome-ignore-end lint/complexity/noImportantStyles: see above */
+
+/* A line exists only for the two seconds following a reported room message. */
+.floor-message {
+  animation: floor-message 2s linear forwards;
+}
+@keyframes floor-message {
+  0%,
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .floor-message {
+    animation: none;
+  }
+}

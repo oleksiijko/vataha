@@ -2,6 +2,7 @@ import { Navigate, type RouteObject } from "react-router";
 import { AdvisorPage } from "@/features/advisor/AdvisorPage";
 import { AgentsPage } from "@/features/agents/AgentsPage";
 import { BoardPage } from "@/features/board/BoardPage";
+import { FloorPage } from "@/features/floor/FloorPage";
 import { FlowPage } from "@/features/flow/FlowPage";
 import { FlowRunPage } from "@/features/flow-run/FlowRunPage";
 import { FlowsPage } from "@/features/flows/FlowsPage";
@@ -26,6 +27,7 @@ export const routes: RouteObject[] = [
       { index: true, element: <HomePage /> },
       { path: "inbox", element: <InboxPage /> },
       { path: "board", element: <BoardPage /> },
+      { path: "floor", element: <FloorPage />, handle: { rail: true } },
       // Loaded on first visit: it carries the Markdown renderer, which no other screen needs.
       {
         path: "tasks/:taskId",

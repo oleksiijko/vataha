@@ -294,6 +294,10 @@ As built (ui-board), and why it differs:
 - The filter for an agent that no longer has tasks here resets to All agents;
   the agent picker stays while a filter is set.
 - The hover card shows the branch row only when the task has a branch.
+- Board and Floor now share `TaskSurface`. Its hover card opens below its
+  trigger with viewport collision padding so it remains readable at 390 px;
+  it includes the live/quiet line, and opening a menu or task closes it. The
+  title switch remembers the selected view per project.
 - While the state loads: five column placeholders, and the project switcher
   is a placeholder too (never "No project").
 - A card that moves (Mark done) keeps focus; one that leaves hands it to the
@@ -625,6 +629,39 @@ As built (ui-rooms), and why it differs:
 - Empty state: "Nobody is working" with "New task".
 - No scores, levels or decoration. Every mark on the plan is a state the core
   reported.
+
+As built (floor-ui), and integration details:
+
+- The plan uses HTML and SVG with native scrolling and pointer gestures. It
+  does not use the canvas library proposed in ARCHITECTURE §17: the 50-agent,
+  10-room browser test measures animation-frame intervals during panning.
+- Live rooms come from the core's Room members, which identify tasks. Tasks
+  outside a room share one desk per agent in the open area. A desk opens its
+  most urgent task: Needs you, Working, Review, To do, then Done. Review tasks
+  also appear beside You; the count above three opens the complete list. This
+  keeps every review task reachable without expanding the plan indefinitely.
+- Arrange packs rooms without overlap, ordered by the blocks' saved positions.
+  It preserves those positions when assigning an agent or adding a connection;
+  it does not move the canvas's rooms. The tray and doors also open keyboard
+  choosers. Debate assignment asks for Author or Critic, and a control block's
+  connection asks for its named way on.
+- A stale Arrange write closes its chooser, explains that the move was not
+  saved, and reloads the latest flow. There is no retained or optimistic edit.
+  Failed writes remain visible and can be deliberately retried. Run stays the
+  primary action and uses the real run route.
+- Agent and task tip targets are supported, including both tasks in a file
+  overlap tip. A block target marks its Arrange room. The core currently emits
+  no room targets: a live room marker needs a `room` tip subject and an Advisor
+  rule that produces it. No marker is invented from room membership.
+- The shared task chat is used in the side sheet, including permission answers,
+  the composer and inspector. Reopening a chat refreshes its items because a
+  closed chat no longer watches the session. Deleting from the sheet closes it
+  onto the Floor; closing after its review chip disappears returns focus to a
+  remaining dot, or the title switch when no dot remains.
+- The Flows canvas switch and run replay belong to the Flows stream. Recheck
+  the entry link, graph/revision contracts and migration 086 after that stream
+  lands; this Floor works against the contracts on main `51de319` plus the
+  saved-flow revision precondition required for safe Arrange edits.
 
 ### Project
 

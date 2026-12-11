@@ -107,6 +107,7 @@ export function TaskSurface({
   /** What opened the menu, so focus goes back there when it closes. */
   const opener = useRef<HTMLElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [hoverOpen, setHoverOpen] = useState(false);
   const navigate = useNavigate();
   const actions = taskActions(task);
   const runReason = actions.run?.disabledReason;
@@ -144,11 +145,12 @@ export function TaskSurface({
       <ContextMenu
         onOpenChange={(open) => {
           setMenuOpen(open);
+          if (open) setHoverOpen(false);
           // A right-click opens it without `openMenu`: focus then goes back to the card.
           if (open) opener.current ??= ref.current;
         }}
       >
-        <HoverCard>
+        <HoverCard open={hoverOpen && !menuOpen} onOpenChange={setHoverOpen}>
           <ContextMenuTrigger asChild>
             <HoverCardTrigger asChild>
               <Link
@@ -160,6 +162,7 @@ export function TaskSurface({
                 onKeyDown={onKeyDown}
                 aria-label={label}
                 onClick={(event) => {
+                  setHoverOpen(false);
                   if (!onOpen || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
                     return;
                   event.preventDefault();
@@ -310,7 +313,12 @@ function TaskHoverCard({ task, project }: { task: Task; project: Project | null 
   const shown = lines.slice(0, PROMPT_LINES).join("\n");
   const gitLine = gitStatusLine(task);
   return (
-    <HoverCardContent side="right" align="start" className="grid w-72 gap-2 text-ui">
+    <HoverCardContent
+      side="bottom"
+      align="start"
+      collisionPadding={8}
+      className="grid w-72 max-w-[calc(100vw-1rem)] gap-2 text-ui"
+    >
       <p className="line-clamp-4 whitespace-pre-line break-words">
         {shown}
         {lines.length > PROMPT_LINES && "…"}

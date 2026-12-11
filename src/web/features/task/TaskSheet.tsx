@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { TaskSkeleton } from "./skeletons";
 
@@ -9,11 +9,17 @@ export function TaskSheet({
   taskId,
   onClose,
   opener,
+  onFocusLost,
 }: {
   taskId: string | null;
   onClose: () => void;
   opener: HTMLElement | null;
+  onFocusLost?: () => boolean;
 }) {
+  const returnTo = useRef(opener);
+  useEffect(() => {
+    if (taskId) returnTo.current = opener;
+  }, [taskId, opener]);
   return (
     <Sheet
       open={taskId !== null}
@@ -25,9 +31,11 @@ export function TaskSheet({
         className="w-[800px] gap-0 overflow-hidden p-0"
         showCloseButton={false}
         onCloseAutoFocus={(event) => {
-          if (opener?.isConnected) {
+          if (returnTo.current?.isConnected) {
             event.preventDefault();
-            opener.focus({ preventScroll: true });
+            returnTo.current.focus({ preventScroll: true });
+          } else if (onFocusLost?.()) {
+            event.preventDefault();
           }
         }}
       >

@@ -24,7 +24,7 @@ export type DeleteState = { step: "confirm" } | { step: "refused"; work: Unsaved
  * Every action of the task page. Each one shows its own failure as a toast with the core's
  * reason; `busy` names the action in flight so its button can say so.
  */
-export function useTaskActions(task: Task | null) {
+export function useTaskActions(task: Task | null, onDeleted?: () => void) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState<TaskAction | null>(null);
   const [deleteState, setDeleteState] = useState<DeleteState>(null);
@@ -97,7 +97,8 @@ export function useTaskActions(task: Task | null) {
         await api.tasks.remove(taskId, { force });
         setDeleteState(null);
         toast("Task deleted");
-        navigate("/board");
+        if (onDeleted) onDeleted();
+        else navigate("/board");
       } catch (error) {
         const work = force ? null : unsavedWorkOf(error);
         if (work) setDeleteState({ step: "refused", work });
@@ -107,7 +108,7 @@ export function useTaskActions(task: Task | null) {
         setBusy(null);
       }
     },
-    [navigate, taskId],
+    [navigate, taskId, onDeleted],
   );
 
   // Stable while nothing changes, so page commands built from it are not rebuilt per delta.

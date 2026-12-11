@@ -45,6 +45,12 @@ const CORE_GROUPS: {
   },
   // One fake GitHub for the file: its pull requests are numbered in order.
   { name: "git", file: /git\.core\.spec\.ts$/, workers: 1, github: true },
+  {
+    name: "floor",
+    file: /floor\.core\.spec\.ts$/,
+    workers: 1,
+    command: "bun --no-env-file e2e/floor-server.ts",
+  },
 ];
 
 /** The fake GitHub (e2e/fake-github-server.ts), on the port after the last group's. */

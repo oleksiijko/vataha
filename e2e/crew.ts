@@ -386,7 +386,12 @@ export function core(request: APIRequestContext) {
  * `<name>-<width>-<theme>.png`. An optional anchor is scrolled into view at each size. Restores 1440 × 900 and the system
  * theme afterwards.
  */
-export async function shoot(page: Page, name: string, anchor?: Locator): Promise<void> {
+export async function shoot(
+  page: Page,
+  name: string,
+  anchor?: Locator,
+  prepare?: () => Promise<void>,
+): Promise<void> {
   const dir = process.env.VATAHA_SHOTS_DIR;
   if (!dir) return;
   for (const colorScheme of ["light", "dark"] as const) {
@@ -394,6 +399,7 @@ export async function shoot(page: Page, name: string, anchor?: Locator): Promise
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
       if (anchor) await anchor.scrollIntoViewIfNeeded();
+      if (prepare) await prepare();
       await page.waitForTimeout(200);
       await page.screenshot({
         path: join(dir, `${name}-${width}-${colorScheme}.png`),

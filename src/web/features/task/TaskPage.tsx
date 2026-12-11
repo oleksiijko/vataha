@@ -93,9 +93,15 @@ export function TaskChat({
           headline="Task not found"
           description="It may have been deleted, or the link is wrong."
           actions={[
-            <Button key="board" asChild>
-              <Link to="/board">Go to the board</Link>
-            </Button>,
+            onClose ? (
+              <Button key="back" onClick={onClose}>
+                Back
+              </Button>
+            ) : (
+              <Button key="board" asChild>
+                <Link to="/board">Go to the board</Link>
+              </Button>
+            ),
           ]}
         />
       </>
@@ -111,7 +117,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
   const agent = useAgent(task.agentId).data ?? null;
   const project = useProjects().data?.find((p) => p.id === task.projectId) ?? null;
   const engine = useEngines().data?.find((e) => e.id === agent?.engineId) ?? null;
-  const actions = useTaskActions(task);
+  const actions = useTaskActions(task, onClose);
 
   const fetchPage = useCallback(
     (before: number | undefined, signal: AbortSignal) =>

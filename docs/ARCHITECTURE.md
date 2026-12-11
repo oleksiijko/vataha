@@ -1449,14 +1449,27 @@ A stream is finished when `bun run check` (typecheck, lint, tests) passes, its
 behaviour is covered by tests against the fake engine, and — for UI — it has
 been opened in a browser in both themes and exercised by hand or by Playwright.
 
-### Implemented UI entry points (advisor-ui)
+### Implemented UI entry points
+
+- `/floor`: `web/features/floor/FloorPage.tsx` reads the current project's
+  tasks, rooms, agents and tips; `?flow=<id>` opens `ArrangeFloor`. `floor-model`
+  owns deterministic packing, desk state and room-message endpoints.
+  `FloorPlan` draws HTML rooms/desks and SVG lines; `use-floor-viewport` uses
+  native scroll, pointer pan/pinch and keyboard zoom. It stores no domain data.
+- `shared/flow-graph.ts` owns `blockAgentIds` and the control block `PORTS`,
+  moved from `core/flows/graph.ts` (which re-exports them for existing callers).
+  The Floor never imports a core module.
+- `web/features/board/BoardFloorSwitch.tsx` owns the per-project Board/Floor
+  preference. `/advisor?tip=<id>` focuses the exact tip row.
 
 - `web/features/board/TaskCard.tsx` exports `TaskSurface`, shared by the Board
   and Floor: hover facts, the context menu, task shortcuts and focus return.
 - `web/features/task/TaskPage.tsx` exports `TaskChat` for the page and
   `web/features/task/TaskSheet.tsx`. The sheet uses the same conversation,
-  composer, requests and inspector; Back closes the sheet.
-
+  composer, requests and inspector; Back closes the sheet. `useTaskActions`'s
+  optional `onDeleted` closes an embedding sheet instead of navigating away.
+  `TaskSheet` retains its opener through closing and accepts `onFocusLost` for
+  an opener removed by a live update.
 - `web/lib/guarded-action.ts` exports `useGuardedAction`: share its returned
   guard across competing writes to one object. `run(action, onError)` takes a
   synchronous ref lock before calling the async action, keeps it through error
@@ -1487,6 +1500,11 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
   and starts the real core with fake engines in a throwaway data directory.
   `e2e/advisor.core.spec.ts` exercises the UI against that core on the
   `core-advisor` port (`VATAHA_E2E_PORT + 600`).
+- `e2e/floor-server.ts` seeds earned Advisor history and 50 agents in 10 rooms
+  in temporary storage, then serves the real core with fake engines.
+  `e2e/floor.core.spec.ts` covers live state transitions, messages, tips, shared
+  task controls, Arrange writes/refusals, keyboard/touch, reduced motion and
+  measured frame time. Its group is `core-floor` (`VATAHA_E2E_PORT + 800`).
 
 ## 16. Advisor
 
@@ -1672,6 +1690,17 @@ It has two modes and no data of its own:
 Everything the floor shows or edits is also reachable from the board, the
 flow canvas and the keyboard; the floor is never the only way to do something.
 Motion respects `prefers-reduced-motion`.
+
+**As built (floor-ui).** `/floor` renders HTML and SVG, without a canvas
+library. Live rooms are the current core Room membership, filtered by project;
+flow child tasks participate through their actual rooms or the open area.
+It does not synthesize snapshot wings. Arrange uses saved block positions to
+order a deterministic packed plan, preserving the positions in every edit.
+Assignment and connection writes use `api.flows.update`, `expectedRevision`,
+`useGuardedAction` and `readAgain` after a 409. Agent/task tip markers open the
+matching Advisor row; block targets mark Arrange rooms. Live room targets need
+a core tip contract/rule. See DESIGN's Floor As built notes for interaction and
+Flows integration details.
 
 **Replay.** `GET /api/flow-runs/:id/replay?limit=&before=` returns one
 time-ordered list for a finished or running run: its `flow_events`, the
