@@ -602,8 +602,9 @@ The exact interfaces, with their contracts documented, live in
 Rules that keep the system predictable:
 
 - **One turn at a time per session.** A prompt sent while a turn runs is queued
-  (shown as "queued" in the chat) and sent when the turn ends — however it ends,
-  cancelled and failed included. The queue is first-in, first-out; wake digests
+  (shown as "queued" in the chat) and sent when the turn ends, including an
+  acknowledged failure or cancellation. Uncertain delivery holds the queue
+  for a Resend message or Discard message decision. The queue is first-in, first-out; wake digests
   for the same room waiting in the queue are merged into one. `stop` holds the
   queue: held prompts are sent first when the next prompt arrives.
   `beforeTurn(session, fresh)` runs while the prompt is still queued. Assembly
@@ -616,6 +617,18 @@ Rules that keep the system predictable:
   message, and hidden prompts survive a restart too. Enqueue and dispatch
   update the queue and chat/turn rows in the same transaction. The migration
   imports existing queued user messages in their original order.
+  Migration 081 gives each input a stable dispatch id and records `queued`,
+  `prepared` (turn created, input not sent) and `sending` states. Full input,
+  composed text blocks and the chat/turn links survive until a terminal engine
+  response is committed in the same transaction as the turn's result. Explicit
+  cancellation or Discard also authorizes removal. Boot offers each unsent,
+  unheld dispatch once, through the task runtime so writer, budget and landing gates
+  still apply. Stop-held input remains held. A sending row without a committed
+  response gets one durable review question; its answer is never sent to the
+  engine as a new prompt. Pending wake digests cannot alter uncertain input.
+  ACP v1 and the exec CLIs provide no durable idempotency/acceptance boundary.
+  A crash after send but before recording the response cannot safely be replayed
+  exactly once: Vataha retains the input and asks before retrying it.
 - **Both drivers follow the same session rules.** Stop holds the queue on an
   exec engine too; a turn the core left running is `interrupted` after a
   restart and the next prompt continues the CLI's own session; usage lands on
@@ -2489,7 +2502,8 @@ Rewritten history with no commits ahead records a closed typed refusal in one
 transaction, preserving the landed log and never queuing an empty landing.
 
 The shared consent contracts match the UI handoff: assembly PATCH requires
-`expectedRevision`, approval requires `landingId` and `partHead`, and both
+`expectedRevision`; dependency PATCH and Exclude require it too. Update from
+base requires both `expectedRevision` and `expectedTip`. Approval requires `landingId` and `partHead`, and both
 Finish ways require `expectedTip`. A stale value produces 409 with a sentence
 explaining what changed. A stale PATCH uses the shared sentence “This changed
 since you opened it. Reload to see the latest.” Preconditions are checked after any wait for the
@@ -2505,7 +2519,10 @@ dispatch wait for recovery. Running landings are interrupted and queued again;
 only a `MERGE_HEAD` equal to the persisted marker may be aborted. Foreign
 merges remain untouched. The integration folder is re-detached and unfinished
 finalization runs once; the non-waking room line and finalization marker share
-a transaction. Dependents are started after recovery settles.
+a transaction. Dependents are started after recovery settles. A dependent interrupted during
+workspace/session preparation resumes only if it has never created a turn.
+Recovery never treats a dispatch already running in this core as an uncertain
+send from the previous core.
 
 A crash after CAS is recognized only when the branch equals the **persisted
 checked candidate**, its first parent equals the saved verified tip, and its
@@ -2534,11 +2551,11 @@ owned commands, waits for workers and leaves interrupted work queued.
 | `GET /api/assemblies[/:id]`                                                              | `Assembly[]` / `Assembly`                                                                                                   |
 | `PATCH /api/assemblies/:id`                                                              | `{ expectedRevision, contract?, paused?, checksMode? }` → `Assembly`                                                        |
 | `GET /api/assemblies/:id/landings?before=&limit=`                                        | `{ landings, hasMore }`, newest id first                                                                                    |
-| `POST /api/assemblies/:id/update-base`                                                   | Queue a base landing → `Assembly`                                                                                           |
+| `POST /api/assemblies/:id/update-base`                                                   | `{ expectedRevision, expectedTip }` queues a base landing → `Assembly`                                                      |
 | `GET /api/assemblies/:id/finish`                                                         | `FinishPreview`: commit count and local/PR refusals plus PR draft                                                           |
 | `POST /api/assemblies/:id/finish`                                                        | `{ way: "merge", expectedTip }` → `Assembly`; `{ way: "pull_request", expectedTip, title?, body? }` → git-service `Task`    |
-| `PATCH /api/assemblies/:id/parts/:partId`                                                | `{ dependsOn }` → `Assembly`                                                                                                |
-| `POST /api/assemblies/:id/parts/:partId/{land,exclude,reland,adopt-branch,start-anyway}` | Explicit part action → `Assembly`                                                                                           |
+| `PATCH /api/assemblies/:id/parts/:partId`                                                | `{ expectedRevision, dependsOn }` → `Assembly`                                                                              |
+| `POST /api/assemblies/:id/parts/:partId/{land,exclude,reland,adopt-branch,start-anyway}` | Explicit part action → `Assembly`; Exclude requires `{ expectedRevision }`                                                  |
 | `POST /api/assemblies/:id/parts/:partId/approve`                                         | `{ landingId, partHead }` → `Assembly`                                                                                      |
 
 The public read contracts and event union are in `src/shared/contracts.ts`;

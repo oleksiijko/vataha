@@ -1,4 +1,4 @@
-import type { Assembly, AssemblyPatch, Task } from "@shared/contracts";
+import type { Assembly, AssemblyPatch, Task, UpdateAssemblyBase } from "@shared/contracts";
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -41,7 +41,7 @@ export function AssemblyPage({ task }: { task: Task }) {
   const partActions = usePartActions(task.id);
   const submitting = useRef(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
-  const [updatingBase, setUpdatingBase] = useState(false);
+  const [updatingBase, setUpdatingBase] = useState<UpdateAssemblyBase | null>(null);
   const actions = useTaskActions(task);
   const project = useProjects().data?.find((entry) => entry.id === task.projectId) ?? null;
   const [params, setParams] = useSearchParams();
@@ -59,9 +59,9 @@ export function AssemblyPage({ task }: { task: Task }) {
       { replace: true },
     );
   const mutation = useMutation({
-    mutationFn: (change: AssemblyPatch | "update-base") =>
-      change === "update-base"
-        ? api.assemblies.updateBase(task.id)
+    mutationFn: (change: AssemblyPatch | UpdateAssemblyBase) =>
+      "expectedTip" in change
+        ? api.assemblies.updateBase(task.id, change)
         : api.assemblies.update(task.id, change),
     onSuccess: (updated) => applyLocally({ t: "assembly.updated", assembly: updated }),
     onError: (error) => reloadAfterConflict(error, queryClient, {}),
@@ -120,7 +120,12 @@ export function AssemblyPage({ task }: { task: Task }) {
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={mutation.isPending}
-                onSelect={() => setUpdatingBase(true)}
+                onSelect={() =>
+                  setUpdatingBase({
+                    expectedRevision: assembly.revision,
+                    expectedTip: assembly.verifiedTip,
+                  })
+                }
               >
                 Update from {assembly.baseBranch}
               </DropdownMenuItem>
@@ -186,8 +191,10 @@ export function AssemblyPage({ task }: { task: Task }) {
       )}
       {assembly && (
         <ConfirmDialog
-          open={updatingBase}
-          onOpenChange={setUpdatingBase}
+          open={updatingBase !== null}
+          onOpenChange={(open) => {
+            if (!open) setUpdatingBase(null);
+          }}
           title={`Update from ${assembly.baseBranch}?`}
           confirmLabel={`Update from ${assembly.baseBranch}`}
           disabled={readOnly || mutation.isPending}
@@ -197,9 +204,9 @@ export function AssemblyPage({ task }: { task: Task }) {
             return true;
           }}
           onConfirm={async () => {
-            if (submitting.current) return;
+            if (submitting.current || !updatingBase) return;
             submitting.current = true;
-            await mutation.mutateAsync("update-base");
+            await mutation.mutateAsync(updatingBase);
           }}
         >
           <p>

@@ -197,6 +197,7 @@ for (const refused of [false, true])
     await page.route(`**/parts/${partId(0)}`, (route) => {
       expect(assemblyPartPatchSchema.parse(route.request().postDataJSON())).toEqual({
         dependsOn: [partId(1)],
+        expectedRevision: harness.fixture.assembly.revision,
       });
       if (refused)
         return route.fulfill({

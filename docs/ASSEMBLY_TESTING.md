@@ -30,9 +30,11 @@ Resume produces a real conflict. The fake ACP engine rereads a zod-validated
 `git-script:` fixture each turn, merges and resolves that conflict, then the
 UI approves the held dropped-line resolution. Exclude preserves already
 landed code, Update from base checks the combined tree, and Finish locally
-fast-forwards the original checkout. The check command reads an external
-flag file. This scenario intercepts no HTTP routes and scripts no production
-behavior. It also asserts non-waking room messages and captures both themes
+fast-forwards the original checkout. The check command reads and asserts the API, screen, retained API work and
+base-update files. A deliberately broken base update must fail without moving
+the verified tip before corrected content can land. This scenario intercepts no HTTP routes and scripts no production
+behavior. It also reads the test database to assert zero room-wake records and zero
+wake-origin turns, with real landing-origin turns as a positive control, and captures both themes
 at desktop and narrow widths.
 
 ## Binding design coverage
@@ -106,6 +108,46 @@ second, at the verified tip or a descendant. Six cases failed first: reverse
 order, descendants and unsupported parent arrangements. Octopus merges and
 merges with zero or two parents descending from the tip remain held. Both
 parent regions also retain real-git CRLF, diff3 and marker-size coverage.
+
+`sessions/dispatch-recovery.test.ts` runs actual child-process crashes before
+launch, inside launch extras, after spawning the fake ACP engine, after receipt
+and after acknowledgment. Three checkpoints lost the first held input before
+the fix. Receipt logs from the fake engine now prove automatic unsent recovery
+is offered once, acknowledged input is not replayed, and an ambiguous send is
+held through repeated recovery and manager reopening. Resend explicitly repeats
+that input; Discard sends only the next queued input. Both retain original
+hidden input and never send the decision itself to the agent. Migration 081
+adds the dispatch journal and backfills unique ids without releasing old queues;
+fresh/stepwise migration and foreign-key tests cover it.
+
+`assembly/landing-crash.test.ts` discovers the real successful part/base paths
+and terminates a separate process after each observed durable store write,
+outer transaction, merge, ref advance and folder detach. It reopens SQLite
+through the real core, verifies committed contents and checked status, checks
+one notification and dependency startup, then repeats recovery to prove no
+second landing or notification. The sweep exposed and now covers a dependent
+interrupted before its first turn. Separate real-git rename/rename and divergent
+submodule resolutions are held without changing the verified tip. The observed
+sweep covers 32 part checkpoints and 21 base checkpoints.
+
+Consent regressions reject missing revisions, stale dependency/exclusion/base
+requests, wrong base tips, and an Exclude whose revision changes while it waits.
+The stale route test compares the full database before/after refusal. Browser
+tests preserve the original confirmation snapshot across live changes, then
+capture new consent only after reopening, in both themes at 1440 and 390 px.
+The real-core startup test dispatches two saved hidden inputs once with no
+extra Continue prompt. A shutdown-before-send test retains prepared input.
+The after-spawn process crash also verifies that the original preamble reaches
+the resumed engine; an engine session id alone does not prove it was sent.
+
+The requested universal exactly-once replay is not implementable with the
+installed ACP v1 or exec drivers. SDK 2.14.0's `schema/v1/schema.unstable.json`
+defines `PromptRequest` without an idempotency key and `PromptResponse` only
+after completion. `engines/exec/exec-session.ts` passes input via argv/stdin
+without a deduplication protocol. There is no atomic transaction shared by
+SQLite and either engine. The after-send receipt proves work may have arrived
+despite no local acknowledgment. The safe recovery policy retains uncertain
+input for explicit Resend/Discard instead of claiming exactly-once delivery.
 
 Regressions were observed before fixes for copied/committed artifacts,
 shutdown/requeue, attempt reset and attention, reset history, notice durability,

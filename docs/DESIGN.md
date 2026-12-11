@@ -557,10 +557,18 @@ transaction and reject stale approval, finish and PATCH preconditions atomically
 with 409 and a sentence explaining what changed. `refusalReason` controls the
 offered recovery; prose is displayed without interpreting it.
 
+As built (assembly consent recovery): Exclude and Update from base retain the
+revision shown when their confirmation opened; Update also retains the verified
+tip. Live frames do not silently refresh that consent. A stale response remains
+in the shared confirmation, and reopening it captures the latest snapshot.
+Dependency removal sends the displayed revision. The existing layout and shared
+controls are unchanged.
+
 All views use the shared kit, theme tokens and visible keyboard focus. The
 Integration view, log, contract, diffs and dialogs fit at 390 px; the board
-retains its existing horizontal column scrolling. Browser coverage uses
-mocked assembly routes and injected frames until the landing engine exists.
+retains its existing horizontal column scrolling. Browser coverage combines
+parsed mock routes and live-frame regressions with a real-core fake-engine
+workflow that checks combined file contents, conflict approval and local finish.
 
 ### Rooms
 

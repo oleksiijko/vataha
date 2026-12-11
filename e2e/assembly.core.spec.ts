@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, type Page, test } from "@playwright/test";
+import { z } from "zod";
 import {
   agentSchema,
   assemblySchema,
@@ -31,13 +33,28 @@ test("real assembly: dependencies, conflict resolution, approval, exclusion, pau
   const api = core(request);
   const repo = tempDir("assembly-repo-");
   const controls = tempDir("assembly-controls-");
-  const flag = join(controls, "check-result");
   const checks = join(controls, "check-runs");
   const check = join(controls, "check.cjs");
-  writeFileSync(flag, "pass");
   writeFileSync(
     check,
-    `const fs = require('node:fs'); fs.appendFileSync(${JSON.stringify(checks)}, process.cwd() + '\\n'); process.exit(fs.readFileSync(${JSON.stringify(flag)}, 'utf8') === 'pass' ? 0 : 1);`,
+    `const fs = require('node:fs'); const assert = require('node:assert/strict');
+const read = (path) => fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : null;
+const files = Object.fromEntries(['api.ts', 'screen.ts', 'api-only.txt', 'base-update.txt'].map(path => [path, read(path)]));
+assert.match(files['api.ts'], /^export const route = '(base|from API|from Screen)';\\n(?:export const api = true;\\n)?$/);
+if (files['api-only.txt'] !== null) {
+  assert.equal(files['api-only.txt'], "Keep the API's landed work.\\n");
+  assert.ok(files['api.ts'].includes('export const api = true;'));
+}
+if (files['screen.ts'] !== null) {
+  assert.equal(files['screen.ts'], 'export const screen = true;\\n');
+  assert.ok(files['api-only.txt']);
+}
+if (files['base-update.txt'] !== null) {
+  assert.equal(files['base-update.txt'], 'New work on main.\\n');
+  assert.equal(files['api.ts'], "export const route = 'from Screen';\\nexport const api = true;\\n");
+  assert.ok(files['screen.ts']);
+}
+fs.appendFileSync(${JSON.stringify(checks)}, JSON.stringify({ cwd: process.cwd(), files }) + '\\n');`,
   );
   git(repo, "init", "-q", "-b", "main");
   git(repo, "config", "user.name", "E2E");
@@ -237,9 +254,25 @@ test("real assembly: dependencies, conflict resolution, approval, exclusion, pau
     expect(git(repo, "show", `${(await getAssembly()).verifiedTip}:api-only.txt`)).toBe(
       "Keep the API's landed work.",
     );
-    writeFileSync(join(repo, "base-update.txt"), "New work on main.\n");
+    writeFileSync(join(repo, "base-update.txt"), "Broken combined content.\n");
     git(repo, "add", "base-update.txt");
     git(repo, "commit", "-qm", "Advance the base");
+    const beforeBadBase = (await getAssembly()).verifiedTip;
+    await more(page, "Update from main");
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Update from main", exact: true })
+      .click();
+    await expect
+      .poll(
+        async () => (await landings()).landings.find((landing) => landing.kind === "base")?.status,
+        { timeout: 20_000 },
+      )
+      .toBe("checks_failed");
+    expect((await getAssembly()).verifiedTip).toBe(beforeBadBase);
+    writeFileSync(join(repo, "base-update.txt"), "New work on main.\n");
+    git(repo, "add", "base-update.txt");
+    git(repo, "commit", "-qm", "Fix the combined base content");
     await more(page, "Update from main");
     const dialog = page.getByRole("alertdialog", { name: "Update from main?", exact: true });
     await expect(dialog).toContainText(assembly.integrationBranch);
@@ -271,16 +304,55 @@ test("real assembly: dependencies, conflict resolution, approval, exclusion, pau
     expect(git(repo, "branch", "--show-current")).toBe("main");
     expect(git(repo, "status", "--porcelain")).toBe("");
     expect(readFileSync(join(repo, "screen.ts"), "utf8")).toContain("screen = true");
-    expect(readFileSync(checks, "utf8").trim().split(/\r?\n/).length).toBeGreaterThan(6);
+    const checked = readFileSync(checks, "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((line) =>
+        z
+          .object({ cwd: z.string(), files: z.record(z.string(), z.string().nullable()) })
+          .parse(JSON.parse(line)),
+      );
+    const combined = checked.filter((entry) => entry.cwd.includes("assembly-landings"));
+    expect(
+      combined.some(
+        (entry) =>
+          entry.files["api.ts"] === initialApi &&
+          entry.files["screen.ts"] === "export const screen = true;\n",
+      ),
+    ).toBe(true);
+    expect(combined.at(-1)?.files).toEqual({
+      "api.ts": "export const route = 'from Screen';\nexport const api = true;\n",
+      "screen.ts": "export const screen = true;\n",
+      "api-only.txt": "Keep the API's landed work.\n",
+      "base-update.txt": "New work on main.\n",
+    });
     const card = await api.getTask(assembly.taskId);
     const messages = roomMessagesPageSchema.parse(
       await api.call("GET", `/api/rooms/${card.roomId}/messages`),
     ).messages;
-    expect(
-      messages
-        .filter((message) => message.sender === "system")
-        .every((message) => message.mentions.length === 0),
-    ).toBe(true);
+    expect(messages.filter((message) => message.sender === "system").length).toBeGreaterThan(0);
+    const dataDir: unknown = info.project.metadata.dataDir;
+    if (typeof dataDir !== "string") throw new Error("Missing core data directory");
+    const db = new DatabaseSync(join(dataDir, "vataha.sqlite"), { readOnly: true });
+    try {
+      expect(db.prepare("SELECT id FROM room_wakes WHERE room_id=?").all(card.roomId)).toEqual([]);
+      expect(
+        db
+          .prepare(
+            "SELECT t.id FROM turns t JOIN sessions s ON s.id=t.session_id WHERE s.task_id IN (?,?) AND t.origin='wake'",
+          )
+          .all(a.taskId, b.taskId),
+      ).toEqual([]);
+      expect(
+        db
+          .prepare(
+            "SELECT t.id FROM turns t JOIN sessions s ON s.id=t.session_id WHERE s.task_id IN (?,?) AND t.origin='landing'",
+          )
+          .all(a.taskId, b.taskId).length,
+      ).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
       await expect

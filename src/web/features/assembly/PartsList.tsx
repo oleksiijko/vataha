@@ -53,6 +53,7 @@ export function PartsList({
           <PartRow
             key={part.taskId}
             part={part}
+            revision={assembly.revision}
             actions={actions}
             tasks={tasks}
             readOnly={readOnly}
@@ -66,12 +67,14 @@ export function PartsList({
 
 function PartRow({
   part,
+  revision,
   actions,
   tasks,
   readOnly,
   restoreFocus,
 }: {
   part: AssemblyPart;
+  revision: number;
   actions: PartActions;
   tasks: Task[];
   readOnly: boolean;
@@ -80,7 +83,7 @@ function PartRow({
   const task = tasks.find((entry) => entry.id === part.taskId);
   const title = task?.title ?? part.lastLanding?.partTitle ?? "Removed part";
   const name = (id: string) => tasks.find((entry) => entry.id === id)?.title ?? "Removed part";
-  const [excluding, setExcluding] = useState(false);
+  const [excluding, setExcluding] = useState<number | null>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const [acknowledged, setAcknowledged] = useState<string | null>(null);
   const consentKey = `${part.lastLanding?.id}:${part.lastLanding?.revision}:${part.lastLanding?.partHead}`;
@@ -152,7 +155,7 @@ function PartRow({
                   Adopt branch
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem disabled={busy} onSelect={() => setExcluding(true)}>
+              <DropdownMenuItem disabled={busy} onSelect={() => setExcluding(revision)}>
                 Exclude part…
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -178,6 +181,7 @@ function PartRow({
                   disabled={busy}
                   onClick={() =>
                     void perform({
+                      expectedRevision: revision,
                       dependsOn: part.dependsOn.filter((id) => id !== dependency.taskId),
                     })
                   }
@@ -253,14 +257,16 @@ function PartRow({
           )}
         </Callout>
       )}
-      {Boolean(actionState?.error) && !excluding && (
+      {Boolean(actionState?.error) && excluding === null && (
         <div role="alert" className="text-ui text-danger-foreground">
           <FailureMessage failure={describeFailure(actionState?.error)} />
         </div>
       )}
       <ConfirmDialog
-        open={excluding}
-        onOpenChange={setExcluding}
+        open={excluding !== null}
+        onOpenChange={(open) => {
+          if (!open) setExcluding(null);
+        }}
         title={`Exclude ${title}?`}
         confirmLabel="Exclude part"
         onFocusLost={() => {
@@ -271,7 +277,8 @@ function PartRow({
           return restoreFocus();
         }}
         onConfirm={async () => {
-          const result = await perform("exclude");
+          if (excluding === null) return;
+          const result = await perform({ exclude: { expectedRevision: excluding } });
           if (!result.ok) throw result.error;
         }}
       >

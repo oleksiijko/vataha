@@ -7,7 +7,9 @@ import {
   errorBodySchema,
   finishAssemblySchema,
   stateSchema,
+  updateAssemblyBaseSchema,
 } from "../src/shared/contracts";
+import { revisionInputSchema } from "../src/shared/revision";
 import {
   ASSEMBLY_ID,
   assemblyFixture,
@@ -601,3 +603,86 @@ test("split creation clears only its successful draft", async ({ page }) => {
     "",
   );
 });
+
+for (const theme of ["light", "dark"] as const) {
+  for (const action of ["exclude", "update-base"] as const) {
+    test(`${theme}: ${action} sends the opened consent snapshot after a live update`, async ({
+      page,
+    }) => {
+      const h = await serveAssembly(page, assemblyFixture(["unlanded"]));
+      const reviewed = {
+        expectedRevision: h.fixture.assembly.revision,
+        expectedTip: h.fixture.assembly.verifiedTip,
+      };
+      let sent: unknown;
+      const path = action === "exclude" ? `parts/${partId(0)}/exclude` : "update-base";
+      await page.route(`**/assemblies/${ASSEMBLY_ID}/${path}`, (route) => {
+        sent = (action === "exclude" ? revisionInputSchema : updateAssemblyBaseSchema).parse(
+          route.request().postDataJSON(),
+        );
+        return route.fulfill({
+          status: 409,
+          json: { error: "This changed since you opened it. Reload to see the latest." },
+        });
+      });
+      await h.open(undefined, theme);
+      await expect
+        .poll(() => page.locator("html").evaluate((element) => element.classList.contains("dark")))
+        .toBe(theme === "dark");
+      if (action === "exclude") await partMenu(page, "Exclude part…");
+      else await more(page, "Update from main");
+      const dialog = page.getByRole("alertdialog");
+      h.send({
+        t: "assembly.updated",
+        assembly: h.update({
+          contract: "Changed during confirmation",
+          verifiedTip: "b".repeat(40),
+        }),
+      });
+      await expect(page.locator('[aria-labelledby="verified-tip"]')).toContainText("bbbbbbb");
+      await dialog
+        .getByRole("button", {
+          name: action === "exclude" ? "Exclude part" : "Update from main",
+          exact: true,
+        })
+        .click();
+      await expect(dialog).toContainText("This changed since you opened it.");
+      expect(sent).toEqual(
+        action === "exclude" ? { expectedRevision: reviewed.expectedRevision } : reviewed,
+      );
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        await expect(dialog).toBeVisible();
+        await expect
+          .poll(() => dialog.evaluate((element) => element.scrollWidth <= element.clientWidth))
+          .toBe(true);
+        await page.screenshot({
+          path: test.info().outputPath(`consent-${action}-${theme}-${width}.png`),
+          animations: "disabled",
+          scale: "css",
+        });
+      }
+
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      if (action === "exclude") await partMenu(page, "Exclude part…");
+      else await more(page, "Update from main");
+      await dialog
+        .getByRole("button", {
+          name: action === "exclude" ? "Exclude part" : "Update from main",
+          exact: true,
+        })
+        .click();
+      await expect
+        .poll(() => sent)
+        .toEqual(
+          action === "exclude"
+            ? { expectedRevision: h.fixture.assembly.revision }
+            : {
+                expectedRevision: h.fixture.assembly.revision,
+                expectedTip: h.fixture.assembly.verifiedTip,
+              },
+        );
+    });
+  }
+}

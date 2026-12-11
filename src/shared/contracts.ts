@@ -9,7 +9,7 @@ import { dependencyCycle } from "./assembly";
 import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "./hidden-chars";
 import { ID_PATTERN } from "./ids";
 import * as L from "./limits";
-import { revisionSchema } from "./revision";
+import { revisionInputSchema, revisionSchema } from "./revision";
 
 // ─── Building blocks ─────────────────────────────────────────────────────────────────────
 
@@ -2044,10 +2044,16 @@ export const approveAssemblyPartSchema = z.object({
 export type ApproveAssemblyPart = z.infer<typeof approveAssemblyPartSchema>;
 
 /** `PATCH /api/assemblies/:id/parts/:partId`: "Remove dependency" sends the rest. */
-export const assemblyPartPatchSchema = z.object({
+export const assemblyPartPatchSchema = revisionInputSchema.extend({
   dependsOn: z.array(idSchema).max(L.ASSEMBLY_PARTS_MAX),
 });
 export type AssemblyPartPatch = z.infer<typeof assemblyPartPatchSchema>;
+
+/** `POST /api/assemblies/:id/update-base`: the snapshot the user reviewed. */
+export const updateAssemblyBaseSchema = revisionInputSchema.extend({
+  expectedTip: z.string().min(1),
+});
+export type UpdateAssemblyBase = z.infer<typeof updateAssemblyBaseSchema>;
 
 /** `before` is a landing id; pages go backwards from the newest landing. */
 export const landingsQuerySchema = pageQuery(z.coerce.number().int().positive());

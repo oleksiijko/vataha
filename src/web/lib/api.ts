@@ -75,6 +75,7 @@ import {
   type TaskPatch,
   taskSchema,
   type UnsavedWork,
+  type UpdateAssemblyBase,
   unsavedWorkSchema,
 } from "@shared/contracts";
 import { z } from "zod";
@@ -220,8 +221,8 @@ export const api = {
         landingsPageSchema,
         { signal },
       ),
-    updateBase: (assemblyId: string) =>
-      request("POST", `/api/assemblies/${id(assemblyId)}/update-base`, assemblySchema),
+    updateBase: (assemblyId: string, body: UpdateAssemblyBase) =>
+      request("POST", `/api/assemblies/${id(assemblyId)}/update-base`, assemblySchema, { body }),
     previewFinish: (assemblyId: string, signal?: AbortSignal) =>
       request("GET", `/api/assemblies/${id(assemblyId)}/finish`, finishPreviewSchema, { signal }),
     finish: (assemblyId: string, body: FinishAssembly) =>
@@ -234,12 +235,23 @@ export const api = {
     partAction: (
       assemblyId: string,
       partId: string,
-      action: "land" | "exclude" | "reland" | "adopt-branch" | "start-anyway",
+      action: "land" | "reland" | "adopt-branch" | "start-anyway",
     ) =>
       request(
         "POST",
         `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/${action}`,
         assemblySchema,
+      ),
+    excludePart: (
+      assemblyId: string,
+      partId: string,
+      body: Pick<AssemblyPatch, "expectedRevision">,
+    ) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/exclude`,
+        assemblySchema,
+        { body },
       ),
     approvePart: (assemblyId: string, partId: string, body: ApproveAssemblyPart) =>
       request(

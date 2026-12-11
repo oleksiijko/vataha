@@ -6,7 +6,9 @@ import {
   idSchema,
   landingsQuerySchema,
   newAssemblySchema,
+  updateAssemblyBaseSchema,
 } from "@shared/contracts";
+import { revisionInputSchema } from "@shared/revision";
 import type { Db } from "../db/db";
 import { pageLandings } from "../db/rows";
 import {
@@ -35,7 +37,6 @@ export function assemblyRoutes({
 }): RouteModule {
   const partActions = {
     land: assemblies.land,
-    exclude: assemblies.exclude,
     reland: assemblies.reland,
     "adopt-branch": assemblies.adoptBranch,
     "start-anyway": assemblies.startAnyway,
@@ -74,7 +75,10 @@ export function assemblyRoutes({
       method: "POST",
       path: "/api/assemblies/:id/update-base",
       waits: true,
-      handler: async ({ params }) => json(await assemblies.updateBase(id(params.id))),
+      handler: async ({ req, params }) =>
+        json(
+          await assemblies.updateBase(id(params.id), await readBody(req, updateAssemblyBaseSchema)),
+        ),
     },
     {
       method: "GET",
@@ -111,6 +115,19 @@ export function assemblyRoutes({
             id(params.id),
             id(params.partId),
             await readBody(req, assemblyPartPatchSchema),
+          ),
+        ),
+    },
+    {
+      method: "POST",
+      path: "/api/assemblies/:id/parts/:partId/exclude",
+      waits: true,
+      handler: async ({ req, params }) =>
+        json(
+          await assemblies.exclude(
+            id(params.id),
+            id(params.partId),
+            await readBody(req, revisionInputSchema),
           ),
         ),
     },

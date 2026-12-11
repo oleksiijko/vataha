@@ -3,6 +3,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProjectConfigView } from "@shared/config";
 import type { Agent, Assembly, Project, Task } from "@shared/contracts";
+import { newId } from "@shared/ids";
+import { openDatabase } from "../db/db";
 import { getTask, getTaskSession, listItems, listTasks } from "../db/rows";
 import { fakeEngine, fakeExecEngine } from "../engines/registry";
 import type { ServiceContext } from "../main";
@@ -46,6 +48,47 @@ test("assembly edits require the revision the user reviewed and reject stale edi
   expect(current.checksMode).toBe("combined");
 });
 
+test("dependencies, Exclude and Update from base reject missing or stale consent without writes", async () => {
+  const h = await harness();
+  const assembly = await h.create();
+  const [a, b] = assembly.parts;
+  if (!a || !b) throw new Error("Missing parts");
+  const root = `/api/assemblies/${assembly.taskId}`;
+  const changed = await h.call<Assembly>("PATCH", `${root}/parts/${b.taskId}`, {
+    dependsOn: [],
+    expectedRevision: assembly.revision,
+  });
+  const before = h.core.db.serialize();
+  const requests = [
+    { method: "PATCH", path: `${root}/parts/${b.taskId}`, body: { dependsOn: [a.taskId] } },
+    { method: "POST", path: `${root}/parts/${a.taskId}/exclude`, body: {} },
+    { method: "POST", path: `${root}/update-base`, body: { expectedTip: changed.verifiedTip } },
+  ];
+  for (const request of requests) {
+    await h.call(request.method, request.path, request.body, 400);
+    await h.call(
+      request.method,
+      request.path,
+      {
+        ...request.body,
+        expectedRevision: assembly.revision,
+      },
+      409,
+    );
+    expect(h.core.db.serialize()).toEqual(before);
+  }
+  await h.call(
+    "POST",
+    `${root}/update-base`,
+    {
+      expectedRevision: changed.revision,
+      expectedTip: "wrong-tip",
+    },
+    409,
+  );
+  expect(h.core.db.serialize()).toEqual(before);
+});
+
 test("both Finish ways require the verified tip the user reviewed", async () => {
   const h = await harness();
   const assembly = await h.create();
@@ -70,7 +113,9 @@ test("PR Finish delegates the reviewed draft and base to git and returns current
   const h = await harness();
   const assembly = await h.create();
   for (const part of assembly.parts)
-    await h.core.services.assemblies.exclude(assembly.taskId, part.taskId);
+    await h.core.services.assemblies.exclude(assembly.taskId, part.taskId, {
+      expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
+    });
   const draft = spyOn(h.core.services.git, "draft").mockResolvedValue({
     title: "Git draft",
     body: "Git body",
@@ -260,6 +305,47 @@ test("creation copies files and runs setup before checking the detached integrat
   );
 });
 
+test("core startup dispatches held input once without an extra Continue prompt", async () => {
+  const h = await harness(true);
+  const assembly = await h.create({
+    start: true,
+    parts: [{ ref: "a", prompt: "echo-prompt" }],
+  });
+  const partId = assembly.parts[0]?.taskId ?? "";
+  await until(() => getTask(h.core.db, partId)?.status === "review");
+  await h.core.services.assemblies.idle();
+  const session = getTaskSession(h.core.db, partId);
+  if (!session) throw new Error("Missing session");
+  await h.core.stop();
+  cleanups.pop();
+  cleanups.push(async () => {
+    rmSync(h.core.config.dataDir, { recursive: true, force: true });
+    rmSync(h.repo, { recursive: true, force: true });
+  });
+  const db = openDatabase(h.core.config.dataDir);
+  const texts = ["echo-prompt\nFIRST_RECOVERED", "echo-prompt\nSECOND_RECOVERED"];
+  try {
+    db.query("UPDATE tasks SET status='working',attention=NULL WHERE id=?1").run(partId);
+    for (const text of texts)
+      db.query(
+        "INSERT INTO session_prompts(session_id,input,dispatch_id,held) VALUES (?1,?2,?3,0)",
+      ).run(session.id, JSON.stringify({ text, shown: null, origin: "landing" }), newId());
+  } finally {
+    db.close();
+  }
+  const restarted = await startTestCore({ dataDir: h.core.config.dataDir });
+  cleanups.push(() => restarted.stop());
+  await until(() => getTask(restarted.db, partId)?.status === "review");
+  const turns = restarted.db.query("SELECT id FROM turns WHERE session_id=?1").all(session.id);
+  expect(turns).toHaveLength(3);
+  const replies = listItems(restarted.db, session.id, { limit: 100 })
+    .items.filter((item) => item.kind === "agent_message")
+    .map((item) => item.text);
+  for (const text of texts) expect(replies.filter((reply) => reply.includes(text))).toHaveLength(1);
+  expect(restarted.services.sessions.queuedTexts(session.id)).toEqual([]);
+  expect(restarted.db.query("SELECT id FROM session_prompts").all()).toEqual([]);
+}, 20_000);
+
 test("core startup reopens the database and completes a landing interrupted after CAS", async () => {
   const h = await harness();
   const assembly = await h.create();
@@ -365,7 +451,10 @@ test("approved action routes expose dependencies, pause, pagination and the git 
     paused: true,
     contract: "New contract",
   });
-  await h.call("POST", `/api/assemblies/${a.taskId}/update-base`, {});
+  await h.call("POST", `/api/assemblies/${a.taskId}/update-base`, {
+    expectedRevision: h.core.services.assemblies.get(a.taskId).revision,
+    expectedTip: a.verifiedTip,
+  });
   const page = await h.call<{ landings: { status: string }[] }>(
     "GET",
     `/api/assemblies/${a.taskId}/landings?limit=1`,
@@ -373,9 +462,12 @@ test("approved action routes expose dependencies, pause, pagination and the git 
   expect(page.landings[0]?.status).toBe("queued");
   await h.call("PATCH", `/api/assemblies/${a.taskId}/parts/${a.parts[1]?.taskId}`, {
     dependsOn: [],
+    expectedRevision: h.core.services.assemblies.get(a.taskId).revision,
   });
   for (const p of a.parts)
-    await h.call("POST", `/api/assemblies/${a.taskId}/parts/${p.taskId}/exclude`, {});
+    await h.call("POST", `/api/assemblies/${a.taskId}/parts/${p.taskId}/exclude`, {
+      expectedRevision: h.core.services.assemblies.get(a.taskId).revision,
+    });
   await h.call("PATCH", `/api/assemblies/${a.taskId}`, {
     expectedRevision: h.core.services.assemblies.get(a.taskId).revision,
     paused: false,

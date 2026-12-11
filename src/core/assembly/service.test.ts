@@ -1,182 +1,21 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Assembly, Landing, Project } from "@shared/contracts";
-import { newId } from "@shared/ids";
+import type { Assembly, Landing } from "@shared/contracts";
 import { OVERLAP_MAX_TASKS } from "@shared/limits";
 import { overlapMetric } from "../advisor/metrics";
-import { createBus } from "../bus";
-import { defaultSettings } from "../config/project-file";
-import { openDatabase } from "../db/db";
-import {
-  agentToRow,
-  assemblyRecordToRow,
-  getTask,
-  getTaskSession,
-  insertRow,
-  pageLandings,
-  partRecordToRow,
-  projectToRow,
-} from "../db/rows";
-import { createEngineRegistry, fakeEngine } from "../engines/registry";
-import { createRoomService } from "../rooms/rooms";
-import { createFakeSessions } from "../tasks/fake-sessions";
-import { createTaskService } from "../tasks/tasks";
-import { makeTempDir } from "../testing";
+import { getTask, getTaskSession } from "../db/rows";
 import { git as gitCommand, gitOk, headOf } from "../workspaces/git";
 import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
 import * as assemblyGit from "./git";
 import { abortMerge, detachAt, landingCommit, mergingCommit, treeOf } from "./git";
-import { createAssemblyService } from "./service";
 import { assemblyStore } from "./store";
 
-const cleanups: Array<() => Promise<void>> = [];
+import { cleanups, harness } from "./testing";
+
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-
-async function harness(checkCommand: string | null = null, copyFiles: string[] = []) {
-  const dataDir = makeTempDir();
-  const repo = await makeRepo({ "api.ts": "export const routes = ['/health'];\n" });
-  const db = openDatabase(dataDir);
-  const bus = createBus();
-  const sessions = createFakeSessions(db, bus);
-  const engines = createEngineRegistry({ db, bus, builtins: [fakeEngine()] });
-  const now = Date.now();
-  const project = {
-    id: newId(),
-    name: "app",
-    path: repo,
-    setupCommand: null,
-    checkCommand,
-    createdAt: now,
-  };
-  const agent = {
-    id: newId(),
-    name: "Builder",
-    engineId: "fake",
-    model: null,
-    engineMode: null,
-    autonomy: "free" as const,
-    instructions: "",
-    color: "blue" as const,
-    createdAt: now,
-    updatedAt: now,
-  };
-  insertRow(db, "projects", projectToRow(project));
-  insertRow(db, "agents", agentToRow(agent));
-  const settingsFor = (p: Project) => ({ ...defaultSettings(p), copyFiles });
-  const tasks = createTaskService({ db, bus, sessions, dataDir, settingsFor });
-  const rooms = createRoomService({ db, bus, sessions, tasks });
-  let service = createAssemblyService({ db, bus, tasks, rooms, dataDir, engines, settingsFor });
-  tasks.attachAssembly(service);
-  const room = rooms.create("Integration");
-  const card = await tasks.create({
-    projectId: project.id,
-    prompt: "A feature",
-    kind: "assembly",
-    baseRef: "main",
-    roomId: room.id,
-  });
-  await tasks.ensureWorkspace(card.id);
-  const saved = getTask(db, card.id);
-  if (!saved?.worktreePath || !saved.baseSha) throw new Error("Missing assembly workspace");
-  const initialTip = saved.baseSha;
-  await detachAt(saved.worktreePath, saved.baseSha);
-  insertRow(
-    db,
-    "assemblies",
-    assemblyRecordToRow({
-      revision: 0,
-      taskId: card.id,
-      verifiedTip: saved.baseSha,
-      contract: "Keep both routes",
-      contractUpdatedAt: now,
-      paused: false,
-      checksMode: "combined",
-      tipCheck: { status: "passed", sha: saved.baseSha, summary: null, at: now },
-      removedParts: {},
-      updatedAt: now,
-    }),
-  );
-  async function newPart(title: string, dependsOn: string[] = []) {
-    const task = await tasks.create({
-      projectId: project.id,
-      agentId: agent.id,
-      title,
-      prompt: title,
-      parentTaskId: card.id,
-      ownWorktreeFrom: initialTip,
-    });
-    insertRow(
-      db,
-      "assembly_parts",
-      partRecordToRow({
-        taskId: task.id,
-        dependsOn,
-        landedSha: null,
-        lastSyncedTip: initialTip,
-        checkOutputs: [],
-        excluded: false,
-        attempts: 0,
-        pendingCommits: 0,
-        commitAsked: false,
-        merging: null,
-        approvedMerges: [],
-        nextPromptLines: [],
-        contractSeenAt: null,
-      }),
-    );
-    rooms.addMember(room.id, task.id);
-    return task;
-  }
-  async function part(title: string) {
-    const task = await newPart(title);
-    await tasks.start(task.id);
-    const started = getTask(db, task.id);
-    const session = getTaskSession(db, task.id);
-    if (!started?.worktreePath || !session) throw new Error("Part did not start");
-    sessions.finish(session.id, "cancelled");
-    return { ...started, worktreePath: started.worktreePath, sessionId: session.id };
-  }
-  cleanups.push(async () => {
-    await service.dispose();
-    rooms.dispose();
-    await tasks.dispose();
-    await sessions.stopAll();
-    db.close();
-    rmSync(dataDir, { recursive: true, force: true });
-    rmSync(repo, { recursive: true, force: true });
-  });
-  return {
-    db,
-    bus,
-    tasks,
-    sessions,
-    get service() {
-      return service;
-    },
-    async restart() {
-      await service.dispose();
-      service = createAssemblyService({ db, bus, tasks, rooms, dataDir, engines, settingsFor });
-      tasks.attachAssembly(service);
-      await service.recover();
-      await service.idle();
-    },
-    dataDir,
-    project,
-    rooms,
-    repo,
-    card: saved,
-    part,
-    newPart,
-    log: () => pageLandings(db, card.id, { limit: 100 }).landings,
-    async land(id: string) {
-      await service.land(card.id, id);
-      await service.idle();
-    },
-  };
-}
 
 test("a failed combined check leaves the branch and the part intact, and re-landing keeps its work (t1b)", async () => {
   const h = await harness(bunLine("if (!require('fs').existsSync('.gitignore')) process.exit(1)"));
@@ -383,7 +222,7 @@ test("pause holds landings and lazy sync; excluding a landed part keeps its code
   });
   await h.service.idle();
   expect(h.log()[0]?.status).toBe("landed");
-  await h.service.exclude(h.card.id, p.id);
+  await h.service.exclude(h.card.id, p.id, { expectedRevision: h.service.get(h.card.id).revision });
   writeFiles(p.worktreePath, { "new.ts": "not landed\n" });
   await commitAll(p.worktreePath, "More work");
   await expect(h.land(p.id)).rejects.toThrow("excluded");
@@ -403,9 +242,12 @@ test("a dependent starts from the verified tip; removed dependencies block until
   expect(getTask(h.db, b.id)?.baseSha).toBe(tip);
   expect(await headOf(getTask(h.db, b.id)?.worktreePath ?? "")).toBe(tip);
   const c = await h.newPart("Docs", [a.id]);
-  await h.service.exclude(h.card.id, a.id);
+  await h.service.exclude(h.card.id, a.id, { expectedRevision: h.service.get(h.card.id).revision });
   expect(() => h.tasks.begin(c.id)).toThrow("Blocked");
-  await h.service.updatePart(h.card.id, c.id, { dependsOn: [] });
+  await h.service.updatePart(h.card.id, c.id, {
+    dependsOn: [],
+    expectedRevision: h.service.get(h.card.id).revision,
+  });
   await h.tasks.start(c.id);
   expect(getTask(h.db, c.id)?.status).toBe("working");
 });
@@ -454,13 +296,19 @@ test("a failed base update keeps the coworker's commit, then a passing retry can
   const coworker = await commitAll(h.repo, "Coworker");
   expect((await h.service.finishPreview(h.card.id)).merge.blocked).toContain("Update from base");
   const control = controlledCheck(h, "fail");
-  await h.service.updateBase(h.card.id);
+  await h.service.updateBase(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    expectedTip: h.service.get(h.card.id).verifiedTip,
+  });
   await h.service.idle();
   expect(h.log()[0]?.status).toBe("checks_failed");
   expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
   expect(await headOf(h.repo)).toBe(coworker);
   control.set("pass");
-  await h.service.updateBase(h.card.id);
+  await h.service.updateBase(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    expectedTip: h.service.get(h.card.id).verifiedTip,
+  });
   await h.service.idle();
   await h.service.finish(h.card.id, {
     way: "merge",
@@ -726,6 +574,76 @@ for (const mode of [
     expect(existsSync(converted)).toBe(false);
   });
 }
+
+test("a rename/rename resolution that removes the integrated path is held", async () => {
+  const h = await harness();
+  const a = await h.part("Integrated rename");
+  const b = await h.part("Part rename");
+  await gitOk(a.worktreePath, ["mv", "api.ts", "integrated.ts"]);
+  await commitAll(a.worktreePath, "Rename integrated API");
+  await gitOk(b.worktreePath, ["mv", "api.ts", "own.ts"]);
+  await commitAll(b.worktreePath, "Rename own API");
+  await h.land(a.id);
+  const tip = h.service.get(h.card.id).verifiedTip;
+  expect((await gitCommand(b.worktreePath, ["merge", "--no-edit", tip])).exitCode).toBe(1);
+  await gitOk(b.worktreePath, ["rm", "--", "api.ts", "integrated.ts"]);
+  await commitAll(b.worktreePath, "Resolve by keeping only own rename");
+  await h.land(b.id);
+  expect(h.log()[0]).toMatchObject({
+    status: "held_resolution",
+    detail: "This conflict can't be checked automatically — review it",
+  });
+  expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+  expect(await gitOk(h.repo, ["show", `${tip}:integrated.ts`])).toContain("/health");
+  expect(getTask(h.db, b.id)?.attention?.kind).toBe("landing");
+});
+
+test("a divergent submodule resolution that drops the integrated commit is held", async () => {
+  const h = await harness();
+  const library = await makeRepo({ "version.txt": "one\n" });
+  cleanups.push(async () => rmSync(library, { recursive: true, force: true }));
+  const one = await headOf(library);
+  if (!one) throw new Error("Missing library commit");
+  writeFiles(library, { "version.txt": "integrated\n" });
+  const integrated = await commitAll(library, "Integrated library change");
+  await gitOk(library, ["checkout", "--detach", one]);
+  writeFiles(library, { "version.txt": "own\n" });
+  const own = await commitAll(library, "Own library change");
+  const prime = (folder: string) =>
+    gitOk(library, ["worktree", "add", "--detach", join(folder, "lib"), one]);
+  const seed = await h.part("Seed library");
+  await prime(seed.worktreePath);
+  await prime(h.card.worktreePath ?? "");
+  writeFiles(seed.worktreePath, {
+    ".gitmodules": `[submodule "lib"]\n\tpath = lib\n\turl = ${JSON.stringify(library.replaceAll("\\", "/"))}\n`,
+  });
+  await commitAll(seed.worktreePath, "Add library");
+  await h.land(seed.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  const a = await h.part("Integrated library");
+  const b = await h.part("Own library");
+  await prime(a.worktreePath);
+  await prime(b.worktreePath);
+  await gitOk(join(a.worktreePath, "lib"), ["checkout", "--detach", integrated]);
+  await commitAll(a.worktreePath, "Bump integrated library");
+  await gitOk(join(b.worktreePath, "lib"), ["checkout", "--detach", own]);
+  await commitAll(b.worktreePath, "Bump own library");
+  await h.land(a.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  const tip = h.service.get(h.card.id).verifiedTip;
+  expect((await gitCommand(b.worktreePath, ["merge", "--no-edit", tip])).exitCode).toBe(1);
+  await commitAll(b.worktreePath, "Resolve with own library only");
+  await h.land(b.id);
+  expect(h.log()[0]).toMatchObject({
+    status: "held_resolution",
+    detail: "This conflict can't be checked automatically — review it",
+  });
+  expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+  expect((await gitOk(h.repo, ["ls-tree", tip, "lib"])).trim()).toBe(
+    `160000 commit ${integrated}\tlib`,
+  );
+  expect(getTask(h.db, b.id)?.attention?.kind).toBe("landing");
+}, 20_000);
 
 for (const parent of ["first", "second"] as const) {
   for (const ancestor of ["tip", "descendant"] as const) {
@@ -1460,13 +1378,42 @@ test("task and dependency changes version assembly snapshots before any later an
   expect(excluded.revision).toBeGreaterThan(working.revision);
 });
 
+test("Exclude revalidates consent after waiting for a landing", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "new.ts": "new\n" });
+  await commitAll(p.worktreePath, "New work");
+  const check = controlledCheck(h, "wait");
+  await h.service.land(h.card.id, p.id);
+  await until(() => check.runs() === 1);
+  const reviewed = h.service.get(h.card.id);
+  const result = h.service.exclude(h.card.id, p.id, { expectedRevision: reviewed.revision }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  try {
+    await h.service.update(h.card.id, {
+      expectedRevision: reviewed.revision,
+      contract: "Newer contract",
+    });
+  } finally {
+    check.set("pass");
+  }
+  expect(await result).toMatchObject({ status: 409 });
+  await h.service.idle();
+  expect(h.service.get(h.card.id).parts[0]?.excluded).toBe(false);
+  expect(h.log()[0]?.status).toBe("landed");
+});
+
 test("assembly frames carry the final revision after updating the card", async () => {
   const h = await harness();
   const p = await h.part("API");
   const frames: Assembly[] = [];
   const off = h.bus.on("assembly.updated", ({ assembly }) => frames.push(assembly));
   try {
-    const result = await h.service.exclude(h.card.id, p.id);
+    const result = await h.service.exclude(h.card.id, p.id, {
+      expectedRevision: h.service.get(h.card.id).revision,
+    });
     expect(frames.at(-1)).toEqual(result);
   } finally {
     off();

@@ -14,6 +14,7 @@ import type {
   Project,
   Session,
   Task,
+  UpdateAssemblyBase,
 } from "@shared/contracts";
 import { CHECK_OUTPUT_TAIL_BYTES, LANDING_ATTEMPTS, PULL_REQUEST_BODY_MAX } from "@shared/limits";
 import { overlapMetric } from "../advisor/metrics";
@@ -21,6 +22,7 @@ import type { Bus } from "../bus";
 import { planCopies } from "../config/copy-files";
 import { defaultSettings } from "../config/project-file";
 import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import {
   type AssemblyRecord,
   getAgent,
@@ -999,10 +1001,20 @@ export function createAssemblyService(deps: AssemblyDeps) {
       store.saveWorkspace(assemblyId, { ...workspace, startRequested: false });
     for (const part of get(assemblyId).parts) {
       const task = getTask(db, part.taskId);
+      // A crash can interrupt workspace/session preparation before the first turn exists.
+      // Resume that start; a part that actually ran still needs an explicit retry decision.
+      const interruptedStart =
+        task?.status === "needs_you" &&
+        task.attention?.kind === "interrupted" &&
+        !db
+          .query(
+            "SELECT 1 FROM turns t JOIN sessions s ON s.id=t.session_id WHERE s.task_id=?1 LIMIT 1",
+          )
+          .get(task.id);
       if (
         !task ||
         task.archivedAt !== null ||
-        task.status !== "todo" ||
+        (task.status !== "todo" && !interruptedStart) ||
         part.excluded ||
         (part.dependsOn.length === 0 && !workspace.startRequested) ||
         part.waitingFor.length > 0 ||
@@ -1010,7 +1022,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
       )
         continue;
       try {
-        await tasks.begin(task.id).done;
+        await (interruptedStart ? tasks.beginResume(task.id) : tasks.begin(task.id)).done;
       } catch (error) {
         hold(task.id, `The dependent part could not start: ${messageOf(error)}`);
       }
@@ -1106,26 +1118,39 @@ export function createAssemblyService(deps: AssemblyDeps) {
       throw refusal("The assembly is archived or is being removed.");
   }
 
+  function requireConsent(
+    id: string,
+    input: Pick<AssemblyPatch, "expectedRevision"> & { expectedTip?: string },
+  ): void {
+    requireOpen(id);
+    const current = store.assembly(id);
+    requireRevision(current.revision, input.expectedRevision);
+    if (input.expectedTip !== undefined && current.verifiedTip !== input.expectedTip)
+      throw refusal("The verified tip changed. Review Update from base again before continuing.");
+  }
+
   async function updatePart(
     assemblyId: string,
     partId: string,
     patch: AssemblyPartPatch,
   ): Promise<Assembly> {
-    requireOpen(assemblyId);
-    partTask(assemblyId, partId);
-    const parts = listPartRecords(db, assemblyId);
-    const current = store.part(partId);
-    const allowed = new Set([...parts.map((p) => p.taskId), ...(current?.dependsOn ?? [])]);
-    if (patch.dependsOn.some((id) => id === partId || !allowed.has(id)))
-      throw new HttpError(400, "Dependencies must name other parts of this assembly.");
-    const cycle = dependencyCycle(
-      parts.map((p) => ({
-        id: p.taskId,
-        dependsOn: p.taskId === partId ? patch.dependsOn : p.dependsOn,
-      })),
-    );
-    if (cycle) throw new HttpError(400, `These parts wait for each other: ${cycle.join(" → ")}`);
-    store.savePart(partId, { dependsOn: [...new Set(patch.dependsOn)] });
+    transaction(db, () => {
+      requireConsent(assemblyId, patch);
+      partTask(assemblyId, partId);
+      const parts = listPartRecords(db, assemblyId);
+      const current = store.part(partId);
+      const allowed = new Set([...parts.map((p) => p.taskId), ...(current?.dependsOn ?? [])]);
+      if (patch.dependsOn.some((id) => id === partId || !allowed.has(id)))
+        throw new HttpError(400, "Dependencies must name other parts of this assembly.");
+      const cycle = dependencyCycle(
+        parts.map((p) => ({
+          id: p.taskId,
+          dependsOn: p.taskId === partId ? patch.dependsOn : p.dependsOn,
+        })),
+      );
+      if (cycle) throw new HttpError(400, `These parts wait for each other: ${cycle.join(" → ")}`);
+      store.savePart(partId, { dependsOn: [...new Set(patch.dependsOn)] });
+    });
     announce(assemblyId);
     return get(assemblyId);
   }
@@ -1368,17 +1393,25 @@ export function createAssemblyService(deps: AssemblyDeps) {
       kick(assemblyId);
       return get(assemblyId);
     },
-    async exclude(assemblyId: string, partId: string): Promise<Assembly> {
-      requireOpen(assemblyId);
+    async exclude(
+      assemblyId: string,
+      partId: string,
+      input: Pick<AssemblyPatch, "expectedRevision">,
+    ): Promise<Assembly> {
+      requireConsent(assemblyId, input);
       partTask(assemblyId, partId);
       return exclusive(assemblyId, async () => {
-        store.savePart(partId, { excluded: true });
-        for (const landing of store.open(assemblyId).filter((l) => l.partId === partId))
-          log(landing.id, {
-            status: "skipped",
-            detail: "The part was excluded; its landed work stays.",
-            endedAt: Date.now(),
-          });
+        transaction(db, () => {
+          requireConsent(assemblyId, input);
+          partTask(assemblyId, partId);
+          store.savePart(partId, { excluded: true });
+          for (const landing of store.open(assemblyId).filter((l) => l.partId === partId))
+            log(landing.id, {
+              status: "skipped",
+              detail: "The part was excluded; its landed work stays.",
+              endedAt: Date.now(),
+            });
+        });
         announce(assemblyId);
         return get(assemblyId);
       });
@@ -1388,6 +1421,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
       if (!part || part.removedDependencies.length === 0)
         throw refusal("This part has no removed dependency.");
       await updatePart(assemblyId, partId, {
+        expectedRevision: get(assemblyId).revision,
         dependsOn: part.dependsOn.filter(
           (id) => !part.removedDependencies.some((d) => d.taskId === id),
         ),
@@ -1472,12 +1506,14 @@ export function createAssemblyService(deps: AssemblyDeps) {
         return get(assemblyId);
       });
     },
-    async updateBase(assemblyId: string): Promise<Assembly> {
-      requireOpen(assemblyId);
-      if (!store.open(assemblyId).some((l) => l.kind === "base")) {
-        const landing = store.enqueue(assemblyId, null);
-        bus.emit("landing.updated", { landing });
-      }
+    async updateBase(assemblyId: string, input: UpdateAssemblyBase): Promise<Assembly> {
+      transaction(db, () => {
+        requireConsent(assemblyId, input);
+        if (!store.open(assemblyId).some((l) => l.kind === "base")) {
+          const landing = store.enqueue(assemblyId, null);
+          bus.emit("landing.updated", { landing });
+        }
+      });
       announce(assemblyId);
       kick(assemblyId);
       return get(assemblyId);
