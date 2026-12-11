@@ -1,5 +1,6 @@
 // Helpers for the section 19 tests that drive a real core over HTTP.
 
+import type { ProjectConfigView } from "@shared/config";
 import type { ItemsPage, Task } from "@shared/contracts";
 import type { TestCore } from "../testing";
 
@@ -9,6 +10,29 @@ export type Api = ReturnType<typeof apiOf>;
 
 export function apiOf(core: TestCore) {
   const request = async <T>(method: string, path: string, body?: unknown, status = 200) => {
+    // Ordinary fixtures act like a client that opened the current configuration. Race
+    // tests supply an explicit older revision; malformed requests use core.api directly.
+    const target = /^\/api\/projects\/([^/]+)(?:\/(config(?:\/(?:save|approve))?|rules))?$/.exec(
+      path,
+    );
+    if (
+      target &&
+      (method === "PUT" ||
+        (method === "POST" && (target[2] === "config/save" || target[2] === "config/approve")) ||
+        method === "PATCH")
+    ) {
+      const fields = (body ?? {}) as Record<string, unknown>;
+      if (
+        !("expectedRevision" in fields) &&
+        (method !== "PATCH" || "setupCommand" in fields || "checkCommand" in fields)
+      ) {
+        const current = await request<ProjectConfigView>(
+          "GET",
+          `/api/projects/${target[1]}/config`,
+        );
+        body = { ...fields, expectedRevision: current.revision };
+      }
+    }
     const res = await core.api(path, {
       method,
       ...(body === undefined

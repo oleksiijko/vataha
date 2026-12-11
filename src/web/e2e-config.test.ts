@@ -21,7 +21,8 @@ test("each real-core group has its own core and never waits on another project",
     ["core-agents", "http://127.0.0.1:5300", join(root, "agents")],
     ["core-settings", "http://127.0.0.1:5400", join(root, "settings")],
     ["core-flows", "http://127.0.0.1:5500", join(root, "flows")],
-    ["core-git", "http://127.0.0.1:5600", join(root, "git")],
+    ["core-advisor", "http://127.0.0.1:5600", join(root, "advisor")],
+    ["core-git", "http://127.0.0.1:5700", join(root, "git")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
@@ -34,9 +35,10 @@ test("each real-core group has its own core and never waits on another project",
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
   // Only the git group's core reaches the fake GitHub, on the port after the last group's.
-  const github = "http://127.0.0.1:5700";
+  const github = "http://127.0.0.1:5800";
   expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
   expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual([
+    null,
     null,
     null,
     null,
@@ -68,7 +70,7 @@ test("the flows worktree never assigns Chromium's refused 5060/5061 ports", () =
     const ports: string[] = JSON.parse(result.stdout.toString());
     expect(ports).not.toContain("5060");
     expect(ports).not.toContain("5061");
-    expect(new Set(ports).size).toBe(9);
+    expect(new Set(ports).size).toBe(10);
     expect(ports[0]).toBe(String(base));
   }
 });

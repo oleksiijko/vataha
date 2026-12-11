@@ -181,3 +181,23 @@ describe("inboxEntries", () => {
     expect(keys(entries)).toEqual([`proposal:${id("prp", 2)}`]);
   });
 });
+
+test("pending configuration reviews count once per project after blocked work", () => {
+  const review = {
+    summary: null,
+    baselineRevision: 1,
+    projectId: id("prj", 1),
+    projectName: "Shop",
+    path: "/work/.vataha/project.json",
+    hash: "abc",
+    deleted: false,
+    changes: [{ field: "Check command", was: "bun test", willBe: "bun run check" }],
+    problem: null,
+  };
+  const entries = inboxEntries({ tasks: [needs(1, "permission")], rooms: [] }, [], [review]);
+  expect(entries.map((entry) => [entry.key, entry.group])).toEqual([
+    [`task:${id("tsk", 1)}`, "requests"],
+    [`config:${id("prj", 1)}`, "config"],
+  ]);
+  expect(inboxEntries({ tasks: [], rooms: [] }, [], [])).toEqual([]);
+});

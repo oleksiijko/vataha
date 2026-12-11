@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { duration } from "@shared/advisor-display";
 import { type Agent, type Tip, tipSchema } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
@@ -13,7 +14,6 @@ import {
   byPriority,
   checksFailFirst,
   costOutlier,
-  duration,
   earnedAutonomy,
   fileOverlap,
   projectTips,

@@ -26,6 +26,7 @@ const CORE_GROUPS: {
   file: RegExp;
   tagged?: true;
   workers?: number;
+  command?: string;
   /** Its core reaches the fake GitHub below instead of GitHub. */
   github?: true;
 }[] = [
@@ -37,6 +38,12 @@ const CORE_GROUPS: {
   // Its tests share the fake engine's driver setting and restore it, one at a time.
   { name: "settings", file: /settings\.spec\.ts$/, tagged: true, workers: 1 },
   { name: "flows", file: /flows\.(core|review)\.spec\.ts$/, workers: 1 },
+  {
+    name: "advisor",
+    file: /advisor\.core\.spec\.ts$/,
+    workers: 1,
+    command: "bun --no-env-file e2e/advisor-server.ts",
+  },
   // One fake GitHub for the file: its pull requests are numbered in order.
   { name: "git", file: /git\.core\.spec\.ts$/, workers: 1, github: true },
 ];
@@ -53,8 +60,13 @@ for (let n = 0; n <= CORE_GROUPS.length; n++) {
 const githubUrl = `http://127.0.0.1:${ports.at(-1)}`;
 
 /** A core serving the built UI (`bun run e2e` builds it first), with the test engines. */
-const server = (serverPort: number, dataDir: string, env: Record<string, string> = {}) => ({
-  command: "bun --no-env-file src/cli/index.ts --no-open",
+const server = (
+  serverPort: number,
+  dataDir: string,
+  command = "bun --no-env-file src/cli/index.ts --no-open",
+  env: Record<string, string> = {},
+) => ({
+  command,
   url: `http://127.0.0.1:${serverPort}/api/health`,
   reuseExistingServer: false,
   env: {
@@ -65,7 +77,7 @@ const server = (serverPort: number, dataDir: string, env: Record<string, string>
     ...env,
   },
   gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
-  // CLI startup includes a sign-in link; keep it out of test logs.
+  // The CLI prints a sign-in URL; keep credentials out of test output.
   stdout: "ignore" as const,
 });
 
@@ -114,6 +126,7 @@ export default defineConfig({
       server(
         group.port,
         group.dataDir,
+        group.command,
         group.github ? { VATAHA_GITHUB_API_URL: githubUrl } : undefined,
       ),
     ),

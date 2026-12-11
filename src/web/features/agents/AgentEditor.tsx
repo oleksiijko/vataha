@@ -3,6 +3,7 @@ import { INSTRUCTIONS_MAX } from "@shared/limits";
 import { TriangleAlert } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
+import { AgentRecordSection } from "@/features/advisor/AgentRecordSection";
 import { ApiError, api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
@@ -334,6 +335,7 @@ function EditorForm({
             </div>
           </details>
         )}
+        {agent && <AgentRecordSection agentId={agent.id} name={agent.name} />}
       </div>
 
       {changedElsewhere && (

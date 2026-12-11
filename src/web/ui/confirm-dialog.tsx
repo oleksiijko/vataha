@@ -1,6 +1,7 @@
 import type * as React from "react";
 import { useState } from "react";
-import { describeFailure } from "@/lib/failure";
+import { describeFailure, type Failure } from "@/lib/failure";
+import { type GuardedAction, useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -10,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog";
+import { FailureMessage } from "@/ui/failure";
 
 type ConfirmDialogProps = {
   open: boolean;
@@ -26,6 +28,8 @@ type ConfirmDialogProps = {
    * which puts focus back in the list. True when it moved focus.
    */
   onFocusLost?: () => boolean;
+  /** Share with other actions that write the same object. */
+  actionGuard?: GuardedAction;
 };
 
 /** Asks before a destructive action; the core's refusal is shown under the button, not in a toast. */
@@ -37,28 +41,30 @@ export function ConfirmDialog({
   confirmLabel,
   onConfirm,
   onFocusLost,
+  actionGuard,
 }: ConfirmDialogProps) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const localGuard = useGuardedAction();
+  const guard = actionGuard ?? localGuard;
+  const { busy } = guard;
+  const [error, setError] = useState<Failure | null>(null);
 
   const change = (next: boolean) => {
-    if (busy) return;
+    if (guard.isRunning()) return;
     if (!next) setError(null);
     onOpenChange(next);
   };
 
-  const confirm = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await onConfirm();
-      onOpenChange(false);
-    } catch (failure) {
-      setError(describeFailure(failure).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const confirm = () =>
+    guard.run(
+      async () => {
+        setError(null);
+        await onConfirm();
+        onOpenChange(false);
+      },
+      (failure) => {
+        setError(describeFailure(failure));
+      },
+    );
 
   return (
     <Dialog open={open} onOpenChange={change}>
@@ -84,12 +90,12 @@ export function ConfirmDialog({
         </DialogFooter>
         {/* The core's refusal, under the button that asked. */}
         {error && (
-          <p
+          <div
             role="alert"
             className="rounded-md bg-danger-tint px-3 py-2 text-ui text-danger-foreground"
           >
-            {error}
-          </p>
+            <FailureMessage failure={error} />
+          </div>
         )}
       </DialogContent>
     </Dialog>

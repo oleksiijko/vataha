@@ -557,3 +557,40 @@ describe("the advisor over real history from the fake engine", () => {
     expect(record?.medianTurnMs.value).toBeGreaterThan(0);
   });
 });
+
+test("a stale autonomy tip explains when project rules can no longer stop the engine", async () => {
+  const db = freshDb();
+  const seed = seeder(db);
+  const project = seed.project();
+  const agent = seed.agent();
+  seedCleanRecord(seed, project, agent, NOW);
+  const bus = createBus();
+  let followsRules = true;
+  const advisor = createAdvisor({
+    db,
+    bus,
+    now: () => NOW,
+    followsRules: () => followsRules,
+    hasDenyRule: () => true,
+    engineLabelOf: () => "Fake engine",
+  });
+  try {
+    const tip = (await advisor.view(project.id, 7)).tips.find(
+      (tip) => tip.rule === "earned_autonomy",
+    );
+    expect(tip).toBeDefined();
+    if (!tip) throw new Error("Expected an eligible tip");
+    followsRules = false;
+    expect(() => advisor.apply(tip.id)).toThrow(
+      "Fake engine does not ask before acting, so this project's rules cannot stop it.",
+    );
+    expect(await statusOf(() => advisor.apply(tip.id))).toBe(409);
+    expect(getAgent(db, agent.id)?.autonomy).toBe("ask");
+    bus.emit("project.updated", { project });
+    expect(
+      (await advisor.view(project.id, 7)).tips.some((tip) => tip.rule === "earned_autonomy"),
+    ).toBe(false);
+  } finally {
+    advisor.dispose();
+  }
+});

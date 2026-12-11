@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ProjectSettings } from "@shared/config";
+import { rulesCannotStop } from "@shared/config-display";
 import type {
   Agent,
   Attention,
@@ -673,11 +674,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const engine = deps.engines?.get(agent.engineId);
     const rules = settingsFor(mustProject(task)).rules;
     if (engine && !engine.followsRules && rules.some((r) => r.decision === "deny")) {
-      notice(
-        session.id,
-        "info",
-        `${engine.label} does not ask before acting, so this project's rules cannot stop it.`,
-      );
+      notice(session.id, "info", rulesCannotStop(engine.label));
     }
     return session;
   }

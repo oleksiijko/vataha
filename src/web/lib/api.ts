@@ -1,4 +1,13 @@
 import {
+  type ConfigDecision,
+  configReviewSchema,
+  type ProjectConfigInput,
+  type ProjectConfigView,
+  projectConfigViewSchema,
+  type RulesInput,
+  rulesViewSchema,
+} from "@shared/config";
+import {
   type AddRoomMember,
   type AdvisorDays,
   type AgentPatch,
@@ -203,6 +212,38 @@ export const api = {
       request("GET", `/api/projects/${id(projectId)}/branches`, branchesSchema, { signal }),
   },
 
+  config: {
+    get: (projectId: string, signal?: AbortSignal) =>
+      request("GET", `/api/projects/${id(projectId)}/config`, projectConfigViewSchema, { signal }),
+    /** Keep the configuration the form opened; the core refuses a stale revision atomically. */
+    update: (base: ProjectConfigView, patch: ProjectConfigInput) => {
+      const { rules: _rules, ...stored } = base.stored;
+      const projectId = base.projectId;
+      return request("PUT", `/api/projects/${id(projectId)}/config`, projectConfigViewSchema, {
+        body: {
+          ...stored,
+          ...patch,
+          expectedRevision: base.revision,
+          ...(patch.limits ? { limits: { ...stored.limits, ...patch.limits } } : {}),
+        },
+      });
+    },
+    decide: (projectId: string, body: ConfigDecision) =>
+      request("POST", `/api/projects/${id(projectId)}/config/approve`, projectConfigViewSchema, {
+        body,
+      }),
+    saveToRepository: (projectId: string, expectedRevision: number) =>
+      request("POST", `/api/projects/${id(projectId)}/config/save`, projectConfigViewSchema, {
+        body: { expectedRevision },
+      }),
+    reviews: (signal?: AbortSignal) =>
+      request("GET", "/api/config/reviews", z.array(configReviewSchema), { signal }),
+    rules: (projectId: string, signal?: AbortSignal) =>
+      request("GET", `/api/projects/${id(projectId)}/rules`, rulesViewSchema, { signal }),
+    saveRules: (projectId: string, body: RulesInput) =>
+      request("PUT", `/api/projects/${id(projectId)}/rules`, rulesViewSchema, { body }),
+  },
+
   notes: {
     list: (projectId: string, query = "", signal?: AbortSignal) =>
       request(
@@ -211,12 +252,15 @@ export const api = {
         z.array(noteViewSchema),
         { signal },
       ),
-    /** 201 for a new note; 200 when it replaced the note with the same title. */
+    /** Create-only: a duplicate title is a 409. */
     create: (projectId: string, body: z.input<typeof noteInputSchema>) =>
       request("POST", `/api/projects/${id(projectId)}/notes`, noteViewSchema, { body }),
     update: (noteId: string, body: z.input<typeof notePatchSchema>) =>
       request("PATCH", `/api/notes/${id(noteId)}`, noteViewSchema, { body }),
-    remove: (noteId: string) => request("DELETE", `/api/notes/${id(noteId)}`, noContentSchema),
+    remove: (noteId: string, expectedRevision: number) =>
+      request("DELETE", `/api/notes/${id(noteId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
   },
 
   engines: {

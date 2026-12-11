@@ -724,15 +724,15 @@ so it works with both older clients and the 2026-07 revision of the protocol. Th
 Tools for task sessions (role `crew`). The three `room_*` tools are listed only
 when the task belongs to a room:
 
-| Tool                                                                     | Purpose                                                                                 |
-| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `room_post({ text, to? })`                                               | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
-| `room_read()`                                                            | Unread room messages for this agent.                                                    |
-| `room_members()`                                                         | Who is in the room, what each is working on, their status.                              |
-| `ask_user({ question, options? })`                                       | Ask the user. The call returns when they answer, or the answer comes as a message.      |
-| `set_status({ text })`                                                   | One short line shown live on the card.                                                  |
-| `note_add({ kind, title, body, refs })`, `note_list({ paths?, query? })` | Record and read project notes (section 20).                                             |
-| `finish({ summary, outcome?, next?, verdict?, data? })`                  | Flow blocks only: hand the result to the flow (section 10).                             |
+| Tool                                                                                                                 | Purpose                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `room_post({ text, to? })`                                                                                           | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
+| `room_read()`                                                                                                        | Unread room messages for this agent.                                                    |
+| `room_members()`                                                                                                     | Who is in the room, what each is working on, their status.                              |
+| `ask_user({ question, options? })`                                                                                   | Ask the user. The call returns when they answer, or the answer comes as a message.      |
+| `set_status({ text })`                                                                                               | One short line shown live on the card.                                                  |
+| `note_add({ kind, title, body, refs })`, `note_update({ id, expectedRevision, … })`, `note_list({ paths?, query? })` | Record and read project notes (section 20).                                             |
+| `finish({ summary, outcome?, next?, verdict?, data? })`                                                              | Flow blocks only: hand the result to the flow (section 10).                             |
 
 Tools for the setup chat (role `setup`):
 
@@ -1308,6 +1308,16 @@ before it goes unseen.
   (DNS rebinding). In development the Vite origin (`VATAHA_DEV_UI`) is also
   allowed.
 - MCP keys are per-session secrets and only grant that session's tools.
+- Configuration, rules and notes use monotonically increasing revisions. A write
+  compares the submitted revision inside its transaction and refuses stale or
+  missing revisions; a title-based note creation never replaces existing data.
+  MCP note updates obey the same rule as the UI (sections 19 and 20).
+- A configuration approval binds both the candidate file hash and the effective
+  configuration revision shown in the review. The core compares both inside
+  the decision transaction; a changed baseline cannot silently discard a rule.
+- A configuration review treats rule order as policy: whenever any rule changes,
+  it shows the complete ordered lists and evaluates each existing rule's own
+  pattern against both policies to name changed decisions (section 19).
 - The GitHub token (section 21) is read from `gh auth token` when it is needed
   and never kept, or saved by the user in Settings and stored in the
   `settings` table under a key `/api/settings` does not serve. No route
@@ -1468,7 +1478,7 @@ merges them and reruns every check before the next wave starts.
 | 1    | Design system & shell                               | `src/web/app`, `src/web/ui`, `src/web/lib`                                                                              |
 | 2    | Flows (core): runner, all blocks, templates, replay | `src/core/flows`, `src/shared/flow-templates.ts`                                                                        |
 | 2    | Setup chat and break down (core)                    | `src/core/assistant`                                                                                                    |
-| 2    | Notes (core)                                        | `src/core/notes`, the two note tools                                                                                    |
+| 2    | Notes (core)                                        | `src/core/notes`, the three note tools                                                                                  |
 | 2    | Board, Home, Agents, Settings                       | `src/web/features/{board,home,agents,settings}`                                                                         |
 | 2    | Task chat & inspector                               | `src/web/features/chat`                                                                                                 |
 | 2    | Rooms UI                                            | `src/web/features/rooms`                                                                                                |
@@ -1484,6 +1494,39 @@ merges them and reruns every check before the next wave starts.
 A stream is finished when `bun run check` (typecheck, lint, tests) passes, its
 behaviour is covered by tests against the fake engine, and — for UI — it has
 been opened in a browser in both themes and exercised by hand or by Playwright.
+
+### Implemented UI entry points (advisor-ui)
+
+- `web/lib/guarded-action.ts` exports `useGuardedAction`: share its returned
+  guard across competing writes to one object. `run(action, onError)` takes a
+  synchronous ref lock before calling the async action, keeps it through error
+  handling, and releases it when settled. `busy` drives disabled controls;
+  `isRunning()` guards synchronous handlers. `ConfirmDialog.actionGuard` shares
+  an owner's guard, with a local guard by default.
+- `IconButton` and `DropdownMenuTrigger` keep an `aria-disabled` control
+  focusable for its explanation, but prevent pointer, click and activation-key
+  handlers. Menu action handlers also check the owner's action guard.
+- `/advisor`: `features/advisor/AdvisorPage.tsx`; `TipRow` is shared with the
+  Agents sheet's `AgentRecordSection`. Counting copy lives in `advisor-model`;
+  duration formatting is shared with the core in `shared/advisor-display.ts`.
+- `/projects/:id` with `?view=settings` or `?view=rules`:
+  `features/project/ProjectPage.tsx`, `NotesSection`/`NoteSheet`,
+  `ProjectSettings`/`ProjectFileSection`, `RulesSection`/`RuleEditor`/`LimitsForm`.
+  `ConfigReviewCard` also renders the Inbox configuration group.
+- `web/lib/api.ts` owns `config.{get,update,decide,saveToRepository,reviews,rules,saveRules}`
+  and the existing `agents.update` carries the Advisor Undo body. `config.update`
+  merges edits into the configuration the form opened and sends its revision;
+  the core atomically refuses a stale replacement.
+- `web/lib/data.ts` owns notes, project configuration/rules, reviews, Advisor
+  and agent-record queries. Live frames invalidate affected queries; reviews
+  also poll because file changes outside the app have no push notification.
+- `shared/config-display.ts` owns `describeRule`, `formatLimit` and
+  `rulesCannotStop`, shared by the core and UI. No new dependencies or protocol
+  shapes were introduced.
+- `e2e/advisor-server.ts` seeds real history using `core/advisor/test-kit.ts`
+  and starts the real core with fake engines in a throwaway data directory.
+  `e2e/advisor.core.spec.ts` exercises the UI against that core on the
+  `core-advisor` port (`VATAHA_E2E_PORT + 600`).
 
 ## 16. Advisor
 
@@ -1624,7 +1667,8 @@ finished tasks) and the tips, dismissed ones left out. A figure is
 `reason` then says why; next to a number, `reason` is a caveat or null.
 
 `POST /api/advisor/tips/:id/apply` recomputes the tip, refuses (409) if it no
-longer holds, and performs a `set_agent_autonomy` action through the same
+longer holds (using the engine limitation sentence from §19 when rules can no
+longer stop it), and performs a `set_agent_autonomy` action through the same
 `updateAgent` a manual edit uses. It answers `{ agent, undo }`, where `undo`
 is the `PATCH /api/agents/:id` request that restores the previous autonomy.
 Only `earned_autonomy` can be applied; other tips answer 400, because `open`
@@ -1782,15 +1826,39 @@ will be) — and is ignored until approved. There is one source at a time, never
 a merge: with an approved file Settings edits write it, otherwise they write
 the database row; "Save to repository" creates the file.
 
-As built (`core/config/`, migration 060):
+As built (`core/config/`, migrations 060 and 080):
+
+- Configuration and rules views carry the same integer `revision`, stored on
+  `project_config`. PUT config, PUT rules and Save to repository require
+  `expectedRevision`. The comparison and write run in one transaction; stale
+  requests return 409 "This changed since you opened it. Reload to see the
+  latest." and change nothing. Missing revisions are 400. Forms retain the
+  revision they opened; a preflight GET is not a concurrency guarantee.
+- The revision increases with each configuration-row write, including discovery
+  of a different project file. The legacy project command PATCH requires it
+  too. A database trigger increments it for command changes, including setup
+  proposals. Configuration, rules and file writes therefore invalidate one
+  another, and revisions survive a restart. `shared/revision.ts` owns the
+  schema and refusal; `core/http/revision.ts` checks the precondition.
 
 - The core reads the file whenever it reads the project's configuration (a
   task start, `GET /api/projects/:id/config`, `GET /api/config/reviews`); there
   is no file watcher. A new version is announced once with `project.updated`.
+- A rule change, including a reorder combined with additions or removals, shows
+  the complete ordered lists before and after. Each row is marked kept, moved,
+  added, removed or changed. Exact copies are paired first, then edits with the
+  same scope and kind; the full lists remain authoritative because rules have
+  no persistent ids. `reviewPolicy` calls the real `decide` on each old rule's
+  own pattern (including scoped agents), and the review summary names changed
+  decisions. It always says: "Rules are checked top to bottom; the first match
+  decides." This checks those patterns, not every possible path or command.
 - A changed file waits for review while the approved version stays in use.
-  Approving or dismissing names the file's sha256, so a file that changed
-  meanwhile is answered with 409. A dismissed version stays ignored until the
-  file changes again. A file that is not valid JSON, breaks the schema or
+  Each review carries `baselineRevision`, the effective configuration revision
+  used for its diff. Approve and Reject send the candidate sha256 and that
+  baseline as `expectedRevision`. The core checks both inside the decision
+  transaction, including deletion reviews. A changed hash or baseline returns
+  409 and applies nothing; the UI refreshes and shows the newly computed review.
+  A dismissed version stays ignored until the file changes again. A file that is not valid JSON, breaks the schema or
   carries a rule that `ruleProblem` refuses can only be dismissed. A symlinked
   file or `.vataha` folder, or a file over 256 KB, is never read.
 - While the file is the source, Settings edits are refused (409) when the disk
@@ -1973,11 +2041,10 @@ Agents keep relearning a project from nothing, which costs tokens. A note
 keeps what one task learned for the next. The mechanism is adapted from
 agetor's typed records. Code: `src/core/notes` (`notes.ts` the service,
 `files.ts` refs and freshness, `prompt.ts` what an engine reads, `routes.ts`
-the API and the two crew tools).
+the API and the three crew tools).
 
 - **Writing.** An agent calls `note_add({ kind, title, body, refs })`; the user
-  writes notes over the API (`POST /api/projects/:id/notes`, answered 201, or
-  200 when it replaced a note). `body` is at most 2 KB (UTF-8), `refs` at most
+  writes notes over the API (`POST /api/projects/:id/notes`, answered 201). `body` is at most 2 KB (UTF-8), `refs` at most
   20, the title one line. The shared check of section 12 serves titles and
   paths (`line`) and text (`text`, so tabs and line breaks are allowed); a ref
   path holds no tab or line break at all. Every ref
@@ -1993,13 +2060,24 @@ the API and the two crew tools).
   ref. A bad note is refused with the reason (400; to an agent, the tool's
   error) and nothing is stored. A project holds at most 500 notes (409 past
   that). A note with the same title (NFC, trimmed, whitespace collapsed, case
-  folded through upper case, so "Straße" is "STRASSE") replaces the older one,
-  so a correction is a rewrite; replacing never needs room. The user's edits
+  folded through upper case, so "Straße" is "STRASSE") is refused with 409
+  "A note with this title already exists." Creation is create-only for users
+  and agents; the duplicate check and insertion share a transaction. The user's edits
   (`PATCH /api/notes/:id`; an unknown id is 404 before the body is read) check
   the files again and hash them anew; an edit cannot take another note's title
-  (409), and an edit that finds the note changed while its files were checked
-  is refused (409) instead of undoing the other edit. Every change emits
+  (409). Notes carry an integer `revision` (migration 080), starting at 1.
+  PATCH and DELETE require `expectedRevision`; the write transaction compares
+  it with the stored value and returns 409 "This changed since you opened it.
+  Reload to see the latest." without writing when it is stale. An edit stamps
+  the next revision in the same transaction, after checking files; clearing a
+  deleted source task also increases it. Every change emits
   `notes.updated` with the project id.
+- **Agent corrections.** `note_list` includes each note's id and revision inside
+  its fence. `note_update({ id, expectedRevision, kind?, title?, body?, refs? })`
+  uses the same update service, checks refs in the caller's workspace and
+  refuses ids from another project. A stale tool call says to read with
+  `note_list`, then retry. `note_add` is create-only. Editing an existing note
+  does not need room under the note cap.
 - **Freshness.** Each ref stores `hash`, the sha-256 of the file's bytes when
   the note was checked, in the folder it was checked in, with every CRLF read
   as LF: a checkout that converts line endings (git's `core.autocrlf`, on by
@@ -2063,9 +2141,9 @@ the API and the two crew tools).
   whole notes, stale ones marked, at most 16 KB: notes that fit whole come
   first, then, in the room left, the ones passed over with as many of their
   files as fit ("N more files").
-- **Engines without MCP** cannot call `note_add` or `note_list`, but still
+- **Engines without MCP** cannot call `note_add`, `note_update` or `note_list`, but still
   get the section with their preamble.
-- **Read access.** A task with read access (section 19) calls both tools: a
+- **Read access.** A task with read access (section 19) can call all three tools: a
   note is kept by the app, not written into the workspace, so "never edits"
   does not cover it, and its refs are checked in the folder the task reads.
   When its engine asks permission before an MCP tool call, the request is of

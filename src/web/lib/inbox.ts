@@ -1,8 +1,9 @@
+import type { ConfigReview } from "@shared/config";
 import type { ItemOfKind, RoomWithMembers, SetupView, State, Task } from "@shared/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { ApiError, api } from "./api";
-import { useStateQuery } from "./data";
+import { useConfigReviews, useStateQuery } from "./data";
 import { upsertItems } from "./items";
 import { subscribe, watch } from "./live";
 
@@ -11,7 +12,14 @@ import { subscribe, watch } from "./live";
  * count are derived by the same function, so they never disagree.
  */
 
-export type InboxGroup = "requests" | "failed" | "approval" | "rooms" | "checks" | "proposals";
+export type InboxGroup =
+  | "requests"
+  | "failed"
+  | "approval"
+  | "rooms"
+  | "checks"
+  | "proposals"
+  | "config";
 
 /** Most urgent first: an agent blocked mid-turn, then broken work, then decisions. */
 export const INBOX_GROUPS: readonly { id: InboxGroup; label: string }[] = [
@@ -21,11 +29,13 @@ export const INBOX_GROUPS: readonly { id: InboxGroup; label: string }[] = [
   { id: "rooms", label: "Paused rooms" },
   { id: "checks", label: "Checks failed" },
   { id: "proposals", label: "Setup proposals" },
+  { id: "config", label: "Configuration changes to review" },
 ];
 
 export type Proposal = ItemOfKind<"proposal">;
 
 export type InboxEntry =
+  | { kind: "config"; key: string; group: "config"; review: ConfigReview; since: number }
   | { kind: "task"; key: string; group: InboxGroup; task: Task; since: number }
   /** A paused room with the tasks it holds; resuming the room releases all of them. */
   | {
@@ -64,6 +74,7 @@ function taskGroup(task: Task): InboxGroup | null {
 export function inboxEntries(
   state: Pick<State, "tasks" | "rooms">,
   proposals: readonly Proposal[] = [],
+  reviews: readonly ConfigReview[] = [],
 ): InboxEntry[] {
   const open = state.tasks.filter((task) => task.archivedAt === null);
   const pausedRooms = state.rooms.filter((room) => room.paused);
@@ -99,6 +110,14 @@ export function inboxEntries(
       since: proposal.createdAt,
     });
   }
+  for (const review of reviews)
+    entries.push({
+      kind: "config",
+      key: `config:${review.projectId}`,
+      group: "config",
+      review,
+      since: 0,
+    });
   return entries.sort(
     (a, b) =>
       (GROUP_ORDER.get(a.group) ?? 0) - (GROUP_ORDER.get(b.group) ?? 0) ||
@@ -166,11 +185,12 @@ export function useSetupProposals() {
 export function useInbox() {
   const state = useStateQuery();
   const setup = useSetupProposals();
+  const reviews = useConfigReviews();
   const entries = useMemo(
-    () => (state.data ? inboxEntries(state.data, setup.proposals) : []),
-    [state.data, setup.proposals],
+    () => (state.data ? inboxEntries(state.data, setup.proposals, reviews.data) : []),
+    [state.data, setup.proposals, reviews.data],
   );
-  return { entries, state, setup };
+  return { entries, state, setup, reviews };
 }
 
 /** The sidebar badge and the tab-title count: how many Inbox entries wait for the user. */

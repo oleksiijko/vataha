@@ -15,6 +15,7 @@ import {
 } from "./contracts";
 import { findHiddenChar } from "./hidden-chars";
 import * as L from "./limits";
+import { revisionSchema } from "./revision";
 
 // ─── Limits ──────────────────────────────────────────────────────────────────────────────
 
@@ -175,10 +176,16 @@ export type ProjectFile = z.infer<typeof projectFileSchema>;
 /** Body of `PUT /api/projects/:id/config`: the whole configuration except the rules. */
 export const projectConfigInputSchema = projectFileSchema.omit({ rules: true }).strict();
 export type ProjectConfigInput = z.infer<typeof projectConfigInputSchema>;
+export const projectConfigWriteSchema = projectConfigInputSchema.extend({
+  expectedRevision: revisionSchema,
+});
 
 /** Body of `PUT /api/projects/:id/rules`. */
 export const rulesInputSchema = z
-  .object({ rules: z.array(permissionRuleSchema).max(L.RULES_MAX) })
+  .object({
+    rules: z.array(permissionRuleSchema).max(L.RULES_MAX),
+    expectedRevision: revisionSchema,
+  })
   .strict();
 export type RulesInput = z.infer<typeof rulesInputSchema>;
 
@@ -235,11 +242,15 @@ export const configReviewSchema = z.object({
    * a deletion, `DELETED_FILE_HASH`.
    */
   hash: z.string(),
+  /** Effective configuration used to compute this review. */
+  baselineRevision: revisionSchema,
   /**
    * The approved file was deleted: approving confirms the deletion and the database
    * configuration takes over (`changes` says how); dismissing keeps the approved version.
    */
   deleted: z.boolean(),
+  /** Rule order and decisions that change for an existing rule's own pattern. */
+  summary: z.string().nullable(),
   changes: z.array(configChangeSchema),
   /** Set when the file cannot be used; it can then only be dismissed. */
   problem: z.string().nullable(),
@@ -249,6 +260,7 @@ export type ConfigReview = z.infer<typeof configReviewSchema>;
 /** `GET /api/projects/:id/config` and the answer of every config route. */
 export const projectConfigViewSchema = z.object({
   projectId: idSchema,
+  revision: revisionSchema,
   /** Where Settings edits go: the approved file, or the database row. Never both. */
   source: configSourceSchema,
   /** What the source holds; PUT replaces it (rules through /rules). */
@@ -268,6 +280,7 @@ export const DELETED_FILE_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
 
 /** Body of `POST /api/projects/:id/config/approve`. */
 export const configDecisionSchema = z.object({
+  expectedRevision: revisionSchema,
   hash: z.string().regex(/^[0-9a-f]{64}$/, "Not a file hash"),
   decision: z.enum(["approve", "dismiss"]),
 });
@@ -276,6 +289,7 @@ export type ConfigDecision = z.infer<typeof configDecisionSchema>;
 /** `GET/PUT /api/projects/:id/rules`. */
 export const rulesViewSchema = z.object({
   projectId: idSchema,
+  revision: revisionSchema,
   source: configSourceSchema,
   rules: z.array(permissionRuleSchema),
 });

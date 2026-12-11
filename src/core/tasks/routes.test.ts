@@ -52,6 +52,7 @@ describe("projects", () => {
     expect(created.body).toMatchObject({ path: repo, setupCommand: null, checkCommand: null });
 
     const patched = await call<Project>("PATCH", `/api/projects/${created.body.id}`, {
+      expectedRevision: 0,
       name: "Renamed",
       setupCommand: "bun install",
       checkCommand: "bun test",
@@ -62,8 +63,12 @@ describe("projects", () => {
       checkCommand: "bun test",
     });
     expect(
-      (await call<Project>("PATCH", `/api/projects/${created.body.id}`, { checkCommand: null }))
-        .body.checkCommand,
+      (
+        await call<Project>("PATCH", `/api/projects/${created.body.id}`, {
+          checkCommand: null,
+          expectedRevision: 1,
+        })
+      ).body.checkCommand,
     ).toBeNull();
 
     expect((await call("GET", `/api/projects/${created.body.id}/branches`)).body).toEqual({
@@ -88,7 +93,8 @@ describe("projects", () => {
     ).toBe(400);
     const created = await call<Project>("POST", "/api/projects", { path: plain });
     expect(created.status).toBe(201);
-    const patch = (body: unknown) => call("PATCH", `/api/projects/${created.body.id}`, body);
+    const patch = (body: Record<string, unknown>) =>
+      call("PATCH", `/api/projects/${created.body.id}`, { ...body, expectedRevision: 0 });
     expect((await patch({ checkCommand: "bun test\r\nrm -rf x" })).status).toBe(400);
     expect((await patch({ checkCommand: "bun test\u2028more" })).status).toBe(400);
     expect((await patch({ checkCommand: "bun test" })).status).toBe(200);

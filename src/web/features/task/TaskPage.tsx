@@ -17,7 +17,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { type PageCommand, usePageCommands } from "@/app/page-commands";
 import { insideLayer, isTyping } from "@/app/shortcuts";
@@ -96,6 +96,8 @@ export function TaskPage() {
 }
 
 function TaskView({ task }: { task: Task }) {
+  const [params] = useSearchParams();
+  const openChanges = params.get("view") === "changes";
   const agent = useAgent(task.agentId).data ?? null;
   const project = useProjects().data?.find((p) => p.id === task.projectId) ?? null;
   const engine = useEngines().data?.find((e) => e.id === agent?.engineId) ?? null;
@@ -159,9 +161,11 @@ function TaskView({ task }: { task: Task }) {
 
   // ─── Inspector: beside the chat when wide, a sheet otherwise ────────────────────────────
   const wide = useMediaQuery(WIDE);
-  const [inspectorOpen, setInspectorOpen] = useState(() => wide && task.status === "review");
+  const [inspectorOpen, setInspectorOpen] = useState(
+    () => openChanges || (wide && task.status === "review"),
+  );
   const [tab, setTab] = useState<InspectorTab>(() =>
-    checksCouldNotRun(task) ? "checks" : "changes",
+    !openChanges && checksCouldNotRun(task) ? "checks" : "changes",
   );
   const statusKey = `${task.status}:${attentionKind ?? ""}`;
   const previousStatus = useRef(statusKey);

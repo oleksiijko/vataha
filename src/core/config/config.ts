@@ -24,6 +24,7 @@ import { DEFAULT_LIMITS } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { getProject, listProjects } from "../db/rows";
+import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { ruleProblem } from "../policy/policy";
 import {
@@ -33,6 +34,7 @@ import {
   projectFilePath,
   readProjectFile,
   reviewChanges,
+  reviewPolicy,
   serializeProjectFile,
   settingsOf,
   writeProjectFile,
@@ -46,13 +48,17 @@ export interface ProjectConfigService {
   rulesFor(projectId: string): PermissionRule[];
   view(projectId: string): ProjectConfigView;
   /** Replaces everything but the rules, in the current source. */
-  putConfig(projectId: string, input: ProjectConfigInput): ProjectConfigView;
+  putConfig(
+    projectId: string,
+    input: ProjectConfigInput,
+    expectedRevision: number,
+  ): ProjectConfigView;
   rulesView(projectId: string): RulesView;
-  putRules(projectId: string, rules: PermissionRule[]): RulesView;
-  /** Approves or dismisses the file version named by its hash. */
+  putRules(projectId: string, rules: PermissionRule[], expectedRevision: number): RulesView;
+  /** Approves or dismisses the candidate hash against the reviewed configuration revision. */
   decide(projectId: string, decision: ConfigDecision): ProjectConfigView;
   /** "Save to repository": writes the database configuration into a new project file. */
-  saveToRepository(projectId: string): ProjectConfigView;
+  saveToRepository(projectId: string, expectedRevision: number): ProjectConfigView;
   /** Every project file waiting for the user, for the Inbox. */
   reviews(): ConfigReview[];
   /** Why the project row's commands may not be edited now (the file holds them), or null. */
@@ -62,6 +68,7 @@ export interface ProjectConfigService {
 }
 
 interface Row {
+  revision: number;
   /** The database source, without the commands (they live on the projects row). */
   settings: ProjectFile;
   approvedHash: string | null;
@@ -71,6 +78,7 @@ interface Row {
 }
 
 interface RawRow {
+  revision: number;
   settings: string;
   approved_hash: string | null;
   approved_file: string | null;
@@ -132,10 +140,11 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
   function readRow(projectId: string): Row {
     const raw = db
       .query<RawRow, [string]>(
-        "SELECT settings, approved_hash, approved_file, dismissed_hash, seen_hash FROM project_config WHERE project_id = ?1",
+        "SELECT revision, settings, approved_hash, approved_file, dismissed_hash, seen_hash FROM project_config WHERE project_id = ?1",
       )
       .get(projectId);
     return {
+      revision: raw?.revision ?? 0,
       settings: parseStored(raw?.settings ?? null, `the settings of project ${projectId}`) ?? {},
       approvedHash: raw?.approved_hash ?? null,
       approvedFile: parseStored(raw?.approved_file ?? null, `the approved file of ${projectId}`),
@@ -146,12 +155,12 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
 
   function writeRow(projectId: string, row: Row): void {
     db.query(
-      `INSERT INTO project_config (project_id, settings, approved_hash, approved_file, dismissed_hash, seen_hash, updated_at)
-       VALUES ($id, $settings, $approved_hash, $approved_file, $dismissed_hash, $seen_hash, $at)
+      `INSERT INTO project_config (project_id, settings, approved_hash, approved_file, dismissed_hash, seen_hash, updated_at, revision)
+       VALUES ($id, $settings, $approved_hash, $approved_file, $dismissed_hash, $seen_hash, $at, 1)
        ON CONFLICT (project_id) DO UPDATE SET settings = excluded.settings,
          approved_hash = excluded.approved_hash, approved_file = excluded.approved_file,
          dismissed_hash = excluded.dismissed_hash, seen_hash = excluded.seen_hash,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at, revision = project_config.revision + 1`,
     ).run({
       id: projectId,
       settings: JSON.stringify(withoutCommands(row.settings)),
@@ -176,7 +185,7 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
   }
 
   function stateOf(project: Project): State {
-    const row = readRow(project.id);
+    let row = readRow(project.id);
     const disk = readProjectFile(project);
     const database: ProjectFile = { ...row.settings, ...commandsOf(project) };
     let fileState: ProjectFileState = "missing";
@@ -191,6 +200,7 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
         // The file is back: a later deletion is asked about again.
         if (row.dismissedHash === DELETED_FILE_HASH) {
           writeRow(project.id, { ...row, dismissedHash: null });
+          row = readRow(project.id);
         }
       } else {
         const dismissed = disk.hash === row.dismissedHash;
@@ -217,6 +227,7 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
     if (pending && pending.hash !== row.seenHash) {
       // Announced once per version, so the Inbox learns about it without a poll.
       writeRow(project.id, { ...row, seenHash: pending.hash });
+      row = readRow(project.id);
       bus.emit("project.updated", { project });
     }
     return {
@@ -235,17 +246,20 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
   function reviewOf(state: State): ConfigReview | null {
     const { pending, project } = state;
     if (!pending) return null;
+    const next = pending.deleted
+      ? settingsOf(state.database)
+      : pending.file
+        ? settingsOf(pending.file)
+        : null;
     return {
       projectId: project.id,
       projectName: project.name,
       path: projectFilePath(project),
       hash: pending.hash,
+      baselineRevision: state.row.revision,
       deleted: pending.deleted,
-      changes: pending.deleted
-        ? reviewChanges(state.effective, settingsOf(state.database))
-        : pending.file
-          ? reviewChanges(state.effective, settingsOf(pending.file))
-          : [],
+      summary: next ? reviewPolicy(state.effective.rules, next.rules) : null,
+      changes: next ? reviewChanges(state.effective, next) : [],
       problem: pending.problem,
     };
   }
@@ -253,6 +267,7 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
   function viewOf(state: State): ProjectConfigView {
     return {
       projectId: state.project.id,
+      revision: state.row.revision,
       source: state.source,
       stored: state.stored,
       effective: state.effective,
@@ -335,81 +350,101 @@ export function createProjectConfig(deps: { db: Db; bus: Bus }): ProjectConfigSe
 
     view: (projectId) => viewOf(stateOf(mustProject(projectId))),
 
-    putConfig(projectId, input) {
-      const state = stateOf(mustProject(projectId));
-      store(state, { ...input, ...(state.stored.rules ? { rules: state.stored.rules } : {}) });
+    putConfig(projectId, input, expectedRevision) {
+      transaction(db, () => {
+        const state = stateOf(mustProject(projectId));
+        requireRevision(state.row.revision, expectedRevision);
+        store(state, { ...input, ...(state.stored.rules ? { rules: state.stored.rules } : {}) });
+      });
       return service.view(projectId);
     },
 
     rulesView(projectId) {
       const state = stateOf(mustProject(projectId));
-      return { projectId, source: state.source, rules: state.effective.rules };
+      return {
+        projectId,
+        revision: state.row.revision,
+        source: state.source,
+        rules: state.effective.rules,
+      };
     },
 
-    putRules(projectId, rules) {
-      for (const [i, rule] of rules.entries()) {
-        const problem = ruleProblem(rule);
-        if (problem) throw new HttpError(400, `Rule ${i + 1}: ${problem}`);
-      }
-      const state = stateOf(mustProject(projectId));
-      const { rules: _old, ...rest } = state.stored;
-      store(state, rules.length > 0 ? { ...rest, rules } : rest);
+    putRules(projectId, rules, expectedRevision) {
+      transaction(db, () => {
+        const state = stateOf(mustProject(projectId));
+        requireRevision(state.row.revision, expectedRevision);
+        for (const [i, rule] of rules.entries()) {
+          const problem = ruleProblem(rule);
+          if (problem) throw new HttpError(400, `Rule ${i + 1}: ${problem}`);
+        }
+        const { rules: _old, ...rest } = state.stored;
+        store(state, rules.length > 0 ? { ...rest, rules } : rest);
+      });
       return service.rulesView(projectId);
     },
 
-    decide(projectId, { hash, decision }) {
-      const state = stateOf(mustProject(projectId));
-      if (state.fileState === "deleted" && hash === DELETED_FILE_HASH) {
-        writeRow(
-          projectId,
-          decision === "approve"
-            ? {
-                ...state.row,
-                approvedHash: null,
-                approvedFile: null,
-                dismissedHash: null,
-                seenHash: null,
-              }
-            : { ...state.row, dismissedHash: hash, seenHash: hash },
-        );
+    decide(projectId, { hash, decision, expectedRevision }) {
+      return transaction(db, () => {
+        const state = stateOf(mustProject(projectId));
+        if (state.fileState === "deleted" && hash === DELETED_FILE_HASH) {
+          requireRevision(state.row.revision, expectedRevision);
+          writeRow(
+            projectId,
+            decision === "approve"
+              ? {
+                  ...state.row,
+                  approvedHash: null,
+                  approvedFile: null,
+                  dismissedHash: null,
+                  seenHash: null,
+                }
+              : { ...state.row, dismissedHash: hash, seenHash: hash },
+          );
+          changed(projectId);
+          return service.view(projectId);
+        }
+        if (state.disk.state !== "present" || state.disk.hash !== hash) {
+          throw conflict("The project file changed since this review. Look at the new version.");
+        }
+        requireRevision(state.row.revision, expectedRevision);
+        if (decision === "approve") {
+          if (!state.disk.file) {
+            throw conflict(
+              `This file cannot be approved: ${state.disk.problem ?? "it is invalid"}`,
+            );
+          }
+          writeRow(projectId, {
+            ...state.row,
+            approvedHash: hash,
+            approvedFile: state.disk.file,
+            dismissedHash: null,
+            seenHash: hash,
+          });
+        } else {
+          writeRow(projectId, { ...state.row, dismissedHash: hash, seenHash: hash });
+        }
         changed(projectId);
         return service.view(projectId);
-      }
-      if (state.disk.state !== "present" || state.disk.hash !== hash) {
-        throw conflict("The project file changed since this review. Look at the new version.");
-      }
-      if (decision === "approve") {
-        if (!state.disk.file) {
-          throw conflict(`This file cannot be approved: ${state.disk.problem ?? "it is invalid"}`);
+      });
+    },
+
+    saveToRepository(projectId, expectedRevision) {
+      transaction(db, () => {
+        const state = stateOf(mustProject(projectId));
+        requireRevision(state.row.revision, expectedRevision);
+        if (state.disk.state === "present") {
+          throw conflict("The project already has a .vataha/project.json.");
         }
+        const hash = writeFileOrFail(state.project, state.stored);
         writeRow(projectId, {
           ...state.row,
           approvedHash: hash,
-          approvedFile: state.disk.file,
+          approvedFile: state.stored,
           dismissedHash: null,
           seenHash: hash,
         });
-      } else {
-        writeRow(projectId, { ...state.row, dismissedHash: hash, seenHash: hash });
-      }
-      changed(projectId);
-      return service.view(projectId);
-    },
-
-    saveToRepository(projectId) {
-      const state = stateOf(mustProject(projectId));
-      if (state.disk.state === "present") {
-        throw conflict("The project already has a .vataha/project.json.");
-      }
-      const hash = writeFileOrFail(state.project, state.stored);
-      writeRow(projectId, {
-        ...state.row,
-        approvedHash: hash,
-        approvedFile: state.stored,
-        dismissedHash: null,
-        seenHash: hash,
+        changed(projectId);
       });
-      changed(projectId);
       return service.view(projectId);
     },
 

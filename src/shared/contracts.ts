@@ -8,6 +8,7 @@ import { z } from "zod";
 import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "./hidden-chars";
 import { ID_PATTERN } from "./ids";
 import * as L from "./limits";
+import { revisionSchema } from "./revision";
 
 // ─── Building blocks ─────────────────────────────────────────────────────────────────────
 
@@ -1383,8 +1384,18 @@ export const projectPatchSchema = z
     name: nameInput.optional(),
     setupCommand: commandInput.nullable().optional(),
     checkCommand: commandInput.nullable().optional(),
+    expectedRevision: revisionSchema.optional(),
   })
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+  .refine(({ expectedRevision: _revision, ...patch }) => hasAnyField(patch), NOTHING_TO_UPDATE);
+export const projectPatchRequestSchema = projectPatchSchema.refine(
+  (patch) =>
+    (patch.setupCommand === undefined && patch.checkCommand === undefined) ||
+    patch.expectedRevision !== undefined,
+  {
+    path: ["expectedRevision"],
+    message: "Read the project configuration and send its revision.",
+  },
+);
 export type ProjectPatch = z.infer<typeof projectPatchSchema>;
 
 export const branchesSchema = z.object({
@@ -1925,6 +1936,7 @@ export type NoteRef = z.infer<typeof noteRefSchema>;
 
 export const noteSchema = z.object({
   id: idSchema,
+  revision: revisionSchema,
   projectId: idSchema,
   kind: noteKindSchema,
   title: z.string(),
@@ -2009,13 +2021,20 @@ export type NoteInput = z.infer<typeof noteInputSchema>;
 /** Body of PATCH /api/notes/:id. A fact still needs a file afterwards. */
 export const notePatchSchema = z
   .object({
+    expectedRevision: revisionSchema,
     kind: noteKindSchema.optional(),
     title: noteTitleInput.optional(),
     body: noteBodyInput.optional(),
     refs: noteRefsInput.optional(),
   })
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+  .refine(({ expectedRevision: _revision, ...patch }) => hasAnyField(patch), NOTHING_TO_UPDATE);
 export type NotePatch = z.infer<typeof notePatchSchema>;
+export const noteUpdateInputSchema = z
+  .object({ ...notePatchSchema.shape, id: idSchema })
+  .refine(
+    ({ id: _id, expectedRevision: _revision, ...patch }) => hasAnyField(patch),
+    NOTHING_TO_UPDATE,
+  );
 
 /** Query of GET /api/projects/:id/notes: words searched in titles, text and files. */
 export const notesQuerySchema = z.object({ query: z.string().trim().max(L.TITLE_MAX).optional() });

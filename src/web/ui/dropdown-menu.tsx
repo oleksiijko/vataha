@@ -5,10 +5,45 @@ import { cn } from "@/lib/utils";
 import { floatingSurface, menuItem, menuLabel, menuSeparator, menuShortcut } from "@/ui/layer";
 
 const DropdownMenu = Menu.Root;
-const DropdownMenuTrigger = Menu.Trigger;
 const DropdownMenuGroup = Menu.Group;
 const DropdownMenuRadioGroup = Menu.RadioGroup;
 const DropdownMenuSub = Menu.Sub;
+
+/** `asChild` can carry aria-disabled without native disabled, so it remains focusable. */
+function preventDisabledTrigger(event: React.SyntheticEvent<HTMLButtonElement>) {
+  if (event.currentTarget.getAttribute("aria-disabled") === "true") {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  return event.defaultPrevented;
+}
+
+function DropdownMenuTrigger({
+  onPointerDown,
+  onKeyDown,
+  onClick,
+  ...props
+}: React.ComponentProps<typeof Menu.Trigger>) {
+  return (
+    <Menu.Trigger
+      {...props}
+      onPointerDown={(event) => {
+        if (!preventDisabledTrigger(event)) onPointerDown?.(event);
+      }}
+      onKeyDown={(event) => {
+        if (
+          ["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key) &&
+          preventDisabledTrigger(event)
+        )
+          return;
+        onKeyDown?.(event);
+      }}
+      onClick={(event) => {
+        if (!preventDisabledTrigger(event)) onClick?.(event);
+      }}
+    />
+  );
+}
 
 function DropdownMenuContent({
   className,

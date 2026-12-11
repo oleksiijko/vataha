@@ -1,5 +1,5 @@
 import type { Agent, Project, Task, TaskStatus } from "@shared/contracts";
-import { Search } from "lucide-react";
+import { MoreHorizontal, Search } from "lucide-react";
 import type * as React from "react";
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router";
@@ -9,6 +9,13 @@ import { useCurrentProject } from "@/lib/current-project";
 import { useStateQuery } from "@/lib/data";
 import { useKeepFocus } from "@/lib/keep-focus";
 import { Button } from "@/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/ui/dropdown-menu";
+import { IconButton } from "@/ui/icon-button";
 import { Input } from "@/ui/input";
 import { Kbd } from "@/ui/kbd";
 import { PageHeader } from "@/ui/layout";
@@ -108,7 +115,7 @@ export function BoardPage() {
   if (projectTasks.length === 0) {
     return frame(
       <>
-        <PageHeader title="Board" />
+        <PageHeader title="Board" action={<ProjectMenu projectId={project.id} />} />
         {agents.length === 0 ? (
           <EmptyState
             headline="Create an agent first"
@@ -192,7 +199,12 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
     <>
       <PageHeader
         title="Board"
-        action={<Button onClick={() => openNewTask(project.id)}>{NEW_TASK_LABEL}</Button>}
+        action={
+          <>
+            <ProjectMenu projectId={project.id} />
+            <Button onClick={() => openNewTask(project.id)}>{NEW_TASK_LABEL}</Button>
+          </>
+        }
       />
       <div className="flex shrink-0 items-center gap-2 px-6 pt-4">
         <div className="relative w-64">
@@ -379,4 +391,27 @@ function moveBetweenCards(event: React.KeyboardEvent<HTMLElement>) {
   event.preventDefault();
   target.focus();
   target.scrollIntoView({ block: "nearest" });
+}
+
+function ProjectMenu({ projectId }: { projectId: string }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton label="Project menu">
+          <MoreHorizontal />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem asChild>
+          <Link to={`/projects/${projectId}`}>Project notes</Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <Link to={`/projects/${projectId}?view=settings`}>Project settings</Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <Link to={`/projects/${projectId}?view=rules`}>Rules and limits</Link>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
