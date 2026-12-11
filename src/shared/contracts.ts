@@ -8,7 +8,7 @@ import { z } from "zod";
 import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "./hidden-chars";
 import { ID_PATTERN } from "./ids";
 import * as L from "./limits";
-import { revisionSchema } from "./revision";
+import { revisionInputSchema, revisionSchema } from "./revision";
 
 // ─── Building blocks ─────────────────────────────────────────────────────────────────────
 
@@ -949,6 +949,7 @@ export type RoomMessage = z.infer<typeof roomMessageSchema>;
 // ─── Flows ───────────────────────────────────────────────────────────────────────────────
 
 export const flowSchema = z.object({
+  revision: revisionSchema,
   id: idSchema,
   name: z.string(),
   graph: flowGraphSchema,
@@ -1094,6 +1095,7 @@ export const flowRunStateSchema = z.object({
 export type FlowRunState = z.infer<typeof flowRunStateSchema>;
 
 export const flowRunSchema = z.object({
+  revision: revisionSchema,
   id: idSchema,
   /** null once the flow it came from is deleted; the snapshot keeps the run readable. */
   flowId: idSchema.nullable(),
@@ -1163,7 +1165,11 @@ export const flowEventSchema = z.discriminatedUnion("kind", [
   }),
   flowEventBase.extend({
     kind: z.literal("blocked"),
-    data: z.object({ blockId: z.string(), reason: z.string() }),
+    data: z.object({
+      blockId: z.string(),
+      reason: z.string(),
+      kind: z.enum(["failed", "debate", "max_steps"]).optional(),
+    }),
   }),
   flowEventBase.extend({
     kind: z.literal("gate_waiting"),
@@ -1613,6 +1619,8 @@ export const changedFileSchema = z.object({
 export type ChangedFile = z.infer<typeof changedFileSchema>;
 
 export const changesSchema = z.object({
+  /** The commit displayed; null before a workspace exists. Race diffs use this exact commit. */
+  headSha: z.string().nullable(),
   /** false outside git or with isolation "none": there is nothing to compare against. */
   comparable: z.boolean(),
   baseSha: z.string().nullable(),
@@ -1702,9 +1710,12 @@ export type PauseRoom = z.infer<typeof pauseRoomSchema>;
 export const newFlowSchema = z.object({ name: nameInput, graph: flowGraphInputSchema });
 export type NewFlow = z.infer<typeof newFlowSchema>;
 
-export const flowPatchSchema = z
-  .object({ name: nameInput.optional(), graph: flowGraphInputSchema.optional() })
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+export const flowPatchSchema = revisionInputSchema
+  .extend({
+    name: nameInput.optional(),
+    graph: flowGraphInputSchema.optional(),
+  })
+  .refine((patch) => patch.name !== undefined || patch.graph !== undefined, NOTHING_TO_UPDATE);
 export type FlowPatch = z.infer<typeof flowPatchSchema>;
 
 export const runFlowSchema = z.object({
@@ -1715,7 +1726,7 @@ export const runFlowSchema = z.object({
 export type RunFlow = z.infer<typeof runFlowSchema>;
 
 /** Approving a gate; the note is passed to the next block. */
-export const approveGateSchema = z.object({
+export const approveGateSchema = revisionInputSchema.extend({
   note: z.string().trim().max(L.SUMMARY_MAX).optional(),
 });
 export type ApproveGate = z.infer<typeof approveGateSchema>;
@@ -1723,13 +1734,41 @@ export type ApproveGate = z.infer<typeof approveGateSchema>;
 export const flowRunViewSchema = z.object({ run: flowRunSchema, events: z.array(flowEventSchema) });
 export type FlowRunView = z.infer<typeof flowRunViewSchema>;
 
+/** Saved run history, newest first; before is the last run id of the preceding page. */
+export const flowRunListQuerySchema = z.object({
+  flowId: idSchema.optional(),
+  before: idSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+export type FlowRunListQuery = z.infer<typeof flowRunListQuerySchema>;
+export const flowRunListSchema = z.object({
+  runs: z.array(flowRunSchema),
+  before: idSchema.nullable(),
+});
+export type FlowRunList = z.infer<typeof flowRunListSchema>;
+
+/** Structural graph refusals returned by save and run. */
+export const flowProblemsSchema = z.object({ problems: z.array(z.string()) });
+
 /** A race's winner (a contender task id), or the way on (an edge label or block name). */
-export const pickFlowSchema = z
-  .object({
+export const pickFlowSchema = revisionInputSchema
+  .extend({
     taskId: idSchema.optional(),
+    headSha: z
+      .string()
+      .regex(/^[a-f0-9]{40,64}$/)
+      .optional(),
+    baseSha: z
+      .string()
+      .regex(/^[a-f0-9]{40,64}$/)
+      .optional(),
     branch: z.string().trim().min(1).max(L.NAME_MAX).optional(),
   })
-  .refine((p) => (p.taskId === undefined) !== (p.branch === undefined), "Give taskId or branch");
+  .refine((p) => (p.taskId === undefined) !== (p.branch === undefined), "Give taskId or branch")
+  .refine(
+    (p) => p.taskId === undefined || (p.headSha !== undefined && p.baseSha !== undefined),
+    "A contender needs the head and comparison base shown in Changes",
+  );
 export type PickFlow = z.infer<typeof pickFlowSchema>;
 
 /**

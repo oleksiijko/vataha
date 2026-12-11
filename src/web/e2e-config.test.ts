@@ -20,9 +20,10 @@ test("each real-core group has its own core and never waits on another project",
     ["core-rooms", "http://127.0.0.1:5200", join(root, "rooms")],
     ["core-agents", "http://127.0.0.1:5300", join(root, "agents")],
     ["core-settings", "http://127.0.0.1:5400", join(root, "settings")],
-    ["core-advisor", "http://127.0.0.1:5500", join(root, "advisor")],
-    ["core-git", "http://127.0.0.1:5600", join(root, "git")],
-    ["core-history", "http://127.0.0.1:5700", join(root, "history")],
+    ["core-flows", "http://127.0.0.1:5500", join(root, "flows")],
+    ["core-advisor", "http://127.0.0.1:5600", join(root, "advisor")],
+    ["core-git", "http://127.0.0.1:5700", join(root, "git")],
+    ["core-history", "http://127.0.0.1:5800", join(root, "history")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
@@ -35,9 +36,10 @@ test("each real-core group has its own core and never waits on another project",
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
   // Only the git group's core reaches the fake GitHub, on the port after the last group's.
-  const github = "http://127.0.0.1:5800";
+  const github = "http://127.0.0.1:5900";
   expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
   expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual([
+    null,
     null,
     null,
     null,
@@ -49,4 +51,28 @@ test("each real-core group has its own core and never waits on another project",
     null,
   ]);
   expect(projects.find((project) => project.name === "core-git")?.metadata?.githubUrl).toBe(github);
+});
+
+test("the flows worktree never assigns Chromium's refused 5060/5061 ports", () => {
+  for (const base of [4860, 4861]) {
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        "-e",
+        'import config from "./playwright.config"; console.log(JSON.stringify([config.webServer].flat().map(s => new URL(s.url).port)))',
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, VATAHA_E2E_PORT: String(base) },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    expect(result.exitCode).toBe(0);
+    const ports: string[] = JSON.parse(result.stdout.toString());
+    expect(ports).not.toContain("5060");
+    expect(ports).not.toContain("5061");
+    expect(new Set(ports).size).toBe(11);
+    expect(ports[0]).toBe(String(base));
+  }
 });

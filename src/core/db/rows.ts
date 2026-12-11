@@ -792,6 +792,7 @@ export function listRoomMessages(
 // ─── Flows ───────────────────────────────────────────────────────────────────────────────
 
 export interface FlowRow {
+  revision: number;
   id: string;
   name: string;
   graph: string;
@@ -803,6 +804,7 @@ export function flowFromRow(row: FlowRow): Flow {
   return parse(
     flowSchema,
     {
+      revision: row.revision,
       id: row.id,
       name: row.name,
       graph: json(row.graph, "flows", row.id),
@@ -816,6 +818,7 @@ export function flowFromRow(row: FlowRow): Flow {
 
 export function flowToRow(f: Flow): FlowRow {
   return {
+    revision: f.revision,
     id: f.id,
     name: f.name,
     graph: JSON.stringify(f.graph),
@@ -837,6 +840,7 @@ export function getFlow(db: Db, id: string): Flow | null {
 }
 
 export interface FlowRunRow {
+  revision: number;
   id: string;
   flow_id: string | null;
   task_id: string;
@@ -851,6 +855,7 @@ export function flowRunFromRow(row: FlowRunRow): FlowRun {
   return parse(
     flowRunSchema,
     {
+      revision: row.revision,
       id: row.id,
       flowId: row.flow_id,
       taskId: row.task_id,
@@ -867,6 +872,7 @@ export function flowRunFromRow(row: FlowRunRow): FlowRun {
 
 export function flowRunToRow(r: FlowRun): FlowRunRow {
   return {
+    revision: r.revision,
     id: r.id,
     flow_id: r.flowId,
     task_id: r.taskId,

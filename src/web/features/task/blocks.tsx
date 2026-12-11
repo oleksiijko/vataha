@@ -113,6 +113,46 @@ function sameBlock(previous: { block: Block }, next: { block: Block }): boolean 
   return true;
 }
 
+/** Keep old pages out of a prepend's render, layout and paint without unmounting their controls. */
+export const BlockPage = memo(
+  function BlockPage({ blocks, searchTarget }: { blocks: Block[]; searchTarget?: string }) {
+    return (
+      <div className="-m-4 flex flex-col gap-5 p-4 [contain:content]">
+        {blocks.map((block) => {
+          const matched =
+            searchTarget &&
+            (block.kind === "work"
+              ? block.entries.some(
+                  (entry) =>
+                    entry.item.id === searchTarget ||
+                    (entry.kind === "tool" && entry.permission?.id === searchTarget),
+                )
+              : "item" in block && block.item.id === searchTarget);
+          return (
+            <div
+              key={block.key}
+              data-block={block.kind}
+              data-search-target={!!matched}
+              className={matched ? "rounded-md outline-2 outline-offset-4 outline-ring" : undefined}
+            >
+              <SearchTarget value={matched ? searchTarget : null}>
+                <BlockView block={block} />
+              </SearchTarget>
+            </div>
+          );
+        })}
+      </div>
+    );
+  },
+  (previous, next) =>
+    previous.searchTarget === next.searchTarget &&
+    previous.blocks.length === next.blocks.length &&
+    previous.blocks.every((block, index) => {
+      const other = next.blocks[index];
+      return other !== undefined && sameBlock({ block }, { block: other });
+    }),
+);
+
 // ─── The user ────────────────────────────────────────────────────────────────────────────
 
 /** True for an archived task: its history shows, nothing in it can be acted on. */

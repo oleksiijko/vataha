@@ -26,6 +26,7 @@ import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/dat
 import { describeFailure } from "@/lib/failure";
 import { useFindShortcut } from "@/lib/find-shortcut";
 import { useSessionItems } from "@/lib/items";
+import { useMediaQuery } from "@/lib/media";
 import { useMarkTaskSeen } from "@/lib/task-read";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
@@ -39,7 +40,7 @@ import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Conversation, type ConversationHandle } from "./Conversation";
 import { HistorySearch } from "./HistorySearch";
-import { Inspector, type InspectorTab, useMediaQuery } from "./Inspector";
+import { Inspector, type InspectorTab } from "./Inspector";
 import { PullRequestDialog } from "./PullRequestDialog";
 import { ConversationSkeleton, TaskSkeleton } from "./skeletons";
 import { INSPECTOR_SHORTCUT, STOP_SHORTCUT, TaskHeader } from "./TaskHeader";
