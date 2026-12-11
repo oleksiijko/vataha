@@ -1,6 +1,6 @@
 import type * as React from "react";
 import { useState } from "react";
-import { describeFailure } from "@/lib/failure";
+import { describeFailure, type Failure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog";
+import { FailureMessage } from "@/ui/failure";
 
 type ConfirmDialogProps = {
   open: boolean;
@@ -39,7 +40,7 @@ export function ConfirmDialog({
   onFocusLost,
 }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Failure | null>(null);
 
   const change = (next: boolean) => {
     if (busy) return;
@@ -54,7 +55,7 @@ export function ConfirmDialog({
       await onConfirm();
       onOpenChange(false);
     } catch (failure) {
-      setError(describeFailure(failure).message);
+      setError(describeFailure(failure));
     } finally {
       setBusy(false);
     }
@@ -84,12 +85,12 @@ export function ConfirmDialog({
         </DialogFooter>
         {/* The core's refusal, under the button that asked. */}
         {error && (
-          <p
+          <div
             role="alert"
             className="rounded-md bg-danger-tint px-3 py-2 text-ui text-danger-foreground"
           >
-            {error}
-          </p>
+            <FailureMessage failure={error} />
+          </div>
         )}
       </DialogContent>
     </Dialog>
