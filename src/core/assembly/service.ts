@@ -9,6 +9,7 @@ import type {
   FinishAssembly,
   FinishPreview,
   Landing,
+  NewAssembly,
   Project,
   Session,
   Task,
@@ -32,6 +33,7 @@ import {
   listPartRecords,
   listTasks,
 } from "../db/rows";
+import type { EngineRegistry } from "../engines/types";
 import { HttpError } from "../http/server";
 import { isInside, isSameOrInside } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
@@ -45,6 +47,7 @@ import {
   uncommittedFiles,
   withoutRepoVariables,
 } from "../workspaces/git";
+import { createAssembly } from "./create";
 import * as git from "./git";
 import { assemblyStore } from "./store";
 import * as text from "./text";
@@ -56,6 +59,7 @@ export interface AssemblyDeps {
   tasks: TaskRuntime;
   rooms: Rooms;
   dataDir: string;
+  engines: Pick<EngineRegistry, "get">;
   settingsFor?: (project: Project) => ProjectSettings;
   /** The git stream supplies this when it is available; no token or CLI lookup here. */
   openPullRequest?: (taskId: string, draft: { title: string; body: string }) => Promise<Task>;
@@ -251,6 +255,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
       return null;
     const cwd = await cwdOf(task);
     const controller = new AbortController();
+    if (disposed) controller.abort();
     commands.add(controller);
     try {
       const run = () =>
@@ -355,6 +360,14 @@ export function createAssemblyService(deps: AssemblyDeps) {
     if (operation) return `Finish ${operation} in the part's workspace, then try landing again.`;
     const dirty = await dirtyFiles(task);
     if (dirty.length > 0) return text.COMMIT_REQUEST;
+    const tracked = (await gitOk(root, ["ls-tree", "-r", "--name-only", "-z", "HEAD"]))
+      .split("\0")
+      .filter(Boolean);
+    if (tracked.some((path) => git.coveredBy(path, store.part(task.id)?.checkOutputs ?? [])))
+      return "This commit includes check outputs. Remove them from the commit before landing.";
+    const copies = await copiedPaths(task);
+    if (tracked.some((path) => git.coveredBy(path, copies)))
+      return "This commit includes copied files. Remove them from the commit before landing.";
     const markers = await git.leftoverMarkers(root, tip);
     if (markers.length > 0)
       return `Remove the leftover conflict markers in ${markers.join(", ")}, commit, and land again.`;
@@ -388,6 +401,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
   }
 
   async function advance(landing: Landing, head: string, files: string[]): Promise<void> {
+    if (disposed) throw refusal("Integration stopped before advancing. Queued for restart.");
     const assembly = get(landing.assemblyId);
     const next = await git.landingCommit(
       assembly.folder,
@@ -405,6 +419,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
         assembly.integrationBranch,
         next,
         assembly.verifiedTip,
+        noHooks,
       ))
     )
       throw refusal(text.CAS_TEXT);
@@ -465,6 +480,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
 
   async function setupIntegration(task: Task): Promise<void> {
     const controller = new AbortController();
+    if (disposed) controller.abort();
     commands.add(controller);
     try {
       const outcome = await tasks.setUpWorkspace(task.id, controller.signal, { force: true });
@@ -474,6 +490,48 @@ export function createAssemblyService(deps: AssemblyDeps) {
     } finally {
       commands.delete(controller);
     }
+  }
+
+  async function initialize(assemblyId: string): Promise<Assembly> {
+    const task = card(assemblyId);
+    const assembly = get(assemblyId);
+    try {
+      await tasks.ensureWorkspace(assemblyId);
+      await git.detachAt(assembly.folder, assembly.verifiedTip, noHooks);
+      await git.updateSubmodules(assembly.folder);
+      await setupIntegration(task);
+      const outcome = await check(card(assemblyId), false);
+      if (
+        (await headOf(assembly.folder)) !== assembly.verifiedTip ||
+        (await dirtyFiles(card(assemblyId))).length > 0
+      )
+        throw refusal(
+          "The setup or check changed the base's files. Save those changes before starting parts.",
+        );
+      store.saveAssembly(assemblyId, {
+        tipCheck: {
+          status: outcome ? (outcome.exitCode === 0 ? "passed" : "failed") : "none",
+          sha: assembly.verifiedTip,
+          summary:
+            outcome && outcome.exitCode !== 0
+              ? text.checkFailureText(outcome.outputTail, [])
+              : null,
+          at: Date.now(),
+        },
+      });
+      if (outcome && outcome.exitCode !== 0)
+        hold(assemblyId, text.baseFailsText(assembly.baseBranch));
+      else tasks.setByAssembly(assemblyId, { attention: null });
+    } catch (error) {
+      const detail = `The integration folder could not be prepared: ${messageOf(error)} Fix the problem and update from base before starting parts.`;
+      store.saveAssembly(assemblyId, {
+        tipCheck: { status: "failed", sha: assembly.verifiedTip, summary: detail, at: Date.now() },
+      });
+      hold(assemblyId, detail);
+    }
+    await startDependents(assemblyId);
+    announce(assemblyId);
+    return get(assemblyId);
   }
 
   async function runPart(queued: Landing): Promise<string | null> {
@@ -604,7 +662,8 @@ export function createAssemblyService(deps: AssemblyDeps) {
       if (merged.outcome === "refused") throw refusal(merged.reason);
       await git.updateSubmodules(root);
       const files = await git.filesBetween(root, assembly.verifiedTip, merged.head);
-      if (git.touchesManifest(files)) await setupIntegration(task);
+      if (git.touchesManifest(files) || assembly.tipCheck.status === "failed")
+        await setupIntegration(task);
       const outcome = await check(task, true);
       if (outcome && outcome.exitCode !== 0) {
         const detail = `The checks failed after updating from ${assembly.baseBranch}. The integration branch did not move. Fix the base and try again.`;
@@ -672,10 +731,18 @@ export function createAssemblyService(deps: AssemblyDeps) {
           if (next.kind === "base") {
             try {
               await runBase(next);
+              await startDependents(assemblyId);
             } catch (error) {
-              if (store.landing(next.id).status !== "landed")
+              if (disposed && store.landing(next.id).status !== "landed") {
+                log(next.id, {
+                  status: "interrupted",
+                  detail: "Integration stopped; queued for restart.",
+                  endedAt: Date.now(),
+                });
+                store.enqueue(assemblyId, null);
+              } else if (store.landing(next.id).status !== "landed")
                 log(next.id, { status: "refused", detail: messageOf(error), endedAt: Date.now() });
-              hold(assemblyId, `Base update failed: ${messageOf(error)}`);
+              if (!disposed) hold(assemblyId, `Base update failed: ${messageOf(error)}`);
             }
             continue;
           }
@@ -708,7 +775,14 @@ export function createAssemblyService(deps: AssemblyDeps) {
           try {
             followup = await runPart(next);
           } catch (error) {
-            if (store.landing(next.id).status === "landed") {
+            if (disposed && store.landing(next.id).status !== "landed") {
+              log(next.id, {
+                status: "interrupted",
+                detail: "Integration stopped; queued for restart.",
+                endedAt: Date.now(),
+              });
+              store.enqueue(assemblyId, task);
+            } else if (store.landing(next.id).status === "landed") {
               hold(
                 assemblyId,
                 `The work landed, but the integration folder needs attention: ${messageOf(error)}`,
@@ -765,6 +839,11 @@ export function createAssemblyService(deps: AssemblyDeps) {
 
   async function startDependents(assemblyId: string): Promise<void> {
     if (stopping.has(assemblyId) || disposed || card(assemblyId).archivedAt !== null) return;
+    const assembly = get(assemblyId);
+    if (["failed", "running"].includes(assembly.tipCheck.status)) return;
+    const workspace = store.workspace(assemblyId);
+    if (workspace.startRequested)
+      store.saveWorkspace(assemblyId, { ...workspace, startRequested: false });
     for (const part of get(assemblyId).parts) {
       const task = getTask(db, part.taskId);
       if (
@@ -772,7 +851,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
         task.archivedAt !== null ||
         task.status !== "todo" ||
         part.excluded ||
-        part.dependsOn.length === 0 ||
+        (part.dependsOn.length === 0 && !workspace.startRequested) ||
         part.waitingFor.length > 0 ||
         part.removedDependencies.length > 0
       )
@@ -946,7 +1025,8 @@ export function createAssemblyService(deps: AssemblyDeps) {
   });
 
   const hooks: AssemblyHooks = {
-    isPart: (task) => task.parentTaskId !== null && store.part(task.id) !== null,
+    isPart: (task) =>
+      task.parentTaskId !== null && getTask(db, task.parentTaskId)?.kind === "assembly",
     beforeWrite(task) {
       if (task.isolation !== "none") return;
       const path = projectOf(task).path;
@@ -1019,6 +1099,8 @@ export function createAssemblyService(deps: AssemblyDeps) {
   return {
     ...hooks,
     get,
+    create: (input: NewAssembly) =>
+      createAssembly(input, deps, (id) => exclusive(id, () => initialize(id))),
     finishPreview,
     updatePart,
     async update(assemblyId: string, patch: AssemblyPatch): Promise<Assembly> {
@@ -1045,6 +1127,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
         });
       }
       announce(assemblyId);
+      await startDependents(assemblyId);
       kick(assemblyId);
       return get(assemblyId);
     },
@@ -1243,6 +1326,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
       for (const assembly of listAssemblyRecords(db)) {
         try {
           const view = get(assembly.taskId);
+          await tasks.ensureWorkspace(assembly.taskId);
           for (const part of listPartRecords(db, assembly.taskId)) {
             const task = getTask(db, part.taskId);
             if (
@@ -1298,6 +1382,8 @@ export function createAssemblyService(deps: AssemblyDeps) {
           await git.detachAt(view.folder, saved.verifiedTip, noHooks);
           await git.updateSubmodules(view.folder);
           for (const landing of store.unfinished(assembly.taskId)) await finalizeLanding(landing);
+          if (saved.tipCheck.status === "running" && store.open(assembly.taskId).length === 0)
+            await initialize(assembly.taskId);
           await startDependents(assembly.taskId);
           announce(assembly.taskId);
           kick(assembly.taskId);

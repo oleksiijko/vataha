@@ -539,7 +539,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (!owner.baseSha) throw new Error("The task has no base commit to start from.");
     const path = owner.worktreePath ?? join(worktreesDir, owner.id);
     const branch = owner.branch ?? branchName(owner.title, owner.id, settings.branchTemplate);
-    const created = await ensureWorktree(repo.root, path, branch, owner.baseSha);
+    const created = await ensureWorktree(
+      repo.root,
+      path,
+      branch,
+      owner.baseSha,
+      owner.kind === "assembly",
+    );
     if (created) setSetupDone(owner.id, false);
     if (!getTask(db, owner.id)) {
       // A delete finished while the worktree was being made: nothing else will remove it.

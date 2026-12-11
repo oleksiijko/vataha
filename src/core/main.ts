@@ -3,6 +3,8 @@ import { join } from "node:path";
 import type { Server } from "bun";
 import { type Advisor, createAdvisor } from "./advisor/advisor";
 import { advisorRoutes } from "./advisor/routes";
+import { assemblyRoutes } from "./assembly/routes";
+import { type AssemblyService, createAssemblyService } from "./assembly/service";
 import { SETUP_FLOW_TEMPLATES, type SetupFlows } from "./assistant/plan";
 import { setupRoutes } from "./assistant/routes";
 import { createSetupService } from "./assistant/setup";
@@ -92,6 +94,7 @@ export interface CoreRuntime {
   flows: FlowStore;
   /** Running flows (section 10). */
   flowRuns: FlowRunner;
+  assemblies: AssemblyService;
 }
 
 export interface ServiceContext {
@@ -145,6 +148,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let rooms: Rooms | null = null;
   let advisor: Advisor | null = null;
   let flowRuns: FlowRunner | null = null;
+  let assemblies: AssemblyService | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
     // Writes the empty config every Bun child reads instead of its task folder's; each
@@ -190,6 +194,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
           createPermissionPolicy({ db, rulesFor: projectConfig.rulesFor }),
         ),
         launchExtras: launch.extrasFor,
+        beforeTurn: async (session, fresh) => assemblies?.beforeTurn(session, fresh) ?? null,
         // A task session's preamble is followed by the project's instructions, then the
         // project notes, both read when it is sent; the task's prompt comes last.
         preambleContext: async (session, prompt) => {
@@ -199,6 +204,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
           const parts = [
             project ? projectInstructions(projectConfig.settingsFor(project).instructions) : null,
             await notes.promptSection(session.taskId, prompt),
+            assemblies?.preambleContext(session.taskId) ?? null,
           ].filter((part) => part !== null);
           return parts.length > 0 ? parts.join("\n\n") : null;
         },
@@ -267,6 +273,16 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     });
     registerSetupTools(mcpTools, { db, engines, connections, flows: setupFlows, setup });
 
+    const assemblyService = createAssemblyService({
+      ...ctx,
+      tasks: taskRuntime,
+      rooms: roomService,
+      engines,
+      settingsFor: projectConfig.settingsFor,
+    });
+    assemblies = assemblyService;
+    taskRuntime.attachAssembly(assemblyService);
+
     // Feature areas add their routes here: one import and one line each.
     const routes = [
       ...metaRoutes({ db, dataDir: config.dataDir, engines: () => engines.list() }),
@@ -281,6 +297,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...agentRoutes({ db, bus }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
+      ...assemblyRoutes({ db, assemblies: assemblyService }),
       ...roomRoutes({ rooms: roomService }),
       ...flowRoutes({ store: flows, runner: flowRunner }),
       ...connectionRoutes({ connections }),
@@ -313,6 +330,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const port = running.port ?? config.port;
     const url = `http://127.0.0.1:${port}`;
     coreUrl = url;
+    await assemblyService.recover();
     // Tasks that waited for a slot when the core stopped start now, in their order.
     taskRuntime.releaseSlots();
     return {
@@ -330,6 +348,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         mcpTools,
         flows,
         flowRuns: flowRunner,
+        assemblies: assemblyService,
       },
       async stop() {
         try {
@@ -337,8 +356,8 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
           flowRunner.dispose();
           advisorService.dispose();
           roomService.dispose();
-          await taskRuntime.dispose();
-          await sessions.stopAll();
+          // Hold session queues before a finishing landing can release their prompts.
+          await Promise.all([assemblyService.dispose(), taskRuntime.dispose(), sessions.stopAll()]);
         } finally {
           hub.close();
           await running.stop(true);
@@ -349,6 +368,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   } catch (error) {
     flowRuns?.dispose();
     advisor?.dispose();
+    await assemblies?.dispose();
     rooms?.dispose();
     await tasks?.dispose();
     await server?.stop(true);

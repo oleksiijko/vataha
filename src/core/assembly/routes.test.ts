@@ -1,0 +1,283 @@
+import { afterEach, expect, test } from "bun:test";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Agent, Assembly, Project, Task } from "@shared/contracts";
+import { getTask, getTaskSession, listItems, listTasks } from "../db/rows";
+import { fakeEngine, fakeExecEngine } from "../engines/registry";
+import { createFakeSessions } from "../tasks/fake-sessions";
+import { startTestCore } from "../testing";
+import { gitOk, headOf } from "../workspaces/git";
+import { commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
+import { currentBranch } from "./git";
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+async function harness(realSessions = false) {
+  const repo = await makeRepo();
+  const core = await startTestCore(
+    {},
+    {
+      engines: [fakeEngine(), fakeExecEngine("codex")],
+      ...(!realSessions
+        ? {
+            sessions: (ctx: import("../main").ServiceContext) =>
+              createFakeSessions(ctx.db, ctx.bus),
+          }
+        : {}),
+    },
+  );
+  cleanups.push(async () => {
+    await core.dispose();
+    rmSync(repo, { recursive: true, force: true });
+  });
+  async function call<T>(method: string, path: string, body?: unknown, status = 200): Promise<T> {
+    const response = await core.api(path, {
+      method,
+      ...(body === undefined
+        ? {}
+        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    const text = await response.text();
+    expect(response.status, text).toBe(status);
+    return (text ? JSON.parse(text) : null) as T;
+  }
+  const project = await call<Project>("POST", "/api/projects", { path: repo }, 201);
+  const agent = await call<Agent>(
+    "POST",
+    "/api/agents",
+    { name: "Builder", engineId: "fake", autonomy: "free" },
+    201,
+  );
+  const source = await call<Task>(
+    "POST",
+    "/api/tasks",
+    { projectId: project.id, agentId: agent.id, title: "A feature", prompt: "Build it" },
+    201,
+  );
+  const create = (extra: Record<string, unknown> = {}) =>
+    call<Assembly>(
+      "POST",
+      "/api/assemblies",
+      {
+        sourceTaskId: source.id,
+        contract: "API owns the routes",
+        parts: [
+          { ref: "api", title: "API", prompt: "Build API" },
+          { ref: "ui", prompt: "Build UI", dependsOn: ["api"] },
+        ],
+        ...extra,
+      },
+      201,
+    );
+  return { core, repo, project, agent, source, call, create };
+}
+
+test("creation keeps the source and makes a detached card, private part workspaces and a room", async () => {
+  const h = await harness();
+  const assembly = await h.create();
+  expect(getTask(h.core.db, h.source.id)).toEqual(h.source);
+  expect(assembly.integrationBranch).toMatch(/^vataha\/[a-z0-9]{6}-a-feature$/);
+  expect(await currentBranch(assembly.folder)).toBeNull();
+  expect(await headOf(assembly.folder)).toBe(assembly.verifiedTip);
+  expect(assembly.tipCheck.status).toBe("none");
+  const card = getTask(h.core.db, assembly.taskId);
+  expect(card?.agentId).toBeNull();
+  expect(h.core.services.rooms.get(card?.roomId ?? "").members.map((m) => m.taskId)).toEqual(
+    assembly.parts.map((p) => p.taskId),
+  );
+  const first = assembly.parts[0];
+  const second = assembly.parts[1];
+  if (!first || !second) throw new Error("Missing parts");
+  expect(second.waitingFor).toEqual([first.taskId]);
+  expect(assembly.parts.every((p) => getTask(h.core.db, p.taskId)?.worktreePath === null)).toBe(
+    true,
+  );
+  await h.call("POST", `/api/tasks/${assembly.taskId}/start`, {}, 409);
+  await h.call("POST", `/api/tasks/${second?.taskId}/start`, {}, 409);
+  expect(await h.call<Assembly[]>("GET", "/api/assemblies")).toEqual([assembly]);
+});
+
+test("a red base is checked once and holds all parts until checks_mode changes", async () => {
+  const h = await harness();
+  const flag = join(h.core.config.dataDir, "flag");
+  const count = join(h.core.config.dataDir, "runs");
+  const script = join(h.core.config.dataDir, "base-check.cjs");
+  writeFileSync(flag, "fail");
+  writeFileSync(
+    script,
+    `const fs = require('node:fs'); const count = ${JSON.stringify(count)}; fs.writeFileSync(count, String(fs.existsSync(count) ? Number(fs.readFileSync(count)) + 1 : 1)); process.exit(fs.readFileSync(${JSON.stringify(flag)}, 'utf8') === 'pass' ? 0 : 1);`,
+  );
+  await h.call("PATCH", `/api/projects/${h.project.id}`, {
+    checkCommand: `"${process.execPath}" "${script}"`,
+  });
+  const assembly = await h.create({ start: true });
+  expect(readFileSync(count, "utf8")).toBe("1");
+  expect(assembly.tipCheck.status).toBe("failed");
+  expect(getTask(h.core.db, assembly.taskId)?.attention?.detail).toContain("already fail on main");
+  expect(assembly.parts.every((p) => getTask(h.core.db, p.taskId)?.worktreePath === null)).toBe(
+    true,
+  );
+  await h.call("POST", `/api/tasks/${assembly.parts[0]?.taskId}/start`, {}, 409);
+  const started = await h.call<Assembly>("PATCH", `/api/assemblies/${assembly.taskId}`, {
+    checksMode: "none",
+  });
+  expect(started.tipCheck.status).toBe("none");
+  expect(getTask(h.core.db, assembly.parts[0]?.taskId ?? "")?.status).toBe("working");
+  expect(getTask(h.core.db, assembly.parts[1]?.taskId ?? "")?.worktreePath).toBeNull();
+});
+
+test("creation refuses nonlocal bases and dependency cycles before making a card", async () => {
+  const h = await harness();
+  await gitOk(h.repo, ["tag", "release"]);
+  for (const baseBranch of [
+    "HEAD",
+    "release",
+    "origin/main",
+    "missing",
+    "main~0",
+    "main^{commit}",
+  ]) {
+    await h.call(
+      "POST",
+      "/api/assemblies",
+      { sourceTaskId: h.source.id, baseBranch, parts: [{ ref: "a", prompt: "A" }] },
+      409,
+    );
+  }
+  await gitOk(h.repo, ["checkout", "--detach"]);
+  await h.call(
+    "POST",
+    "/api/assemblies",
+    { sourceTaskId: h.source.id, parts: [{ ref: "a", prompt: "A" }] },
+    409,
+  );
+  await h.call(
+    "POST",
+    "/api/assemblies",
+    {
+      sourceTaskId: h.source.id,
+      parts: [
+        { ref: "a", prompt: "A", dependsOn: ["b"] },
+        { ref: "b", prompt: "B", dependsOn: ["a"] },
+      ],
+    },
+    400,
+  );
+  expect(listTasks(h.core.db)).toEqual([h.source]);
+});
+
+test("approved action routes expose dependencies, pause, pagination and the PR seam", async () => {
+  const h = await harness();
+  const a = await h.create();
+  await h.call("PATCH", `/api/assemblies/${a.taskId}`, { paused: true, contract: "New contract" });
+  await h.call("POST", `/api/assemblies/${a.taskId}/update-base`, {});
+  const page = await h.call<{ landings: { status: string }[] }>(
+    "GET",
+    `/api/assemblies/${a.taskId}/landings?limit=1`,
+  );
+  expect(page.landings[0]?.status).toBe("queued");
+  await h.call("PATCH", `/api/assemblies/${a.taskId}/parts/${a.parts[1]?.taskId}`, {
+    dependsOn: [],
+  });
+  for (const p of a.parts)
+    await h.call("POST", `/api/assemblies/${a.taskId}/parts/${p.taskId}/exclude`, {});
+  await h.call("PATCH", `/api/assemblies/${a.taskId}`, { paused: false });
+  await h.core.services.assemblies.idle();
+  const result = await h.call<{ error: string }>(
+    "POST",
+    `/api/assemblies/${a.taskId}/finish`,
+    { way: "pull_request" },
+    409,
+  );
+  expect(result.error).toBe("Pull requests come with the git stream");
+  await h.call("DELETE", `/api/tasks/${a.taskId}?force=true`, undefined, 204);
+  expect(await h.call("GET", "/api/assemblies")).toEqual([]);
+  expect(getTask(h.core.db, h.source.id)?.archivedAt).toBeNull();
+});
+
+async function until(ready: () => boolean): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!ready()) {
+    if (Date.now() >= deadline) throw new Error("The fake engine or landing did not settle");
+    await Bun.sleep(10);
+  }
+}
+
+test("read-only command-line agents are refused as parts before creating anything", async () => {
+  const h = await harness();
+  const reader = await h.call<Agent>(
+    "POST",
+    "/api/agents",
+    { name: "Reader", engineId: "fake-codex", autonomy: "ask" },
+    201,
+  );
+  const result = await h.call<{ error: string }>(
+    "POST",
+    "/api/assemblies",
+    { sourceTaskId: h.source.id, parts: [{ ref: "a", agentId: reader.id, prompt: "A" }] },
+    409,
+  );
+  expect(result.error).toContain("read-only");
+  expect(listTasks(h.core.db)).toEqual([h.source]);
+});
+
+test("the real prompt queue holds during landing and carries contract changes without room wakes", async () => {
+  const h = await harness(true);
+  const assembly = await h.create({
+    start: true,
+    parts: [{ ref: "a", title: "API", prompt: "echo-prompt" }],
+  });
+  const partId = assembly.parts[0]?.taskId ?? "";
+  await until(
+    () =>
+      getTask(h.core.db, partId)?.status === "review" && !h.core.services.tasks.isActive(partId),
+  );
+  const session = getTaskSession(h.core.db, partId);
+  const part = getTask(h.core.db, partId);
+  if (!session || !part?.worktreePath) throw new Error("The part did not start");
+  const answers = () =>
+    listItems(h.core.db, session.id, { limit: 200 }).items.flatMap((i) =>
+      i.kind === "agent_message" ? [i.text] : [],
+    );
+  expect(answers().join("\n")).toContain("API owns the routes");
+  expect(answers().join("\n")).toContain("only when you are told to");
+  const flag = join(h.core.config.dataDir, "landing-flag");
+  const entered = join(h.core.config.dataDir, "landing-entered");
+  const script = join(h.core.config.dataDir, "landing-check.cjs");
+  writeFileSync(flag, "wait");
+  writeFileSync(
+    script,
+    `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(entered)}, 'yes'); const check = () => { if (fs.readFileSync(${JSON.stringify(flag)}, 'utf8') === 'pass') process.exit(0); setTimeout(check, 10); }; check();`,
+  );
+  await h.call("PATCH", `/api/projects/${h.project.id}`, {
+    checkCommand: `"${process.execPath}" "${script}"`,
+  });
+  writeFiles(part.worktreePath, { "api.ts": "export const value = 1;\n" });
+  const head = await commitAll(part.worktreePath, "API work");
+  await h.call("POST", `/api/assemblies/${assembly.taskId}/parts/${partId}/land`, {});
+  await until(() => h.core.services.assemblies.get(assembly.taskId).parts[0]?.state === "landing");
+  const before = answers().length;
+  await h.call("PATCH", `/api/assemblies/${assembly.taskId}`, {
+    contract: "API owns routes and validation",
+  });
+  await h.call("POST", `/api/tasks/${partId}/send`, { text: "echo-prompt" });
+  expect(
+    listItems(h.core.db, session.id, { limit: 200 }).items.some(
+      (i) => i.kind === "user_message" && i.queued,
+    ),
+  ).toBe(true);
+  expect(answers()).toHaveLength(before);
+  writeFileSync(flag, "pass");
+  await until(() => answers().length > before && getTask(h.core.db, partId)?.status === "review");
+  expect(h.core.services.assemblies.get(assembly.taskId).parts[0]?.landedSha).toBe(head);
+  expect(answers().at(-1)).toContain("API owns routes and validation");
+  const wakes = h.core.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM room_wakes").get()?.n;
+  expect(wakes).toBe(0);
+  const seen = answers().length;
+  await h.call("POST", `/api/tasks/${partId}/send`, { text: "echo-prompt" });
+  await until(() => answers().length > seen && getTask(h.core.db, partId)?.status === "review");
+  expect(answers().at(-1)).not.toContain("contract for this change was updated");
+}, 20_000);

@@ -4,6 +4,7 @@
 
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { isSafeBranchName } from "@shared/config";
 import { git, gitOk } from "../workspaces/git";
 
 /**
@@ -73,8 +74,8 @@ export async function currentBranch(worktree: string): Promise<string | null> {
 
 /** Whether `name` is a local branch of the repository. */
 export async function isLocalBranch(repo: string, name: string): Promise<boolean> {
-  if (name.startsWith("-")) return false;
-  const result = await git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]);
+  if (!isSafeBranchName(name)) return false;
+  const result = await git(repo, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]);
   return result.exitCode === 0;
 }
 
@@ -196,16 +197,7 @@ export async function mergingCommit(worktree: string): Promise<string | null> {
 /** Checks out the submodules a merge may have moved. */
 export async function updateSubmodules(worktree: string): Promise<void> {
   if (!existsSync(join(worktree, ".gitmodules"))) return;
-  await retryTransient(() =>
-    gitOk(worktree, [
-      "-c",
-      "protocol.file.allow=always",
-      "submodule",
-      "update",
-      "--init",
-      "--recursive",
-    ]),
-  );
+  await retryTransient(() => gitOk(worktree, ["submodule", "update", "--init", "--recursive"]));
 }
 
 /** Commits on HEAD the verified tip lacks, merges left out. */
@@ -257,9 +249,16 @@ export async function compareAndSwap(
   branch: string,
   next: string,
   expected: string,
+  noHooksDir = join(repo, ".git", "no-hooks"),
 ): Promise<boolean> {
   const result = await retryTransientResult(() =>
-    git(repo, ["update-ref", `refs/heads/${branch}`, next, expected]),
+    git(repo, [
+      ...ownCommitConfig(noHooksDir),
+      "update-ref",
+      `refs/heads/${branch}`,
+      next,
+      expected,
+    ]),
   );
   return result.exitCode === 0;
 }

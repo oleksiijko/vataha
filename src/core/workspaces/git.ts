@@ -167,6 +167,7 @@ export async function ensureWorktree(
   path: string,
   branch: string,
   baseSha: string,
+  detached = false,
 ): Promise<boolean> {
   const registered = (await listWorktrees(repo)).find((w) => samePath(w.path, path));
   if (registered && existsSync(path)) return false;
@@ -176,6 +177,14 @@ export async function ensureWorktree(
     throw new GitError(`${path} exists but is not a worktree of ${repo}. Move it away and retry.`);
   }
   mkdirSync(dirname(path), { recursive: true });
+  if (detached) {
+    // The integration branch is advanced only by CAS; its folder never checks it out.
+    const config = ["-c", `core.hooksPath=${join(path, ".git", "no-hooks")}`];
+    if (!(await branchExists(repo, branch)))
+      await gitOk(repo, [...config, "branch", branch, baseSha]);
+    await gitOk(repo, [...config, "worktree", "add", "--detach", path, baseSha]);
+    return true;
+  }
   const args = (await branchExists(repo, branch))
     ? ["worktree", "add", path, branch]
     : ["worktree", "add", "-b", branch, path, baseSha];
@@ -255,7 +264,9 @@ export async function commitsOnlyIn(
 
 /** Paths in a worktree with changes that are not committed, new files included. */
 export async function uncommittedFiles(worktree: string): Promise<string[]> {
-  const out = await gitOk(worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  const out = await gitOk(worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], {
+    GIT_OPTIONAL_LOCKS: "0",
+  });
   const entries = out.split("\0");
   const paths: string[] = [];
   for (let i = 0; i < entries.length; i++) {

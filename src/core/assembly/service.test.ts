@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Project } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { overlapMetric } from "../advisor/metrics";
 import { createBus } from "../bus";
+import { defaultSettings } from "../config/project-file";
 import { openDatabase } from "../db/db";
 import {
   agentToRow,
@@ -15,6 +17,7 @@ import {
   partRecordToRow,
   projectToRow,
 } from "../db/rows";
+import { createEngineRegistry, fakeEngine } from "../engines/registry";
 import { createRoomService } from "../rooms/rooms";
 import { createFakeSessions } from "../tasks/fake-sessions";
 import { createTaskService } from "../tasks/tasks";
@@ -30,12 +33,13 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function harness(checkCommand: string | null = null) {
+async function harness(checkCommand: string | null = null, copyFiles: string[] = []) {
   const dataDir = makeTempDir();
   const repo = await makeRepo({ "api.ts": "export const routes = ['/health'];\n" });
   const db = openDatabase(dataDir);
   const bus = createBus();
   const sessions = createFakeSessions(db, bus);
+  const engines = createEngineRegistry({ db, bus, builtins: [fakeEngine()] });
   const now = Date.now();
   const project = {
     id: newId(),
@@ -59,9 +63,10 @@ async function harness(checkCommand: string | null = null) {
   };
   insertRow(db, "projects", projectToRow(project));
   insertRow(db, "agents", agentToRow(agent));
-  const tasks = createTaskService({ db, bus, sessions, dataDir });
+  const settingsFor = (p: Project) => ({ ...defaultSettings(p), copyFiles });
+  const tasks = createTaskService({ db, bus, sessions, dataDir, settingsFor });
   const rooms = createRoomService({ db, bus, sessions, tasks });
-  let service = createAssemblyService({ db, bus, tasks, rooms, dataDir });
+  let service = createAssemblyService({ db, bus, tasks, rooms, dataDir, engines, settingsFor });
   tasks.attachAssembly(service);
   const room = rooms.create("Integration");
   const card = await tasks.create({
@@ -150,7 +155,7 @@ async function harness(checkCommand: string | null = null) {
     },
     async restart() {
       await service.dispose();
-      service = createAssemblyService({ db, bus, tasks, rooms, dataDir });
+      service = createAssemblyService({ db, bus, tasks, rooms, dataDir, engines, settingsFor });
       tasks.attachAssembly(service);
       await service.recover();
       await service.idle();
@@ -550,4 +555,124 @@ test("a held git lock is transient and never spends an attempt", async () => {
     clearTimeout(release);
     rmSync(lock, { force: true });
   }
+});
+
+test("copied files do not block a landing and cannot enter its committed tree", async () => {
+  const h = await harness(null, ["local.env"]);
+  writeFiles(h.repo, { "local.env": "test fixture only\n" });
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "safe.ts": "safe\n" });
+  await gitOk(p.worktreePath, ["add", "safe.ts"]);
+  await gitOk(p.worktreePath, ["commit", "-m", "Safe work"]);
+  await h.land(p.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  const tip = h.service.get(h.card.id).verifiedTip;
+  expect(await gitOk(h.repo, ["ls-tree", "-r", "--name-only", tip])).not.toContain("local.env");
+  await gitOk(p.worktreePath, ["add", "local.env"]);
+  await gitOk(p.worktreePath, ["commit", "-m", "Accidentally include copied data"]);
+  await h.land(p.id);
+  expect(h.log()[0]?.status).toBe("refused");
+  expect(h.log()[0]?.detail).toContain("copied files");
+  expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+});
+
+test("remembered check outputs cannot be committed into a later landing", async () => {
+  const h = await harness(
+    bunLine(
+      "require('fs').mkdirSync('coverage', {recursive:true}); require('fs').writeFileSync('coverage/report', 'ok')",
+    ),
+  );
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "new.ts": "new\n" });
+  await commitAll(p.worktreePath, "New work");
+  await h.land(p.id);
+  const tip = h.service.get(h.card.id).verifiedTip;
+  await commitAll(p.worktreePath, "Accidentally include coverage");
+  await h.land(p.id);
+  expect(h.log()[0]?.status).toBe("refused");
+  expect(h.log()[0]?.detail).toContain("check outputs");
+  expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+});
+
+test("a queued part that starts a turn is skipped and requeued only after a completed turn", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "new.ts": "new\n" });
+  const head = await commitAll(p.worktreePath, "New work");
+  await h.service.update(h.card.id, { paused: true });
+  await h.service.land(h.card.id, p.id);
+  await h.tasks.send(p.id, "Keep working");
+  await h.service.update(h.card.id, { paused: false });
+  await h.service.idle();
+  expect(h.log()[0]).toMatchObject({ status: "skipped", counted: false });
+  expect(h.service.get(h.card.id).parts[0]?.landedSha).toBeNull();
+  h.sessions.finish(p.sessionId, "completed");
+  await until(() => h.log()[0]?.status === "landed");
+  expect(h.service.get(h.card.id).parts[0]?.landedSha).toBe(head);
+});
+
+test("a submodule bump is checked out in the integration folder and before the next turn (t4)", async () => {
+  const h = await harness();
+  const library = await makeRepo({ "version.txt": "one\n" });
+  cleanups.push(async () => rmSync(library, { recursive: true, force: true }));
+  const one = await headOf(library);
+  if (!one) throw new Error("The library has no commit");
+  writeFiles(library, { "version.txt": "two\n" });
+  const two = await commitAll(library, "Library two");
+  const a = await h.part("Library");
+  const prime = async (folder: string) =>
+    gitOk(library, ["worktree", "add", "--detach", join(folder, "lib"), one]);
+  await prime(a.worktreePath);
+  await prime(h.card.worktreePath ?? "");
+  writeFiles(a.worktreePath, {
+    ".gitmodules": `[submodule "lib"]\n\tpath = lib\n\turl = ${JSON.stringify(library.replaceAll("\\", "/"))}\n`,
+  });
+  await commitAll(a.worktreePath, "Add library");
+  await h.land(a.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  const b = await h.part("Bump");
+  const c = await h.part("Consumer");
+  await prime(b.worktreePath);
+  await prime(c.worktreePath);
+  await gitOk(join(b.worktreePath, "lib"), ["checkout", "--detach", two]);
+  await commitAll(b.worktreePath, "Bump library");
+  h.db
+    .query("UPDATE projects SET check_command=?2 WHERE id=?1")
+    .run(
+      h.project.id,
+      bunLine(
+        "process.exit(require('fs').readFileSync('lib/version.txt', 'utf8').trim() === 'two' ? 0 : 1)",
+      ),
+    );
+  await h.land(b.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  expect(await headOf(join(h.card.worktreePath ?? "", "lib"))).toBe(two);
+  const session = getTaskSession(h.db, c.id);
+  if (!session) throw new Error("Missing consumer session");
+  expect(await h.service.beforeTurn(session, false)).toContain(
+    "Their work is in your workspace now",
+  );
+  expect(readFileSync(join(c.worktreePath, "lib", "version.txt"), "utf8").trim()).toBe("two");
+  expect(await gitOk(library, ["remote"])).toBe("");
+});
+
+test("shutdown before a check starts is bounded and leaves the landing queued for restart", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  const control = controlledCheck(h, "wait");
+  writeFiles(p.worktreePath, { "new.ts": "new\n" });
+  const head = await commitAll(p.worktreePath, "New work");
+  await h.service.land(h.card.id, p.id);
+  const stopped = h.service.dispose();
+  const bounded = await Promise.race([
+    stopped.then(() => true),
+    Bun.sleep(2_000).then(() => false),
+  ]);
+  control.set("pass");
+  await stopped;
+  expect(bounded).toBe(true);
+  expect(h.log()[0]?.status).toBe("queued");
+  expect(h.log()[1]?.status).toBe("interrupted");
+  await h.restart();
+  expect(h.service.get(h.card.id).parts[0]?.landedSha).toBe(head);
 });
