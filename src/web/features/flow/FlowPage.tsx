@@ -30,6 +30,7 @@ import {
   useFlow,
 } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { useMediaQuery } from "@/lib/media";
 import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
@@ -110,8 +111,8 @@ function FlowEditor({ flow }: { flow: Flow }) {
   const [selection, select] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [runOpen, setRunOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const savingNow = useRef(false);
+  const saveGuard = useGuardedAction();
+  const saving = saveGuard.busy;
   const [failure, setFailure] = useState<unknown>(null);
   const [serverProblems, setServerProblems] = useState<string[]>([]);
   const [reloadOpen, setReloadOpen] = useState(false);
@@ -204,14 +205,14 @@ function FlowEditor({ flow }: { flow: Flow }) {
     select((id) => (next.graph.blocks.some((block) => block.id === id) ? id : null));
   }
   function travel(direction: "undo" | "redo") {
-    if (savingNow.current || dragging) return;
+    if (saveGuard.isRunning() || dragging) return;
     const next = travelHistory(recordGraph(history, serialized), direction);
     setHistory(next);
     // History only contains states serialized by this editor, never external input.
     restore(JSON.parse(next.current) as { name: string; graph: FlowGraph });
   }
   function removeSelected() {
-    if (savingNow.current) return;
+    if (saveGuard.isRunning()) return;
     setHistory((current) => recordGraph(current, serialized));
     setInvalidInputs(false);
     const removed = new Set(
@@ -261,7 +262,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
         .catch((error: unknown) => toastFailure("Could not fit the canvas", error));
   }
   function add(type: Block["type"]) {
-    if (savingNow.current) return;
+    if (saveGuard.isRunning()) return;
     if (!validPanel()) return;
     setHistory((current) => recordGraph(current, serialized));
     const block = newBlock(type, newId(), graph, agents[0]?.id ?? "unassigned");
@@ -272,30 +273,28 @@ function FlowEditor({ flow }: { flow: Flow }) {
     setServerProblems([]);
     requestAnimationFrame(fit);
   }
-  async function save() {
-    if (savingNow.current || dragging || conflict || !validPanel()) return;
-    savingNow.current = true;
-    setSaving(true);
-    setFailure(null);
-    setServerProblems([]);
-    try {
-      const next = await api.flows.update(flow.id, {
-        name,
-        graph,
-        expectedRevision: saved.revision,
-      });
-      setSaved(next);
-      restore({ name: next.name, graph: next.graph });
-      applyLocally({ t: "flow.updated", flow: next });
-    } catch (error) {
-      setFailure(error);
-      const parsed = flowProblemsSchema.safeParse(error instanceof ApiError ? error.body : null);
-      if (parsed.success) setServerProblems(parsed.data.problems);
-      await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
-    } finally {
-      savingNow.current = false;
-      setSaving(false);
-    }
+  function save() {
+    if (dragging || conflict || !validPanel()) return;
+    return saveGuard.run(
+      async () => {
+        setFailure(null);
+        setServerProblems([]);
+        const next = await api.flows.update(flow.id, {
+          name,
+          graph,
+          expectedRevision: saved.revision,
+        });
+        setSaved(next);
+        restore({ name: next.name, graph: next.graph });
+        applyLocally({ t: "flow.updated", flow: next });
+      },
+      async (error) => {
+        setFailure(error);
+        const parsed = flowProblemsSchema.safeParse(error instanceof ApiError ? error.body : null);
+        if (parsed.success) setServerProblems(parsed.data.problems);
+        await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+      },
+    );
   }
   function validPanel() {
     const invalid = panelFields.current?.querySelector<HTMLInputElement>(":invalid");
@@ -332,20 +331,20 @@ function FlowEditor({ flow }: { flow: Flow }) {
           graph={graph}
           agents={agents}
           onChange={(block) => {
-            if (savingNow.current) return;
+            if (saveGuard.isRunning()) return;
             setNodes((current) =>
               current.map((node) => (node.id === block.id ? { ...node, data: { block } } : node)),
             );
             setServerProblems([]);
           }}
           onEdges={(next) => {
-            if (savingNow.current) return;
+            if (saveGuard.isRunning()) return;
             setHistory((current) => recordGraph(current, serialized));
             setEdges((current) => mergeEdges(current, { ...graph, edges: next }));
             setServerProblems([]);
           }}
           onStart={() => {
-            if (!savingNow.current) setStartBlockId(selected.id);
+            if (!saveGuard.isRunning()) setStartBlockId(selected.id);
           }}
           onDelete={removeSelected}
           onBack={() => selectBlock(null)}
@@ -356,7 +355,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
           count={nodes.length}
           maxSteps={maxSteps}
           onMaxSteps={(value) => {
-            if (!savingNow.current) setMaxSteps(value);
+            if (!saveGuard.isRunning()) setMaxSteps(value);
           }}
         />
       )}
@@ -432,7 +431,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
                 aria-description={saving ? "Saving…" : undefined}
                 disabledReason={editLockReason ?? (!nodes.length ? "Add a block first" : undefined)}
                 onClick={() => {
-                  if (savingNow.current) return;
+                  if (saveGuard.isRunning()) return;
                   setHistory((current) => recordGraph(current, serialized));
                   const measured = new Map(
                     nodes.flatMap((node) =>
@@ -548,7 +547,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
               }}
               onSelect={selectBlock}
               onConnect={({ source, target }) => {
-                if (savingNow.current) return;
+                if (saveGuard.isRunning()) return;
                 setHistory((current) => recordGraph(current, serialized));
                 const block = graph.blocks.find((block) => block.id === source);
                 const ports =
@@ -635,6 +634,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
       )}
       <RunFlowDialog flow={saved} open={runOpen} onOpenChange={setRunOpen} />
       <ConfirmDialog
+        actionGuard={saveGuard}
         open={blocker.state === "blocked"}
         onOpenChange={(open) => {
           if (!open && blocker.state === "blocked") blocker.reset();
@@ -648,6 +648,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
         Your changes to this flow will be lost.
       </ConfirmDialog>
       <ConfirmDialog
+        actionGuard={saveGuard}
         open={reloadOpen}
         onOpenChange={setReloadOpen}
         title="Reload this flow?"

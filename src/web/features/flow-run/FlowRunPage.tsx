@@ -16,6 +16,7 @@ import {
   useFlowRun,
 } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { useKeepFocus } from "@/lib/keep-focus";
 import { useMediaQuery } from "@/lib/media";
 import { Button } from "@/ui/button";
@@ -271,8 +272,9 @@ function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
 }
 function useRunActions(run: FlowRun) {
   const client = useQueryClient();
-  const [busy, setBusy] = useState<string | null>(null);
-  const pending = useRef(false);
+  const guard = useGuardedAction();
+  const [activeAction, setActiveAction] = useState<string | null>(null);
+  const busy = guard.busy ? activeAction : null;
   const [readyRevision, setReadyRevision] = useState<number | null>(null);
   const ready = readyRevision === run.revision;
   useEffect(() => {
@@ -287,43 +289,42 @@ function useRunActions(run: FlowRun) {
     note?: string,
   ) {
     // A second click belongs to the previous gesture even if its request has finished.
-    if (pending.current || (action !== "stop" && (!ready || event.detail > 1))) return;
+    if (guard.isRunning() || (action !== "stop" && (!ready || event.detail > 1))) return;
     // Pointer clicks do not focus buttons in every browser. KeepFocus needs a real origin.
     event.currentTarget.focus({ preventScroll: true });
-    pending.current = true;
-    setBusy(action);
-    setFailure(null);
-    try {
-      let next: FlowRun;
-      switch (action) {
-        case "pick":
-          if (!choice) throw new Error("Choose a contender or a way on first.");
-          next = await api.flowRuns.pick(run.id, { ...choice, expectedRevision: run.revision });
-          break;
-        case "approve":
-          next = await api.flowRuns.approve(run.id, { note, expectedRevision: run.revision });
-          break;
-        case "retry":
-          next = await api.flowRuns.retry(run.id, run.revision);
-          break;
-        case "skip":
-          next = await api.flowRuns.skip(run.id, run.revision);
-          break;
-        case "stop":
-          next = await api.flowRuns.stop(run.id, run.revision);
-          break;
-      }
-      applyLocally({ t: "flow_run.updated", run: next });
-      await client.invalidateQueries({ queryKey: ["flow-run", run.id] });
-    } catch (error) {
-      setFailure(error);
-      await reloadAfterConflict(error, client, {
-        predicate: (query) => query.queryKey[0] === "flow-run" || query.queryKey[2] === "changes",
-      });
-    } finally {
-      pending.current = false;
-      setBusy(null);
-    }
+    await guard.run(
+      async () => {
+        setActiveAction(action);
+        setFailure(null);
+        let next: FlowRun;
+        switch (action) {
+          case "pick":
+            if (!choice) throw new Error("Choose a contender or a way on first.");
+            next = await api.flowRuns.pick(run.id, { ...choice, expectedRevision: run.revision });
+            break;
+          case "approve":
+            next = await api.flowRuns.approve(run.id, { note, expectedRevision: run.revision });
+            break;
+          case "retry":
+            next = await api.flowRuns.retry(run.id, run.revision);
+            break;
+          case "skip":
+            next = await api.flowRuns.skip(run.id, run.revision);
+            break;
+          case "stop":
+            next = await api.flowRuns.stop(run.id, run.revision);
+            break;
+        }
+        applyLocally({ t: "flow_run.updated", run: next });
+        await client.invalidateQueries({ queryKey: ["flow-run", run.id] });
+      },
+      async (error) => {
+        setFailure(error);
+        await reloadAfterConflict(error, client, {
+          predicate: (query) => query.queryKey[0] === "flow-run" || query.queryKey[2] === "changes",
+        });
+      },
+    );
   }
   return { busy, failure, perform, ready };
 }

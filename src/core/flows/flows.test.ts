@@ -28,6 +28,7 @@ import {
   researchInParallel,
 } from "@shared/flow-templates";
 import { HALT_WAIT_MS } from "@shared/limits";
+import { REVISION_CONFLICT } from "@shared/revision";
 import { apiOf } from "../config/test-api";
 import { getFlowRun, getTask, getTaskSession, listTurns } from "../db/rows";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
@@ -217,7 +218,7 @@ describe("the flow runner", () => {
     expect(replies.map((r) => r.status).sort()).toEqual([200, 409]);
     const refused = replies.find((r) => r.status === 409);
     expect(await refused?.json()).toMatchObject({
-      error: "This run moved on since you looked. Here is where it is now.",
+      error: REVISION_CONFLICT,
     });
     const latest = await f.view(run.id);
     expect(latest.run.state.waiting?.blockId).toBe("B");
@@ -246,14 +247,59 @@ describe("the flow runner", () => {
     const latest = await f.view(run.id);
     expect(latest.run.state.waiting?.blockId).toBe("C2");
     for (const action of ["pick", "approve", "retry", "skip", "stop"]) {
-      await api.post(
+      const refusal = await api.post<{ error: string }>(
         `/api/flow-runs/${run.id}/${action}`,
-        { expectedRevision: shown.run.revision, branch: "yes" },
+        { expectedRevision: shown.run.revision, ...(action === "pick" && { branch: "yes" }) },
         409,
       );
+      expect(refusal.error).toBe(REVISION_CONFLICT);
       expect(await f.view(run.id)).toEqual(latest);
-      await api.post(`/api/flow-runs/${run.id}/${action}`, { branch: "yes" }, 400);
+      await api.post(
+        `/api/flow-runs/${run.id}/${action}`,
+        action === "pick" ? { branch: "yes" } : {},
+        400,
+      );
     }
+  });
+
+  test("flow writes and run actions use the shared revision input contract", async () => {
+    const flow = await f.save(
+      graphOf([{ id: "A", name: "Gate", type: "gate", prompt: "Approve", position: at() }]),
+    );
+    const project = await f.newProject();
+    const run = await api.post<FlowRun>(
+      `/api/flows/${flow.id}/run`,
+      {
+        projectId: project.id,
+        goal: "Read the shared revision",
+      },
+      201,
+    );
+    const shown = await f.status(run.id, "waiting");
+    for (const [method, path, fields] of [
+      ["PATCH", `/api/flows/${flow.id}`, { name: "Changed" }],
+      ["DELETE", `/api/flows/${flow.id}`, {}],
+      ...["approve", "pick", "retry", "skip", "stop"].map(
+        (action) =>
+          [
+            "POST",
+            `/api/flow-runs/${run.id}/${action}`,
+            action === "pick" ? { branch: "yes" } : {},
+          ] as const,
+      ),
+    ] as const) {
+      // Zero is a valid shared revision (an absent configuration starts there), but stale here.
+      expect(await api.request(method, path, { ...fields, expectedRevision: 0 }, 409)).toEqual({
+        error: REVISION_CONFLICT,
+      });
+      for (const expectedRevision of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", null, undefined]) {
+        await api.request(method, path, { ...fields, expectedRevision }, 400);
+      }
+    }
+    expect(await f.view(run.id)).toEqual(shown);
+    expect((await api.get<Flow[]>("/api/flows")).find((saved) => saved.id === flow.id)).toEqual(
+      flow,
+    );
   });
 
   for (const changed of ["contender", "comparison base"] as const) {

@@ -1026,9 +1026,10 @@ whose source flow is deleted also increases its revision when the foreign key
 becomes null.
 
 Approve, Pick, Retry, Skip and Stop require `expectedRevision`. The runner
-checks it inside that queue, before any effect. A mismatch answers 409:
-"This run moved on since you looked. Here is where it is now." No decision,
-task or Git change is made. A block id alone cannot identify a loop visit.
+checks it inside that queue, before any effect, through the same
+`requireRevision` in `src/core/http/revision.ts` as configuration, rules and notes.
+A mismatch answers 409: "This changed since you opened it. Reload to see the latest."
+No decision, task or Git change is made. A block id alone cannot identify a loop visit.
 
 A race contender's Changes answer includes `headSha` and `baseSha`. Its diff
 is between those immutable commits; `baseSha` is the flow workspace's head at
@@ -1038,8 +1039,13 @@ refuses a moved commit with 409, and fast-forwards to the reviewed commit id.
 Uncommitted contender files still prevent a Pick. Ordinary task Changes keep
 their working-tree diff.
 
-Flow PATCH and DELETE require `expectedRevision`, checked in the store's
-SQLite transaction. PATCH increments the saved flow's revision. A mismatch answers 409: "This changed since you opened
+Flow PATCH and DELETE require `expectedRevision`, checked by `requireRevision`
+in the store's SQLite transaction. Both flow and run contracts use
+`revisionSchema` and `revisionInputSchema` from `src/shared/revision.ts`; there
+is no Flows-specific revision schema or refusal sentence. PATCH increments the
+saved flow's revision. Run persistence increments the stored revision in its
+transaction, so a source-flow deletion during an asynchronous action cannot
+rewind that counter. A mismatch answers 409: "This changed since you opened
 it. Reload to see the latest." The UI retains the draft, reloads the current
 flow, shows its changed blocks and current prompts, and offers explicit Reload
 flow; it never retries a write silently.
@@ -1095,6 +1101,12 @@ replay) and `Composer`; race columns reuse `ChangesTab` from its `Inspector`.
 The existing responsive hook is shared at `src/web/lib/media.ts`. Editor and
 run routes load lazily. All requests still go through `lib/api.ts`; ordered
 run snapshots and event merges live in `lib/store.ts` and `lib/data.ts`.
+Run, Save, Approve, Pick, Retry, Skip and Stop use `lib/guarded-action.ts`'s
+`useGuardedAction`. Competing run actions share one synchronous lock through
+request completion and conflict reload. The editor shares its Save lock with
+reload/discard confirmations. Consent also ignores click `detail > 1` and
+waits 600 ms after the displayed revision changes; a completed request alone
+never re-arms the next decision.
 Flow and run snapshots are ordered by `revision`, including older HTTP reads,
 list answers and socket frames. `updatedAt` remains monotonic on runs only to
 order replay events, not to authorize consent or order cached snapshots.
@@ -1292,7 +1304,9 @@ before it goes unseen.
 
 - Flow writes and run decisions are conditional on the revision shown to the
   user (section 10). A stale request is refused before effects, including one
-  waiting in a run's action queue. Race Picks also name the immutable head
+  waiting in a run's action queue. Shared revision schemas, `requireRevision`
+  and the common 409 sentence govern flows, configuration, rules and notes.
+  Race Picks also name the immutable head
   and comparison-base commits displayed in Changes; a moved commit requires
   a fresh review. The core never silently applies an unreviewed contender tip.
 - The core binds `127.0.0.1` only.

@@ -8,6 +8,7 @@ import { NAME_MAX } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { flowToRow, getFlow, getFlowRun, insertRow, listFlows } from "../db/rows";
+import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 
 export interface FlowStore {
@@ -94,9 +95,7 @@ export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
     update(flowId, patch) {
       const saved = transaction(db, () => {
         const flow = get(flowId);
-        if (flow.revision !== patch.expectedRevision) {
-          throw new HttpError(409, "This changed since you opened it. Reload to see the latest.");
-        }
+        requireRevision(flow.revision, patch.expectedRevision);
         return save(
           {
             ...flow,
@@ -115,9 +114,7 @@ export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
     remove(flowId, expectedRevision) {
       const runs = transaction(db, () => {
         const flow = get(flowId);
-        if (flow.revision !== expectedRevision) {
-          throw new HttpError(409, "This changed since you opened it. Reload to see the latest.");
-        }
+        requireRevision(flow.revision, expectedRevision);
         const runs = db
           .query<{ id: string }, [string]>("SELECT id FROM flow_runs WHERE flow_id = ?1")
           .all(flowId);

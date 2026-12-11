@@ -119,6 +119,17 @@ test("5: Save locks Undo, Redo, layout, fields and graph edits until persistence
       await expect(control).toHaveAccessibleDescription("Saving…");
     }
     await expect(name).toBeDisabled();
+    for (const label of ["Save flow", "Undo", "Redo", "Auto layout"]) {
+      const control = page.getByRole("button", { name: label, exact: true });
+      await control.evaluate((button: HTMLButtonElement) => button.click());
+      await control.focus();
+      for (const key of ["Enter", "Space", "ArrowDown"]) await page.keyboard.press(key);
+      await expect(control).toBeFocused();
+      const box = await control.boundingBox();
+      if (!box) throw new Error(`${label} is missing`);
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    }
+    expect(requests).toBe(1);
     await page.keyboard.press("ControlOrMeta+z");
     await expect(name).toHaveValue(draft);
     expect(await page.locator(".react-flow__node.draggable").count()).toBe(0);
@@ -491,7 +502,7 @@ for (const action of ["approve", "pick"] as const) {
     freeze = false;
     await button.click();
     await expect(page.getByRole("alert")).toContainText(
-      "This run moved on since you looked. Here is where it is now.",
+      "This changed since you opened it. Reload to see the latest.",
     );
     expect(await view(request, run.id)).toEqual(before);
     if (action === "approve")
@@ -587,3 +598,120 @@ test("12: a pointer action that did not take browser focus still owns its refusa
   await expect(approve).toBeFocused();
   await stop(request, run.id);
 });
+
+test("shared guard: Run excludes same-turn submits and holds dismissal through a refusal", async ({
+  page,
+  request,
+}) => {
+  const flow = await create(request);
+  await open(page, `/flows/${flow.id}`);
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const goal = dialog.getByRole("textbox", { name: "Goal", exact: true });
+  await goal.fill("Guarded run");
+  await dialog.getByLabel("Project", { exact: true }).selectOption(project.id);
+  const held = Promise.withResolvers<void>();
+  let requests = 0;
+  await page.route(`**/api/flows/${flow.id}/run`, async (route) => {
+    requests++;
+    await held.promise;
+    await route.fulfill({ status: 409, json: { error: "Run refused for this test." } });
+  });
+  try {
+    await dialog.locator("form").evaluate((form) => {
+      // Both handlers see the same rendered state; only a synchronous guard can exclude one.
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await expect(dialog.getByRole("button", { name: "Starting…" })).toBeDisabled();
+    await expect.poll(() => requests).toBe(1);
+    await page.keyboard.press("Escape");
+    await page.mouse.click(10, 10);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await page.waitForTimeout(200);
+    expect(requests).toBe(1);
+  } finally {
+    held.resolve();
+  }
+  await expect(dialog.getByRole("alert")).toContainText("Run refused for this test.");
+  await expect(goal).toHaveValue("Guarded run");
+  await page.unroute(`**/api/flows/${flow.id}/run`);
+  await dialog.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page).toHaveURL(/\/flow-runs\/[^/]+$/);
+  const runId = new URL(page.url()).pathname.split("/").at(-1);
+  if (!runId) throw new Error("No run was opened");
+  await stop(request, runId);
+});
+
+for (const action of ["approve", "pick", "retry", "skip", "stop"] as const) {
+  test(`shared guard: ${action} excludes competing actions through refusal recovery`, async ({
+    page,
+    request,
+  }) => {
+    const value = graph();
+    if (action === "pick") {
+      value.blocks[0] = {
+        ...gate("Gate A"),
+        type: "condition",
+        when: { field: "outcome", op: "==", value: "ok" },
+      };
+      value.edges = value.edges.map((edge) => ({ ...edge, label: "yes" }));
+    } else if (action === "retry" || action === "skip") {
+      value.blocks[0] = {
+        ...gate("Gate A"),
+        type: "agent",
+        agentId: agent.id,
+        access: "write",
+        instructions: "fail: Guard regression",
+      };
+    }
+    const { run } = await start(request, value);
+    await open(page, `/flow-runs/${run.id}`);
+    const label = { approve: "Approve", pick: "yes", retry: "Retry", skip: "Skip", stop: "Stop" }[
+      action
+    ];
+    const button = page.getByRole("button", { name: label, exact: true });
+    await expect(button).toBeEnabled();
+    const before = await view(request, run.id);
+    const held = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const path = `**/api/flow-runs/${run.id}/*`;
+    await page.route(path, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      calls.push(new URL(route.request().url()).pathname);
+      await held.promise;
+      await route.fulfill({ status: 409, json: { error: "Decision refused for this test." } });
+    });
+    if (action !== "stop") {
+      await button.dispatchEvent("click", { detail: 2 });
+      expect(calls).toHaveLength(0);
+    }
+    try {
+      await button.evaluate((button: HTMLButtonElement) => {
+        button.click();
+        // React has not painted disabled controls; every competing action must share the lock.
+        for (const other of document.querySelectorAll<HTMLButtonElement>("button[data-focus-row]"))
+          other.click();
+      });
+      await expect.poll(() => calls.length).toBe(1);
+      await expect(
+        page.locator(`button[data-focus-row="${action === "pick" ? "pick-yes" : action}"]`),
+      ).toHaveAttribute("aria-disabled", "true");
+      await page.waitForTimeout(200);
+      expect(calls).toEqual([`/api/flow-runs/${run.id}/${action}`]);
+    } finally {
+      held.resolve();
+    }
+    await expect(page.getByRole("alert")).toContainText("Decision refused for this test.");
+    await expect(button).toBeFocused();
+    await expect(button).toBeEnabled();
+    expect(await view(request, run.id)).toEqual(before);
+    // Failure releases the shared lock so the same decision can be tried deliberately again.
+    await button.click();
+    await expect.poll(() => calls.length).toBe(2);
+    await expect(button).toBeEnabled();
+    await page.unroute(path);
+    await stop(request, run.id);
+  });
+}

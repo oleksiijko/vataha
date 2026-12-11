@@ -8,7 +8,7 @@ import { z } from "zod";
 import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "./hidden-chars";
 import { ID_PATTERN } from "./ids";
 import * as L from "./limits";
-import { revisionSchema } from "./revision";
+import { revisionInputSchema, revisionSchema } from "./revision";
 
 // ─── Building blocks ─────────────────────────────────────────────────────────────────────
 
@@ -936,7 +936,7 @@ export type RoomMessage = z.infer<typeof roomMessageSchema>;
 // ─── Flows ───────────────────────────────────────────────────────────────────────────────
 
 export const flowSchema = z.object({
-  revision: z.number().int().positive(),
+  revision: revisionSchema,
   id: idSchema,
   name: z.string(),
   graph: flowGraphSchema,
@@ -1082,7 +1082,7 @@ export const flowRunStateSchema = z.object({
 export type FlowRunState = z.infer<typeof flowRunStateSchema>;
 
 export const flowRunSchema = z.object({
-  revision: z.number().int().positive(),
+  revision: revisionSchema,
   id: idSchema,
   /** null once the flow it came from is deleted; the snapshot keeps the run readable. */
   flowId: idSchema.nullable(),
@@ -1669,11 +1669,10 @@ export type PauseRoom = z.infer<typeof pauseRoomSchema>;
 export const newFlowSchema = z.object({ name: nameInput, graph: flowGraphInputSchema });
 export type NewFlow = z.infer<typeof newFlowSchema>;
 
-export const flowPatchSchema = z
-  .object({
+export const flowPatchSchema = revisionInputSchema
+  .extend({
     name: nameInput.optional(),
     graph: flowGraphInputSchema.optional(),
-    expectedRevision: z.number().int().positive(),
   })
   .refine((patch) => patch.name !== undefined || patch.graph !== undefined, NOTHING_TO_UPDATE);
 export type FlowPatch = z.infer<typeof flowPatchSchema>;
@@ -1685,11 +1684,8 @@ export const runFlowSchema = z.object({
 });
 export type RunFlow = z.infer<typeof runFlowSchema>;
 
-export const expectedRevisionSchema = z.object({ expectedRevision: z.number().int().positive() });
-export type ExpectedRevision = z.infer<typeof expectedRevisionSchema>;
-
 /** Approving a gate; the note is passed to the next block. */
-export const approveGateSchema = expectedRevisionSchema.extend({
+export const approveGateSchema = revisionInputSchema.extend({
   note: z.string().trim().max(L.SUMMARY_MAX).optional(),
 });
 export type ApproveGate = z.infer<typeof approveGateSchema>;
@@ -1714,7 +1710,7 @@ export type FlowRunList = z.infer<typeof flowRunListSchema>;
 export const flowProblemsSchema = z.object({ problems: z.array(z.string()) });
 
 /** A race's winner (a contender task id), or the way on (an edge label or block name). */
-export const pickFlowSchema = expectedRevisionSchema
+export const pickFlowSchema = revisionInputSchema
   .extend({
     taskId: idSchema.optional(),
     headSha: z

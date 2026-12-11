@@ -61,6 +61,7 @@ import {
   listTurns,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
+import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { ToolError } from "../mcp/server";
 import { runShellCommand, type ShellResult } from "../platform/shell";
@@ -228,9 +229,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     return exclusive(runId, async () => {
       if (disposed) throw new HttpError(503, "Vataha is stopping.");
       const ctx: Job = { run: mustRun(runId), events: [], dirty: false };
-      if (expectedRevision !== undefined && ctx.run.revision !== expectedRevision) {
-        throw conflict("This run moved on since you looked. Here is where it is now.");
-      }
+      if (expectedRevision !== undefined) requireRevision(ctx.run.revision, expectedRevision);
       try {
         const result = await fn(ctx);
         if (ctx.events.length > 0 || ctx.dirty) save(ctx);

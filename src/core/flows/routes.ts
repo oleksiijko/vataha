@@ -1,6 +1,5 @@
 import {
   approveGateSchema,
-  expectedRevisionSchema,
   finishInputSchema,
   flowPatchSchema,
   flowReplayQuerySchema,
@@ -10,6 +9,7 @@ import {
   pickFlowSchema,
   runFlowSchema,
 } from "@shared/contracts";
+import { revisionInputSchema } from "@shared/revision";
 import {
   HttpError,
   json,
@@ -57,7 +57,7 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
       path: "/api/flows/:id",
       handler: async (ctx) => {
         const id = flowId(ctx);
-        const { expectedRevision } = await readBody(ctx.req, expectedRevisionSchema);
+        const { expectedRevision } = await readBody(ctx.req, revisionInputSchema);
         store.remove(id, expectedRevision);
         return new Response(null, { status: 204 });
       },
@@ -98,7 +98,7 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
       waits: true,
       handler: async (ctx) => {
         const id = runId(ctx);
-        const { expectedRevision } = await readBody(ctx.req, expectedRevisionSchema);
+        const { expectedRevision } = await readBody(ctx.req, revisionInputSchema);
         return json(await runner.retry(id, expectedRevision));
       },
     },
@@ -108,7 +108,7 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
       waits: true,
       handler: async (ctx) => {
         const id = runId(ctx);
-        const { expectedRevision } = await readBody(ctx.req, expectedRevisionSchema);
+        const { expectedRevision } = await readBody(ctx.req, revisionInputSchema);
         return json(await runner.skip(id, expectedRevision));
       },
     },
@@ -118,7 +118,7 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
       waits: true,
       handler: async (ctx) => {
         const id = runId(ctx);
-        const { expectedRevision } = await readBody(ctx.req, expectedRevisionSchema);
+        const { expectedRevision } = await readBody(ctx.req, revisionInputSchema);
         return json(await runner.stop(id, expectedRevision));
       },
     },

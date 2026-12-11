@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { useCurrentProject } from "@/lib/current-project";
 import { applyLocally, useProjects } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { type GuardedAction, useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -29,46 +30,55 @@ export function RunFlowDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const guard = useGuardedAction();
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      {open && <RunForm flow={flow} onClose={() => onOpenChange(false)} />}
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!guard.isRunning()) onOpenChange(next);
+      }}
+    >
+      {open && <RunForm flow={flow} actionGuard={guard} onClose={() => onOpenChange(false)} />}
     </Dialog>
   );
 }
-function RunForm({ flow, onClose }: { flow: Flow; onClose: () => void }) {
+function RunForm({
+  flow,
+  onClose,
+  actionGuard: guard,
+}: {
+  flow: Flow;
+  onClose: () => void;
+  actionGuard: GuardedAction;
+}) {
   const projects = useProjects().data ?? [];
   const current = useCurrentProject();
   const navigate = useNavigate();
   const [goal, setGoal] = useState("");
   const [projectId, setProjectId] = useState(current?.id ?? "");
-  const [busy, setBusy] = useState(false);
+  const { busy } = guard;
   const [failure, setFailure] = useState<unknown>(null);
   const races = flow.graph.blocks.filter((block) => block.type === "race");
   const contenders = Math.max(0, ...races.map((block) => block.contenders.length));
   const valid = runFlowSchema.safeParse({ goal, projectId });
-  async function run() {
-    if (busy || !valid.success) return;
-    setBusy(true);
-    setFailure(null);
-    try {
+  function run() {
+    if (!valid.success) return;
+    return guard.run(async () => {
+      setFailure(null);
       const run = await api.flows.run(flow.id, valid.data);
       applyLocally({ t: "flow_run.updated", run });
       onClose();
       navigate(`/flow-runs/${run.id}`);
-    } catch (error) {
-      setFailure(error);
-    } finally {
-      setBusy(false);
-    }
+    }, setFailure);
   }
   return (
     <DialogContent
       showCloseButton={!busy}
       onInteractOutside={(event) => {
-        if (busy) event.preventDefault();
+        if (guard.isRunning()) event.preventDefault();
       }}
       onEscapeKeyDown={(event) => {
-        if (busy) event.preventDefault();
+        if (guard.isRunning()) event.preventDefault();
       }}
     >
       <DialogHeader>
@@ -123,7 +133,14 @@ function RunForm({ flow, onClose }: { flow: Flow; onClose: () => void }) {
           </div>
         )}
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => {
+              if (!guard.isRunning()) onClose();
+            }}
+          >
             Cancel
           </Button>
           <Button type="submit" disabled={busy || !valid.success}>

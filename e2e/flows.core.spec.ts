@@ -211,6 +211,9 @@ test("approval, task chat, room and finished replay scrubbing", async ({ page, r
   await page.getByRole("dialog").getByRole("button", { name: "Run", exact: true }).click();
   await expect(page).toHaveURL(/\/flow-runs\//);
   await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  // The start notification can briefly cover the phone's decision buttons.
+  if (process.env.VATAHA_SHOTS_DIR)
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
   await shoot(page, "08-approval");
   await page.getByTestId("flow-block").filter({ hasText: "Build" }).click();
   await expect(
