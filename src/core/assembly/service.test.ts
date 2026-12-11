@@ -1173,6 +1173,56 @@ test("assembly frames carry the final revision after updating the card", async (
   }
 });
 
+test("git metadata on an assembly card publishes its new revision before a UI edit", async () => {
+  const h = await harness();
+  const frames: Assembly[] = [];
+  const off = h.bus.on("assembly.updated", ({ assembly }) => frames.push(assembly));
+  try {
+    h.tasks.setGit(h.card.id, {
+      git: {
+        state: "committed",
+        uncommitted: 0,
+        unpushed: 1,
+        behind: 0,
+        pushed: false,
+        remote: null,
+      },
+    });
+    const current = h.service.get(h.card.id);
+    expect(frames.at(-1)).toEqual(current);
+    const paused = await h.service.update(h.card.id, {
+      expectedRevision: frames.at(-1)?.revision ?? -1,
+      paused: true,
+    });
+    expect(paused.paused).toBe(true);
+  } finally {
+    off();
+  }
+});
+
+test("Finish preview keeps an unchanged revision and publishes newly discovered commits", async () => {
+  const h = await harness();
+  const part = await h.part("API");
+  writeFiles(part.worktreePath, { "feature.ts": "export const feature = true;\n" });
+  await commitAll(part.worktreePath, "Add feature");
+  await h.land(part.id);
+  const frames: Assembly[] = [];
+  const off = h.bus.on("assembly.updated", ({ assembly }) => frames.push(assembly));
+  try {
+    const before = h.service.get(h.card.id);
+    expect((await h.service.finishPreview(h.card.id)).merge.blocked).toBeNull();
+    expect(h.service.get(h.card.id).revision).toBe(before.revision);
+    expect(frames).toHaveLength(0);
+    writeFiles(part.worktreePath, { "followup.ts": "export const followup = true;\n" });
+    await commitAll(part.worktreePath, "Add a followup");
+    expect((await h.service.finishPreview(h.card.id)).merge.blocked).toContain("Land or exclude");
+    expect(frames.at(-1)).toEqual(h.service.get(h.card.id));
+    expect(frames.at(-1)?.parts[0]?.pendingCommits).toBe(1);
+  } finally {
+    off();
+  }
+});
+
 test("explicit branch adoption and re-land allow recovery without changing another task's branch", async () => {
   const h = await harness();
   const a = await h.part("API");

@@ -550,6 +550,7 @@ interface SessionManager {
       origin: TurnOrigin;
       wakeDepth?: number;
       digest?: { roomId: string; messageIds: number[] }; // shown as one room_digest item
+      shown?: string | null; // display text; null adds no user message
     },
   ): Promise<{ turnId: string } | { queued: true }>;
   cancel(sessionId: string): Promise<void>;
@@ -609,6 +610,12 @@ Rules that keep the system predictable:
   landings hold it through this hook, then sync the part before dispatch. Stop
   during the wait keeps the prompt queued; preparing it never consumes the
   assembly's pending context. A hook error produces a notice.
+  Migration 078 stores queued engine input in `session_prompts`, separately
+  from its optional chat item. The input is validated by
+  `shared/session-prompt.ts`; handoff context is never displayed as the user's
+  message, and hidden prompts survive a restart too. Enqueue and dispatch
+  update the queue and chat/turn rows in the same transaction. The migration
+  imports existing queued user messages in their original order.
 - **Both drivers follow the same session rules.** Stop holds the queue on an
   exec engine too; a turn the core left running is `interrupted` after a
   restart and the next prompt continues the CLI's own session; usage lands on
@@ -2440,6 +2447,9 @@ owned commands, waits for workers and leaves interrupted work queued.
 The public read contracts and event union are in `src/shared/contracts.ts`;
 `src/shared/assembly.ts` owns dependency cycle detection. `assembly.updated`
 and `landing.updated` include the snapshot's strictly increasing `revision`.
+Card updates from the git service publish an assembly snapshot too: the
+card's SQL update advances its revision, so the UI must receive that revision
+before its next consent-bearing edit.
 Commands use the existing git/shell/process helpers and argv arrays. There is no model-driven coordinator or automatic base update.
 
 Real-git regression coverage and its limits are recorded in

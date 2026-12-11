@@ -28,6 +28,8 @@
  *   usage: <in> <out>    reports this token usage for the turn
  *   stop: <reason>       ends the turn with this stop reason (max_tokens, refusal, …)
  *   fail: <message>      fails the prompt with this error message
+ *   git-script: <path>   reads a validated JSON git script on this and subsequent turns;
+ *                        commits the named files, or merges and resolves a real conflict
  *   crash                exits the process in the middle of the turn
  *   echo-prompt          replies with every text block of the prompt, joined by " | "
  *   echo-session         replies with the session's cwd, MCP servers, model and mode as JSON
@@ -52,6 +54,7 @@ import {
   StdioClientTransport,
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { runGitScript } from "./git-script";
 
 const VERSION = "vataha-fake-engine 1.0.0";
 const MODELS = ["fake-small", "fake-large"];
@@ -72,6 +75,7 @@ interface FakeSession {
   model: string;
   mode: string;
   abort: AbortController | null;
+  gitScript: string | null;
 }
 
 const sessions = new Map<string, FakeSession>();
@@ -83,6 +87,7 @@ const BUILTIN_TOOL_MARKERS = new Set<string | undefined>([
   "permission",
   "permission-run",
   "permission-search",
+  "git-script",
 ]);
 
 /** What the registry's `toolsOff` for this engine sends. */
@@ -348,6 +353,9 @@ async function runPrompt(
         continue;
       }
       switch (name) {
+        case "git-script":
+          session.gitScript = arg;
+          break;
         case "reply":
           await stream("agent_message_chunk", arg);
           break;
@@ -456,6 +464,13 @@ async function runPrompt(
           acted = false;
       }
     }
+    if (session.gitScript && !session.toolsOff) {
+      acted = true;
+      await stream(
+        "agent_message_chunk",
+        await runGitScript(session.cwd, session.gitScript, signal),
+      );
+    }
     if (!acted) await stream("agent_message_chunk", "ok");
   } catch (error) {
     if (error instanceof Cancelled) return { stopReason: "cancelled", usage };
@@ -494,6 +509,7 @@ function main(): void {
         model: MODELS[0] ?? "",
         mode: MODES[0] ?? "",
         abort: null,
+        gitScript: null,
       };
       sessions.set(sessionId, session);
       return { sessionId, configOptions: configOptions(session) };
@@ -508,6 +524,7 @@ function main(): void {
         model: MODELS[0] ?? "",
         mode: MODES[0] ?? "",
         abort: null,
+        gitScript: null,
       };
       sessions.set(params.sessionId, session);
       const replay = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string) =>

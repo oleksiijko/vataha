@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { sessionPromptSchema } from "@shared/session-prompt";
 import { makeTempDir } from "../testing";
 import {
   type Db,
@@ -132,6 +133,41 @@ describe("migrations", () => {
       .all()
       .map((row) => row.pause_kind);
     expect(kinds).toEqual(["wake-limit", "wake-limit", "user", null]);
+  });
+
+  test("078 preserves existing queued messages in their order without requeueing sent history", () => {
+    const before = tempDir();
+    for (const { name } of readMigrations(MIGRATIONS_DIR).filter(
+      (migration) => migration.name < "078",
+    )) {
+      copyFileSync(join(MIGRATIONS_DIR, name), join(before, name));
+    }
+    const db = open(tempDir(), before);
+    db.query(
+      "INSERT INTO sessions (id,kind,engine_id,cwd,mcp_key,created_at) VALUES (?1,'task','fake',?2,'test-only',0)",
+    ).run("ses000000001", before);
+    const insert = db.query(
+      "INSERT INTO items (id,session_id,seq,kind,data,created_at,updated_at) VALUES (?1,'ses000000001',?2,'user_message',?3,0,0)",
+    );
+    insert.run(
+      "itm000000002",
+      2,
+      JSON.stringify({ text: "Second", queued: true, origin: "landing" }),
+    );
+    insert.run("itm000000000", 0, JSON.stringify({ text: "Sent", queued: false }));
+    insert.run("itm000000001", 1, JSON.stringify({ text: "First", queued: true }));
+    migrate(db, MIGRATIONS_DIR);
+    const queued = db
+      .query<{ item_id: string; input: string }, []>(
+        "SELECT item_id,input FROM session_prompts ORDER BY id",
+      )
+      .all();
+    expect(queued.map((entry) => entry.item_id)).toEqual(["itm000000001", "itm000000002"]);
+    expect(queued.map((entry) => sessionPromptSchema.parse(JSON.parse(entry.input)))).toEqual([
+      { text: "First", origin: "user" },
+      { text: "Second", origin: "landing" },
+    ]);
+    expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
   test("reopening applies nothing new", () => {

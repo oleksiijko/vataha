@@ -121,6 +121,33 @@ async function promptTurn(h: Harness, sessionId: string, text: string): Promise<
 }
 
 describe("SessionManager", () => {
+  for (const shown of ["Only the user's message", null]) {
+    test(`a gated ${shown === null ? "hidden" : "displayed"} prompt keeps its input and display across restart`, async () => {
+      const gate = Promise.withResolvers<void>();
+      const h = setup({
+        beforeTurn: async () => {
+          await gate.promise;
+          return null;
+        },
+      });
+      const session = h.create();
+      const input = "Task and handoff context\necho-prompt";
+      await h.sessions.prompt(session.id, { text: input, origin: "user", shown });
+      const visible = shown === null ? [] : [shown];
+      expect(ofKind(h.items(session.id), "user_message").map((item) => item.text)).toEqual(visible);
+      await h.restart();
+      expect(h.sessions.queuedTexts(session.id)).toEqual([input]);
+      gate.resolve();
+      expect(h.sessions.release(session.id)).toBe(true);
+      await until(() => listTurns(h.db, session.id).some((turn) => turn.status === "completed"));
+      expect(ofKind(h.items(session.id), "user_message").map((item) => item.text)).toEqual(visible);
+      expect(ofKind(h.items(session.id), "agent_message").map((item) => item.text)).toEqual([
+        input,
+      ]);
+      expect(h.sessions.queuedTexts(session.id)).toEqual([]);
+    });
+  }
+
   test("a landing holds prompts in the visible queue and dispatches them in order afterwards", async () => {
     const gate = Promise.withResolvers<void>();
     const h = setup({

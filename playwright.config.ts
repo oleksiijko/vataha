@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig, devices, type Project } from "@playwright/test";
+import "./src/test-setup";
 
 // One throwaway folder (workers inherit env); every core below keeps its data in its own
 // subfolder of it. The process that made it removes it as it exits, once Playwright has
@@ -38,6 +39,7 @@ const CORE_GROUPS: {
   { name: "settings", file: /settings\.spec\.ts$/, tagged: true, workers: 1 },
   // One fake GitHub for the file: its pull requests are numbered in order.
   { name: "git", file: /git\.core\.spec\.ts$/, workers: 1, github: true },
+  { name: "assembly", file: /assembly\.core\.spec\.ts$/, workers: 1 },
 ];
 
 // A worktree starting on 4860/4861 reaches the SIP ports Chromium refuses. Keep
@@ -66,7 +68,8 @@ const server = (serverPort: number, dataDir: string, env: Record<string, string>
     ...env,
   },
   gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
-  stdout: "pipe" as const,
+  // The CLI's start-up output contains its temporary sign-in URL.
+  stdout: "ignore" as const,
 });
 
 /**

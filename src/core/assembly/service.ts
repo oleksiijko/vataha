@@ -227,8 +227,12 @@ export function createAssemblyService(deps: AssemblyDeps) {
       task.worktreePath,
       store.assembly(task.parentTaskId).verifiedTip,
     );
-    if (!store.part(task.id)) return 0;
-    store.savePart(task.id, { pendingCommits: count });
+    const part = store.part(task.id);
+    if (!part) return 0;
+    if (part.pendingCommits !== count) {
+      store.savePart(task.id, { pendingCommits: count });
+      announce(task.parentTaskId);
+    }
     return count;
   }
 
@@ -1130,6 +1134,11 @@ export function createAssemblyService(deps: AssemblyDeps) {
   });
   const offTask = bus.on("task.updated", ({ task }) => {
     if (task.parentTaskId && store.part(task.id)) announce(task.parentTaskId);
+    else if (task.kind === "assembly" && getAssemblyRecord(db, task.id)) {
+      // Git metadata and other card edits also advance the snapshot's SQL revision.
+      // Publish it without announcing again, which would write the card recursively.
+      bus.emit("assembly.updated", { assembly: get(task.id) });
+    }
   });
   const offRemoved = bus.on("task.removed", ({ taskId }) => {
     preparedPrompts.delete(taskId);

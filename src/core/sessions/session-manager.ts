@@ -18,15 +18,14 @@ import {
 } from "@shared/contracts";
 import { newId, randomHex } from "@shared/ids";
 import { SESSION_IDLE_STOP_MS } from "@shared/limits";
+import { sessionPromptSchema } from "@shared/session-prompt";
 import { z } from "zod";
 import type { Bus } from "../bus";
-import type { Db } from "../db/db";
+import { type Db, transaction } from "../db/db";
 import {
   getItem,
   getSession,
-  type ItemRow,
   insertRow,
-  itemFromRow,
   itemToRow,
   listItems,
   listPendingRequests,
@@ -72,12 +71,13 @@ interface Stream {
 }
 
 interface Queued {
+  queueId: number;
   text: string;
   origin: TurnOrigin;
   wakeDepth: number;
   digest: { roomId: string; messageIds: number[] } | null;
   /** The user_message or room_digest item shown while queued. */
-  item: Item;
+  item: Item | null;
   /** See `PromptInput.shown`. */
   shown?: string | null;
   lead?: string;
@@ -291,16 +291,20 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     // Prompts still queued when an earlier core stopped were never sent: they wait for the
     // next prompt, like prompts held by `stop`.
     const queue = db
-      .query<ItemRow, [string]>(
-        "SELECT * FROM items WHERE session_id = ?1 AND kind = 'user_message' AND json_extract(data, '$.queued') = 1 ORDER BY seq",
+      .query<{ id: number; item_id: string | null; input: string }, [string]>(
+        "SELECT id,item_id,input FROM session_prompts WHERE session_id = ?1 ORDER BY id",
       )
       .all(sessionId)
-      .map(itemFromRow)
-      .flatMap((item): Queued[] =>
-        item.kind === "user_message"
-          ? [{ text: item.text, origin: item.origin ?? "user", wakeDepth: 0, digest: null, item }]
-          : [],
-      );
+      .map((row): Queued => {
+        const input = sessionPromptSchema.parse(JSON.parse(row.input));
+        return {
+          ...input,
+          queueId: row.id,
+          wakeDepth: input.wakeDepth ?? 0,
+          digest: input.digest ?? null,
+          item: row.item_id ? getItem(db, row.item_id) : null,
+        };
+      });
     const live: Live = {
       session,
       launch: {
@@ -644,7 +648,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return live.opening;
   }
 
-  function startTurn(live: Live, entry: Omit<Queued, "item">, queuedItem: Item | null): Turn {
+  function startTurn(
+    live: Live,
+    entry: Omit<Queued, "item" | "queueId"> & { queueId?: number },
+    queuedItem: Item | null,
+  ): Turn {
     if (live.idleTimer) clearTimeout(live.idleTimer);
     live.idleTimer = null;
     closeText(live);
@@ -659,27 +667,31 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       startedAt: Date.now(),
       endedAt: null,
     };
-    insertRow(db, "turns", turnToRow(turn));
-    live.stream = emptyStream(turn.id);
-    bus.emit("turn.updated", { turn });
-    if (queuedItem) {
-      // Moves to the end of the chat, where the turn it starts begins.
-      saveItem({
-        ...queuedItem,
-        turnId: turn.id,
-        seq: nextSeq(live.session.id),
-        ...(queuedItem.kind === "user_message" ? { queued: false } : {}),
-      });
-    } else if (entry.digest) {
-      addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
-    } else if (entry.shown !== null) {
-      addItem(live.session.id, turn.id, {
-        kind: "user_message",
-        text: entry.shown ?? entry.text,
-        queued: false,
-        ...(entry.origin !== "user" && { origin: entry.origin }),
-      });
-    }
+    transaction(db, () => {
+      insertRow(db, "turns", turnToRow(turn));
+      if (entry.queueId !== undefined)
+        db.query("DELETE FROM session_prompts WHERE id=?1").run(entry.queueId);
+      live.stream = emptyStream(turn.id);
+      bus.emit("turn.updated", { turn });
+      if (queuedItem) {
+        // Moves to the end of the chat, where the turn it starts begins.
+        saveItem({
+          ...queuedItem,
+          turnId: turn.id,
+          seq: nextSeq(live.session.id),
+          ...(queuedItem.kind === "user_message" ? { queued: false } : {}),
+        });
+      } else if (entry.digest) {
+        addItem(live.session.id, turn.id, { kind: "room_digest", ...entry.digest });
+      } else if (entry.shown !== null) {
+        addItem(live.session.id, turn.id, {
+          kind: "user_message",
+          text: entry.shown ?? entry.text,
+          queued: false,
+          ...(entry.origin !== "user" && { origin: entry.origin }),
+        });
+      }
+    });
     const running: RunningTurn = { turn, cancelRequested: false, done: Promise.resolve() };
     live.turn = running;
     running.done = runTurn(
@@ -840,30 +852,63 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
   }
 
   function enqueue(live: Live, input: PromptInput): void {
-    closeText(live);
-    const wakeDepth = input.wakeDepth ?? 0;
-    if (input.digest) {
-      const digest = input.digest;
-      const waiting = live.queue.find((q) => q.digest?.roomId === digest.roomId);
-      if (waiting?.digest && waiting.item.kind === "room_digest") {
-        waiting.text = `${waiting.text}\n\n${input.text}`;
-        waiting.wakeDepth = Math.max(waiting.wakeDepth, wakeDepth);
-        const messageIds = [...new Set([...waiting.digest.messageIds, ...digest.messageIds])];
-        waiting.digest = { roomId: digest.roomId, messageIds };
-        waiting.item = saveItem({ ...waiting.item, messageIds });
+    transaction(db, () => {
+      closeText(live);
+      const wakeDepth = input.wakeDepth ?? 0;
+      if (input.digest) {
+        const digest = input.digest;
+        const waiting = live.queue.find((q) => q.digest?.roomId === digest.roomId);
+        if (waiting?.digest && waiting.item?.kind === "room_digest") {
+          waiting.text = `${waiting.text}\n\n${input.text}`;
+          waiting.wakeDepth = Math.max(waiting.wakeDepth, wakeDepth);
+          const messageIds = [...new Set([...waiting.digest.messageIds, ...digest.messageIds])];
+          waiting.digest = { roomId: digest.roomId, messageIds };
+          waiting.item = saveItem({ ...waiting.item, messageIds });
+          db.query("UPDATE session_prompts SET input=?2 WHERE id=?1").run(
+            waiting.queueId,
+            JSON.stringify(
+              sessionPromptSchema.parse({
+                ...input,
+                text: waiting.text,
+                wakeDepth: waiting.wakeDepth,
+                digest: waiting.digest,
+              }),
+            ),
+          );
+          return;
+        }
+        const item = addItem(live.session.id, null, { kind: "room_digest", ...digest });
+        queuePrompt(live, input, item);
         return;
       }
-      const item = addItem(live.session.id, null, { kind: "room_digest", ...digest });
-      live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest, item });
-      return;
-    }
-    const item = addItem(live.session.id, null, {
-      kind: "user_message",
-      text: input.text,
-      queued: true,
-      ...(input.origin !== "user" && { origin: input.origin }),
+      const item =
+        input.shown === null
+          ? null
+          : addItem(live.session.id, null, {
+              kind: "user_message",
+              text: input.shown ?? input.text,
+              queued: true,
+              ...(input.origin !== "user" && { origin: input.origin }),
+            });
+      queuePrompt(live, input, item);
     });
-    live.queue.push({ text: input.text, origin: input.origin, wakeDepth, digest: null, item });
+  }
+
+  /** Persist engine input independently of its chat item, in enqueue's transaction. */
+  function queuePrompt(live: Live, input: PromptInput, item: Item | null): void {
+    const row = db
+      .query<{ id: number }, [string, string | null, string]>(
+        "INSERT INTO session_prompts (session_id,item_id,input) VALUES (?1,?2,?3) RETURNING id",
+      )
+      .get(live.session.id, item?.id ?? null, JSON.stringify(sessionPromptSchema.parse(input)));
+    if (!row) throw new Error("Could not queue the prompt");
+    live.queue.push({
+      ...input,
+      queueId: row.id,
+      wakeDepth: input.wakeDepth ?? 0,
+      digest: input.digest ?? null,
+      item,
+    });
   }
 
   /** Starts a turn with `input`, or queues it while one runs. */
@@ -1103,9 +1148,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const live = load(sessionId);
       const taken = live.queue.splice(0);
       live.held = false;
-      for (const { item } of taken) {
-        if (item.kind === "user_message") saveItem({ ...item, queued: false });
-      }
+      transaction(db, () => {
+        for (const { item, queueId } of taken) {
+          db.query("DELETE FROM session_prompts WHERE id=?1").run(queueId);
+          if (item?.kind === "user_message") saveItem({ ...item, queued: false });
+        }
+      });
       return taken.map((queued) => queued.text);
     },
 

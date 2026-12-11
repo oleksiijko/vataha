@@ -15,6 +15,26 @@ Run the suite with `bun run check`. For the integration-specific tests:
 bun test src/core/assembly src/core/sessions/session-manager.test.ts src/core/advisor/metrics.test.ts
 ```
 
+The real-core browser scenario is `e2e/assembly.core.spec.ts`. Run it after
+`bun run build` with `VATAHA_E2E_PORT=4841 bunx playwright test
+--project=core-assembly`. The full suite uses the same base port and separate
+cores per group; the assembly core uses 5541 and the fake GitHub uses 5641.
+The port allocator skips Chromium's refused 5060 and 5061 ports. Every test
+core uses the fake GitHub instead of the user's GitHub CLI, and Playwright
+also excludes global/system git configuration.
+
+The browser creates an assembly with two parts and a dependency through the
+real UI. It checks that both land, the dependent's first commit starts at the
+verified tip, and the source task stays unarchived. Pause queues new work;
+Resume produces a real conflict. The fake ACP engine rereads a zod-validated
+`git-script:` fixture each turn, merges and resolves that conflict, then the
+UI approves the held dropped-line resolution. Exclude preserves already
+landed code, Update from base checks the combined tree, and Finish locally
+fast-forwards the original checkout. The check command reads an external
+flag file. This scenario intercepts no HTTP routes and scripts no production
+behavior. It also asserts non-waking room messages and captures both themes
+at desktop and narrow widths.
+
 ## Binding design coverage
 
 The test names below are search terms in `src/core/assembly/service.test.ts`
@@ -91,8 +111,20 @@ for Windows CI, but Windows and Linux were not executed in this workspace.
 
 The independent engine-based review was not run because this task prohibits
 real engines. Local adversarial, code-simplifier, code-humanizer and
-ponytail-review passes covered the changed code and its callers. Real-core browser lifecycle coverage is being added separately from the mocked
-UI regressions. Real engines and remote PR creation remain unverified.
+ponytail-review passes covered the changed code and its callers. The real-core
+browser workflow failed first with an unlanded part and waiting dependent,
+then passed with the scripted fake engine. It also exposed an assembly-card
+revision changed by the git service without a corresponding assembly frame;
+the core regression now covers that event path. Finish preview keeps its
+revision when no commits changed and publishes newly discovered commits.
+The browser test also catches long branch descriptions overflowing their
+label at a narrow width.
+
+The full browser suite caught the before-turn queue dropping a handoff's
+display text. `session-manager.test.ts` verifies that displayed and hidden
+prompts keep their original input across a restart while gated; the existing
+real-core takeover tests verify the chat still shows only the user's words.
+Real engines and remote PR creation remain unverified.
 
 ## Design clarifications
 
@@ -121,3 +153,10 @@ and revision triggers). `db.test.ts` migrates an empty database one file at a
 time and compares its full schema with a fresh database, checks each column
 exists once, and runs SQLite integrity and foreign-key checks. `view.test.ts`
 retains the populated migration/backfill and revision regression cases.
+
+Migration 078 separately adds `session_prompts`, retaining engine input even
+when it has no chat item or different display text. Its backfill regression
+verifies that existing queued messages retain their order and origin, while
+sent history stays sent. Removing that backfill made the test fail before
+the migration was restored. It is included in the fresh/stepwise schema and
+integrity checks above.

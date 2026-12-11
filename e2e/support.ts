@@ -1,8 +1,26 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Page, test } from "@playwright/test";
 import type { State } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
+
+/** Fixture git uses argv, a test identity and unsigned commits. */
+export function git(dir: string, ...args: string[]): string {
+  return execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=e2e",
+      "-c",
+      "user.email=e2e@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ],
+    { cwd: dir, encoding: "utf8" },
+  ).trim();
+}
 
 /** The token of the core serving the running test's project (each has its own). */
 export function token(): string {
