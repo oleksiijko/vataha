@@ -1,12 +1,383 @@
-import { PageHeader } from "@/ui/layout";
-import { EmptyState } from "@/ui/states";
+// Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
+import type { FlowRun, FlowRunView, PickFlow } from "@shared/contracts";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { ReactFlowProvider, useEdgesState, useNodesState } from "@xyflow/react";
+import { ArrowLeft, PanelRight } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useParams } from "react-router";
+import { ChangesTab } from "@/features/task/Inspector";
+import { api } from "@/lib/api";
+import { applyLocally, useAgents, useAllTasks, useFlow, useFlowRun } from "@/lib/data";
+import { describeFailure } from "@/lib/failure";
+import { useMediaQuery } from "@/lib/media";
+import { Button } from "@/ui/button";
+import { FailureMessage } from "@/ui/failure";
+import { Field } from "@/ui/field";
+import { IconButton } from "@/ui/icon-button";
+import { Truncated } from "@/ui/layout";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
+import { ErrorState, ListSkeleton } from "@/ui/states";
+import { Textarea } from "@/ui/textarea";
+import { FlowCanvas } from "../flows/canvas/FlowCanvas";
+import {
+  type BlockEdge,
+  type BlockNode,
+  graphSignature,
+  mergeEdges,
+  mergeNodes,
+  toEdges,
+  toNodes,
+} from "../flows/canvas/model";
+import { CanvasFloorSwitch, RunStatus } from "../flows/parts";
+import { liveState, stateAt } from "../flows/replay";
+import { ReplayControls } from "./ReplayControls";
+import { RunPanel } from "./RunPanel";
+import { TaskChatSheet } from "./TaskChatSheet";
 
-/** A flow run on the canvas. Placeholder until the feature lands. */
 export function FlowRunPage() {
+  const { runId } = useParams();
+  const query = useFlowRun(runId);
+  if (query.isLoading) return <ListSkeleton className="p-6" />;
+  if (!query.data || query.error)
+    return (
+      <ErrorState
+        title="The run could not be loaded"
+        description={describeFailure(query.error).message}
+        action={
+          <Button variant="outline" onClick={() => void query.refetch()}>
+            Try again
+          </Button>
+        }
+      />
+    );
   return (
-    <>
-      <PageHeader title="Flow run" />
-      <EmptyState headline="Nothing has run yet" />
-    </>
+    <ReactFlowProvider key={query.data.run.id}>
+      <RunView view={query.data} stale={query.isPlaceholderData} />
+    </ReactFlowProvider>
+  );
+}
+function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
+  const { run, events } = view;
+  const flow = useFlow(run.flowId ?? undefined).data;
+  const agents = useAgents().data ?? [];
+  const tasks = useAllTasks().data ?? [];
+  const [nodes, setNodes, onNodesChange] = useNodesState<BlockNode>(toNodes(run.snapshot));
+  const [edges, setEdges, onEdgesChange] = useEdgesState<BlockEdge>(toEdges(run.snapshot));
+  const signature = graphSignature(run.snapshot);
+  const snapshot = useRef(run.snapshot);
+  snapshot.current = run.snapshot;
+  // Content, never an HTTP object's identity, triggers a graph merge.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: signature is the primitive identity of snapshot.current
+  useEffect(() => {
+    setNodes((current) => mergeNodes(current, snapshot.current));
+    setEdges((current) => mergeEdges(current, snapshot.current));
+  }, [signature, setNodes, setEdges]);
+  const finished = run.status === "completed" || run.status === "stopped";
+  const replay = useInfiniteQuery({
+    queryKey: ["flow-replay", run.id, run.updatedAt],
+    enabled: finished,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => api.flowRuns.replay(run.id, pageParam, signal),
+    getNextPageParam: (page) => page.before ?? undefined,
+  });
+  useEffect(() => {
+    if (finished && replay.hasNextPage && !replay.isFetching && !replay.error)
+      void replay.fetchNextPage();
+  }, [finished, replay.hasNextPage, replay.isFetching, replay.error, replay.fetchNextPage]);
+  const entries = useMemo(
+    () => replay.data?.pages.toReversed().flatMap((page) => page.entries) ?? [],
+    [replay.data],
+  );
+  const replayReady = finished && replay.isSuccess && !replay.hasNextPage;
+  const [moment, setMoment] = useState<number | null>(null);
+  const at = replayReady ? Math.min(moment ?? run.updatedAt, run.updatedAt) : null;
+  const state = at === null ? liveState(run, events) : stateAt(run.snapshot, entries, at, tasks);
+  const [selected, select] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState("timeline");
+  const wide = useMediaQuery("(min-width: 1024px)");
+  const selectedTasks = selected ? (state.tasks[selected] ?? []) : [];
+  const panel = (
+    <RunPanel
+      run={run}
+      events={events}
+      at={at}
+      onBlock={select}
+      tab={panelTab}
+      onTab={(value) => {
+        setPanelTab(value);
+        setPanelOpen(true);
+      }}
+    />
+  );
+  const actions = useRunActions(run);
+  const race =
+    run.status === "waiting" && run.state.waiting?.kind === "pick"
+      ? run.state.active.find((active) => active.race)
+      : undefined;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" aria-busy={stale}>
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border p-3 md:px-4">
+        <IconButton label={run.flowId ? "Back to flow" : "Back to flows"} asChild>
+          <Link to={run.flowId ? `/flows/${run.flowId}?tab=runs` : "/flows"}>
+            <ArrowLeft />
+          </Link>
+        </IconButton>
+        <h1 className="min-w-0 flex-1 text-title-sm">
+          <Truncated>{flow?.name ?? "Flow run"}</Truncated>
+        </h1>
+        <CanvasFloorSwitch flowId={run.flowId} />
+        <div className="flex w-full items-center justify-end gap-2 md:w-auto">
+          <RunStatus run={run} />
+          {!wide && (
+            <IconButton label="Timeline and room" onClick={() => setPanelOpen(true)}>
+              <PanelRight />
+            </IconButton>
+          )}
+        </div>
+      </header>
+      <div className="flex min-h-0 flex-1">
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          {race && (
+            <section
+              aria-label="Race contenders"
+              className="grid max-h-[45%] shrink-0 gap-3 overflow-y-auto border-b border-border p-4 md:grid-flow-col md:auto-cols-fr"
+            >
+              {race.race?.contenders.map((id, index) => {
+                const task = tasks.find((task) => task.id === id);
+                const result = race.results?.find((result) => result.taskId === id);
+                const eligible = run.state.waiting?.options?.includes(id);
+                return (
+                  <article
+                    key={id}
+                    className="grid min-w-0 content-start gap-3 rounded-lg border border-border p-3"
+                  >
+                    <h2 className="font-medium text-ui">
+                      {task
+                        ? (agents.find((agent) => agent.id === task.agentId)?.name ?? task.title)
+                        : `Contender ${index + 1}`}
+                    </h2>
+                    <p className="text-ui whitespace-pre-wrap break-words">
+                      {result?.result.summary ??
+                        (race.failed?.includes(id)
+                          ? "This contender failed."
+                          : "Waiting for a result…")}
+                    </p>
+                    <h3 className="text-label text-muted-foreground">Changes</h3>
+                    {task ? (
+                      <ChangesTab task={task} />
+                    ) : (
+                      <p className="text-meta text-muted-foreground">
+                        The task is no longer available.
+                      </p>
+                    )}
+                    <Button
+                      variant="outline"
+                      disabled={actions.busy !== null || stale || !eligible}
+                      onClick={() => void actions.perform("pick", { taskId: id })}
+                    >
+                      Pick this one
+                    </Button>
+                  </article>
+                );
+              })}
+            </section>
+          )}
+          <FlowCanvas
+            graph={run.snapshot}
+            agents={agents}
+            nodes={nodes}
+            edges={edges}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onSelect={select}
+            state={state}
+            readOnly
+          />
+          <div className="z-10 flex shrink-0 flex-col items-center gap-2 border-t border-border bg-surface p-3">
+            {finished ? (
+              replayReady && at !== null ? (
+                <div className="w-full max-w-lg">
+                  <ReplayControls
+                    start={run.createdAt}
+                    end={run.updatedAt}
+                    at={at}
+                    onTime={setMoment}
+                  />
+                </div>
+              ) : replay.error ? (
+                <div role="alert">
+                  <FailureMessage failure={describeFailure(replay.error)} />
+                  <Button variant="outline" onClick={() => void replay.refetch()}>
+                    Load replay again
+                  </Button>
+                </div>
+              ) : (
+                <span role="status" className="text-meta text-muted-foreground">
+                  Loading replay…
+                </span>
+              )
+            ) : (
+              <RunControls run={run} actions={actions} disabled={stale} />
+            )}
+            {actions.failure !== null && (
+              <div role="alert" className="w-full max-w-lg text-danger-foreground">
+                <FailureMessage failure={describeFailure(actions.failure)} />
+              </div>
+            )}
+          </div>
+        </div>
+        {wide && (
+          <aside
+            aria-label="Run details"
+            className="flex w-80 shrink-0 flex-col border-l border-border"
+          >
+            {panel}
+          </aside>
+        )}
+      </div>
+      {!wide && (
+        <Sheet open={panelOpen && selected === null} onOpenChange={setPanelOpen}>
+          <SheetContent className="gap-0 p-0 pt-12">
+            <SheetTitle className="sr-only">Run details</SheetTitle>
+            <SheetDescription className="sr-only">Timeline and room.</SheetDescription>
+            {panel}
+          </SheetContent>
+        </Sheet>
+      )}
+      <TaskChatSheet
+        blockId={selected}
+        taskIds={selectedTasks}
+        graph={run.snapshot}
+        at={at}
+        onClose={() => select(null)}
+      />
+    </div>
+  );
+}
+function useRunActions(run: FlowRun) {
+  const client = useQueryClient();
+  const [busy, setBusy] = useState<string | null>(null);
+  const pending = useRef(false);
+  const [failure, setFailure] = useState<unknown>(null);
+  async function perform(
+    action: "approve" | "retry" | "skip" | "stop" | "pick",
+    choice?: PickFlow,
+    note?: string,
+  ) {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(action);
+    setFailure(null);
+    try {
+      let next: FlowRun;
+      switch (action) {
+        case "pick":
+          if (!choice) throw new Error("Choose a contender or a way on first.");
+          next = await api.flowRuns.pick(run.id, choice);
+          break;
+        case "approve":
+          next = await api.flowRuns.approve(run.id, { note });
+          break;
+        case "retry":
+          next = await api.flowRuns.retry(run.id);
+          break;
+        case "skip":
+          next = await api.flowRuns.skip(run.id);
+          break;
+        case "stop":
+          next = await api.flowRuns.stop(run.id);
+          break;
+      }
+      applyLocally({ t: "flow_run.updated", run: next });
+      await client.invalidateQueries({ queryKey: ["flow-run", run.id] });
+    } catch (error) {
+      setFailure(error);
+    } finally {
+      pending.current = false;
+      setBusy(null);
+    }
+  }
+  return { busy, failure, perform };
+}
+function RunControls({
+  run,
+  actions,
+  disabled,
+}: {
+  run: FlowRun;
+  actions: ReturnType<typeof useRunActions>;
+  disabled: boolean;
+}) {
+  const [note, setNote] = useState("");
+  const waiting = run.state.waiting;
+  const gate = run.status === "waiting" && (waiting?.kind ?? "gate") === "gate";
+  const busy = actions.busy !== null || disabled;
+  return (
+    <div className="grid w-full max-w-lg gap-3">
+      {(run.state.blocked?.reason ?? waiting?.reason) && (
+        <p className="text-ui whitespace-pre-wrap break-words">
+          {run.state.blocked?.reason ?? waiting?.reason}
+        </p>
+      )}
+      {run.state.blocked?.objections?.map((text, i) => (
+        <p
+          // biome-ignore lint/suspicious/noArrayIndexKey: the contract has positional entries without ids
+          key={`${i}-${text}`}
+          className="rounded-md bg-warning-tint p-2 text-ui text-warning-foreground"
+        >
+          {text}
+        </p>
+      ))}
+      {gate && (
+        <details className="text-meta text-muted-foreground">
+          <summary className="cursor-pointer">Add a note</summary>
+          <Field id="approval-note" label="Note">
+            <Textarea
+              id="approval-note"
+              value={note}
+              rows={2}
+              onChange={(event) => setNote(event.target.value)}
+            />
+          </Field>
+        </details>
+      )}
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {gate && (
+          <Button disabled={busy} onClick={() => void actions.perform("approve", undefined, note)}>
+            {actions.busy === "approve" ? "Approving…" : "Approve"}
+          </Button>
+        )}
+        {run.status === "blocked" && (
+          <>
+            <Button disabled={busy} onClick={() => void actions.perform("retry")}>
+              {actions.busy === "retry" ? "Retrying…" : "Retry"}
+            </Button>
+            <Button variant="outline" disabled={busy} onClick={() => void actions.perform("skip")}>
+              Skip
+            </Button>
+          </>
+        )}
+        {run.status === "waiting" &&
+          waiting?.kind === "branch" &&
+          waiting.options?.map((branch) => (
+            <Button
+              key={branch}
+              variant="outline"
+              disabled={busy}
+              onClick={() => void actions.perform("pick", { branch })}
+            >
+              {branch}
+            </Button>
+          ))}
+        <Button
+          variant={run.status === "running" ? "default" : "outline"}
+          disabled={busy}
+          onClick={() => void actions.perform("stop")}
+        >
+          {actions.busy === "stop" ? "Stopping…" : "Stop"}
+        </Button>
+      </div>
+    </div>
   );
 }

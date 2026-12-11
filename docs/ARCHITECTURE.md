@@ -98,7 +98,7 @@ shapes. Read their types and docs; never write protocol shapes from memory.
 
 ```
 src/
-  shared/        contracts.ts  limits.ts  ids.ts          (no runtime imports from core or web)
+  shared/        contracts.ts  limits.ts  ids.ts  flow-graph.ts  flow-templates.ts (no core/web imports)
   core/
     main.ts      boot: open db, migrate, start services, serve
     bus.ts       typed in-process event bus
@@ -111,12 +111,12 @@ src/
     workspaces/  git.ts
     rooms/       rooms.ts  wake.ts  types.ts
     mcp/         server.ts  tools-crew.ts  tools-setup.ts  shim.ts
-    flows/       graph.ts  runner.ts
+    flows/       store.ts  runner.ts  replay.ts  predicate.ts  routes.ts
     assistant/   setup.ts
     connections/ connections.ts
   web/
     app/         shell, routes, providers
-    features/    home  board  chat  rooms  flows  agents  settings
+    features/    home  board  task  rooms  flows  flow  flow-run  agents  settings
     ui/          shadcn primitives + Vataha primitives (Hint, StatusDot, …)
     lib/         api.ts  live.ts  format.ts
   cli/           index.ts (start, open, status, mcp-shim)
@@ -1015,7 +1015,7 @@ the state change; the run view's timeline reads from it. All changes to one
 run's state go through one queue so two blocks finishing together cannot
 corrupt it.
 
-**As built** (`src/core/flows/`). `graph.ts` checks a graph beyond its zod
+**As built** (`src/core/flows/`). `src/shared/flow-graph.ts` checks a graph beyond its zod
 schema (start block, edge ends, labels where a block branches, one writer per
 team, contender and round limits, control-only cycles); `store.ts` saves flows
 and exports `createFlow(graph, name)`; `runner.ts` runs them; `routes.ts` holds
@@ -1049,6 +1049,27 @@ block and edge ids, a command block's command and a predicate's field as
 `line`; instructions and a gate's prompt as `text`. `graphProblems` runs the
 check, so saving, export and import and the setup chat all refuse the same
 graphs.
+
+**Flows UI** (`src/web/features/{flows,flow,flow-run}`). The list, templates and
+block settings live in `flows`; `flow/FlowPage.tsx` owns the editable graph and
+serialized undo history; `flow-run/FlowRunPage.tsx` owns the live run and replay.
+`flows/canvas/FlowCanvas.tsx` is shared by both views. Controlled node and edge
+arrays retain their identity and measurements across unchanged snapshots;
+primitive graph signatures gate merges. Agent and run lookups use canvas
+context. `flows/canvas/model.ts` owns layout and graph conversion,
+`flows/predicate.ts` the typed predicate values and sentences, and
+`flows/replay.ts` the state at a moment. Graph validation uses the same shared
+`graphProblems` as the core. No UI module imports from `src/core`.
+
+The run sheet renders the task feature's `Conversation` (with `readOnly` during
+replay) and `Composer`; race columns reuse `ChangesTab` from its `Inspector`.
+The existing responsive hook is shared at `src/web/lib/media.ts`. Editor and
+run routes load lazily. All requests still go through `lib/api.ts`; ordered
+run snapshots and event merges live in `lib/store.ts` and `lib/data.ts`.
+Run `updatedAt` increases on every saved revision, including two saves in the
+same millisecond. Older HTTP reads and socket frames cannot replace newer
+cached runs. `blocked` flow events retain their optional `kind` so replay
+distinguishes failures, debate objections and step limits.
 
 A run never waits on something that cannot happen. A job started by an event
 (a turn settling, a timer, a restart) that is refused — the critic archived,
@@ -1169,7 +1190,7 @@ Implementation notes (`src/core/assistant`):
   flow store's `createFlow`, `graphProblems` and `SETUP_FLOW_TEMPLATES`: the
   shared templates except "Build, check, approve", which needs a check command).
   Agent refs in every block type (agent, team, race, debate) resolve through
-  `mapAgentIds` in `flows/graph.ts`, which export and import use too.
+  `mapAgentIds` in `src/shared/flow-graph.ts`, which export and import use too.
 - Policies compose: `setupPermissionPolicy(next)` decides for the setup session
   and passes task sessions to the project rules (section 19). The setup session
   has no task, so `preambleContext` adds no project instructions or notes, and
@@ -1203,22 +1224,27 @@ and registers its MCP tools on the registry next to `registerCrewTools`.
 core on a free port with a fresh data folder and only the fake engine;
 `services` swaps in fakes (for example the session manager).
 
-| Area        | Routes                                                                                                                                                                                               |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, rooms, flows, engines in one call)                                                                              |
-| Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                         |
-| Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                                  |
-| Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                               |
-| Tasks       | `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id`, `POST /api/tasks/:id/{start,stop,send,done,archive,continue}`, `GET /api/tasks/:id/items?before=&limit=`, `GET /api/tasks/:id/changes`         |
-| Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                         |
-| Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                           |
-| Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay` |
-| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                                            |
-| Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                     |
-| Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
-| Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                         |
-| Notes       | `GET/POST /api/projects/:id/notes`, `PATCH/DELETE /api/notes/:id`                                                                                                                                    |
-| MCP         | `POST /mcp[/:mcpKey]`                                                                                                                                                                                |
+| Area        | Routes                                                                                                                                                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, rooms, flows, engines in one call)                                                                                                                           |
+| Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                                                                      |
+| Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                                                                               |
+| Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                                                                            |
+| Tasks       | `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id`, `POST /api/tasks/:id/{start,stop,send,done,archive,continue}`, `GET /api/tasks/:id/items?before=&limit=`, `GET /api/tasks/:id/changes`                                                      |
+| Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                                                                      |
+| Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                                                                        |
+| Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs?flowId=&before=&limit=`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay` |
+| Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                                                                                         |
+| Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                                                                  |
+| Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                                                                     |
+| Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                                                                      |
+| Notes       | `GET/POST /api/projects/:id/notes`, `PATCH/DELETE /api/notes/:id`                                                                                                                                                                                 |
+| MCP         | `POST /mcp[/:mcpKey]`                                                                                                                                                                                                                             |
+
+`GET /api/flow-runs` returns `{ runs, before }`, newest first by creation time
+and id. `flowId` filters the list; `before` is a run id returned as the previous
+page's cursor; `limit` defaults to 20 and is at most 50. Runs remain readable
+after their source flow is deleted, with `flowId: null`.
 
 WebSocket frames are the bus events (section 6) as `{ t: "<event>", … }`.
 Global frames go to every client. Item frames go only to clients that sent
@@ -1583,6 +1609,12 @@ at most 2,000, `limits.ts`) in time order, and `before` is the cursor for the
 page before them, or `null` at the start of the run.
 The run view plays it on the canvas or the floor with a scrubber and 1×/4×/16×
 speed; clicking a moment opens the task chat at that time.
+
+The canvas replay reads all pages before playback, folds flow decisions and
+task creation events at the selected time, and reads chat through the existing
+task-items API. That API returns only the latest item revision. Until the core
+persists timestamped item revisions or deltas, the UI hides items whose
+`updatedAt` is later than the selected moment; it never reveals future text.
 
 ## 18. Platforms
 

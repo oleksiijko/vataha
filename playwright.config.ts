@@ -29,6 +29,7 @@ const CORE_GROUPS: { name: string; file: RegExp; tagged?: true; workers?: number
   { name: "agents", file: /agents\.spec\.ts$/, tagged: true },
   // Its tests share the fake engine's driver setting and restore it, one at a time.
   { name: "settings", file: /settings\.spec\.ts$/, tagged: true, workers: 1 },
+  { name: "flows", file: /flows\.core\.spec\.ts$/, workers: 1 },
 ];
 
 /** A core serving the built UI (`bun run e2e` builds it first), with the test engines. */
@@ -43,7 +44,8 @@ const server = (serverPort: number, dataDir: string) => ({
     VATAHA_FAKE_ENGINE: "1",
   },
   gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
-  stdout: "pipe" as const,
+  // CLI startup includes a sign-in link; keep it out of test logs.
+  stdout: "ignore" as const,
 });
 
 /** A project's core: its port, its data folder (`metadata.dataDir`, read by `token()`). */
