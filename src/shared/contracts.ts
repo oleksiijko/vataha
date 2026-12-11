@@ -800,6 +800,8 @@ const itemBase = z.object({
 export const proposalItemSchema = itemBase.extend({
   kind: z.literal("proposal"),
   proposalId: idSchema,
+  /** Configuration revisions captured when project-command changes were proposed. */
+  projectRevisions: z.record(idSchema, revisionSchema).optional(),
   summary: z.string(),
   /** As proposed; once applied, as the user edited them. */
   items: z.array(setupOperationSchema),
@@ -1750,6 +1752,9 @@ export type FlowReplayPage = z.infer<typeof flowReplayPageSchema>;
 export const setupViewSchema = z.object({
   session: sessionSchema.nullable(),
   items: z.array(itemSchema),
+  hasMore: z.boolean().default(false),
+  /** Latest turn, including a completed one; a notice-only session has none. */
+  turn: turnSchema.nullable().default(null),
 });
 export type SetupView = z.infer<typeof setupViewSchema>;
 
@@ -2183,6 +2188,8 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
     delta: z.string(),
   }),
   z.object({ t: z.literal("turn.updated"), turn: turnSchema }),
+  /** The setup session was created or reset; read its new identity and history. */
+  z.object({ t: z.literal("setup.changed") }),
   z.object({ t: z.literal("room.updated"), room: roomWithMembersSchema }),
   z.object({ t: z.literal("room.message"), message: roomMessageSchema }),
   z.object({ t: z.literal("room.removed"), roomId: idSchema }),

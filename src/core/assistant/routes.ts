@@ -1,18 +1,23 @@
 // /api/setup/** and break down (docs/ARCHITECTURE.md, sections 11 and 12).
 
 import {
+  itemsQuerySchema,
   OK,
   type ProposalOutcome,
   proposalAnswerSchema,
   sendMessageSchema,
 } from "@shared/contracts";
-import { HttpError, json, type RouteModule, readBody } from "../http/server";
+import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
 import type { SetupService } from "./setup";
 
 export function setupRoutes(deps: { setup: SetupService }): RouteModule {
   const { setup } = deps;
   return [
-    { method: "GET", path: "/api/setup", handler: () => json(setup.view()) },
+    {
+      method: "GET",
+      path: "/api/setup",
+      handler: ({ url }) => json(setup.view(readQuery(url, itemsQuerySchema))),
+    },
     {
       method: "POST",
       path: "/api/setup/send",

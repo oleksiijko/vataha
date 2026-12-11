@@ -15,7 +15,7 @@ import { newId } from "@shared/ids";
 import { NAME_MAX } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
-import { getProject, insertRow, listProjects, projectToRow } from "../db/rows";
+import { getProject, getProjectRevision, insertRow, listProjects, projectToRow } from "../db/rows";
 import { requireRevision } from "../http/revision";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import { isSameOrInside, realPath, samePath } from "../platform/paths";
@@ -86,12 +86,7 @@ export function updateProject(deps: ProjectDeps, id: string, patch: ProjectPatch
   const next: Project = { ...project, ...changes };
   transaction(db, () => {
     if (expectedRevision !== undefined) {
-      const revision =
-        db
-          .query<{ revision: number }, [string]>(
-            "SELECT revision FROM project_config WHERE project_id = ?1",
-          )
-          .get(id)?.revision ?? 0;
+      const revision = getProjectRevision(db, id);
       requireRevision(revision, expectedRevision);
     }
     db.query(

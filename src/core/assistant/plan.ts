@@ -29,7 +29,14 @@ import { z } from "zod";
 import type { Bus } from "../bus";
 import type { Connections } from "../connections/connections";
 import type { Db } from "../db/db";
-import { getAgent, getProject, getSetting, getTask, listAgents } from "../db/rows";
+import {
+  getAgent,
+  getProject,
+  getProjectRevision,
+  getSetting,
+  getTask,
+  listAgents,
+} from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
 import { blockAgentIds, mapAgentIds } from "../flows/graph";
 import { HttpError } from "../http/server";
@@ -543,7 +550,12 @@ async function createFlow(deps: PlanDeps, name: string, graph: FlowGraph): Promi
   return (await flows.createFlow(body.graph, body.name)).id;
 }
 
-async function applyItem(item: SetupOperation, resolve: Resolve, deps: PlanDeps): Promise<Done> {
+async function applyItem(
+  item: SetupOperation,
+  resolve: Resolve,
+  deps: PlanDeps,
+  revisions: Map<string, number>,
+): Promise<Done> {
   switch (item.op) {
     case "add_project":
       return {
@@ -552,7 +564,16 @@ async function applyItem(item: SetupOperation, resolve: Resolve, deps: PlanDeps)
       };
     case "set_project_commands": {
       const id = resolve(item.project);
-      updateProject(deps, id, projectPatchSchema.parse(commandsBody(item)));
+      updateProject(
+        deps,
+        id,
+        projectPatchSchema.parse({
+          ...commandsBody(item),
+          expectedRevision: revisions.get(id) ?? 0,
+        }),
+      );
+      // A later operation may change the same project's other command. Carry only our own write forward.
+      revisions.set(id, getProjectRevision(deps.db, id));
       return { id, target: "project", status: "updated" };
     }
     case "create_agent":
@@ -603,6 +624,7 @@ export async function applyPlan(
   flowName: string,
   /** Called after each item with the results so far, so a stop part way leaves a record. */
   onResult: (results: SetupResult[]) => void = () => {},
+  revisions: Map<string, number> = new Map(),
 ): Promise<Applied> {
   const results: SetupResult[] = [];
   const result = (item: SetupOperation, fields: Partial<SetupResult>): SetupResult => ({
@@ -645,7 +667,7 @@ export async function applyPlan(
       continue;
     }
     try {
-      const done = await applyItem(item, resolve, deps);
+      const done = await applyItem(item, resolve, deps, revisions);
       created.set(item.ref, done.id);
       results.push(
         result(item, {

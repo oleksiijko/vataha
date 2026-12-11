@@ -12,6 +12,7 @@ import { join } from "node:path";
 import {
   type BreakDownLink,
   type Engine,
+  type ItemsQuery,
   type ProposalAnswer,
   type ProposalItem,
   type ProposalStatus,
@@ -25,17 +26,22 @@ import {
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { NAME_MAX, PAGE_MAX } from "@shared/limits";
+import { REVISION_CONFLICT } from "@shared/revision";
 import { z } from "zod";
+import { transaction } from "../db/db";
 import {
   getAgent,
   getItem,
   getProject,
+  getProjectRevision,
   getSession,
   getSetting,
   getSetupSession,
   getTask,
+  listTurns,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
+import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { ToolError } from "../mcp/server";
 import type { ItemPager, SessionManager } from "../sessions/types";
@@ -66,7 +72,7 @@ export interface SetupDeps extends PlanDeps {
 
 export interface SetupService {
   /** `GET /api/setup`. */
-  view(): SetupView;
+  view(query?: ItemsQuery): SetupView;
   /** Creates the setup session on first use. */
   send(text: string): Promise<SetupView>;
   /** Ends the session (its MCP key stops working) and starts a new one when an engine is installed. */
@@ -225,7 +231,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
     }
     creating ??= (async () => {
       const engineId = await pickEngine();
-      return sessions.create({
+      const session = sessions.create({
         kind: "setup",
         taskId: null,
         engineId,
@@ -238,21 +244,24 @@ export function createSetupService(deps: SetupDeps): SetupService {
         preamble: SETUP_PREAMBLE,
         agentId: null,
       });
+      deps.bus.emit("setup.changed", {});
+      return session;
     })().finally(() => {
       creating = null;
     });
     return creating;
   }
 
-  function view(): SetupView {
+  function view(query?: ItemsQuery): SetupView {
     const session = getSetupSession(db);
+    const page = session
+      ? deps.pageItems(session.id, query ?? { limit: PAGE_MAX })
+      : { items: [], hasMore: false };
     return {
       session,
-      items: session
-        ? deps
-            .pageItems(session.id, { limit: PAGE_MAX })
-            .items.map((item) => (item.kind === "proposal" ? withoutUrlSecrets(item) : item))
-        : [],
+      turn: session ? (listTurns(db, session.id).at(-1) ?? null) : null,
+      hasMore: page.hasMore,
+      items: page.items.map((item) => (item.kind === "proposal" ? withoutUrlSecrets(item) : item)),
     };
   }
 
@@ -311,7 +320,17 @@ export function createSetupService(deps: SetupDeps): SetupService {
     const plan = resolved.plan;
     const problems = [...resolved.problems, ...checkPlan(plan, deps)];
     if (problems.length > 0) throw new HttpError(400, problems.join(" "));
-    if (!claim(row.id, "applying")) throw alreadyAnswered(row.id);
+    const revisions = new Map<string, number>();
+    transaction(db, () => {
+      for (const operation of plan.items) {
+        if (operation.op !== "set_project_commands" || !getProject(db, operation.project)) continue;
+        const expected = item.projectRevisions?.[operation.project];
+        if (expected === undefined) throw new HttpError(409, REVISION_CONFLICT);
+        requireRevision(getProjectRevision(db, operation.project), expected);
+        revisions.set(operation.project, expected);
+      }
+      if (!claim(row.id, "applying")) throw alreadyAnswered(row.id);
+    });
 
     const edited =
       answer.items !== undefined && JSON.stringify(plan.items) !== JSON.stringify(item.items);
@@ -327,13 +346,19 @@ export function createSetupService(deps: SetupDeps): SetupService {
       "Parts";
     let applied: Applied;
     try {
-      applied = await applyPlan(plan, deps, flowName, (results) => {
-        db.query("UPDATE setup_proposals SET results = ?2 WHERE id = ?1").run(
-          row.id,
-          JSON.stringify(results),
-        );
-        sessions.updateProposal(item.id, { results });
-      });
+      applied = await applyPlan(
+        plan,
+        deps,
+        flowName,
+        (results) => {
+          db.query("UPDATE setup_proposals SET results = ?2 WHERE id = ?1").run(
+            row.id,
+            JSON.stringify(results),
+          );
+          sessions.updateProposal(item.id, { results });
+        },
+        revisions,
+      );
     } catch (error) {
       // applyPlan reports failures in its results, so this is a bug; the plan must not stay
       // "applying" for ever.
@@ -418,6 +443,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
       db.query("DELETE FROM sessions WHERE id = ?1").run(id);
       if (cwd?.startsWith(SETUP_FOLDER_PREFIX)) rmSync(cwd, { recursive: true, force: true });
     }
+    deps.bus.emit("setup.changed", {});
     try {
       await ensureSession();
     } catch (error) {
@@ -475,6 +501,13 @@ export function createSetupService(deps: SetupDeps): SetupService {
       const proposalId = newId();
       const item = sessions.addProposal(session.id, {
         proposalId,
+        projectRevisions: Object.fromEntries(
+          plan.items.flatMap((operation) =>
+            operation.op === "set_project_commands" && getProject(db, operation.project)
+              ? [[operation.project, getProjectRevision(db, operation.project)]]
+              : [],
+          ),
+        ),
         summary: input.summary,
         items: plan.items,
         agents: resolved.agents,

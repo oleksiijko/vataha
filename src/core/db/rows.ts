@@ -427,6 +427,17 @@ export function listTaskSessionIds(db: Db, taskId: string): string[] {
     .map((row) => row.id);
 }
 
+/** Setup consent and ordinary project writes share the configuration's revision. */
+export function getProjectRevision(db: Db, projectId: string): number {
+  return (
+    db
+      .query<{ revision: number }, [string]>(
+        "SELECT revision FROM project_config WHERE project_id = ?1",
+      )
+      .get(projectId)?.revision ?? 0
+  );
+}
+
 /** The newest setup-chat session. */
 export function getSetupSession(db: Db): Session | null {
   const row = db

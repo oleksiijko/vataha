@@ -53,6 +53,7 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
     case "item.upsert":
     case "item.delta":
     case "turn.updated":
+    case "setup.changed":
       return state;
   }
 }
