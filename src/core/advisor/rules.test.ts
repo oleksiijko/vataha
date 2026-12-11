@@ -33,6 +33,7 @@ const agent = (fields: Partial<Agent> = {}): Agent => ({
   engineMode: null,
   autonomy: "ask",
   instructions: "",
+  skills: [],
   color: "teal",
   createdAt: NOW,
   updatedAt: NOW,

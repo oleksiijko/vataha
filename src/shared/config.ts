@@ -7,6 +7,7 @@ import {
   agentColorSchema,
   autonomySchema,
   commandInput,
+  engineIdSchema,
   flowGraphSchema,
   idSchema,
   nameInput,
@@ -308,7 +309,15 @@ const envKeyInput = z
 const launchArgInput = z.string().min(1).max(L.COMMAND_MAX).superRefine(visibleAs("command"));
 
 /** `GET /api/agents/:id/launch`. Variable values never leave the core once saved. */
+/** Private persisted launch values; never part of an HTTP or WebSocket response. */
+export const launchExtrasSchema = z.object({
+  args: z.array(z.string()),
+  env: z.record(z.string(), z.string()),
+});
+export type LaunchExtras = z.infer<typeof launchExtrasSchema>;
+
 export const agentLaunchSchema = z.object({
+  revision: revisionSchema,
   /** Added after the engine's own arguments. */
   args: z.array(z.string()),
   envKeys: z.array(z.string()),
@@ -318,6 +327,7 @@ export type AgentLaunch = z.infer<typeof agentLaunchSchema>;
 /** `PATCH /api/agents/:id/launch`: `args` replaces the list; in `env` a string sets a variable, null removes it. */
 export const agentLaunchPatchSchema = z
   .object({
+    expectedRevision: revisionSchema,
     args: z.array(launchArgInput).max(L.AGENT_ARGS_MAX).optional(),
     env: z
       .record(
@@ -378,6 +388,7 @@ export const exportedAgentSchema = z.object({
   engineMode: z.string().nullable(),
   autonomy: autonomySchema,
   instructions: z.string(),
+  skills: z.array(z.string()).default([]),
   color: agentColorSchema,
   /** Extra engine arguments. Environment variables are secrets and never exported. */
   args: z.array(z.string()),
@@ -388,11 +399,26 @@ export type ExportedAgent = z.infer<typeof exportedAgentSchema>;
 export const exportedFlowSchema = z.object({ name: z.string(), graph: flowGraphSchema });
 export type ExportedFlow = z.infer<typeof exportedFlowSchema>;
 
-/** `GET /api/export`. */
+export const bundleEngineSchema = z.object({
+  id: engineIdSchema,
+  kind: z.string().min(1).max(100).superRefine(visibleAs("command")).nullable(),
+  label: z.string().min(1).max(L.NAME_MAX).superRefine(visibleAs("line")),
+});
+export type BundleEngine = z.infer<typeof bundleEngineSchema>;
+export const exportSelectionSchema = z
+  .object({
+    agentIds: z.array(idSchema).max(L.IMPORT_AGENTS_MAX),
+    flowIds: z.array(idSchema).max(L.IMPORT_FLOWS_MAX),
+  })
+  .strict();
+export type ExportSelection = z.infer<typeof exportSelectionSchema>;
+
+/** `GET /api/export` or `POST /api/export` for a selected subset. */
 export const exportDocumentSchema = z.object({
   format: z.literal(EXPORT_FORMAT),
   version: z.literal(EXPORT_VERSION),
   exportedAt: timestampSchema,
+  engines: z.array(bundleEngineSchema).default([]),
   agents: z.array(exportedAgentSchema),
   flows: z.array(exportedFlowSchema),
 });
@@ -400,7 +426,15 @@ export type ExportDocument = z.infer<typeof exportDocumentSchema>;
 
 /** Body of `POST /api/import`. The document is checked item by item; see the plan's problems. */
 export const importRequestSchema = z
-  .object({ document: z.unknown(), dryRun: z.boolean().default(false) })
+  .object({
+    document: z.unknown(),
+    dryRun: z.boolean().default(false),
+    engineMapping: z.record(engineIdSchema, engineIdSchema).default({}),
+    fingerprint: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+  })
   .strict();
 export type ImportRequest = z.infer<typeof importRequestSchema>;
 
@@ -408,6 +442,12 @@ export type ImportRequest = z.infer<typeof importRequestSchema>;
 export const importActionSchema = z.enum(["create", "rename", "skip"]);
 
 export const importPlanSchema = z.object({
+  engines: z.array(
+    bundleEngineSchema.extend({
+      targetId: engineIdSchema.nullable(),
+      driver: z.enum(["acp", "exec"]).nullable(),
+    }),
+  ),
   agents: z.array(
     z.object({
       key: z.string(),
@@ -415,11 +455,14 @@ export const importPlanSchema = z.object({
       action: importActionSchema,
       finalName: z.string(),
       engineId: z.string(),
+      sourceEngineId: z.string(),
+      color: agentColorSchema,
       model: z.string().nullable(),
       engineMode: z.string().nullable(),
       autonomy: autonomySchema,
-      /** The first lines of the agent's instructions, for the preview. */
+      /** Full text: confirmation covers everything that will be stored. */
       instructions: z.string(),
+      skills: z.array(z.string()),
       /** Shown before anything is written: arguments reach the engine's command line. */
       args: z.array(z.string()),
     }),
@@ -429,6 +472,7 @@ export const importPlanSchema = z.object({
       name: z.string(),
       action: importActionSchema,
       finalName: z.string(),
+      graph: flowGraphSchema,
     }),
   ),
   /** Items that cannot be imported, each in one sentence; they are left out. */
@@ -442,6 +486,7 @@ export const importPlanSchema = z.object({
 export type ImportPlan = z.infer<typeof importPlanSchema>;
 
 export const importResultSchema = z.object({
+  fingerprint: z.string(),
   applied: z.boolean(),
   plan: importPlanSchema,
   /** Agent key → the id it has now (created, or the identical one that was skipped). */

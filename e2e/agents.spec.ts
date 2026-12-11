@@ -48,7 +48,6 @@ test.describe("agents, injected states", () => {
     await sheet.getByLabel("Model", { exact: true }).click();
     await expect(page.getByRole("option", { name: "Opus" })).toBeVisible();
     await page.getByRole("option", { name: "Sonnet" }).click();
-    await sheet.getByText("Advanced").click();
     await expect(sheet.getByLabel("Mode", { exact: true })).toBeVisible();
     await shoot(page, "agent-editor");
 
@@ -57,7 +56,7 @@ test.describe("agents, injected states", () => {
     await expect(sheet.getByText("Codex isn't installed on this computer")).toBeVisible();
     await expect(sheet.getByText("npm install -g @openai/codex")).toBeVisible();
     await expect(sheet.getByRole("button", { name: "Check again" })).toBeVisible();
-    await expect(sheet.getByText("Advanced")).toBeHidden();
+    await expect(sheet.getByLabel("Mode", { exact: true })).toHaveCount(0);
     await expect(sheet.getByText("Models not known yet")).toBeVisible();
     await shoot(page, "agent-editor-not-installed");
 
@@ -191,7 +190,6 @@ test.describe("agents, injected states", () => {
 
     await sheet.getByLabel("Model", { exact: true }).click();
     await page.getByRole("option", { name: "Fast" }).click();
-    await sheet.getByText("Advanced").click();
     await sheet.getByLabel("Effort", { exact: true }).click();
     await expect(page.getByRole("option", { name: "Low" })).toBeVisible();
     await expect(page.getByRole("option", { name: "High" })).toHaveCount(0);
@@ -361,7 +359,7 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
     await page.bringToFront();
     await mine.getByLabel("Instructions").fill("from the first window");
     await expect(mine.getByRole("status")).toContainText(
-      "This agent was changed in another window.",
+      "This agent changed. Reload the latest settings before saving; your edited fields stay.",
     );
     await mine.getByRole("button", { name: "Reload" }).click();
     await expect(mine.getByLabel("Name", { exact: true })).toHaveValue(`${name} Prime`);
@@ -383,7 +381,7 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
     });
   });
 
-  test("a stale save keeps the draft and requires Reload before saving", async ({
+  test("a stale save is refused until the user reloads, preserving their draft", async ({
     page,
     request,
   }) => {
@@ -398,7 +396,7 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
     const mine = editor(page);
     await expect(mine.getByLabel("Name", { exact: true })).toHaveValue(name);
     await api.call("PATCH", `/api/agents/${made.id}`, { name: `${name} Prime`, autonomy: "free" });
-    await expect(mine.getByRole("status")).toContainText("changed in another window");
+    await expect(mine.getByRole("status")).toContainText("This agent changed.");
     await mine.getByLabel("Instructions").fill("only this");
     const refused = page.waitForResponse(
       (response) =>
@@ -424,6 +422,17 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
     await mine.getByRole("button", { name: "Reload" }).click();
     await expect(mine.getByLabel("Name", { exact: true })).toHaveValue(`${name} Prime`);
     await expect(mine.getByLabel("Instructions")).toHaveValue("only this");
+    await api.call("PATCH", `/api/agents/${made.id}`, { model: "fake-large" });
+    await expect(mine.getByRole("status")).toContainText("This agent changed.");
+    await mine.getByRole("button", { name: "Save changes" }).click();
+    await expect(mine.getByRole("alert")).toContainText("This changed since you opened it");
+    expect(
+      (await api.call<{ id: string; instructions: string }[]>("GET", "/api/agents")).find(
+        (agent) => agent.id === made.id,
+      )?.instructions,
+    ).toBe("");
+    await mine.getByRole("button", { name: "Reload", exact: true }).click();
+    await expect(mine.getByLabel("Instructions")).toHaveValue("only this");
     await mine.getByRole("button", { name: "Save changes" }).click();
     await expect(mine).toBeHidden();
     const saved = (
@@ -436,11 +445,12 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
       name: `${name} Prime`,
       autonomy: "free",
       instructions: "only this",
-      revision: 2,
+      model: "fake-large",
+      revision: 3,
     });
   });
 
-  test("names that differ only in non-Latin case can be made and edited", async ({
+  test("non-Latin case collisions are refused while an Agent can change its own case", async ({
     page,
     request,
   }) => {
@@ -452,12 +462,21 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
     await sheet.getByLabel("Name", { exact: true }).fill(`ярина${tag}`);
     await sheet.getByLabel("Engine").click();
     await page.getByRole("option", { name: /Fake engine/ }).click();
+    const refused = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/api/agents") && response.request().method() === "POST",
+    );
     await sheet.getByRole("button", { name: "Create agent" }).click();
+    expect((await refused).status()).toBe(409);
+    await expect(sheet.getByLabel("Name", { exact: true })).toHaveValue(`ярина${tag}`);
+    await expect(sheet.getByText(/already exists/)).toBeVisible();
+    await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(sheet).toBeHidden();
 
-    await card(page, `ярина${tag}`)
-      .getByRole("button", { name: new RegExp(`^ярина${tag}`) })
+    await card(page, `Ярина${tag}`)
+      .getByRole("button", { name: new RegExp(`^Ярина${tag}`) })
       .click();
+    await sheet.getByLabel("Name", { exact: true }).fill(`ярина${tag}`);
     await sheet.getByLabel("Instructions").fill("Answer in Ukrainian.");
     await sheet.getByRole("button", { name: "Save changes" }).click();
     await expect(sheet).toBeHidden();

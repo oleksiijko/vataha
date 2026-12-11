@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { bunLine as testCommand } from "../src/core/platform/test-command";
 import type { Agent, Project, Task } from "../src/shared/contracts";
 import { openApp, tempDir, token } from "./support";
 
@@ -44,6 +45,13 @@ async function api<T>(
   path: string,
   body?: unknown,
 ): Promise<T> {
+  if (method === "DELETE" && path.startsWith("/api/agents/")) {
+    const agentId = path.split("/").at(-1);
+    const current = (await api<Agent[]>(request, "GET", "/api/agents")).find(
+      (entry) => entry.id === agentId,
+    );
+    body = { expectedRevision: current?.revision ?? 0 };
+  }
   const response = await request.fetch(path, {
     method,
     headers: { Authorization: `Bearer ${token()}` },
@@ -85,9 +93,16 @@ async function waitForStatus(request: APIRequestContext, taskId: string, status:
 
 /** Unique per run of this file. */
 const RUN = Date.now().toString(36).slice(-5);
+const bunExecutable = execFileSync("bun", ["-p", "process.execPath"], { encoding: "utf8" }).trim();
+const bunLine = (script: string) => testCommand(script, bunExecutable);
 
 test.beforeAll(async ({ request }) => {
   const flag = join(tempDir("flag-"), "ran");
+  const checkScript = `${flag}.ts`;
+  writeFileSync(
+    checkScript,
+    `if (!(await Bun.file(${JSON.stringify(flag)}).exists())) { await Bun.write(${JSON.stringify(flag)}, "done"); console.log("1 fail: pages"); process.exit(1); }`,
+  );
   plain = await api<Project>(request, "POST", "/api/projects", {
     path: gitRepo(),
     name: `Live plain ${RUN}`,
@@ -96,13 +111,13 @@ test.beforeAll(async ({ request }) => {
     path: gitRepo(),
     name: `Live checked ${RUN}`,
     // Fails the first time, passes after: one fix round.
-    checkCommand: `test -f ${flag} || (touch ${flag} && echo '1 fail: pages' && exit 1)`,
+    checkCommand: `"${bunExecutable}" "${checkScript}"`,
   });
   // A setup command widens the window in which the task is starting.
   slow = await api<Project>(request, "POST", "/api/projects", {
     path: gitRepo(),
     name: `Live slow setup ${RUN}`,
-    setupCommand: "sleep 2",
+    setupCommand: bunLine("await Bun.sleep(2000)"),
   });
   agent = await api<Agent>(request, "POST", "/api/agents", {
     name: `Faye ${RUN}`,
@@ -293,15 +308,15 @@ test("a task whose agent was deleted chooses another one", async ({ page, reques
   await api(request, "DELETE", `/api/agents/${gone.id}`, { expectedRevision: gone.revision });
 
   await openApp(page, `/tasks/${task.id}`, { sample: false });
-  await page.getByRole("combobox", { name: "Agent" }).click();
-  await page.getByRole("option", { name: agent.name }).click();
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(`^${agent.name}`) }).click();
   await expect
     .poll(
       async () =>
         (await api<Task[]>(request, "GET", "/api/tasks")).find((t) => t.id === task.id)?.agentId,
     )
     .toBe(agent.id);
-  await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Agent", exact: true })).toHaveCount(0);
 });
 
 test("a new agent takes over in a fresh session; the chat keeps the old one", async ({
@@ -327,8 +342,8 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
 
   await openApp(page, `/tasks/${task.id}`, { sample: false });
   await expect(agentText(page, "Old agent answer.")).toHaveCount(1);
-  await page.getByRole("combobox", { name: "Agent" }).click();
-  await page.getByRole("option", { name: agent.name }).click();
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(`^${agent.name}`) }).click();
   const box = page.getByRole("textbox", { name: "Message" });
   await box.fill("echo-session");
   await box.press("Enter");
@@ -343,8 +358,8 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
       { exact: true },
     ),
   ).toHaveCount(1);
-  // The whole history stays, in order: the old agent's turn, the line, the new message.
-  expect((await blockKinds(page)).slice(0, 4)).toEqual(["user", "text", "notice", "user"]);
+  // The handover record follows the message accepted by the new session.
+  expect((await blockKinds(page)).slice(0, 4)).toEqual(["user", "text", "user", "notice"]);
 });
 
 test("messages held by the old agent go to the new one with the next message", async ({
@@ -375,10 +390,10 @@ test("messages held by the old agent go to the new one with the next message", a
   await expect(chat(page).getByText("Held", { exact: true })).toBeVisible({ timeout: 20_000 });
   await waitForStatus(request, task.id, "review");
 
-  await api(request, "DELETE", `/api/agents/${ivy.id}`, { expectedRevision: ivy.revision });
-  await page.getByRole("combobox", { name: "Agent" }).click();
-  await page.getByRole("option", { name: agent.name }).click();
-  await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
+  await api(request, "DELETE", `/api/agents/${ivy.id}`);
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(`^${agent.name}`) }).click();
+  await expect(page.getByRole("button", { name: "Agent", exact: true })).toHaveCount(0);
   const box = page.getByPlaceholder("Message the agent");
   await box.fill("reply: Fresh one.");
   await box.press("Enter");

@@ -201,7 +201,8 @@ for (const theme of THEMES) {
         );
         await newTask.getByLabel("What should the agent do?").fill("Tidy the README");
         await page.keyboard.press("Enter");
-        await newTask.getByText("Details").click();
+        await expect(newTask.getByRole("alert")).toBeVisible();
+        await newTask.getByRole("alert").getByText("Details", { exact: true }).click();
         await shot(page, "new-task-failure");
         await page.keyboard.press("Escape");
 

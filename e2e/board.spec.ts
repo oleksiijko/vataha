@@ -333,7 +333,7 @@ test.describe("board", () => {
     await page.keyboard.press("Enter");
     await expect(dialog.getByRole("alert")).toContainText(calm);
     await expect(dialog.getByText(/SQLITE_BUSY/)).toBeHidden();
-    await dialog.getByText("Details").click();
+    await dialog.locator("summary").filter({ hasText: "Details" }).click();
     await expect(dialog.getByText(/SQLITE_BUSY/)).toBeVisible();
     await page.keyboard.press("Escape");
 
@@ -453,11 +453,13 @@ test.describe("board", () => {
     await expect(page.getByRole("dialog", { name: "Add project" })).toBeVisible();
   });
 
-  test("with no agent the board leads to Agents", async ({ page }) => {
+  test("with no agent the board offers inline creation through New task", async ({ page }) => {
     await openApp(page, "/board", { state: fresh({ agents: [], tasks: [] }) });
-    await expect(page.getByRole("heading", { name: "Create an agent first" })).toBeVisible();
-    await page.getByRole("link", { name: "Go to Agents" }).click();
-    await expect(page).toHaveURL("/agents");
+    await expect(page.getByRole("heading", { name: "No tasks yet" })).toBeVisible();
+    await page.getByRole("button", { name: /New task/ }).click();
+    await page.getByLabel("Agent", { exact: true }).click();
+    await page.getByRole("button", { name: "New agent…", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "New agent", exact: true })).toBeVisible();
   });
 
   test("with nothing on it the board offers New task", async ({ page }) => {
@@ -657,18 +659,18 @@ test.describe("new task dialog", () => {
     await expect(page).toHaveURL(/\/tasks\/tsk000000077$/);
   });
 
-  test("without an agent it says so and links to Agents", async ({ page }) => {
+  test("without an agent it offers creation without discarding the task", async ({ page }) => {
     await openApp(page, "/board", { state: fresh({ agents: [] }) });
     await page.keyboard.press("n");
     const dialog = page.getByRole("dialog", { name: "New task" });
-    await expect(dialog.getByText("No agent yet")).toBeVisible();
+    await expect(dialog.getByLabel("Agent", { exact: true })).toContainText("Choose an agent");
     const submit = dialog.getByRole("button", { name: /Start task/ });
     await expect(submit).toHaveAttribute("aria-disabled", "true");
     await submit.hover();
     await expect(page.getByRole("tooltip")).toHaveText("Create an agent first");
-    await dialog.getByRole("link", { name: "Go to Agents" }).click();
-    await expect(dialog).toHaveCount(0);
-    await expect(page).toHaveURL("/agents");
+    await dialog.getByLabel("Agent", { exact: true }).click();
+    await page.getByRole("button", { name: "New agent…", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "New agent", exact: true })).toBeVisible();
   });
 
   test("without a project it leads to Add project and comes back with it", async ({ page }) => {

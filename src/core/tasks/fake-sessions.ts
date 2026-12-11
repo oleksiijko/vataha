@@ -102,14 +102,16 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
     stopped: [],
 
     create(input) {
+      const id = newId();
       const session: Session = {
-        id: newId(),
+        id,
         kind: input.kind,
         taskId: input.taskId,
         engineId: input.engineId,
         engineSessionId: null,
         cwd: input.cwd,
         createdAt: Date.now(),
+        launch: input.launch ? { ...input.launch, sessionId: id } : null,
       };
       insertRow(db, "sessions", sessionToRow(session, randomHex()));
       // The real manager stores the agent with the launch settings; the task service reads it.

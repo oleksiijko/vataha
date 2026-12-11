@@ -1,49 +1,63 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
-//
-// Export and import of agents and flows (docs/ARCHITECTURE.md, section 19): one versioned
-// JSON document without secrets. An import is planned first (created, renamed on a name
-// clash, skipped when an identical one exists, problems); applying runs the same planning
-// again inside one transaction, so what is written is exactly what a preview of the same
-// database shows. Imported text is checked for characters a preview cannot show.
 
 import {
   agentLaunchPatchSchema,
+  type BundleEngine,
+  bundleEngineSchema,
   EXPORT_FORMAT,
   EXPORT_VERSION,
   type ExportDocument,
   type ExportedAgent,
+  type ExportSelection,
+  exportSelectionSchema,
   type ImportPlan,
+  type ImportRequest,
   type ImportResult,
   importRequestSchema,
 } from "@shared/config";
 import {
   type Agent,
   agentFields,
+  type Engine,
   type Flow,
   type FlowGraph,
   flowGraphInputSchema,
   nameInput,
   visibleAs,
 } from "@shared/contracts";
+import { engineKind, KNOWN_ENGINE_KINDS } from "@shared/engine-kind";
 import { blockAgentIds, graphProblems, mapAgentIds } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
+import { nameIdentity, unusedName } from "@shared/names";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { agentToRow, insertRow, listAgents } from "../db/rows";
+import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type { AgentLaunchStore } from "./agent-launch";
+import { hashOf } from "./project-file";
 
-/** Flow storage belongs to the flows service; the core wires it in (see main.ts). */
 export interface FlowBundleStore {
   list(): Flow[];
-  /** Synchronous and silent: it runs inside the import's transaction; events follow the commit. */
+  /** Synchronous and silent: the import publishes events only after commit. */
   insert(input: { name: string; graph: FlowGraph }): Flow;
 }
+interface BundleDeps {
+  db: Db;
+  bus: Bus;
+  flows: FlowBundleStore;
+  launch: AgentLaunchStore;
+  engines: Pick<EngineRegistry, "list">;
+}
+const agentRefs = (graph: FlowGraph) => graph.blocks.flatMap(blockAgentIds);
 
-// ─── Export ──────────────────────────────────────────────────────────────────────────────
-
+function checkSize(document: unknown) {
+  if (Buffer.byteLength(JSON.stringify(document) ?? "") > L.BUNDLE_MAX_BYTES) {
+    throw new HttpError(413, "A bundle must be 2 MB or smaller. Export fewer agents or flows.");
+  }
+}
 const slug = (name: string) =>
   name
     .normalize("NFKD")
@@ -53,17 +67,26 @@ const slug = (name: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 40) || "agent";
 
-const agentRefs = (graph: FlowGraph): string[] => graph.blocks.flatMap(blockAgentIds);
-
-export function exportDocument(deps: {
-  db: Db;
-  flows: FlowBundleStore;
-  launch: AgentLaunchStore;
-  now?: number;
-}): ExportDocument {
+export function exportDocument(deps: BundleDeps, selection?: ExportSelection): ExportDocument {
+  const allAgents = listAgents(deps.db);
+  const allFlows = deps.flows.list();
+  const selectedAgents = new Set(selection?.agentIds ?? allAgents.map((agent) => agent.id));
+  const selectedFlows = new Set(selection?.flowIds ?? allFlows.map((flow) => flow.id));
+  const flows = allFlows.filter((flow) => selectedFlows.has(flow.id));
+  if (flows.length !== selectedFlows.size)
+    throw new HttpError(409, "A selected flow was deleted. Reload the list.");
+  for (const flow of flows) for (const id of agentRefs(flow.graph)) selectedAgents.add(id);
+  const chosen = allAgents.filter((agent) => selectedAgents.has(agent.id));
+  if (chosen.length !== selectedAgents.size)
+    throw new HttpError(
+      409,
+      "An agent required by this selection was deleted. Repair the flow or change the selection.",
+    );
+  if (selection && chosen.length + flows.length === 0)
+    throw new HttpError(400, "Select at least one agent or flow.");
   const keys = new Map<string, string>();
   const taken = new Set<string>();
-  const agents: ExportedAgent[] = listAgents(deps.db).map((agent) => {
+  const agents: ExportedAgent[] = chosen.map((agent) => {
     let key = slug(agent.name);
     for (let n = 2; taken.has(key); n++) key = `${slug(agent.name)}-${n}`;
     taken.add(key);
@@ -76,64 +99,63 @@ export function exportDocument(deps: {
       engineMode: agent.engineMode,
       autonomy: agent.autonomy,
       instructions: agent.instructions,
+      skills: agent.skills,
       color: agent.color,
       args: deps.launch.extrasFor(agent.id).args,
     };
   });
-  return {
+  const available = deps.engines.list();
+  const engines = [...new Set(agents.map((agent) => agent.engineId))].map((id): BundleEngine => {
+    const engine = available.find((entry) => entry.id === id);
+    return { id, kind: engine ? engineKind(engine) : null, label: engine?.label ?? id };
+  });
+  const document: ExportDocument = {
     format: EXPORT_FORMAT,
     version: EXPORT_VERSION,
-    exportedAt: deps.now ?? Date.now(),
+    exportedAt: Date.now(),
+    engines,
     agents,
-    flows: deps.flows.list().map((flow) => ({
+    flows: flows.map((flow) => ({
       name: flow.name,
-      // An agent deleted since keeps a key no agent in the file has; the import reports it.
-      graph: mapAgentIds(flow.graph, (id) => keys.get(id) ?? `missing-${id}`),
+      graph: mapAgentIds(flow.graph, (id) => keys.get(id) ?? id),
     })),
   };
+  // Validate the expanded selection through the same parser used at import.
+  const { plan } = prepare(
+    document,
+    { agents: [], flows: [], engines: available, argsOf: () => [] },
+    Object.fromEntries(engines.map((engine) => [engine.id, engine.id])),
+  );
+  if (plan.problems.length)
+    throw new HttpError(
+      400,
+      `This selection cannot be imported: ${plan.problems.join(" ")} Repair it before exporting.`,
+    );
+  return document;
 }
-
-// ─── Planning ────────────────────────────────────────────────────────────────────────────
 
 const envelopeSchema = z.object({
   format: z.literal(EXPORT_FORMAT, "This is not a Vataha export."),
   version: z.number().int().positive(),
+  engines: z.array(bundleEngineSchema).max(L.IMPORT_AGENTS_MAX).default([]),
   agents: z.array(z.unknown()).max(L.IMPORT_AGENTS_MAX),
   flows: z.array(z.unknown()).max(L.IMPORT_FLOWS_MAX),
 });
-
-// An agent's fields with the checks POST /api/agents runs (hidden characters included);
-// its arguments are checked by the launch schema below.
 const importedAgentSchema = z.object({
   key: z.string().min(1).max(64).superRefine(visibleAs("command")),
   ...agentFields,
+  skills: agentFields.skills.default([]),
   args: z.array(z.string()).max(L.AGENT_ARGS_MAX),
 });
 const importedFlowSchema = z.object({ name: nameInput, graph: flowGraphInputSchema });
-
 type ImportedAgent = z.infer<typeof importedAgentSchema>;
-
 interface Prepared {
   plan: ImportPlan;
-  agents: { agent: Agent; args: string[] }[];
+  fingerprint: string;
+  agents: { input: ImportedAgent; name: string }[];
   flows: { name: string; graph: FlowGraph }[];
   agentIds: Map<string, string>;
   skippedFlowIds: string[];
-}
-
-const fold = (name: string) => name.normalize("NFC").toLowerCase();
-
-/** `name (imported)`, `name (imported 2)`, …: the first one nobody uses, within NAME_MAX. */
-function importedName(name: string, taken: Set<string>): string {
-  for (let n = 1; ; n++) {
-    const suffix = n === 1 ? " (imported)" : ` (imported ${n})`;
-    const candidate =
-      [...name]
-        .slice(0, L.NAME_MAX - suffix.length)
-        .join("")
-        .trimEnd() + suffix;
-    if (!taken.has(fold(candidate))) return candidate;
-  }
 }
 
 const firstIssue = (error: z.ZodError) => {
@@ -142,231 +164,325 @@ const firstIssue = (error: z.ZodError) => {
   const text = `${issue.path.join(".") || "value"}: ${issue.message}`;
   return /[.!?]$/.test(text) ? text : `${text}.`;
 };
-
 const sameAgent = (a: Agent, args: string[], b: ImportedAgent) =>
   a.engineId === b.engineId &&
   a.model === b.model &&
   a.engineMode === b.engineMode &&
   a.autonomy === b.autonomy &&
   a.instructions === b.instructions &&
+  a.color === b.color &&
+  JSON.stringify(a.skills) === JSON.stringify(b.skills) &&
   JSON.stringify(args) === JSON.stringify(b.args);
-
-/** An agent as the preview shows it, before it is written. */
-const planRow = (agent: ImportedAgent) => ({
+const planRow = (agent: ImportedAgent, sourceEngineId: string) => ({
   key: agent.key,
   name: agent.name,
+  sourceEngineId,
   engineId: agent.engineId,
   model: agent.model,
   engineMode: agent.engineMode,
   autonomy: agent.autonomy,
-  instructions: agent.instructions.split("\n").slice(0, 3).join("\n").slice(0, 300),
+  instructions: agent.instructions,
+  skills: agent.skills,
+  color: agent.color,
   args: agent.args,
 });
-
-// ponytail: a name heuristic; engines do not say which of their modes skip their prompts.
+// ponytail: engine modes do not declare whether they bypass permission prompts.
 const SKIPS_PROMPTS =
   /bypass|yolo|full[-_ ]?access|danger|skip[-_ ]?permission|dont[-_]?ask|--force/i;
-
-/** Why the imported agent would act without asking the user, one sentence each. */
 function actsWithoutAsking(name: string, agent: ImportedAgent): string[] {
   const warnings: string[] = [];
-  if (agent.autonomy === "free") {
+  if (agent.autonomy === "free")
     warnings.push(`"${name}" works freely: it runs commands and changes files without asking.`);
-  }
-  if (agent.engineMode && SKIPS_PROMPTS.test(agent.engineMode)) {
+  if (agent.engineMode && SKIPS_PROMPTS.test(agent.engineMode))
     warnings.push(
       `"${name}" uses the engine mode "${agent.engineMode}", which may skip the engine's own permission prompts.`,
     );
-  }
-  for (const arg of agent.args.filter((a) => SKIPS_PROMPTS.test(a))) {
+  for (const arg of agent.args.filter((value) => SKIPS_PROMPTS.test(value)))
     warnings.push(
       `"${name}" passes "${arg}" to the engine, which may skip its own permission prompts.`,
     );
-  }
   return warnings;
 }
 
+/** Pure planning: no writes or random ids. The same inputs produce the same fingerprint. */
 function prepare(
   raw: unknown,
-  current: { agents: Agent[]; flows: Flow[]; argsOf(agentId: string): string[] },
+  current: { agents: Agent[]; flows: Flow[]; engines: Engine[]; argsOf(id: string): string[] },
+  mapping: Record<string, string>,
 ): Prepared {
-  if (typeof raw !== "object" || raw === null)
-    throw new HttpError(400, "This is not a Vataha export.");
-  const version = (raw as { version?: unknown }).version;
-  if (typeof version === "number" && version > EXPORT_VERSION) {
+  checkSize(raw);
+  const envelope = envelopeSchema.safeParse(raw);
+  if (!envelope.success)
+    throw new HttpError(400, `This is not a Vataha export: ${firstIssue(envelope.error)}`);
+  if (envelope.data.version !== EXPORT_VERSION)
     throw new HttpError(
       400,
       "This file comes from a newer version of Vataha. Update Vataha to import it.",
     );
-  }
-  const envelope = envelopeSchema.safeParse(raw);
-  if (!envelope.success)
-    throw new HttpError(400, `This is not a Vataha export: ${firstIssue(envelope.error)}`);
-
-  const problems: string[] = [];
-  const warnings: string[] = [];
-  const plan: ImportPlan = { agents: [], flows: [], problems, warnings };
+  const plan: ImportPlan = { engines: [], agents: [], flows: [], problems: [], warnings: [] };
   const prepared: Prepared = {
     plan,
+    fingerprint: "",
     agents: [],
     flows: [],
     agentIds: new Map(),
     skippedFlowIds: [],
   };
-  const agentNames = new Set(current.agents.map((a) => fold(a.name)));
-  const now = Date.now();
-
-  for (const [i, item] of envelope.data.agents.entries()) {
+  const descriptors = new Map<string, BundleEngine>();
+  for (const descriptor of envelope.data.engines) {
+    if (descriptors.has(descriptor.id))
+      plan.problems.push(
+        `Engine “${descriptor.id}” appears twice. Fix the bundle before importing.`,
+      );
+    descriptors.set(descriptor.id, descriptor);
+  }
+  const resolutions = new Map<string, { engine: Engine | null; reset: boolean }>();
+  const resolveEngine = (sourceId: string) => {
+    const cached = resolutions.get(sourceId);
+    if (cached) return cached;
+    const source = descriptors.get(sourceId) ?? {
+      id: sourceId,
+      label: sourceId,
+      kind: KNOWN_ENGINE_KINDS.has(sourceId) ? sourceId : null,
+    };
+    const known = source.kind !== null && KNOWN_ENGINE_KINDS.has(source.kind);
+    const explicit = Object.hasOwn(mapping, sourceId) ? mapping[sourceId] : undefined;
+    const exact = current.engines.find(
+      (engine) => engine.id === sourceId && engineKind(engine) === source.kind,
+    );
+    const builtin = current.engines.find(
+      (engine) => engine.builtin && engineKind(engine) === source.kind,
+    );
+    let engine = explicit
+      ? (current.engines.find((entry) => entry.id === explicit) ?? null)
+      : known
+        ? (exact ?? builtin ?? null)
+        : null;
+    if (engine && known && engineKind(engine) !== source.kind) {
+      plan.problems.push(
+        `“${source.label}” needs an engine of kind ${source.kind}. Choose a matching engine.`,
+      );
+      engine = null;
+    } else if (!engine) {
+      plan.problems.push(`Choose a local engine for “${source.label}”.`);
+    }
+    if (engine && !known)
+      plan.warnings.push(
+        `“${source.label}” has an unknown engine kind. Its models, modes and extra arguments will be reset for ${engine.label}.`,
+      );
+    if (engine && engine.id !== sourceId && known)
+      plan.warnings.push(`“${source.label}” will use the local engine ${engine.label}.`);
+    if (engine && !engine.followsRules)
+      plan.warnings.push(
+        `${engine.label} runs on the command line: Ask first is read-only; project rules cannot stop it.`,
+      );
+    plan.engines.push({ ...source, targetId: engine?.id ?? null, driver: engine?.driver ?? null });
+    const result = { engine, reset: !known };
+    resolutions.set(sourceId, result);
+    return result;
+  };
+  const agentNames = new Set(current.agents.map((agent) => nameIdentity(agent.name)));
+  const skipRevisions: { kind: string; id: string; revision: number }[] = [];
+  for (const [index, item] of envelope.data.agents.entries()) {
     const parsed = importedAgentSchema.safeParse(item);
-    const label = `Agent ${i + 1}`;
+    const label = `Agent ${index + 1}`;
     if (!parsed.success) {
-      problems.push(`${label} was left out: ${firstIssue(parsed.error)}`);
+      plan.problems.push(`${label} was left out: ${firstIssue(parsed.error)}`);
       continue;
     }
-    const agent = parsed.data;
-    const args = agentLaunchPatchSchema.safeParse({ args: agent.args });
+    const source = parsed.data;
+    const args = agentLaunchPatchSchema.safeParse({ args: source.args, expectedRevision: 1 });
     if (!args.success) {
-      problems.push(`${label} ("${agent.name}") was left out: ${firstIssue(args.error)}`);
+      plan.problems.push(`${label} ("${source.name}") was left out: ${firstIssue(args.error)}`);
       continue;
     }
-    if (prepared.agentIds.has(agent.key)) {
-      problems.push(
-        `${label} ("${agent.name}") was left out: another agent in the file uses the key "${agent.key}".`,
+    if (prepared.agentIds.has(source.key)) {
+      plan.problems.push(
+        `${label} ("${source.name}") was left out: another agent in the file uses the key "${source.key}".`,
       );
       continue;
     }
+    const { engine, reset } = resolveEngine(source.engineId);
+    const agent = {
+      ...source,
+      engineId: engine?.id ?? source.engineId,
+      ...(reset ? { model: null, engineMode: null, args: [] } : {}),
+    };
     const same = current.agents.find(
-      (a) => fold(a.name) === fold(agent.name) && sameAgent(a, current.argsOf(a.id), agent),
+      (entry) =>
+        nameIdentity(entry.name) === nameIdentity(agent.name) &&
+        sameAgent(entry, current.argsOf(entry.id), agent),
     );
     if (same) {
       prepared.agentIds.set(agent.key, same.id);
-      plan.agents.push({ ...planRow(agent), action: "skip", finalName: same.name });
+      skipRevisions.push({ kind: "agent", id: same.id, revision: same.revision });
+      plan.agents.push({
+        ...planRow(agent, source.engineId),
+        action: "skip",
+        finalName: same.name,
+      });
       continue;
     }
-    const clash = agentNames.has(fold(agent.name));
-    const finalName = clash ? importedName(agent.name, agentNames) : agent.name;
-    agentNames.add(fold(finalName));
-    const created: Agent = {
-      revision: 0,
-      id: newId(),
-      name: finalName,
-      engineId: agent.engineId,
-      model: agent.model,
-      engineMode: agent.engineMode,
-      autonomy: agent.autonomy,
-      instructions: agent.instructions,
-      color: agent.color,
-      createdAt: now,
-      updatedAt: now,
-    };
-    prepared.agents.push({ agent: created, args: agent.args });
-    prepared.agentIds.set(agent.key, created.id);
-    plan.agents.push({ ...planRow(agent), action: clash ? "rename" : "create", finalName });
-    warnings.push(...actsWithoutAsking(finalName, agent));
+    const clash = agentNames.has(nameIdentity(agent.name));
+    const finalName = clash ? unusedName(agent.name, agentNames, "imported") : agent.name;
+    agentNames.add(nameIdentity(finalName));
+    prepared.agents.push({ input: agent, name: finalName });
+    // File-local placeholders are never persisted; commit allocates actual ids.
+    prepared.agentIds.set(agent.key, `new:${agent.key}`);
+    plan.agents.push({
+      ...planRow(agent, source.engineId),
+      action: clash ? "rename" : "create",
+      finalName,
+    });
+    plan.warnings.push(...actsWithoutAsking(finalName, agent));
   }
-
-  const flowNames = new Set(current.flows.map((f) => fold(f.name)));
-  for (const [i, item] of envelope.data.flows.entries()) {
+  const flowNames = new Set(current.flows.map((flow) => nameIdentity(flow.name)));
+  for (const [index, item] of envelope.data.flows.entries()) {
     const parsed = importedFlowSchema.safeParse(item);
-    const label = `Flow ${i + 1}`;
+    const label = `Flow ${index + 1}`;
     if (!parsed.success) {
-      problems.push(`${label} was left out: ${firstIssue(parsed.error)}`);
+      plan.problems.push(`${label} was left out: ${firstIssue(parsed.error)}`);
       continue;
     }
     const { name, graph } = parsed.data;
-    // The checks the flows service runs on a saved graph (ids, names, edges, ports, caps,
-    // and every text by its kind: no character a preview cannot show).
-    const graphProblem = graphProblems(graph)[0];
-    if (graphProblem) {
-      problems.push(`${label} ("${name}") was left out: ${graphProblem}`);
+    const problem = graphProblems(graph)[0];
+    if (problem) {
+      plan.problems.push(`${label} ("${name}") was left out: ${problem}`);
       continue;
     }
     const missing = agentRefs(graph).find((key) => !prepared.agentIds.has(key));
     if (missing !== undefined) {
-      problems.push(
+      plan.problems.push(
         `${label} ("${name}") was left out: it uses the agent "${missing}", which is not imported.`,
       );
       continue;
     }
     const mapped = mapAgentIds(graph, (key) => prepared.agentIds.get(key) ?? key);
     const same = current.flows.find(
-      (f) => fold(f.name) === fold(name) && JSON.stringify(f.graph) === JSON.stringify(mapped),
+      (flow) =>
+        nameIdentity(flow.name) === nameIdentity(name) &&
+        JSON.stringify(flow.graph) === JSON.stringify(mapped),
     );
     if (same) {
+      if (prepared.skippedFlowIds.includes(same.id)) continue;
       prepared.skippedFlowIds.push(same.id);
-      plan.flows.push({ name, action: "skip", finalName: same.name });
+      skipRevisions.push({ kind: "flow", id: same.id, revision: same.revision });
+      plan.flows.push({ name, graph, action: "skip", finalName: same.name });
       continue;
     }
-    const clash = flowNames.has(fold(name));
-    const finalName = clash ? importedName(name, flowNames) : name;
-    flowNames.add(fold(finalName));
-    prepared.flows.push({ name: finalName, graph: mapped });
-    plan.flows.push({ name, action: clash ? "rename" : "create", finalName });
+    const clash = flowNames.has(nameIdentity(name));
+    const finalName = clash ? unusedName(name, flowNames, "imported") : name;
+    flowNames.add(nameIdentity(finalName));
+    prepared.flows.push({ name: finalName, graph });
+    plan.flows.push({ name, graph, action: clash ? "rename" : "create", finalName });
   }
+  plan.warnings = [...new Set(plan.warnings)];
+  // Driver/launch changes matter even when the selected engine id stayed the same.
+  const engines = [...resolutions.values()].flatMap(({ engine }) =>
+    engine
+      ? [
+          {
+            id: engine.id,
+            driver: engine.driver,
+            launch: engine.launch,
+            exec: engine.exec,
+            models: engine.models,
+            modes: engine.modes,
+            modeSupport: engine.modeSupport,
+          },
+        ]
+      : [],
+  );
+  prepared.fingerprint = hashOf(JSON.stringify({ plan, skipRevisions, engines }));
   return prepared;
 }
 
-// ─── Import ──────────────────────────────────────────────────────────────────────────────
-
 export function importDocument(
-  deps: { db: Db; bus: Bus; flows: FlowBundleStore; launch: AgentLaunchStore },
+  deps: BundleDeps,
   raw: unknown,
-  options: { dryRun: boolean },
+  options: Pick<ImportRequest, "dryRun" | "engineMapping" | "fingerprint">,
 ): ImportResult {
-  const { db } = deps;
   const read = () => ({
-    agents: listAgents(db),
+    agents: listAgents(deps.db),
     flows: deps.flows.list(),
-    argsOf: (agentId: string) => deps.launch.extrasFor(agentId).args,
+    engines: deps.engines.list(),
+    argsOf: (id: string) => deps.launch.extrasFor(id).args,
   });
   if (options.dryRun) {
-    const prepared = prepare(raw, read());
-    return { applied: false, plan: prepared.plan, agentIds: {}, flowIds: [] };
+    const prepared = prepare(raw, read(), options.engineMapping);
+    return {
+      applied: false,
+      fingerprint: prepared.fingerprint,
+      plan: prepared.plan,
+      agentIds: {},
+      flowIds: [],
+    };
   }
-  const { prepared, flows } = transaction(db, () => {
-    const prepared = prepare(raw, read());
-    for (const { agent, args } of prepared.agents) {
-      insertRow(db, "agents", agentToRow(agent));
-      if (args.length > 0) {
-        db.query("INSERT INTO agent_launch (agent_id, args, env) VALUES (?1, ?2, '{}')").run(
-          agent.id,
-          JSON.stringify(args),
-        );
-      }
-    }
-    const flows = prepared.flows.map((flow) => deps.flows.insert(flow));
-    return { prepared, flows };
+  const { prepared, agents, flows } = transaction(deps.db, () => {
+    const prepared = prepare(raw, read(), options.engineMapping);
+    if (!options.fingerprint)
+      throw new HttpError(400, "Preview this bundle before confirming the import.");
+    if (prepared.fingerprint !== options.fingerprint)
+      throw new HttpError(409, "The import plan changed. Preview it again before confirming.");
+    if (prepared.plan.problems.length)
+      throw new HttpError(
+        400,
+        "Resolve every problem in the preview before importing. Nothing was created.",
+      );
+    const now = Date.now();
+    const agents = prepared.agents.map(({ input, name }): Agent => {
+      const { key, args, ...fields } = input;
+      const agent: Agent = {
+        ...fields,
+        id: newId(),
+        name,
+        revision: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      insertRow(deps.db, "agents", agentToRow(agent));
+      prepared.agentIds.set(key, agent.id);
+      if (args.length)
+        deps.db
+          .query("INSERT INTO agent_launch (agent_id, args, env) VALUES (?1, ?2, '{}')")
+          .run(agent.id, JSON.stringify(args));
+      return agent;
+    });
+    const flows = prepared.flows.map((flow) =>
+      deps.flows.insert({
+        ...flow,
+        graph: mapAgentIds(flow.graph, (key) => prepared.agentIds.get(key) ?? key),
+      }),
+    );
+    return { prepared, agents, flows };
   });
-  for (const { agent } of prepared.agents) deps.bus.emit("agent.updated", { agent });
+  for (const agent of agents) deps.bus.emit("agent.updated", { agent });
   for (const flow of flows) deps.bus.emit("flow.updated", { flow });
   return {
     applied: true,
+    fingerprint: prepared.fingerprint,
     plan: prepared.plan,
-    // fromEntries defines each key as an own property, `__proto__` included.
     agentIds: Object.fromEntries(prepared.agentIds),
-    flowIds: [...flows.map((f) => f.id), ...prepared.skippedFlowIds],
+    flowIds: [...flows.map((flow) => flow.id), ...prepared.skippedFlowIds],
   };
 }
 
-/** `GET /api/export` and `POST /api/import`. */
-export function bundleRoutes(deps: {
-  db: Db;
-  bus: Bus;
-  flows: FlowBundleStore;
-  launch: AgentLaunchStore;
-}): RouteModule {
+export function bundleRoutes(deps: BundleDeps): RouteModule {
   return [
     { method: "GET", path: "/api/export", handler: () => json(exportDocument(deps)) },
     {
       method: "POST",
+      path: "/api/export",
+      handler: async ({ req }) =>
+        json(exportDocument(deps, await readBody(req, exportSelectionSchema))),
+    },
+    {
+      method: "POST",
       path: "/api/import",
       handler: async ({ req }) => {
-        const { document, dryRun } = await readBody(req, importRequestSchema);
-        const result = importDocument(deps, document, { dryRun });
-        return json(result, dryRun ? 200 : 201);
+        const { document, ...options } = await readBody(req, importRequestSchema);
+        return json(importDocument(deps, document, options), options.dryRun ? 200 : 201);
       },
     },
   ];
 }
-
-/** Flows read and written straight from the `flows` table, until the flows service offers a store. */

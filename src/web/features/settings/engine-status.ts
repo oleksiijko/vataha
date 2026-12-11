@@ -1,4 +1,20 @@
-import type { ConnectionReach, Engine, EngineDriver } from "@shared/contracts";
+import type { Autonomy, ConnectionReach, Engine, EngineDriver } from "@shared/contracts";
+
+export const EXEC_ASK_SENTENCE =
+  "Never stops to ask, so with “Ask first” it can read but not change files.";
+
+/** The same driver capability wording used by Settings and at the autonomy choice. */
+export function autonomyHelp(engine: Engine | undefined, autonomy: Autonomy): string {
+  if (!engine) return "Choose an engine to see how it handles autonomy.";
+  if (!engine.followsRules) {
+    return autonomy === "ask"
+      ? EXEC_ASK_SENTENCE
+      : "Can change files and run commands without asking. Project rules cannot stop it.";
+  }
+  return autonomy === "ask"
+    ? "Waits for your answer whenever its engine asks to edit a file or run a command."
+    : "Allows its engine's requests to edit files and run commands without asking you.";
+}
 
 /** `badge` is the Badge variant: outline for nothing to say, a status tone otherwise. */
 export type EngineHealth = {
@@ -43,7 +59,7 @@ export function driverChoices(engine: Engine): DriverChoice[] {
     const sentences = [
       asks
         ? `${lifetime} and can stop to ask you before it acts.`
-        : `${lifetime} and never stops to ask, so with “Ask first” it can read but not change files.`,
+        : `${lifetime}. ${EXEC_ASK_SENTENCE}`,
     ];
     if (reported?.connections === "never") sentences.push(NO_MCP_SENTENCE);
     if (reported?.connections === "free-only") sentences.push(WORK_FREELY_SENTENCE);

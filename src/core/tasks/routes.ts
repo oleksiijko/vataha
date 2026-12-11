@@ -6,6 +6,7 @@ import {
   type ItemsPage,
   itemsQuerySchema,
   newTaskSchema,
+  refreshTaskLaunchSchema,
   sendMessageSchema,
   type Task,
   taskPatchSchema,
@@ -106,6 +107,14 @@ export function taskRoutes(deps: {
         const { force } = readQuery(url, deleteTaskQuerySchema);
         await tasks.remove(current(params.id).id, { force });
         return new Response(null, { status: 204 });
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/launch",
+      handler: async ({ req, params }) => {
+        const id = current(params.id).id;
+        return json(tasks.refreshLaunch(id, await readBody(req, refreshTaskLaunchSchema)));
       },
     },
     {

@@ -1,3 +1,4 @@
+import { type LaunchExtras, launchExtrasSchema } from "@shared/config";
 import {
   type Autonomy,
   autonomySchema,
@@ -17,6 +18,7 @@ import {
   type Usage,
 } from "@shared/contracts";
 import { newId, randomHex } from "@shared/ids";
+import { composeLaunchPrompt } from "@shared/launch-prompt";
 import { SESSION_IDLE_STOP_MS } from "@shared/limits";
 import { sessionDispatchSchema, sessionPromptSchema } from "@shared/session-prompt";
 import { z } from "zod";
@@ -25,6 +27,7 @@ import { type Db, transaction } from "../db/db";
 import {
   getItem,
   getSession,
+  getTask,
   insertRow,
   itemToRow,
   listItems,
@@ -98,6 +101,7 @@ interface RunningTurn {
 }
 
 interface Launch {
+  extras: LaunchExtras;
   model: string | null;
   engineMode: string | null;
   autonomy: Autonomy;
@@ -180,6 +184,7 @@ export interface SessionManagerService extends SessionManager {
 }
 
 const launchRowSchema = z.object({
+  launch_extras: z.string(),
   model: z.string().nullable(),
   engine_mode: z.string().nullable(),
   autonomy: autonomySchema,
@@ -296,7 +301,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const row = launchRowSchema.parse(
       db
         .query(
-          "SELECT model, engine_mode, autonomy, preamble, agent_id, driver FROM sessions WHERE id = ?1",
+          "SELECT model, engine_mode, autonomy, preamble, agent_id, driver, launch_extras FROM sessions WHERE id = ?1",
         )
         .get(sessionId),
     );
@@ -347,6 +352,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const live: Live = {
       session,
       launch: {
+        extras: launchExtrasSchema.parse(JSON.parse(row.launch_extras)),
         model: row.model,
         engineMode: row.engine_mode,
         autonomy: row.autonomy,
@@ -627,7 +633,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const abort = new AbortController();
     live.openAbort = abort;
     let current: EngineSession | null = null;
-    const extras = launchExtras(live.launch.agentId);
+    const extras = live.launch.extras;
     const withExtras = <T extends { args: string[]; env?: Record<string, string> }>(l: T): T => {
       const extraEnv = { ...extras.env };
       if (engine.account) {
@@ -675,6 +681,26 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       throw new Error("The session was stopped while its engine started");
     }
     if (opened.engineSessionId !== null) saveEngineSessionId(live, opened.engineSessionId);
+    if (session.launch) {
+      transaction(db, () => {
+        db.query(
+          "UPDATE sessions SET launch_snapshot = json_set(launch_snapshot, '$.effectiveModel', ?2, '$.effectiveMode', ?3) WHERE id = ?1",
+        ).run(session.id, opened.effectiveModel, opened.effectiveMode);
+        // The live store accepts task metadata only with a newer lifecycle revision.
+        if (session.taskId)
+          db.query("UPDATE tasks SET updated_at = ? WHERE id = ?").run(Date.now(), session.taskId);
+      });
+      live.session = {
+        ...live.session,
+        launch: {
+          ...session.launch,
+          effectiveModel: opened.effectiveModel,
+          effectiveMode: opened.effectiveMode,
+        },
+      };
+      const task = session.taskId ? getTask(db, session.taskId) : null;
+      if (task) bus.emit("task.updated", { task });
+    }
     live.sendPreamble = opened.fresh;
     if (opened.choices)
       deps.engines.rememberChoices(session.engineId, opened.choices, engine.revision);
@@ -718,11 +744,15 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       live.stream = emptyStream(turn.id);
       bus.emit("turn.updated", { turn });
       if (queuedItem) {
-        // Moves to the end of the chat, where the turn it starts begins.
+        // Later queued input moves past the preceding turn's output. The first input
+        // keeps its place before notices added after the handover was accepted.
+        const earlierTurn = db
+          .query("SELECT 1 FROM turns WHERE session_id = ?1 AND id != ?2 LIMIT 1")
+          .get(live.session.id, turn.id);
         entry.item = saveItem({
           ...queuedItem,
           turnId: turn.id,
-          seq: nextSeq(live.session.id),
+          seq: earlierTurn ? nextSeq(live.session.id) : queuedItem.seq,
           ...(queuedItem.kind === "user_message" ? { queued: false } : {}),
         });
       } else if (entry.digest) {
@@ -762,6 +792,25 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return turn;
   }
 
+  /** Restore frozen Agent instructions if the engine starts over after an earlier turn. */
+  function retainedPreamble(live: Live, turnId: string): string | null {
+    const launch = live.session.launch;
+    if (launch?.agentRevision == null) return live.launch.preamble;
+    const earlier = db
+      .query("SELECT 1 FROM turns WHERE session_id = ?1 AND id != ?2 LIMIT 1")
+      .get(live.session.id, turnId);
+    if (!earlier) return live.launch.preamble;
+    return (
+      composeLaunchPrompt(
+        {
+          instructions: launch.instructions ?? "",
+          skills: launch.skillsSupported ? (launch.skills ?? []) : [],
+        },
+        live.launch.preamble ?? "",
+      ) || null
+    );
+  }
+
   /** The stored preamble with the context composed now; never stored itself. */
   async function preambleOf(live: Live, running: RunningTurn, prompt: string) {
     let context: string | null = null;
@@ -775,7 +824,9 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         text: messageOf(error),
       });
     }
-    const parts = [live.launch.preamble, context].filter((part) => part !== null && part !== "");
+    const parts = [retainedPreamble(live, running.turn.id), context].filter(
+      (part) => part !== null && part !== "",
+    );
     return parts.length > 0 ? parts.join("\n\n") : null;
   }
 
@@ -1241,17 +1292,20 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       return ready;
     },
     create(input: CreateSessionInput): Session {
+      const id = newId();
       const session: Session = {
-        id: newId(),
+        id,
         kind: input.kind,
         taskId: input.taskId,
         engineId: input.engineId,
         engineSessionId: null,
         cwd: input.cwd,
         createdAt: Date.now(),
+        launch: input.launch ? { ...input.launch, sessionId: id } : null,
       };
       insertRow(db, "sessions", {
         ...sessionToRow(session, randomHex()),
+        launch_extras: JSON.stringify(input.extras ?? launchExtras(input.agentId ?? null)),
         model: input.model,
         engine_mode: input.engineMode,
         autonomy: input.autonomy,

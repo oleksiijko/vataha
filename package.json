@@ -30,7 +30,8 @@
     "format": "biome check --write .",
     "test": "bun test",
     "check": "bun run typecheck && bun run lint && bun run test",
-    "e2e": "bun run build && playwright test"
+    "e2e": "bun run build && playwright test",
+    "e2e:crew": "bun run build && playwright test --config playwright.crew.config.ts"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.117.0",

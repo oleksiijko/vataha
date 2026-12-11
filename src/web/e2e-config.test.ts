@@ -34,6 +34,7 @@ test("each real-core group has its own core and never waits on another project",
     ["core-home-no-engine", "http://127.0.0.1:6000", join(root, "home-no-engine")],
     ["core-floor", "http://127.0.0.1:6100", join(root, "floor")],
     ["core-history", "http://127.0.0.1:6200", join(root, "history")],
+    ["core-crew", "http://127.0.0.1:6300", join(root, "crew")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
@@ -49,7 +50,7 @@ test("each real-core group has its own core and never waits on another project",
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
   // Every core stays off the user's GitHub CLI; only the git specs exercise the fake API.
-  const github = "http://127.0.0.1:6300";
+  const github = "http://127.0.0.1:6400";
   expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
   expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual(
     cores.map(() => github),
@@ -83,6 +84,7 @@ test("e2e group ports skip Chromium's refused SIP ports", () => {
     const ports = JSON.parse(result.stdout.toString()) as string[];
     expect(ports).not.toContain("5060");
     expect(ports).not.toContain("5061");
+    expect(ports).toHaveLength(16);
     expect(new Set(ports).size).toBe(ports.length);
     expect(ports[0]).toBe(String(base));
   }

@@ -62,6 +62,7 @@ function agent(id: string, patch: Partial<Agent> = {}): Agent {
     engineMode: null,
     autonomy: "ask",
     instructions: "",
+    skills: [],
     color: "red",
     createdAt: NOW,
     updatedAt: NOW,

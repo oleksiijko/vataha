@@ -320,7 +320,7 @@ test.describe("settings, from injected state", () => {
     await expect(group.getByRole("radio", { name: "Command line" })).toBeChecked();
     await expect(group.getByRole("radio", { name: "Agent protocol" })).not.toBeChecked();
     await expect(
-      two.getByText(/never stops to ask, so with “Ask first” it can read/),
+      two.getByText(/Never stops to ask, so with “Ask first” it can read but not change files\./),
     ).toBeVisible();
     await expect(two.getByText(WORK_FREELY)).toBeVisible();
     await expect(two.getByText(/can stop to ask you before it acts/)).toBeVisible();

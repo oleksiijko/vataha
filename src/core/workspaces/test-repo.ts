@@ -49,4 +49,4 @@ export async function makeRepo(
  * so tests need no POSIX tools. The script must not contain `"`, `$`, `%`, backticks or
  * backslashes.
  */
-export const bunLine = (script: string) => `"${process.execPath}" -e "${script}"`;
+export { bunLine } from "../platform/test-command";

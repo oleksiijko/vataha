@@ -1,11 +1,12 @@
-import { type Agent, newTaskSchema, type State } from "@shared/contracts";
+import { newTaskSchema, type State } from "@shared/contracts";
 import { PROMPT_MAX } from "@shared/limits";
 import { useQuery } from "@tanstack/react-query";
 import type * as React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
 import { getNewTaskDraft, openAddProject, saveNewTaskDraft } from "@/app/dialog-store";
+import { AgentPicker } from "@/features/agents/AgentPicker";
 import { api } from "@/lib/api";
 import { useCurrentProject } from "@/lib/current-project";
 import { applyLocally, useStateQuery } from "@/lib/data";
@@ -21,7 +22,6 @@ import {
 } from "@/ui/dialog";
 import { FailureMessage, toastFailure } from "@/ui/failure";
 import { Field, fieldControlProps } from "@/ui/field";
-import { AgentAvatar } from "@/ui/identity";
 import { Kbd } from "@/ui/kbd";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Switch } from "@/ui/switch";
@@ -320,28 +320,18 @@ function NewTaskForm({
             </Select>
           )}
         </Field>
-        <Field id="task-agent" label="Agent" error={errors.agentId}>
-          {agents.length === 0 ? (
-            <div className="flex h-8 items-center justify-between gap-2 text-ui">
-              <span className="text-muted-foreground">No agent yet</span>
-              <Button variant="outline" size="sm" asChild>
-                <Link to="/agents" onClick={onClose}>
-                  Go to Agents
-                </Link>
-              </Button>
-            </div>
-          ) : (
-            <AgentSelect
-              agents={agents}
-              value={agentId}
-              error={errors.agentId}
-              onChange={(value) => {
-                setAgentId(value);
-                clear("agentId");
-              }}
-            />
-          )}
-        </Field>
+        <AgentPicker
+          id="task-agent"
+          label="Agent"
+          agents={agents}
+          value={agentId}
+          error={errors.agentId}
+          projectId={projectId}
+          onChange={(value) => {
+            setAgentId(value);
+            clear("agentId");
+          }}
+        />
       </div>
 
       <div className="flex items-start gap-3">
@@ -412,35 +402,5 @@ function NewTaskForm({
         </div>
       </DialogFooter>
     </form>
-  );
-}
-
-function AgentSelect({
-  agents,
-  value,
-  error,
-  onChange,
-}: {
-  agents: readonly Agent[];
-  value: string;
-  error?: string;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger {...fieldControlProps("task-agent", error)} className="w-full">
-        <SelectValue placeholder="Choose an agent" />
-      </SelectTrigger>
-      <SelectContent>
-        {agents.map((agent) => (
-          <SelectItem key={agent.id} value={agent.id}>
-            <span className="flex items-center gap-2">
-              <AgentAvatar name={agent.name} color={agent.color} size="sm" />
-              {agent.name}
-            </span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
   );
 }

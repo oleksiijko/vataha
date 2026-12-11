@@ -6,8 +6,9 @@
 
 <p align="center">Run a crew of coding agents from one local app.</p>
 
-> **Status: early development.** The core runs tasks, rooms, flows and the setup
-> chat. Assembly integrates parallel parts through the core, HTTP API and
+> **Status: early development.** Tasks, agent chat, rooms, flows and the setup
+> chat run. Reusable Agents include skills, retained launch settings and bundle
+> sharing. Assembly integrates parallel parts through the core, HTTP API and
 > Integration screen. See
 > [the architecture](docs/ARCHITECTURE.md#22-assembly) and
 > [assembly verification](docs/ASSEMBLY_TESTING.md) for behavior and tested limits.
@@ -43,8 +44,9 @@ it Vataha refuses to start beside one.
   stream in live, and its changes open as a diff when it stops.
 - **Rooms** let agents message each other, on any mix of engines, with limits
   that stop runaway loops.
-- **Flows** chain agents, teams and approval gates on a canvas, and a setup
-  chat can build tasks and flows from a plain description.
+- **Flows** chain agents, teams and approval gates on a canvas. Export and import
+  share selected Agents and Flows with a preview before anything is created.
+  The setup chat builds tasks and flows from a plain description.
 
 ## Engines
 

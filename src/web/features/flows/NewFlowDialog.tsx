@@ -1,13 +1,14 @@
 import { FLOW_TEMPLATES } from "@shared/flow-templates";
 import { FLOW_DEFAULT_MAX_STEPS } from "@shared/limits";
-import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Plus } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
+import { AgentPicker } from "@/features/agents/AgentPicker";
 import { api } from "@/lib/api";
 import { useCurrentProject } from "@/lib/current-project";
-import { applyLocally, useFlows } from "@/lib/data";
+import { applyLocally, useAgents, useFlows } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -19,7 +20,6 @@ import {
 } from "@/ui/dialog";
 import { FailureMessage } from "@/ui/failure";
 import { ListSkeleton } from "@/ui/states";
-import { AgentPicker } from "./parts";
 import { nextFlowName, type TemplateId, templateGraph, templateRoles } from "./templates";
 
 export function NewFlowDialog({
@@ -39,21 +39,16 @@ function NewFlowForm({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const flows = useFlows().data ?? [];
   const project = useCurrentProject();
-  const agents = useQuery({
-    queryKey: ["agents", "flow-picker"],
-    queryFn: ({ signal }) => api.agents.list(signal),
-    staleTime: 0,
-  });
+  const agents = useAgents();
   const [template, setTemplate] = useState<TemplateId | null>(null);
   const [roles, setRoles] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
+  const guard = useGuardedAction();
+  const { busy } = guard;
   const [failure, setFailure] = useState<unknown>(null);
   const chosen = FLOW_TEMPLATES.find((entry) => entry.id === template);
-  async function create(id: TemplateId | null) {
-    if (busy) return;
-    setBusy(true);
-    setFailure(null);
-    try {
+  function create(id: TemplateId | null) {
+    return guard.run(async () => {
+      setFailure(null);
       const graph = id
         ? templateGraph(id, roles, project?.checkCommand ?? "bun test")
         : { blocks: [], edges: [], startBlockId: "", maxSteps: FLOW_DEFAULT_MAX_STEPS };
@@ -65,11 +60,7 @@ function NewFlowForm({ onClose }: { onClose: () => void }) {
       applyLocally({ t: "flow.updated", flow });
       onClose();
       navigate(`/flows/${flow.id}`);
-    } catch (error) {
-      setFailure(error);
-    } finally {
-      setBusy(false);
-    }
+    }, setFailure);
   }
   return (
     <DialogContent
@@ -125,10 +116,6 @@ function NewFlowForm({ onClose }: { onClose: () => void }) {
                 Try again
               </Button>
             </div>
-          ) : agents.data?.length === 0 ? (
-            <Button asChild variant="outline">
-              <Link to="/agents?new=1">Create an agent first</Link>
-            </Button>
           ) : (
             templateRoles(template).map((role) => (
               <AgentPicker
@@ -137,6 +124,7 @@ function NewFlowForm({ onClose }: { onClose: () => void }) {
                 label={role.replace(/(\d)$/, " $1").replace(/^./, (letter) => letter.toUpperCase())}
                 value={roles[role] ?? ""}
                 agents={agents.data ?? []}
+                projectId={project?.id}
                 onChange={(id) => setRoles((current) => ({ ...current, [role]: id }))}
               />
             ))

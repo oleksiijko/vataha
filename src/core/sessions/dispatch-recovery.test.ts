@@ -19,7 +19,7 @@ afterEach(async () => {
 
 for (const { point, answer } of [
   { point: "before-launch", answer: null },
-  { point: "launch-extras", answer: null },
+  { point: "frozen-launch", answer: null },
   { point: "after-spawn", answer: null },
   { point: "after-send", answer: "Resend message" },
   { point: "after-send", answer: "Discard message" },

@@ -3,6 +3,7 @@ import type {
   BlockAccess,
   Changes,
   NewTask,
+  RefreshTaskLaunch,
   Task,
   TaskKind,
   TaskPatch,
@@ -89,6 +90,8 @@ export interface TaskService {
    */
   create(input: CreateTaskInput): Promise<Task>;
   update(taskId: string, patch: TaskPatch): Task;
+  /** Between turns, explicitly opt into the live Agent's settings for a fresh session. */
+  refreshLaunch(taskId: string, input: RefreshTaskLaunch): Task;
   markSeen(taskId: string, throughSeq: number, expectedRevision: number): Task["readState"];
   markUnread(taskId: string, expectedRevision: number): Task["readState"];
   /** Prepares the workspace, runs the setup command once, creates the session and sends the prompt. */

@@ -32,6 +32,7 @@ function agent(n: number, now: number): Agent {
     engineMode: null,
     autonomy: "ask",
     instructions: "",
+    skills: [],
     color: COLORS[n % COLORS.length] ?? "blue",
     createdAt: now - 86_400_000,
     updatedAt: now - 86_400_000,
@@ -150,8 +151,8 @@ export function sampleState(now = Date.now()): State {
     tasks: TASKS.map((seed, n) => task(seed, n, now)),
     rooms: [
       {
-        revision: 1,
         id: id("rom", 1),
+        revision: 1,
         name: "API change",
         paused: false,
         pauseReason: null,

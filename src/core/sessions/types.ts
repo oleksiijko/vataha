@@ -1,9 +1,11 @@
+import type { LaunchExtras } from "@shared/config";
 import type {
   Autonomy,
   ITEM_BASE_KEYS,
   Item,
   ItemOfKind,
   ItemsPage,
+  LaunchSnapshot,
   ProposalItem,
   Session,
   SessionKind,
@@ -43,6 +45,9 @@ export interface CreateSessionInput {
   preamble: string | null;
   /** The agent the session runs, for permission rules; null or omitted when there is none. */
   agentId?: string | null;
+  launch?: Omit<LaunchSnapshot, "sessionId">;
+  /** Private values captured with an approved start. */
+  extras?: LaunchExtras;
 }
 
 /** A permission request as a permission policy sees it. */

@@ -61,6 +61,7 @@ async function harness(): Promise<Harness> {
     engineMode: null,
     autonomy: "free",
     instructions: "",
+    skills: [],
     color: "blue",
     createdAt: now,
     updatedAt: now,

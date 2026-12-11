@@ -1,8 +1,11 @@
+import { type LaunchExtras, launchExtrasSchema } from "@shared/config";
+import { nameIdentity } from "@shared/names";
 // The task service (docs/ARCHITECTURE.md, sections 4, 6 and 7): task lifecycle, workspaces,
 // the setup command, the check gate, and the one place task status is derived.
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { skillEngine } from "@shared/agent-skills";
 import type { ProjectSettings } from "@shared/config";
 import { rulesCannotStop } from "@shared/config-display";
 import type {
@@ -22,6 +25,7 @@ import type {
 } from "@shared/contracts";
 import { agentSchema } from "@shared/contracts";
 import { newId } from "@shared/ids";
+import { composeLaunchPrompt } from "@shared/launch-prompt";
 import * as L from "@shared/limits";
 import type { Bus } from "../bus";
 import { ALREADY_IN_WORKTREE, copyMatchingFiles } from "../config/copy-files";
@@ -104,6 +108,7 @@ export interface TaskServiceDeps {
   haltWaitMs?: number;
   /** Engines as their driver in use sees them: one that cannot follow rules gets a notice. */
   engines?: Pick<EngineRegistry, "get">;
+  launchExtras?: (agentId: string) => LaunchExtras;
 }
 
 /** What the service knows about a task beyond its row; lost on restart by design. */
@@ -713,7 +718,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   }
 
   function createTaskSession(task: Task, agent: Agent, cwd: string): Session {
+    const engine = deps.engines?.get(agent.engineId);
+    const autonomy = accessOf(task.id) === "read" ? "ask" : agent.autonomy;
+    const approvedExtras = db
+      .query<{ launch_extras: string }, [string]>(
+        "SELECT launch_extras FROM task_start_agents WHERE task_id = ?1",
+      )
+      .get(task.id);
     const session = sessions.create({
+      ...(approvedExtras
+        ? { extras: launchExtrasSchema.parse(JSON.parse(approvedExtras.launch_extras)) }
+        : {}),
       kind: "task",
       taskId: task.id,
       engineId: agent.engineId,
@@ -722,19 +737,29 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       engineMode: agent.engineMode,
       // Section 19: a task with read access never runs freely; the user decides each
       // command (the built-in read-only rules answer "ask").
-      autonomy: accessOf(task.id) === "read" ? "ask" : agent.autonomy,
+      autonomy,
       role: "crew",
-      preamble: preambleFor(task, agent.instructions),
+      preamble: preambleFor(task, ""),
       agentId: agent.id,
+      launch: {
+        agentId: agent.id,
+        agentRevision: agent.revision,
+        skillsSupported: engine ? skillEngine(engine) !== null : false,
+        name: agent.name,
+        color: agent.color,
+        engineId: agent.engineId,
+        engineLabel: engine?.label ?? agent.engineId,
+        driver: engine?.driver ?? null,
+        model: agent.model,
+        engineMode: agent.engineMode,
+        autonomy,
+        instructions: agent.instructions,
+        skills: agent.skills,
+      },
     });
-    db.query("UPDATE sessions SET agent_revision = ?2 WHERE id = ?1").run(
-      session.id,
-      agent.revision,
-    );
     sessionTasks.set(session.id, task.id);
     // Section 19: rules act on the requests an engine sends; a command-line engine sends
     // none, so say so once, before its first turn, where a deny rule would be expected.
-    const engine = deps.engines?.get(agent.engineId);
     const rules = settingsFor(mustProject(task)).rules;
     if (engine && !engine.followsRules && rules.some((r) => r.decision === "deny")) {
       notice(session.id, "info", rulesCannotStop(engine.label));
@@ -743,7 +768,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   }
 
   /** A fresh session for the task's new agent, and the session that ran before it. */
-  type Takeover = { session: Session; previous: string; agent: Agent };
+  type Takeover = { session: Session; previous: string };
 
   /**
    * Where the next turn goes when the task's agent changed after another agent's session ran:
@@ -751,15 +776,32 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
    * first prompt did not get through), and the session that ran before. Null when the
    * current session stays.
    */
+  function takeoverAgent(task: Task): Agent | null {
+    const agent = task.agentId ? getAgent(db, task.agentId) : null;
+    if (!task.refreshLaunch) return agent;
+    const row = db
+      .query<{ agent: string }, [string]>("SELECT agent FROM task_start_agents WHERE task_id = ?1")
+      .get(task.id);
+    if (!row || !agent)
+      throw conflict("The approved Agent is unavailable. Review the next-run settings again.");
+    const approved = agentSchema.parse(JSON.parse(row.agent));
+    if (approved.id !== agent.id)
+      throw conflict(
+        "The task's Agent changed after approval. Review the next-run settings again.",
+      );
+    requireRevision(agent.revision, approved.revision);
+    return approved;
+  }
+
   function takeoverSession(task: Task): Takeover | null {
     const session = getTaskSession(db, task.id);
-    const agent = task.agentId ? getAgent(db, task.agentId) : null;
+    const agent = takeoverAgent(task);
     if (!session || !agent) return null;
     const owner = sessionAgentId(session.id);
     if (prompted(session.id)) {
-      return owner === null || owner === agent.id
+      return !task.refreshLaunch && (owner === null || owner === agent.id)
         ? null
-        : { session: createTaskSession(task, agent, session.cwd), previous: session.id, agent };
+        : { session, previous: session.id };
     }
     const previous = db
       .query<{ id: string }, [string, string]>(
@@ -768,7 +810,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
          ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1`,
       )
       .get(task.id, session.id);
-    return owner === agent.id && previous ? { session, previous: previous.id, agent } : null;
+    return previous
+      ? {
+          session,
+          previous: previous.id,
+        }
+      : null;
   }
 
   /**
@@ -783,18 +830,31 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     signal?: AbortSignal,
   ): Promise<void> {
     const held = sessions.queuedTexts(takeover.previous);
+    await sessions.stop(takeover.previous);
+    const current = mustTask(task.id);
+    const agent = takeoverAgent(current);
+    if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
+    const session =
+      !prompted(takeover.session.id) && launchedAsAgent(takeover.session, agent)
+        ? takeover.session
+        : createTaskSession(current, agent, takeover.session.cwd);
+    const settings = {
+      instructions: agent.instructions,
+      skills: session.launch?.skillsSupported ? agent.skills : [],
+    };
     const messages = input ? [input.text, ...held] : held;
-    sessions.addNotice(takeover.session.id, {
-      level: "info",
-      text: handoverNotice(takeover.agent.name, held.length),
-    });
-    await sessions.prompt(takeover.session.id, {
+    await sessions.prompt(session.id, {
       ...(input ?? { origin: "user" }),
-      text: handoverPrompt(task.prompt, messages),
-      shown: input ? input.text : null,
+      text: composeLaunchPrompt(settings, handoverPrompt(task.prompt, messages)),
+      shown: composeLaunchPrompt(settings, input?.text ?? "") || null,
+    });
+    sessions.addNotice(session.id, {
+      level: "info",
+      text: handoverNotice(agent.name, held.length),
     });
     sessions.takeQueued(takeover.previous);
-    if (signal?.aborted) await sessions.cancel(takeover.session.id);
+    db.query("DELETE FROM task_start_agents WHERE task_id = ?1").run(task.id);
+    if (signal?.aborted) await sessions.cancel(session.id);
   }
 
   /** Workspace, session, setup command, then the task's prompt. */
@@ -804,17 +864,23 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const approved = db
       .query<{ agent: string }, [string]>("SELECT agent FROM task_start_agents WHERE task_id = ?1")
       .get(taskId);
-    const agent = approved
+    const approvedAgent = approved
       ? agentSchema.parse(JSON.parse(approved.agent))
       : task.agentId
         ? getAgent(db, task.agentId)
         : null;
-    if (approved && agent?.id !== task.agentId)
+    if (approved && approvedAgent?.id !== task.agentId)
       throw conflict("The task's agent changed after approval.");
     const settings = settingsFor(project);
     const sessionId = await withWorkspaceLock(workspaceKey(task), async () => {
       const workspace = await prepareWorkspace(task, project, settings);
       if (signal.aborted) return null;
+      const launchAgent = approved
+        ? approvedAgent
+        : task.agentId
+          ? getAgent(db, task.agentId)
+          : null;
+      const agent = launchAgent;
       let session = getTaskSession(db, taskId);
       // A session that never got its prompt is reused only while it would launch exactly as
       // the task's agent says now: same agent, not edited since the session was made.
@@ -833,12 +899,24 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     });
     if (sessionId === null || signal.aborted) return;
     if (sessions.release(sessionId)) return;
-    await sessions.prompt(sessionId, {
-      text: task.prompt,
+    const current = mustTask(taskId);
+    const agent = approved ? approvedAgent : current.agentId ? getAgent(db, current.agentId) : null;
+    if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
+    let session = getTaskSession(db, taskId);
+    if (!session) throw new Error("The task session is missing. Try starting it again.");
+    if (!launchedAsAgent(session, agent)) session = createTaskSession(current, agent, session.cwd);
+    await sessions.prompt(session.id, {
+      text: composeLaunchPrompt(
+        {
+          instructions: agent.instructions,
+          skills: session.launch?.skillsSupported ? agent.skills : [],
+        },
+        task.prompt,
+      ),
       origin: task.flowBlockId ? "flow" : "user",
     });
     db.query("DELETE FROM task_start_agents WHERE task_id = ?1").run(taskId);
-    if (signal.aborted) await sessions.cancel(sessionId);
+    if (signal.aborted) await sessions.cancel(session.id);
   }
 
   async function continueSession(sessionId: string, signal: AbortSignal): Promise<void> {
@@ -899,7 +977,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         task.usage?.totalTokens ?? 0,
       );
     }
-    if (mode === "resume" && task.attention?.kind === "budget" && session !== null && reached) {
+    if (
+      mode === "resume" &&
+      task.attention?.kind === "budget" &&
+      session !== null &&
+      reached &&
+      !task.refreshLaunch
+    ) {
       return continueAfterBudget(taskId, session.id, live);
     }
     if (partBase !== null && partBase !== task.baseSha) write(taskId, { baseSha: partBase });
@@ -907,8 +991,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (options.agent.id !== task.agentId)
         throw conflict("The task's agent changed after approval.");
       db.query(
-        "INSERT INTO task_start_agents (task_id, agent) VALUES (?1, ?2) ON CONFLICT(task_id) DO UPDATE SET agent = excluded.agent",
-      ).run(taskId, JSON.stringify(options.agent));
+        "INSERT INTO task_start_agents (task_id, agent, launch_extras) VALUES (?1, ?2, ?3) ON CONFLICT(task_id) DO UPDATE SET agent = excluded.agent, launch_extras = excluded.launch_extras",
+      ).run(
+        taskId,
+        JSON.stringify(options.agent),
+        JSON.stringify(deps.launchExtras?.(options.agent.id) ?? { args: [], env: {} }),
+      );
     }
     // Section 19: past the project's limit of working tasks, a start waits in To do.
     if (mode === "start" && (task.parentTaskId === null || isPart(task))) {
@@ -1141,8 +1229,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       write(
         taskId,
         waiting
-          ? { status: "needs_you", attention: waiting }
-          : { status: "working", attention: null, activity: null },
+          ? { status: "needs_you", attention: waiting, refreshLaunch: false }
+          : { status: "working", attention: null, activity: null, refreshLaunch: false },
+        { force: true },
       );
       return;
     }
@@ -1397,11 +1486,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return explicit;
     }
     // Section 19: the project's default agent, by name; a name no agent has is passed over.
+    const agents = listAgents(db);
     const named = settingsFor(project).defaultAgent;
     const byName = named
-      ? db
-          .query<{ id: string }, [string]>("SELECT id FROM agents WHERE name = ?1 COLLATE NOCASE")
-          .get(named)
+      ? agents.find((agent) => nameIdentity(agent.name) === nameIdentity(named))
       : null;
     if (byName) return byName.id;
     const last = db
@@ -1412,7 +1500,6 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (last) return last.agent_id;
     const fallback = getSetting(db, "defaultAgentId");
     if (typeof fallback === "string" && getAgent(db, fallback)) return fallback;
-    const agents = listAgents(db);
     if (agents.length === 1 && agents[0]) return agents[0].id;
     throw badRequest(
       agents.length === 0 ? "Create an agent first." : "Choose an agent for the task.",
@@ -1456,7 +1543,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const session = getTaskSession(db, taskId);
     // A takeover whose first prompt did not get through left a session that has not run.
     const reached = session !== null && prompted(session.id);
-    if (!session || (!reached && takeoverSession(task) === null)) {
+    const takeover = takeoverSession(task);
+    if (!session || (!reached && takeover === null)) {
       throw conflict(
         task.status === "todo"
           ? "Start the task first."
@@ -1465,15 +1553,20 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
     assertWriterFree(task);
     // Another agent's session ran: the new agent starts afresh with the task's prompt.
-    const takeover = takeoverSession(task);
+    const live = liveOf(taskId);
+    const controller = takeover ? new AbortController() : null;
+    if (controller) live.run = controller;
     try {
       if (takeover) {
-        await promptTakeover(task, takeover, input);
+        await promptTakeover(task, takeover, input, controller?.signal);
       } else {
         await sessions.prompt(session.id, input);
       }
     } catch (error) {
+      if (error instanceof HttpError && error.status === 409) throw error;
       throw agentFailed("The message did not reach the agent", error);
+    } finally {
+      if (controller && live.run === controller) live.run = null;
     }
   }
 
@@ -1710,6 +1803,36 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
       if (patch.position !== undefined) change.position = patch.position;
       return write(taskId, change);
+    },
+
+    refreshLaunch(taskId, input) {
+      refuseIfLifecycleBusy(taskId);
+      const task = mustTask(taskId);
+      if (task.archivedAt !== null) throw conflict("The task is archived.");
+      if (task.kind !== "single" || task.parentTaskId !== null) {
+        throw conflict("A flow controls the agent for this task.");
+      }
+      const live = liveOf(taskId);
+      if (turnBusy(taskId) || live.run || live.check || live.setup) {
+        throw conflict("The agent cannot change while a turn or checks run. Stop the task first.");
+      }
+      const session = getTaskSession(db, taskId);
+      const agent = getAgent(db, input.agentId);
+      if (!session || session.id !== input.expectedSessionId || !prompted(session.id)) {
+        throw conflict("The task's session changed. Reload to see its launch settings.");
+      }
+      if (!agent) throw notFound("No such agent.");
+      requireRevision(agent.revision, input.expectedRevision);
+      return transaction(db, () => {
+        db.query(
+          "INSERT INTO task_start_agents (task_id, agent, launch_extras) VALUES (?1, ?2, ?3) ON CONFLICT(task_id) DO UPDATE SET agent = excluded.agent, launch_extras = excluded.launch_extras",
+        ).run(
+          taskId,
+          JSON.stringify(agent),
+          JSON.stringify(deps.launchExtras?.(agent.id) ?? { args: [], env: {} }),
+        );
+        return write(taskId, { agentId: agent.id, refreshLaunch: true });
+      });
     },
 
     markSeen(taskId, throughSeq, expectedRevision) {

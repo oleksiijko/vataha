@@ -76,7 +76,10 @@ for (const engineId of ["fake", "fake-codex"]) {
         (
           await core.api(`/api/agents/${agent.id}/launch`, {
             method: "PATCH",
-            body: JSON.stringify({ env: { BUN_OPTIONS: `--preload=${script}` } }),
+            body: JSON.stringify({
+              expectedRevision: agent.revision,
+              env: { BUN_OPTIONS: `--preload=${script}` },
+            }),
           })
         ).status,
       ).toBe(200);

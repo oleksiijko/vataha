@@ -168,6 +168,9 @@ export class ExecSession implements EngineSession {
       fresh: options.resumeId === null,
       notices,
       choices: null,
+      // CLI flags request settings; these adapters do not report the negotiated values.
+      effectiveModel: null,
+      effectiveMode: null,
     };
   }
 

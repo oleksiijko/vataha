@@ -21,6 +21,7 @@ import {
   itemSchema,
   type Landing,
   landingSchema,
+  launchSnapshotSchema,
   type PartOverlap,
   type Project,
   partOverlapSchema,
@@ -172,6 +173,7 @@ export interface AgentRow {
   engine_mode: string | null;
   autonomy: string;
   instructions: string;
+  skills: string;
   color: string;
   created_at: number;
   updated_at: number;
@@ -189,6 +191,7 @@ export function agentFromRow(row: AgentRow): Agent {
       engineMode: row.engine_mode,
       autonomy: row.autonomy,
       instructions: row.instructions,
+      skills: json(row.skills, "agents", row.id),
       color: row.color,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -208,6 +211,7 @@ export function agentToRow(a: Agent): AgentRow {
     engine_mode: a.engineMode,
     autonomy: a.autonomy,
     instructions: a.instructions,
+    skills: JSON.stringify(a.skills),
     color: a.color,
     created_at: a.createdAt,
     updated_at: a.updatedAt,
@@ -266,6 +270,10 @@ function taskUsage(db: Db, taskId?: string): Map<string, Usage | null> {
 
 // ─── Tasks ───────────────────────────────────────────────────────────────────────────────
 
+const TASK_LAUNCH = `(SELECT json_set(s.launch_snapshot, '$.agentRevision', s.agent_revision) FROM sessions s
+  WHERE s.task_id = tasks.id AND EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id)
+  ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1) AS launch_snapshot`;
+
 export interface TaskRow {
   id: string;
   revision: number;
@@ -293,6 +301,9 @@ export interface TaskRow {
   created_at: number;
   updated_at: number;
   archived_at: number | null;
+  refresh_launch?: number;
+  /** Selected from the latest prompted session; never written into the task row. */
+  launch_snapshot?: string | null;
   last_output_seq: number;
   last_seen_seq: number;
   read_revision: number;
@@ -330,6 +341,8 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       archivedAt: row.archived_at,
+      launch: json(row.launch_snapshot ?? null, "sessions", row.id),
+      refreshLaunch: row.refresh_launch === 1,
       readState: {
         outputSeq: row.last_output_seq,
         seenSeq: row.last_seen_seq,
@@ -370,6 +383,7 @@ export function taskToRow(
     created_at: t.createdAt,
     updated_at: t.updatedAt,
     archived_at: t.archivedAt,
+    refresh_launch: t.refreshLaunch ? 1 : 0,
   };
 }
 
@@ -377,14 +391,18 @@ export function taskToRow(
 export function listTasks(db: Db, options: { includeArchived?: boolean } = {}): Task[] {
   const where = options.includeArchived ? "" : "WHERE archived_at IS NULL";
   const rows = db
-    .query<TaskRow, []>(`SELECT * FROM tasks ${where} ORDER BY position, created_at`)
+    .query<TaskRow, []>(
+      `SELECT tasks.*, ${TASK_LAUNCH} FROM tasks ${where} ORDER BY position, created_at`,
+    )
     .all();
   const usage = taskUsage(db);
   return rows.map((row) => taskFromRow(row, usage.get(row.id) ?? null));
 }
 
 export function getTask(db: Db, id: string): Task | null {
-  const row = db.query<TaskRow, [string]>("SELECT * FROM tasks WHERE id = ?1").get(id);
+  const row = db
+    .query<TaskRow, [string]>(`SELECT tasks.*, ${TASK_LAUNCH} FROM tasks WHERE id = ?1`)
+    .get(id);
   return row ? taskFromRow(row, taskUsage(db, id).get(id) ?? null) : null;
 }
 
@@ -399,6 +417,8 @@ export interface SessionRow {
   cwd: string;
   mcp_key: string;
   created_at: number;
+  launch_snapshot?: string | null;
+  agent_revision?: number | null;
 }
 
 export function sessionFromRow(row: SessionRow): Session {
@@ -412,6 +432,13 @@ export function sessionFromRow(row: SessionRow): Session {
       engineSessionId: row.engine_session_id,
       cwd: row.cwd,
       createdAt: row.created_at,
+      launch:
+        row.launch_snapshot == null
+          ? null
+          : {
+              ...launchSnapshotSchema.parse(json(row.launch_snapshot, "sessions", row.id)),
+              agentRevision: row.agent_revision ?? null,
+            },
     },
     "sessions",
     row.id,
@@ -420,6 +447,7 @@ export function sessionFromRow(row: SessionRow): Session {
 
 /** The MCP key is a secret kept out of the Session entity, so it is passed separately. */
 export function sessionToRow(s: Session, mcpKey: string): SessionRow {
+  const { agentRevision = null, ...snapshot } = s.launch ?? {};
   return {
     id: s.id,
     kind: s.kind,
@@ -429,6 +457,8 @@ export function sessionToRow(s: Session, mcpKey: string): SessionRow {
     cwd: s.cwd,
     mcp_key: mcpKey,
     created_at: s.createdAt,
+    agent_revision: agentRevision,
+    launch_snapshot: toJson(s.launch ? snapshot : null),
   };
 }
 

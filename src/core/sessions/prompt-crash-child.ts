@@ -15,7 +15,7 @@ const [dataDir, repo, point] = z
     z.string().min(1),
     z.enum([
       "before-launch",
-      "launch-extras",
+      "frozen-launch",
       "after-spawn",
       "after-send",
       "after-ack",
@@ -58,8 +58,12 @@ const manager = createSessionManager({
     return "ORIGINAL_CONTEXT";
   },
   launchExtras: () => {
-    if (point === "launch-extras") crash();
     return { args: [], env: { VATAHA_FAKE_PROMPT_LOG: join(dataDir, "received.jsonl") } };
+  },
+  // Extras are now frozen at creation; crash when the prepared dispatch opens that launch.
+  mcpServersFor: () => {
+    if (point === "frozen-launch") crash();
+    return [];
   },
   preambleContext: async () => {
     if (point === "after-spawn") crash();

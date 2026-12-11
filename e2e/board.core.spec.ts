@@ -29,16 +29,19 @@ async function getTask(request: APIRequestContext, id: string): Promise<Task | u
  * (`--repeat-each`): every task (forced past unsaved work), then projects and agents.
  */
 async function emptyCore(request: APIRequestContext): Promise<void> {
-  const remove = async (path: string) => {
-    const response = await request.delete(path, { headers: auth() });
+  const remove = async (path: string, expectedRevision?: number) => {
+    const response = await request.delete(path, {
+      headers: auth(),
+      ...(expectedRevision === undefined ? {} : { data: { expectedRevision } }),
+    });
     expect(response.status(), path).toBe(204);
   };
   for (const task of await listTasks(request)) await remove(`/api/tasks/${task.id}?force=true`);
   for (const kind of ["projects", "agents"] as const) {
     const response = await request.get(`/api/${kind}`, { headers: auth() });
     expect(response.ok()).toBe(true);
-    for (const { id } of (await response.json()) as { id: string }[]) {
-      await remove(`/api/${kind}/${id}`);
+    for (const { id, revision } of (await response.json()) as { id: string; revision: number }[]) {
+      await remove(`/api/${kind}/${id}`, kind === "agents" ? revision : undefined);
     }
   }
 }
@@ -83,12 +86,9 @@ test.describe("board against the core", () => {
     await add.getByRole("button", { name: "Add project" }).click();
     await expect(add).toHaveCount(0);
 
-    // No agent yet: the board points at Agents.
-    await expect(page.getByRole("heading", { name: "Create an agent first" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Go to Agents" })).toHaveAttribute(
-      "href",
-      "/agents",
-    );
+    // Agent creation is available inside New task, including an empty crew.
+    await expect(page.getByRole("heading", { name: "No tasks yet" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /New task/ })).toBeVisible();
     const created = await request.post("/api/agents", {
       headers: auth(),
       data: { name: "Ada", engineId: "fake", autonomy: "ask" },
@@ -98,7 +98,7 @@ test.describe("board against the core", () => {
 
     await page.keyboard.press("n");
     const dialog = page.getByRole("dialog", { name: "New task" });
-    await expect(dialog.getByRole("combobox", { name: "Agent" })).toContainText("Ada");
+    await expect(dialog.getByRole("button", { name: "Agent", exact: true })).toContainText("Ada");
     await expect(dialog.getByRole("switch", { name: "Work in a separate copy" })).toBeChecked();
     await dialog
       .getByLabel("What should the agent do?")

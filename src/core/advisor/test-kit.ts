@@ -80,6 +80,7 @@ export function seeder(db: Db) {
         engineMode: null,
         autonomy: "ask",
         instructions: "",
+        skills: [],
         color: "teal",
         createdAt: NOW - 90 * DAY,
         updatedAt: NOW - 90 * DAY,

@@ -120,8 +120,11 @@ test("create from a template, edit, save, reload, and inspect runs", async ({ pa
   await page.getByRole("button", { name: /Add first block|New flow/, exact: true }).click();
   await shoot(page, "02-new-flow");
   await page.getByRole("button", { name: "Plan, build, review", exact: true }).click();
-  for (const label of ["Planner", "Builder", "Reviewer"])
-    await page.getByLabel(label, { exact: true }).selectOption(agent.id);
+  for (const label of ["Planner", "Builder", "Reviewer"]) {
+    await page.getByLabel(label, { exact: true }).click();
+    if (label === "Planner") await shoot(page, "crew-flow-role-picker");
+    await page.getByRole("button", { name: new RegExp(`^${agent.name}`) }).click();
+  }
   await shoot(page, "03-template-roles");
   await page.getByRole("button", { name: "Create flow", exact: true }).click();
   await expect(page.getByTestId("flow-block")).toHaveCount(3);
@@ -376,15 +379,16 @@ test("Describe it opens the Home draft and template agent failures can be retrie
     "Create a flow that ",
   );
   await shoot(page, "29-describe-draft");
-  await page.route("**/api/agents", (route) =>
+  await page.route("**/api/state", (route) =>
     route.fulfill({ status: 503, json: { error: "Agents could not be loaded. Try again." } }),
   );
   await page.goto("/flows?new=1");
   await page.getByRole("button", { name: "Plan, build, review", exact: true }).click();
   await expect(page.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
   await shoot(page, "30-template-error");
-  await page.unroute("**/api/agents");
-  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await page.getByRole("button", { name: "Try again", exact: true }).focus();
+  await page.unroute("**/api/state");
+  await page.keyboard.press("Enter");
   await expect(page.getByLabel("Planner", { exact: true })).toBeVisible();
 });
 

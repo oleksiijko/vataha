@@ -176,6 +176,64 @@ recorded in `_migrations`; an applied migration is never edited.
 `tasks` also holds `git` and `pull_request` (JSON or null): the branch's git
 status and the pull request opened from the task (section 21).
 
+### Agent revisions, skills and retained launch settings
+
+Migrations 100, 102, 105 and 106 add `sessions.launch_snapshot`, `tasks.refresh_launch`,
+`agents.revision` and `agents.skills`. Home owns revision initialization (0), its guarded
+trigger, `task_start_agents` and `sessions.agent_revision`. Launch snapshots read
+that session column; they do not store a second revision. Missing write revisions
+return 400; stale revisions return 409. Agent updates, deletes and launch-extra
+edits require `expectedRevision`; the shared revision helper checks and bumps
+inside the write transaction. Agent and Flow names share `shared/names.nameIdentity` (trim, lowercase, then NFC)
+across planning, creation, duplication and Agent-name lookups.
+`shared/names.unusedName` generates validated copy/import suffixes on whole
+grapheme boundaries using `Intl.Segmenter`.
+Live Agent frames use the shared revision-aware
+store ordering. Advisor actions and undo follow the same contract.
+
+Tasks follow the Agent until their first prompt. Each prompted Session retains
+its Agent identity/revision, engine/driver, model, mode, effective autonomy,
+instructions and skills. `Task.launch` exposes the latest prompted Session's
+snapshot, including separate requested and effective model/mode values. ACP
+negotiated values are recorded after opening; command-line engines that do not
+report them show unknown. An unprompted replacement cannot rewrite the displayed history.
+Private `sessions.launch_extras` freezes arguments and environment at creation.
+Approved starts also retain those values in `task_start_agents` through slot and
+workspace waits. Neither column is returned publicly. Sessions predating this
+record have no recoverable Agent extras and use empty extras.
+Older sessions retain recorded fields and mark unavailable identity/skills as
+unknown. Editing or deleting an Agent never rewrites this snapshot.
+
+`POST /api/tasks/:id/launch` takes `{ expectedSessionId, agentId,
+expectedRevision }` to select current settings, or another Agent, for the next
+run. It refuses running turns/checks, archived tasks, Flow children and stale
+consent. Next-run approval is stored in `task_start_agents` and its revision is
+checked before and after stopping the previous engine. A conflict returns 409
+and leaves the selection pending for explicit reapproval. The next user message or Continue creates a new Session in the same
+workspace, retaining previous chat and handing over held messages only after
+successful delivery. The earlier Session's snapshot remains unchanged.
+
+`GET /api/engines/:id/skills?projectId=…` discovers bounded SKILL.md headers
+from user and optional project directories for Claude Code, Codex and Cursor;
+project entries take precedence. Fake engines return a fixture and never scan
+real configuration. Unknown/custom and other engines report unsupported.
+Selection permits normalized free-text names (50 skills, 100 characters each).
+`shared/launch-prompt.ts` wraps instructions and supported skills in the
+user-instructions envelope on the first prompt. The transcript renders that
+envelope as a collapsible Agent instructions block, followed by the task text.
+If the engine cannot resume and starts over, the Session manager restores these
+retained instructions and skills alongside the workspace preamble.
+
+Reusable web pieces: `features/agents/AgentPicker` supplies search, readiness,
+summary and inline creation to New task, the pre-start composer and Flow roles
+and blocks. `AgentSummary` is used by pickers, retained task details and bundle
+review. `SkillsPicker` handles discovery and explicit names. `TaskLaunchDetails`
+owns explicit next-run consent. `features/sharing/BundleActions` is the common
+Agents/Flows entry point; `ImportBundle` and `ExportBundle` use `lib/api.ts`.
+`PropertyRow` supports wrapped values for complete review, while retaining
+compact truncation by default. Async writes use `useGuardedAction` and conflicts
+use `reloadAfterConflict`; no conflict retries silently.
+
 ### Task status
 
 `todo → working → review → done`, with `needs_you` reachable from `working`.
@@ -2444,20 +2502,32 @@ connections an agent gets: `GET/PUT /api/connections/:id/agents`
 **Notifications**: a browser notification when something needs the user, off
 until the user turns it on (`notifications` in `/api/settings`).
 
-**Export and import**: agents and flows as one JSON file — `GET /api/export`,
-`POST /api/import` with `{ document, dryRun }`. A dry run returns the plan
-(create, rename on a name clash, skip for an identical item, problems) and
-writes nothing; without it the plan is made again and applied in one
-transaction. An item with a problem (invalid, hidden characters by the same
-checks as `POST /api/agents` and `graphProblems`, a flow using an agent that is
-not imported) is left out and named. Each agent row shows its
-autonomy, engine mode, model, extra arguments and the first lines of its
-instructions; an agent that works freely, or whose mode or arguments look like
-they skip the engine's own prompts, adds a sentence to `plan.warnings`. Agent
-arguments travel, variables never do, so the plan has no variable names. Flows are read and written through a
-`FlowBundleStore` (`CoreServices.flowBundleStore`), by default the flow store
-itself: its `insert` runs `createFlow`'s checks without the event, inside the
-import's transaction, and the import announces the flows after the commit.
+**Export and import**: Agents and Flows share the same JSON bundle. `GET
+/api/export` exports everything; `POST /api/export` accepts `{ agentIds, flowIds }`
+and includes the selected flows' Agent dependencies. Instructions, skills and
+extra arguments travel; environment variables, credentials, tasks and history do not.
+Documents are capped at 2 MB, with separate entry and field limits. Export
+validates the expanded selection through the import parser before returning it.
+`shared/engine-kind.ts` supplies one engine-kind identity for export, import
+validation and UI mapping candidates, including account engines.
+
+`POST /api/import` accepts `{ document, dryRun, engineMapping, fingerprint? }`.
+A dry run writes nothing and returns the complete plan and its deterministic
+fingerprint. The plan includes full instructions, skills, arguments, graphs,
+engine mapping, permission warnings and final names. Identical entries are
+skipped; clashes use `(imported)`, then `(imported 2)`. Known engine kinds must
+map to the same kind; unknown kinds need an explicit target and reset model,
+mode and extra arguments. Engine definitions and reused-object revisions are
+part of the fingerprint. Confirmation recomputes it inside the write
+transaction: a changed plan returns 409, and any validation problem blocks the
+whole import. Inserts and events are atomic: events publish only after commit.
+Flows use `FlowBundleStore.insert`, which reuses `createFlow` validation without
+publishing inside the transaction. The Agents and Flows Share menu uses this
+same preview/confirmation API for file, paste and drop imports.
+
+Lost import answers retain the attempted document, mapping and fingerprint for
+reconciliation. Only an identical, still-importable preview permits a retry; a
+changed plan keeps a visible warning and confirmation blocked across edits.
 
 Routes: `GET/PUT /api/projects/:id/config`, `POST
 /api/projects/:id/config/approve`, `POST /api/projects/:id/config/save`,

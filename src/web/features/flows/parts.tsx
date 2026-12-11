@@ -1,46 +1,9 @@
-import type { Agent, Attention, FlowRun } from "@shared/contracts";
+import type { Attention, FlowRun } from "@shared/contracts";
 import { Link, matchRoutes } from "react-router";
 import { routes } from "@/app/routes";
 import { Badge } from "@/ui/badge";
-import { Field } from "@/ui/field";
-import { fieldClass } from "@/ui/input";
 import { statusLabel } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
-
-export function AgentPicker({
-  id,
-  label,
-  value,
-  agents,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  agents: readonly Agent[];
-  onChange: (id: string) => void;
-}) {
-  return (
-    <Field id={id} label={label}>
-      <select
-        id={id}
-        value={value}
-        className={`${fieldClass} h-8 px-2`}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <option value="">Choose an agent</option>
-        {value && !agents.some((agent) => agent.id === value) && (
-          <option value={value}>Agent no longer available</option>
-        )}
-        {agents.map((agent) => (
-          <option key={agent.id} value={agent.id}>
-            {agent.name}
-          </option>
-        ))}
-      </select>
-    </Field>
-  );
-}
 
 export function RunStatus({ run, attention }: { run: FlowRun; attention?: Attention }) {
   if (run.status === "running" && attention)

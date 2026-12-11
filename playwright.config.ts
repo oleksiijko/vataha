@@ -72,6 +72,12 @@ const CORE_GROUPS: {
     workers: 1,
     command: "bun --no-env-file --preload ./e2e/parent-lifetime.ts e2e/history-server.ts",
   },
+  {
+    name: "crew",
+    file: /crew-setup\.spec\.ts$/,
+    workers: 1,
+    command: "bun --no-env-file --preload ./e2e/parent-lifetime.ts e2e/crew-server.ts",
+  },
 ];
 
 // A worktree starting on 4860/4861 reaches the SIP ports Chromium refuses. Keep

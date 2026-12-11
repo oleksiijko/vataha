@@ -385,7 +385,7 @@ test("shared Agent mutations reject unknown engines and deleted accounts without
     expect(() => createAgent(deps, newAgentSchema.parse({ name: "Stale", engineId }))).toThrow(
       "Choose an available engine or account",
     );
-    expect(() => updateAgent(deps, agent, { engineId })).toThrow(
+    expect(() => updateAgent(deps, agent, { engineId, expectedRevision: agent.revision })).toThrow(
       "Choose an available engine or account",
     );
   }
@@ -567,12 +567,18 @@ test("a delayed non-engine Agent edit cannot restore a deleted account from its 
   const deps = { engines, db, bus };
   const account = engines.addAccount({ engineId: "fake", name: "Old", command: null });
   const before = createAgent(deps, newAgentSchema.parse({ name: "Before", engineId: account.id }));
-  const current = updateAgent(deps, before, { engineId: "fake" });
+  const current = updateAgent(deps, before, {
+    engineId: "fake",
+    expectedRevision: before.revision,
+  });
   engines.removeAccount(account.id, account.revision);
-  expect(() => updateAgent(deps, before, { name: "Renamed" })).toThrow(
-    "This changed since you opened it. Reload to see the latest.",
-  );
-  const renamed = updateAgent(deps, current, { name: "Renamed" });
+  expect(() =>
+    updateAgent(deps, before, { name: "Renamed", expectedRevision: before.revision }),
+  ).toThrow("This changed since you opened it. Reload to see the latest.");
+  const renamed = updateAgent(deps, current, {
+    name: "Renamed",
+    expectedRevision: current.revision,
+  });
   expect(renamed.engineId).toBe("fake");
 });
 

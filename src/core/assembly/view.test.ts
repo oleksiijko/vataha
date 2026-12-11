@@ -93,6 +93,7 @@ beforeAll(() => {
       engineMode: null,
       autonomy: "free",
       instructions: "",
+      skills: [],
       color: "teal",
       createdAt: T,
       updatedAt: T,

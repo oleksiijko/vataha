@@ -170,7 +170,11 @@ describe("permission rules and agent settings over HTTP", () => {
       args: ["--extra-flag"],
       env: { DEPLOY_TOKEN: "s3cret-value" },
     });
-    expect(saved).toEqual({ args: ["--extra-flag"], envKeys: ["DEPLOY_TOKEN"] });
+    expect(saved).toEqual({
+      revision: agent.revision + 1,
+      args: ["--extra-flag"],
+      envKeys: ["DEPLOY_TOKEN"],
+    });
     expect(JSON.stringify(await api.get(`/api/agents/${agent.id}/launch`))).not.toContain(
       "s3cret-value",
     );
@@ -189,7 +193,11 @@ describe("permission rules and agent settings over HTTP", () => {
     expect(text).toContain('["--extra-flag"]');
 
     await api.patch(`/api/agents/${agent.id}/launch`, { args: [], env: { DEPLOY_TOKEN: null } });
-    expect(await api.get(`/api/agents/${agent.id}/launch`)).toEqual({ args: [], envKeys: [] });
+    expect(await api.get(`/api/agents/${agent.id}/launch`)).toEqual({
+      revision: saved.revision + 1,
+      args: [],
+      envKeys: [],
+    });
   });
 
   test("a task past its token budget continues only with an override", async () => {

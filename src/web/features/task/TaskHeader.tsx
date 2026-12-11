@@ -4,7 +4,6 @@ import {
   ArrowLeftIcon,
   CopyIcon,
   EllipsisIcon,
-  GitBranchIcon,
   PanelRightIcon,
   PlayIcon,
   SearchIcon,
@@ -35,12 +34,12 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
 import { IconButton } from "@/ui/icon-button";
-import { AgentAvatar } from "@/ui/identity";
 import { Input } from "@/ui/input";
 import { Truncated } from "@/ui/layout";
 import { StatusGlyph } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import type { TaskActions } from "./actions";
+import { TaskLaunchButton } from "./TaskLaunchDetails";
 import type { ForwardAction } from "./transcript";
 
 export const STOP_SHORTCUT = `${MOD}.`;
@@ -66,7 +65,6 @@ type TaskHeaderProps = {
 export function TaskHeader({
   task,
   agent,
-  project,
   forward,
   actions,
   inspectorOpen,
@@ -108,27 +106,7 @@ export function TaskHeader({
         <div className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
           <StatusGlyph status={task.status} attention={task.attention} size={14} withLabel />
           {archived && <span className="shrink-0">· Archived</span>}
-          {agent && (
-            <span className="flex min-w-0 shrink-0 items-center gap-1.5">
-              <span aria-hidden>·</span>
-              <AgentAvatar name={agent.name} color={agent.color} size="sm" />
-              <Truncated>{agent.name}</Truncated>
-            </span>
-          )}
-          {project && (
-            <span className="hidden min-w-0 items-center gap-1.5 md:flex">
-              <span aria-hidden>·</span>
-              <Truncated>{project.name}</Truncated>
-            </span>
-          )}
-          {task.branch && (
-            <span className="hidden min-w-0 items-center gap-1 lg:flex">
-              <span aria-hidden>·</span>
-              <GitBranchIcon className="size-3.5 shrink-0" aria-hidden />
-              <span className="sr-only">Branch</span>
-              <Truncated className="font-mono">{task.branch}</Truncated>
-            </span>
-          )}
+          <TaskLaunchButton task={task} agent={agent} />
         </div>
       </div>
 

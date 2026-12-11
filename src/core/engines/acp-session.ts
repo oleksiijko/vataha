@@ -123,6 +123,8 @@ export interface AcpSessionOptions {
 }
 
 export interface OpenedSession {
+  effectiveModel: string | null;
+  effectiveMode: string | null;
   session: AcpSession;
   engineSessionId: string;
   /** True when this is a new engine session (nothing was continued). */
@@ -480,16 +482,34 @@ export class AcpSession implements EngineSession {
     const legacy = legacyModelsSchema.safeParse(opened).data?.models ?? null;
 
     let choices = readChoices(this.configOptions, opened.modes, legacy);
+    let effectiveModel =
+      selectOption(this.configOptions, "model")?.currentValue ?? legacy?.currentModelId ?? null;
+    let effectiveMode =
+      selectOption(this.configOptions, "mode")?.currentValue ?? opened.modes?.currentModeId ?? null;
     if (options.model) {
-      notices.push(...(await this.apply("model", options.model, choices.models, legacy !== null)));
+      const refused = await this.apply("model", options.model, choices.models, legacy !== null);
+      notices.push(...refused);
+      effectiveModel =
+        selectOption(this.configOptions, "model")?.currentValue ??
+        (refused.length === 0 ? options.model : effectiveModel);
     }
     if (options.mode) {
-      notices.push(
-        ...(await this.apply("mode", options.mode, choices.modes, opened.modes != null)),
-      );
+      const refused = await this.apply("mode", options.mode, choices.modes, opened.modes != null);
+      notices.push(...refused);
+      effectiveMode =
+        selectOption(this.configOptions, "mode")?.currentValue ??
+        (refused.length === 0 ? options.mode : effectiveMode);
     }
     choices = readChoices(this.configOptions, opened.modes, legacy);
-    return { session: this, engineSessionId: opened.sessionId, fresh, notices, choices };
+    return {
+      session: this,
+      engineSessionId: opened.sessionId,
+      fresh,
+      notices,
+      choices,
+      effectiveModel,
+      effectiveMode,
+    };
   }
 
   /**

@@ -1,12 +1,14 @@
-import type { Agent, Engine, Task } from "@shared/contracts";
-import { Bot, MoreHorizontal, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
+import type { Agent, Engine, State, Task } from "@shared/contracts";
+import { nameIdentity, unusedName } from "@shared/names";
+import { useQueryClient } from "@tanstack/react-query";
+import { Bot, Copy, MoreHorizontal, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
+import { BundleActions } from "@/features/sharing/BundleActions";
 import { ApiError, api } from "@/lib/api";
 import {
   applyLocally,
-  queryClient,
-  readAgain,
+  reloadAfterConflict,
   STATE_KEY,
   useAgents,
   useAllTasks,
@@ -23,13 +25,14 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
+import { toastFailure } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar, EngineGlyph, NameList } from "@/ui/identity";
 import { PageHeader, Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { AgentEditor } from "./AgentEditor";
-import { AUTONOMY, engineReadiness } from "./agent-form";
+import { type AgentDraft, draftFrom, engineReadiness } from "./agent-form";
 
 /**
  * Which editor is open, kept in the URL so other screens and the palette can link to it:
@@ -63,6 +66,7 @@ export function AgentsPage() {
   const engines = useEngines().data ?? [];
   const tasks = useAllTasks().data ?? [];
   const [editing, setEditing] = useEditorParam();
+  const [copying, setCopying] = useState<AgentDraft | undefined>();
   const [deleting, setDeleting] = useState<Agent | null>(null);
   const page = useRef<HTMLDivElement>(null);
   const restoreFocus = useKeepFocus(page);
@@ -76,9 +80,24 @@ export function AgentsPage() {
     if (state.isSuccess && editing && editing !== "new" && !agent) setEditing(null);
   }, [state.isSuccess, editing, agent, setEditing]);
 
+  const duplicate = (source: Agent) => {
+    try {
+      const names = new Set(agents.map((item) => nameIdentity(item.name)));
+      const name = unusedName(source.name, names, "copy");
+      setCopying({ ...draftFrom(source), name });
+      setEditing("new");
+    } catch (error) {
+      toastFailure("Could not duplicate the agent", error);
+    }
+  };
   const sorted = [...agents].sort((a, b) => a.name.localeCompare(b.name));
   const newAgent = (
-    <Button onClick={() => setEditing("new")}>
+    <Button
+      onClick={() => {
+        setCopying(undefined);
+        setEditing("new");
+      }}
+    >
       <Plus />
       New agent
     </Button>
@@ -86,7 +105,15 @@ export function AgentsPage() {
 
   return (
     <div ref={page} className="contents">
-      <PageHeader title="Agents" action={agents.length > 0 ? newAgent : undefined} />
+      <PageHeader
+        title="Agents"
+        action={
+          <div className="flex gap-2">
+            <BundleActions />
+            {agents.length > 0 && newAgent}
+          </div>
+        }
+      />
       {state.isPending ? (
         <div role="status" aria-label="Loading agents" className={GRID}>
           {[0, 1, 2].map((key) => (
@@ -118,6 +145,7 @@ export function AgentsPage() {
                 taskCount={tasks.filter((t) => t.agentId === a.id).length}
                 onOpen={() => setEditing(a.id)}
                 onDelete={() => setDeleting(a)}
+                onDuplicate={() => duplicate(a)}
               />
             ))}
           </ul>
@@ -128,7 +156,11 @@ export function AgentsPage() {
         agent={agent}
         agents={agents}
         engines={engines}
-        onClose={() => setEditing(null)}
+        initialDraft={copying}
+        onClose={() => {
+          setEditing(null);
+          setCopying(undefined);
+        }}
         onDelete={setDeleting}
       />
       <DeleteAgentDialog
@@ -153,12 +185,14 @@ function AgentCard({
   taskCount,
   onOpen,
   onDelete,
+  onDuplicate,
 }: {
   agent: Agent;
   engine: Engine | undefined;
   taskCount: number;
   onOpen: () => void;
   onDelete: () => void;
+  onDuplicate: () => void;
 }) {
   const readiness = engineReadiness(engine);
   const model = agent.model
@@ -189,7 +223,13 @@ function AgentCard({
         <span className="flex min-w-0 items-center gap-2 text-ui text-muted-foreground">
           <EngineGlyph engineId={engine?.account?.engineId ?? agent.engineId} size="sm" />
           <span className="truncate">
-            <NameList parts={[engine?.label ?? agent.engineId, model]} />
+            <NameList
+              parts={[
+                engine?.label ?? agent.engineId,
+                model,
+                ...(agent.engineMode ? [agent.engineMode] : []),
+              ]}
+            />
           </span>
         </span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-meta text-muted-foreground">
@@ -206,7 +246,6 @@ function AgentCard({
             </span>
           )}
         </span>
-        <span className="sr-only">{AUTONOMY[agent.autonomy].sentence}</span>
       </button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -222,6 +261,10 @@ function AgentCard({
           <DropdownMenuItem onSelect={onOpen}>
             <Pencil />
             Edit
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={onDuplicate}>
+            <Copy />
+            Duplicate
           </DropdownMenuItem>
           <DropdownMenuItem variant="destructive" onSelect={onDelete}>
             <Trash2 />
@@ -253,7 +296,12 @@ function DeleteAgentDialog({
   // Keep the name on screen while the dialog fades out after `agent` is cleared.
   const last = useRef(agent);
   if (agent) last.current = agent;
-  const shown = last.current;
+  const client = useQueryClient();
+  const [reloaded, setReloaded] = useState<Agent | null>(null);
+  useEffect(() => {
+    if (!agent) setReloaded(null);
+  }, [agent]);
+  const shown = reloaded ?? last.current;
   const own = shown ? tasks.filter((task) => task.agentId === shown.id) : [];
   const settings = useSettings();
   const isDefault = shown !== null && settings.data?.defaultAgentId === shown.id;
@@ -277,8 +325,14 @@ function DeleteAgentDialog({
         try {
           await api.agents.remove(shown.id, shown.revision);
         } catch (error) {
-          if (error instanceof ApiError && error.status === 409)
-            await readAgain(queryClient, { queryKey: STATE_KEY });
+          await reloadAfterConflict(error, client, { queryKey: STATE_KEY });
+          if (error instanceof ApiError && error.status === 409) {
+            setReloaded(
+              client
+                .getQueryData<State>(STATE_KEY)
+                ?.agents.find((entry) => entry.id === shown.id) ?? null,
+            );
+          }
           throw error;
         }
         applyLocally({ t: "agent.removed", agentId: shown.id });
@@ -297,6 +351,7 @@ function DeleteAgentDialog({
         This can't be undone.
       </p>
       {isDefault && <p>It is the default agent; new tasks will need another one.</p>}
+      {reloaded && <p>The latest agent is shown. Review it before deleting.</p>}
     </ConfirmDialog>
   );
 }

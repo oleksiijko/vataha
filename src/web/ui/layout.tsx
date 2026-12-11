@@ -69,14 +69,25 @@ type PropertyRowProps = {
   label: React.ReactNode;
   children: React.ReactNode;
   className?: string;
+  /** Keep complete values readable in review and confirmation surfaces. */
+  wrap?: boolean;
 };
 
 /** A 32 px inspector row: a muted label on the left, the value on the right. */
-export function PropertyRow({ label, children, className }: PropertyRowProps) {
+export function PropertyRow({ label, children, className, wrap = false }: PropertyRowProps) {
   return (
     <div className={cn("flex min-h-8 items-center gap-3 text-ui", className)}>
       <div className="w-28 shrink-0 text-muted-foreground">{label}</div>
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate">{children}</div>
+      <div
+        className={cn(
+          "min-w-0 flex-1",
+          wrap
+            ? "whitespace-normal [overflow-wrap:anywhere]"
+            : "flex items-center gap-1.5 truncate",
+        )}
+      >
+        {children}
+      </div>
     </div>
   );
 }

@@ -57,6 +57,7 @@ export async function harness(
     engineMode: null,
     autonomy: "free" as const,
     instructions: "",
+    skills: [],
     color: "blue" as const,
     createdAt: now,
     updatedAt: now,

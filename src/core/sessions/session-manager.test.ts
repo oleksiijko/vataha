@@ -165,6 +165,30 @@ describe("SessionManager", () => {
     }
   });
 
+  test("the first gated prompt stays before its accepted-handover notice", async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      beforeTurn: async () => {
+        await gate.promise;
+        return null;
+      },
+    });
+    const session = h.create();
+    try {
+      await h.sessions.prompt(session.id, { text: "reply: accepted", origin: "user" });
+      h.sessions.addNotice(session.id, { level: "info", text: "Accepted handover" });
+      gate.resolve();
+      await until(() => !h.sessions.isBusy(session.id));
+      expect(h.items(session.id).map((item) => item.kind)).toEqual([
+        "user_message",
+        "notice",
+        "agent_message",
+      ]);
+    } finally {
+      gate.resolve();
+    }
+  });
+
   test("shutdown retains a prepared prompt that never reached the engine", async () => {
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
@@ -848,6 +872,101 @@ describe("SessionManager", () => {
     // A new engine session gets the preamble again.
     expect(texts(h.items(custom.id)).at(-1)).toBe("Remember this. | echo-prompt");
   }, 30_000);
+
+  test("launch facts distinguish rejected requests from negotiated model and mode", async () => {
+    const h = setup();
+    const session = h.create({
+      model: "does-not-exist",
+      engineMode: "ultra",
+      launch: {
+        agentId: null,
+        agentRevision: 0,
+        skillsSupported: true,
+        name: "Requested settings",
+        color: "teal",
+        engineId: "fake",
+        engineLabel: "Fake",
+        driver: "acp",
+        model: "does-not-exist",
+        engineMode: "ultra",
+        autonomy: "ask",
+        instructions: "",
+        skills: [],
+      },
+    });
+    await promptTurn(h, session.id, "echo-session");
+    expect(getSession(h.db, session.id)?.launch).toMatchObject({
+      model: "does-not-exist",
+      engineMode: "ultra",
+      effectiveModel: "fake-small",
+      effectiveMode: "default",
+    });
+    await h.restart();
+    expect(getSession(h.db, session.id)?.launch).toMatchObject({
+      effectiveModel: "fake-small",
+      effectiveMode: "default",
+    });
+  });
+
+  test("a reopened session keeps private launch arguments and environment", async () => {
+    let extras = {
+      args: ["--approved-extra"],
+      env: { CREW_PRIVATE_VALUE: "approved-private-value" },
+    };
+    const h = setup({ launchExtras: () => extras });
+    const session = h.create();
+    await promptTurn(h, session.id, "echo-args\necho-env: CREW_PRIVATE_VALUE");
+    extras = {
+      args: ["--unapproved-extra"],
+      env: { CREW_PRIVATE_VALUE: "unapproved-private-value" },
+    };
+    await h.restart();
+    await promptTurn(h, session.id, "echo-args\necho-env: CREW_PRIVATE_VALUE");
+    const replies = ofKind(h.items(session.id), "agent_message").map((item) => item.text);
+    expect(replies.filter((text) => text.includes("--approved-extra"))).toHaveLength(2);
+    expect(
+      replies.filter((text) => text === "env:CREW_PRIVATE_VALUE=approved-private-value"),
+    ).toHaveLength(2);
+    expect(JSON.stringify(getSession(h.db, session.id))).not.toContain("private-value");
+    expect(JSON.stringify(getSession(h.db, session.id))).not.toContain("--approved-extra");
+  });
+
+  test("an engine that starts over retains frozen instructions and skills", async () => {
+    const h = setup();
+    h.engines.addCustom({
+      id: "fake-no-load",
+      label: "Fake without load",
+      command: process.execPath,
+      args: [FAKE_AGENT_PATH],
+      env: { VATAHA_FAKE_NO_LOAD: "1" },
+    });
+    const session = h.create({
+      engineId: "fake-no-load",
+      preamble: "Workspace rules.",
+      launch: {
+        agentId: null,
+        agentRevision: 0,
+        skillsSupported: true,
+        name: "Original agent",
+        color: "teal",
+        engineId: "fake-no-load",
+        engineLabel: "Fake without load",
+        driver: "acp",
+        model: null,
+        engineMode: null,
+        autonomy: "ask",
+        instructions: "Keep the original launch instructions.",
+        skills: ["review"],
+      },
+    });
+    await promptTurn(h, session.id, "reply: first");
+    await h.restart();
+    await promptTurn(h, session.id, "echo-prompt");
+    const answer = texts(h.items(session.id)).at(-1);
+    expect(answer).toContain("Keep the original launch instructions.");
+    expect(answer).toContain("/review");
+    expect(answer).toContain("Workspace rules.");
+  }, 20_000);
 
   test("stop holds the queue until the next prompt, also across a restart", async () => {
     const h = setup();

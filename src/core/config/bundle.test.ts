@@ -2,8 +2,16 @@
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { ExportDocument, ImportResult } from "@shared/config";
-import type { Agent, Block, Flow, FlowGraph } from "@shared/contracts";
+import {
+  type Agent,
+  type Block,
+  type Engine,
+  type Flow,
+  type FlowGraph,
+  nameInput,
+} from "@shared/contracts";
 import { listFlows } from "../db/rows";
+import { fakeEngine, fakeTwoDriverEngine } from "../engines/registry";
 import { startTestCore, type TestCore } from "../testing";
 import { type Api, apiOf } from "./test-api";
 
@@ -46,7 +54,7 @@ function snapshot(core: TestCore, agents: Agent[]) {
   const name = (id: string) => agents.find((a) => a.id === id)?.name ?? `?${id}`;
   return {
     agents: agents
-      .map(({ id: _id, createdAt: _c, updatedAt: _u, ...rest }) => rest)
+      .map(({ id: _id, revision: _revision, createdAt: _c, updatedAt: _u, ...rest }) => rest)
       .sort((a, b) => a.name.localeCompare(b.name)),
     flows: listFlows(core.db).map((flow: Flow) => ({
       name: flow.name,
@@ -116,7 +124,14 @@ describe("export and import", () => {
     const dry = await to.post<ImportResult>("/api/import", { document: doc, dryRun: true });
     expect(dry.applied).toBe(false);
     expect(dry.plan.agents.map((a) => a.action)).toEqual(["create", "create"]);
-    expect(dry.plan.flows).toEqual([{ name: "Ship it", action: "create", finalName: "Ship it" }]);
+    expect(dry.plan.flows).toEqual([
+      {
+        name: "Ship it",
+        action: "create",
+        finalName: "Ship it",
+        graph: graphFor("builder", "reviewer"),
+      },
+    ]);
     expect(dry.plan.problems).toEqual([]);
     expect(await to.get<Agent[]>("/api/agents")).toEqual([]);
     expect(listFlows(target.db)).toEqual([]);
@@ -131,6 +146,7 @@ describe("export and import", () => {
     // Arguments come along; variables do not.
     const builder = imported.find((a) => a.name === "Builder");
     expect(await to.get(`/api/agents/${builder?.id}/launch`)).toEqual({
+      revision: builder?.revision,
       args: ["--verbose"],
       envKeys: [],
     });
@@ -158,14 +174,19 @@ describe("export and import", () => {
     ]);
     // The flow now points at the renamed agent, so it is a different flow under a new name.
     expect(dry.plan.flows).toEqual([
-      { name: "Ship it", action: "rename", finalName: "Ship it (imported)" },
+      {
+        name: "Ship it",
+        action: "rename",
+        finalName: "Ship it (imported)",
+        graph: graphFor("builder", "reviewer"),
+      },
     ]);
     await to.post("/api/import", { document: changed }, 201);
     const names = (await to.get<Agent[]>("/api/agents")).map((a) => a.name).sort();
     expect(names).toEqual(["Builder", "Builder (imported)", "Reviewer"]);
   });
 
-  test("problems leave single items out; a newer or foreign file is refused", async () => {
+  test("problems block the whole import; a newer or foreign file is refused", async () => {
     const broken: ExportDocument = {
       ...doc,
       agents: [
@@ -188,6 +209,14 @@ describe("export and import", () => {
     };
     const dry = await to.post<ImportResult>("/api/import", { document: broken, dryRun: true });
     expect(dry.plan.problems).toHaveLength(3);
+    const before = await to.get<Agent[]>("/api/agents");
+    await to.refused(
+      "POST",
+      "/api/import",
+      { document: broken, fingerprint: dry.fingerprint },
+      400,
+    );
+    expect(await to.get<Agent[]>("/api/agents")).toEqual(before);
     // The agent's name is refused by its schema, which uses the shared hidden-character check.
     expect(dry.plan.problems[0]).toContain("invisible character U+202E");
     expect(dry.plan.problems[1]).toContain('"nobody"');
@@ -230,6 +259,7 @@ describe("the import preview (review items 6 and 11)", () => {
     instructions: "",
     color: "red" as const,
     args: [],
+    skills: [],
     ...extra,
   });
   const doc = (agents: ExportDocument["agents"], flows: ExportDocument["flows"] = []) => ({
@@ -259,8 +289,9 @@ describe("the import preview (review items 6 and 11)", () => {
       autonomy: "free",
       model: "fake-large",
       engineMode: null,
-      instructions: "Line one\nLine two\nLine three",
+      instructions: "Line one\nLine two\nLine three\nLine four",
       args: [],
+      skills: [],
     });
     expect(preview.plan.warnings).toEqual([
       '"Helpful reviewer" works freely: it runs commands and changes files without asking.',
@@ -308,25 +339,328 @@ describe("the import preview (review items 6 and 11)", () => {
     ]);
   });
 
-  test("a key named __proto__ is an ordinary key", async () => {
+  test("duplicate keys block the entire import; __proto__ itself is an ordinary key", async () => {
     const graph = graphFor("__proto__", "__proto__");
-    const result = await api.post<ImportResult>(
-      "/api/import",
+    const document = doc(
+      [agent("__proto__", "Proto"), agent("__proto__", "Proto twin")],
+      [{ name: "Proto flow", graph }],
+    );
+    const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    expect(preview.plan.problems).toEqual([
+      'Agent 2 ("Proto twin") was left out: another agent in the file uses the key "__proto__".',
+    ]);
+    await api.refused("POST", "/api/import", { document, fingerprint: preview.fingerprint }, 400);
+    expect((await api.get<Agent[]>("/api/agents")).some((agent) => agent.name === "Proto")).toBe(
+      false,
+    );
+    document.agents.pop();
+    const result = await api.post<ImportResult>("/api/import", { document }, 201);
+    expect(Object.hasOwn(result.agentIds, "__proto__")).toBe(true);
+    const proto = (await api.get<Agent[]>("/api/agents")).find((agent) => agent.name === "Proto");
+    expect(Object.getOwnPropertyDescriptor(result.agentIds, "__proto__")?.value).toBe(proto?.id);
+    expect(
+      listFlows(core.db).find((flow) => flow.name === "Proto flow")?.graph.blocks[0],
+    ).toMatchObject({ agentId: proto?.id });
+  });
+});
+
+describe("bundle consent and engine mapping", () => {
+  let core: TestCore;
+  let api: Api;
+  beforeAll(async () => {
+    core = await startTestCore({}, { engines: [fakeEngine(), fakeTwoDriverEngine()] });
+    api = apiOf(core);
+  });
+  afterAll(() => core.dispose());
+  const document = (name: string) => ({
+    format: "vataha",
+    version: 1,
+    exportedAt: 0,
+    engines: [{ id: "fake", kind: "fake", label: "Fake engine" }],
+    agents: [
       {
-        document: doc(
-          [agent("__proto__", "Proto"), agent("__proto__", "Proto twin")],
-          [{ name: "Proto flow", graph }],
-        ),
+        key: "agent",
+        name,
+        engineId: "fake",
+        model: null,
+        engineMode: null,
+        autonomy: "ask",
+        instructions: "Be careful",
+        skills: ["/review"],
+        color: "blue",
+        args: [],
+      },
+    ],
+    flows: [],
+  });
+  const preview = (bundle: unknown, engineMapping: Record<string, string> = {}) =>
+    api.post<ImportResult>("/api/import", { document: bundle, dryRun: true, engineMapping });
+
+  test("name identity lowercases before NFC when planning imports", async () => {
+    const isolated = await startTestCore();
+    try {
+      const api = apiOf(isolated);
+      await api.post("/api/agents", { name: "j\u030c", engineId: "fake" }, 201);
+      const bundle = document("J\u030c");
+      const shown = await api.post<ImportResult>("/api/import", { document: bundle, dryRun: true });
+      expect(shown.plan.agents[0]?.action).toBe("rename");
+      expect(shown.plan.problems).toEqual([]);
+      await api.post("/api/import", { document: bundle, fingerprint: shown.fingerprint }, 201);
+    } finally {
+      await isolated.dispose();
+    }
+  });
+
+  test("an imported suffix keeps a maximum-length Unicode name valid", async () => {
+    const isolated = await startTestCore();
+    try {
+      const api = apiOf(isolated);
+      const name = `${"a".repeat(66)}👩‍💻${"b".repeat(9)}`;
+      await api.post("/api/agents", { name, engineId: "fake" }, 201);
+      const bundle = document(name);
+      const plan = await api.post<ImportResult>("/api/import", { document: bundle, dryRun: true });
+      const finalName = plan.plan.agents[0]?.finalName;
+      expect(finalName?.length).toBeLessThanOrEqual(80);
+      expect(finalName?.endsWith(" (imported)")).toBe(true);
+      expect(nameInput.safeParse(finalName).success).toBe(true);
+      expect(finalName).toBe(`${"a".repeat(66)} (imported)`);
+      const result = await api.post<ImportResult>(
+        "/api/import",
+        { document: bundle, fingerprint: plan.fingerprint },
+        201,
+      );
+      expect(result.applied).toBe(true);
+    } finally {
+      await isolated.dispose();
+    }
+  });
+
+  test("confirmation is bound to full instructions, skills and the name plan", async () => {
+    const bundle = document("Guarded import");
+    const first = bundle.agents[0];
+    if (!first) throw new Error("Missing fixture agent");
+    first.instructions = `${"First line\n".repeat(40)}Last line`;
+    const shown = await preview(bundle);
+    expect((await preview(bundle)).fingerprint).toBe(shown.fingerprint);
+    expect(shown.plan.agents[0]?.instructions).toBe(first.instructions);
+    expect(shown.plan.agents[0]?.skills).toEqual(["review"]);
+    first.instructions += " Changed after preview.";
+    expect(
+      await api.refused(
+        "POST",
+        "/api/import",
+        { document: bundle, fingerprint: shown.fingerprint },
+        409,
+      ),
+    ).toContain("plan changed");
+    expect(await api.get<Agent[]>("/api/agents")).toHaveLength(0);
+    const current = await preview(bundle);
+    await api.post("/api/agents", { name: first.name, engineId: "fake" }, 201);
+    await api.refused(
+      "POST",
+      "/api/import",
+      { document: bundle, fingerprint: current.fingerprint },
+      409,
+    );
+    expect((await api.get<Agent[]>("/api/agents")).map((agent) => agent.name)).toEqual([
+      first.name,
+    ]);
+    const renamed = await preview(bundle);
+    expect(renamed.plan.agents[0]?.finalName).toBe("Guarded import (imported)");
+    await api.post("/api/import", { document: bundle, fingerprint: renamed.fingerprint }, 201);
+    await api.refused(
+      "POST",
+      "/api/import",
+      { document: bundle, fingerprint: renamed.fingerprint },
+      409,
+    );
+  });
+
+  test("a known remote engine maps by kind; unknown kinds need a deliberate mapping", async () => {
+    const bundle = document("Mapped import");
+    const first = bundle.agents[0];
+    if (!first) throw new Error("Missing fixture agent");
+    first.engineId = "remote-fake";
+    bundle.engines = [{ id: "remote-fake", kind: "fake", label: "Other computer" }];
+    const auto = await preview(bundle);
+    expect(auto.plan.engines[0]?.targetId).toBe("fake");
+    expect(auto.plan.problems).toEqual([]);
+    bundle.engines = [{ id: "remote-fake", kind: "future-engine", label: "Unknown engine" }];
+    Object.assign(first, { model: "old-model", engineMode: "old-mode", args: ["--old-flag"] });
+    expect((await preview(bundle)).plan.problems).toHaveLength(1);
+    const explicit = await preview(bundle, { "remote-fake": "fake" });
+    expect(explicit.plan.agents[0]).toMatchObject({
+      engineId: "fake",
+      model: null,
+      engineMode: null,
+      args: [],
+    });
+    expect(explicit.plan.warnings.join("\n")).toContain("will be reset");
+    bundle.engines = [{ id: "remote-fake", kind: "codex", label: "Codex" }];
+    expect((await preview(bundle, { "remote-fake": "fake" })).plan.problems.join("\n")).toContain(
+      "kind codex",
+    );
+  });
+
+  test("engine driver changes invalidate an otherwise unchanged preview", async () => {
+    const bundle = document("Driver consent");
+    const first = bundle.agents[0];
+    if (!first) throw new Error("Missing fixture agent");
+    first.engineId = "fake-two-drivers";
+    bundle.engines = [{ id: "fake-two-drivers", kind: "codex", label: "Fake two drivers" }];
+    const shown = await preview(bundle);
+    const engine = (await api.get<Engine[]>("/api/engines")).find(
+      (entry) => entry.id === first.engineId,
+    );
+    if (!engine) throw new Error("Missing fixture engine");
+    const changed = await api.put<Engine>("/api/engines/fake-two-drivers/driver", {
+      driver: "acp",
+      expectedRevision: engine.revision,
+    });
+    try {
+      await api.refused(
+        "POST",
+        "/api/import",
+        { document: bundle, fingerprint: shown.fingerprint },
+        409,
+      );
+    } finally {
+      await api.put("/api/engines/fake-two-drivers/driver", {
+        driver: "exec",
+        expectedRevision: changed.revision,
+      });
+    }
+  });
+
+  test("unpreviewed and oversized imports do not write; export includes selected flow dependencies", async () => {
+    const bundle = document("No consent");
+    expect(await api.refused("POST", "/api/import", { document: bundle }, 400)).toContain(
+      "Preview",
+    );
+    await api.refused(
+      "POST",
+      "/api/import",
+      { document: { ...bundle, extra: "x".repeat(2 * 1024 * 1024) }, dryRun: true },
+      413,
+    );
+    const left = await api.post<Agent>(
+      "/api/agents",
+      { name: "Selected builder", engineId: "fake", skills: ["review"] },
+      201,
+    );
+    const right = await api.post<Agent>(
+      "/api/agents",
+      { name: "Selected reviewer", engineId: "fake" },
+      201,
+    );
+    const flow = await api.post<Flow>(
+      "/api/flows",
+      { name: "Selected flow", graph: graphFor(left.id, right.id) },
+      201,
+    );
+    const output = await api.post<ExportDocument>("/api/export", {
+      agentIds: [],
+      flowIds: [flow.id],
+    });
+    expect(output.agents.map((agent) => agent.name).sort()).toEqual([left.name, right.name]);
+    expect(output.agents.find((agent) => agent.name === left.name)?.skills).toEqual(["review"]);
+    expect(output.flows).toHaveLength(1);
+    expect(output.engines).toHaveLength(1);
+  });
+});
+
+test("a failed flow insert rolls back every Agent in the bundle", async () => {
+  const core = await startTestCore(
+    {},
+    {
+      flowBundleStore: () => ({
+        list: () => [],
+        insert: () => {
+          throw new Error("Simulated storage failure");
+        },
+      }),
+    },
+  );
+  try {
+    const api = apiOf(core);
+    const document = {
+      format: "vataha",
+      version: 1,
+      agents: [
+        {
+          key: "builder",
+          name: "Rolled back",
+          engineId: "fake",
+          model: null,
+          engineMode: null,
+          autonomy: "ask",
+          instructions: "",
+          skills: [],
+          color: "blue",
+          args: [],
+        },
+      ],
+      flows: [{ name: "Cannot save", graph: graphFor("builder", "builder") }],
+    };
+    const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    await api.refused("POST", "/api/import", { document, fingerprint: preview.fingerprint }, 500);
+    expect(await api.get<Agent[]>("/api/agents")).toEqual([]);
+  } finally {
+    await core.dispose();
+  }
+});
+
+test("export enforces import counts after adding Flow dependencies", async () => {
+  const core = await startTestCore();
+  try {
+    const api = apiOf(core);
+    const agents: Agent[] = [];
+    for (let index = 0; index < 501; index++) {
+      agents.push(
+        await api.post<Agent>("/api/agents", { name: `Export ${index}`, engineId: "fake" }, 201),
+      );
+    }
+    const dependency = agents[500];
+    if (!dependency) throw new Error("Missing dependency fixture");
+    const flow = await api.post<Flow>(
+      "/api/flows",
+      {
+        name: "Dependency limit",
+        graph: graphFor(dependency.id, dependency.id),
       },
       201,
     );
-    expect(result.plan.problems).toEqual([
-      'Agent 2 ("Proto twin") was left out: another agent in the file uses the key "__proto__".',
-    ]);
-    expect(Object.hasOwn(result.agentIds, "__proto__")).toBe(true);
-    const proto = (await api.get<Agent[]>("/api/agents")).find((a) => a.name === "Proto");
-    expect(Object.getOwnPropertyDescriptor(result.agentIds, "__proto__")?.value).toBe(proto?.id);
-    const flow = listFlows(core.db).find((f) => f.name === "Proto flow");
-    expect(flow?.graph.blocks[0]).toMatchObject({ agentId: proto?.id });
-  });
+    await api.refused(
+      "POST",
+      "/api/export",
+      {
+        agentIds: agents.slice(0, 500).map((agent) => agent.id),
+        flowIds: [flow.id],
+      },
+      400,
+    );
+    const document = await api.post<ExportDocument>("/api/export", {
+      agentIds: agents.slice(0, 499).map((agent) => agent.id),
+      flowIds: [flow.id],
+    });
+    expect(document.agents).toHaveLength(500);
+    const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    expect(preview.plan.problems).toEqual([]);
+  } finally {
+    await core.dispose();
+  }
+});
+
+test("export refuses legacy content that its importer would reject", async () => {
+  const core = await startTestCore();
+  try {
+    const api = apiOf(core);
+    const agent = await api.post<Agent>("/api/agents", { name: "Legacy", engineId: "fake" }, 201);
+    core.db.query("UPDATE agents SET name = ? WHERE id = ?").run("Hidden\u200bname", agent.id);
+    expect(
+      await api.refused("POST", "/api/export", { agentIds: [agent.id], flowIds: [] }, 400),
+    ).toContain("import");
+  } finally {
+    await core.dispose();
+  }
 });

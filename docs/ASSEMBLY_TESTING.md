@@ -18,7 +18,7 @@ bun test src/core/assembly src/core/sessions/session-manager.test.ts src/core/ad
 The real-core browser scenario is `e2e/assembly.core.spec.ts`. Run it after
 `bun run build` with `VATAHA_E2E_PORT=4841 bunx playwright test
 --project=core-assembly`. The full suite uses the same base port and separate
-cores per group; the assembly core uses 5741 and the fake GitHub uses 6241.
+cores per group; the assembly core uses 5741 and the fake GitHub uses 6341.
 The port allocator skips Chromium's refused 5060 and 5061 ports. Every test
 core uses the fake GitHub instead of the user's GitHub CLI, and Playwright
 also excludes global/system git configuration.
@@ -109,7 +109,7 @@ merges with zero or two parents descending from the tip remain held. Both
 parent regions also retain real-git CRLF, diff3 and marker-size coverage.
 
 `sessions/dispatch-recovery.test.ts` runs actual child-process crashes before
-launch, inside launch extras, after spawning the fake ACP engine, before the
+launch, while opening the frozen launch, after spawning the fake ACP engine, before the
 engine send, after receipt, before acknowledgment and after acknowledgment. Three checkpoints lost the first held input before
 the fix. Receipt logs from the fake engine now prove automatic unsent recovery
 is offered once, acknowledged input is not replayed, and an ambiguous send is
@@ -264,6 +264,14 @@ missing integration folder. The integration folder remains detached at the verif
 tip, parts retain unsaved files, and changed HEAD, missing branch and another part's
 Git pointer all refuse without restoring the family. The existing ownership helper
 serves ordinary and integration worktrees; migration numbers stay unchanged.
+
+The Crew merge retains private launch extras, requested/effective settings and
+revision-bound next-run approval alongside dispatch recovery. The launch crash
+checkpoint now interrupts opening the frozen launch, after queued input exists;
+extras are captured earlier, at session creation. A failing-first session regression
+keeps the first gated message before its accepted-handover notice, matching the
+real-core browser assertion. Later queued messages still move after the prior turn.
+All migration numbers and contents remain unchanged.
 
 ## Windows assembly regressions
 

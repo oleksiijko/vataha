@@ -13,7 +13,6 @@ import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { CopyButton } from "@/ui/copy-button";
 import { IconButton } from "@/ui/icon-button";
-import { EngineGlyph } from "@/ui/identity";
 import { PropertyRow, Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/ui/tabs";
@@ -22,6 +21,7 @@ import { senderName } from "./blocks";
 import { DiffView } from "./DiffView";
 import { parseFileDiff, splitDiffByFile } from "./diff";
 import { GitSection } from "./GitSection";
+import { TaskLaunchDetails } from "./TaskLaunchDetails";
 import { type CheckRound, checkRounds, checksCouldNotRun } from "./transcript";
 
 export type InspectorTab = "changes" | "checks" | "details" | "room";
@@ -436,7 +436,6 @@ const formatTokens = (n: number) => n.toLocaleString();
 function DetailsTab({
   task,
   agent,
-  engine,
   project,
 }: {
   task: Task;
@@ -445,39 +444,9 @@ function DetailsTab({
   project: Project | null;
 }) {
   const now = useNow();
-  const model = engine?.models.find((m) => m.id === agent?.model);
-  const mode = engine?.modes.find((m) => m.id === agent?.engineMode);
   return (
     <div className="flex flex-col">
-      <PropertyRow label="Agent">
-        {agent ? (
-          <Link
-            to={`/agents?agent=${agent.id}`}
-            className="min-w-0 underline-offset-2 hover:underline"
-          >
-            <Truncated>{agent.name}</Truncated>
-          </Link>
-        ) : (
-          <span className="text-muted-foreground">None</span>
-        )}
-      </PropertyRow>
-      <PropertyRow label="Engine">
-        {agent ? (
-          <>
-            <EngineGlyph engineId={agent.engineId} size="sm" />
-            <Truncated className="min-w-0">{engine?.label ?? agent.engineId}</Truncated>
-          </>
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </PropertyRow>
-      {model && <PropertyRow label="Model">{model.name}</PropertyRow>}
-      {mode && <PropertyRow label="Mode">{mode.name}</PropertyRow>}
-      {agent && (
-        <PropertyRow label="Autonomy">
-          {agent.autonomy === "free" ? "Works freely" : "Asks first"}
-        </PropertyRow>
-      )}
+      <TaskLaunchDetails task={task} agent={agent} />
       <PropertyRow label="Project">{project?.name ?? "—"}</PropertyRow>
       <PropertyRow label="Branch">
         {task.branch ? (

@@ -1,3 +1,4 @@
+import { nameIdentity } from "@shared/names";
 // Permission rules (docs/ARCHITECTURE.md, section 19): consulted when an engine asks for
 // permission, before the user is asked. The first matching rule wins; no match is "ask",
 // and the agent's autonomy decides as before.
@@ -66,8 +67,6 @@ export function ruleKindOf(kind: ToolKind): RuleKind {
   }
 }
 
-const fold = (name: string) => name.normalize("NFC").toLowerCase();
-
 function allowMatches(
   match: PermissionRule["match"],
   request: PolicyRequest,
@@ -126,7 +125,8 @@ function ruleMatches(
   platform: Platform,
 ): boolean {
   const scoped = rule.scope.agent;
-  if (scoped !== undefined && (agent === null || fold(agent.name) !== fold(scoped))) return false;
+  if (scoped !== undefined && (agent === null || nameIdentity(agent.name) !== nameIdentity(scoped)))
+    return false;
   if (rule.match.kind !== undefined && ruleKindOf(request.kind) !== rule.match.kind) return false;
   return rule.decision === "allow"
     ? allowMatches(rule.match, request, platform)

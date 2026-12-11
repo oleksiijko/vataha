@@ -10,7 +10,8 @@ import {
   newAgentSchema,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
-import { REVISION_CONFLICT, revisionInputSchema } from "@shared/revision";
+import { nameIdentity } from "@shared/names";
+import { revisionInputSchema } from "@shared/revision";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { requireRevision } from "../db/revision";
@@ -26,11 +27,9 @@ function freeColor(agents: Agent[]): AgentColor {
   );
 }
 
-/** Names are unique regardless of case (the column is NOCASE). */
+/** Match the import planner and the editor, including canonical Unicode equivalents. */
 function assertNameFree(db: Db, name: string, exceptId: string | null): void {
-  const clash = db
-    .query<{ id: string }, [string]>("SELECT id FROM agents WHERE name = ?1 COLLATE NOCASE")
-    .get(name);
+  const clash = listAgents(db).find((agent) => nameIdentity(agent.name) === nameIdentity(name));
   if (clash && clash.id !== exceptId) {
     throw new HttpError(409, `An agent named "${name}" already exists.`);
   }
@@ -55,24 +54,24 @@ export function updateAgent(
   const next = transaction(db, () => {
     const current = getAgent(db, agent.id);
     if (!current) throw new HttpError(404, "No such agent.");
-    const { expectedRevision = agent.revision, ...changes } = patch;
-    requireRevision(current.revision, expectedRevision);
-    if (changes.engineId !== undefined) requireEngine(deps.engines, changes.engineId);
-    if (changes.name !== undefined) assertNameFree(db, changes.name, agent.id);
-    const next: Agent = {
+    requireRevision(current.revision, patch.expectedRevision);
+    if (patch.engineId !== undefined) requireEngine(deps.engines, patch.engineId);
+    if (patch.name !== undefined) assertNameFree(db, patch.name, agent.id);
+    const { expectedRevision: _revision, ...fields } = patch;
+    const updated: Agent = {
       ...current,
-      ...changes,
+      ...fields,
       revision: current.revision + 1,
       updatedAt: Date.now(),
     };
-    const row = agentToRow(next);
+    const row = agentToRow(updated);
     db.query<unknown, [Record<string, string | number | null>]>(
       `UPDATE agents SET ${Object.keys(row)
-        .filter((column) => column !== "id")
-        .map((column) => `${column} = $${column}`)
+        .filter((c) => c !== "id")
+        .map((c) => `${c} = $${c}`)
         .join(", ")} WHERE id = $id`,
     ).run({ ...row });
-    return next;
+    return updated;
   });
   bus.emit("agent.updated", { agent: next });
   return next;
@@ -127,7 +126,6 @@ export function agentRoutes(deps: { db: Db; bus: Bus; engines: EngineRegistry })
       handler: async ({ req, params }) => {
         const agent = mustAgent(params.id);
         const patch = await readBody(req, agentPatchSchema);
-        if (patch.expectedRevision === undefined) throw new HttpError(409, REVISION_CONFLICT);
         return json(updateAgent(deps, agent, patch));
       },
     },
@@ -136,10 +134,7 @@ export function agentRoutes(deps: { db: Db; bus: Bus; engines: EngineRegistry })
       path: "/api/agents/:id",
       handler: async ({ req, params }) => {
         const agent = mustAgent(params.id);
-        const { expectedRevision } = req.body
-          ? await readBody(req, revisionInputSchema.partial())
-          : {};
-        if (expectedRevision === undefined) throw new HttpError(409, REVISION_CONFLICT);
+        const { expectedRevision } = await readBody(req, revisionInputSchema);
         const taskIds = db
           .query<{ id: string }, [string]>("SELECT id FROM tasks WHERE agent_id = ?1")
           .all(agent.id)

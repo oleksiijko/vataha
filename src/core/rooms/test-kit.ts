@@ -157,6 +157,7 @@ export function openKit(): Kit {
             engineMode: null,
             autonomy: "free",
             instructions: "",
+            skills: [],
             color: "blue",
             createdAt: now,
             updatedAt: now,

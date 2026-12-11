@@ -20,20 +20,19 @@ export type AgentDraft = {
   engineMode: string | null;
   autonomy: Autonomy;
   instructions: string;
+  skills: string[];
 };
 
 export type DraftField = "name" | "engineId" | "instructions";
 export type DraftErrors = Partial<Record<DraftField, string>>;
 
 /** The two autonomy choices, each with the sentence that says what it means in practice. */
-export const AUTONOMY: Record<Autonomy, { label: string; sentence: string }> = {
+export const AUTONOMY: Record<Autonomy, { label: string }> = {
   ask: {
     label: "Ask first",
-    sentence: "Waits for your answer whenever its engine asks to edit a file or run a command.",
   },
   free: {
     label: "Work freely",
-    sentence: "Allows its engine's requests to edit files and run commands without asking you.",
   },
 };
 
@@ -87,6 +86,7 @@ export function newDraft(engines: readonly Engine[], agents: readonly Agent[]): 
     engineMode: null,
     autonomy: "ask",
     instructions: "",
+    skills: [],
   };
 }
 
@@ -99,6 +99,7 @@ export function draftFrom(agent: Agent): AgentDraft {
     engineMode: agent.engineMode,
     autonomy: agent.autonomy,
     instructions: agent.instructions,
+    skills: agent.skills,
   };
 }
 
@@ -171,6 +172,7 @@ export function toNewAgent(draft: AgentDraft): NewAgent {
     engineMode: draft.engineMode,
     autonomy: draft.autonomy,
     instructions: draft.instructions.trim(),
+    skills: draft.skills,
   };
 }
 
@@ -178,8 +180,12 @@ export function toNewAgent(draft: AgentDraft): NewAgent {
  * The fields the user changed since the draft started, as a patch; null when nothing did.
  * Diffing against the start (not the agent as it is now) keeps changes made elsewhere.
  */
-export function toPatch(start: AgentDraft, draft: AgentDraft): AgentPatch | null {
-  const patch: AgentPatch = changedFields(toNewAgent(draft), toNewAgent(start));
+export function toPatch(
+  start: AgentDraft,
+  draft: AgentDraft,
+): Omit<AgentPatch, "expectedRevision"> | null {
+  const patch = changedFields(toNewAgent(draft), toNewAgent(start));
+  if (JSON.stringify(start.skills) === JSON.stringify(draft.skills)) delete patch.skills;
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
@@ -196,5 +202,7 @@ export function rebaseDraft(start: AgentDraft, draft: AgentDraft, agent: Agent):
     engineMode: keep("engineMode"),
     autonomy: keep("autonomy"),
     instructions: keep("instructions"),
+    skills:
+      JSON.stringify(draft.skills) === JSON.stringify(start.skills) ? fresh.skills : draft.skills,
   };
 }

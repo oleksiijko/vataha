@@ -91,6 +91,7 @@ const agent: Agent = {
   engineMode: null,
   autonomy: "free",
   instructions: "Small diffs.",
+  skills: [],
   color: "teal",
   createdAt: T,
   updatedAt: T + 1,
@@ -319,14 +320,14 @@ describe("rows round-trip", () => {
   test("rooms and tasks", () => {
     insertRow(db, "rooms", roomToRow(room));
     insertRow(db, "tasks", taskToRow(task));
-    expect(getTask(db, task.id)).toEqual(task);
+    expect(getTask(db, task.id)).toEqual({ ...task, launch: null, refreshLaunch: false });
   });
 
   test("sessions and their MCP key", () => {
     insertRow(db, "sessions", sessionToRow(session, mcpKey));
-    expect(getSession(db, session.id)).toEqual(session);
-    expect(getTaskSession(db, task.id)).toEqual(session);
-    expect(getSessionByMcpKey(db, mcpKey)).toEqual(session);
+    expect(getSession(db, session.id)).toEqual({ ...session, launch: null });
+    expect(getTaskSession(db, task.id)).toEqual({ ...session, launch: null });
+    expect(getSessionByMcpKey(db, mcpKey)).toEqual({ ...session, launch: null });
     expect(getSessionMcpKey(db, session.id)).toBe(mcpKey);
   });
 

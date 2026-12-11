@@ -75,7 +75,7 @@ describe("driverChoices", () => {
     });
     const [exec, acp] = driverChoices(engine);
     expect(exec?.label).toBe("Command line");
-    expect(exec?.sentence).toContain("never stops to ask");
+    expect(exec?.sentence).toContain("Never stops to ask");
     expect(exec?.sentence).toContain("with “Ask first” it can read but not change files");
     expect(exec?.sentence).toContain(WORK_FREELY_SENTENCE);
     expect(acp?.label).toBe("Agent protocol");
@@ -90,7 +90,7 @@ describe("driverChoices", () => {
       capabilities: both,
     });
     const exec = driverChoices(engine).find((c) => c.driver === "exec");
-    expect(exec?.sentence).toContain("never stops to ask");
+    expect(exec?.sentence).toContain("Never stops to ask");
     expect(exec?.sentence).toContain(WORK_FREELY_SENTENCE);
   });
 
@@ -117,7 +117,7 @@ describe("driverChoices", () => {
       capabilities: { acp: { followsRules: true, connections: "always" } },
     });
     const exec = driverChoices(engine).find((c) => c.driver === "exec");
-    expect(exec?.sentence).toContain("never stops to ask");
+    expect(exec?.sentence).toContain("Never stops to ask");
     expect(exec?.sentence).not.toContain("connections");
   });
 });

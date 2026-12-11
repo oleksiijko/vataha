@@ -181,3 +181,10 @@ export const AGENT_ENV_MAX = 50;
 export const AGENT_ARGS_MAX = 50;
 export const IMPORT_AGENTS_MAX = 500;
 export const IMPORT_FLOWS_MAX = 200;
+
+/** Reusable Agent skill selections and bounded discovery. */
+export const AGENT_SKILLS_MAX = 50;
+export const SKILL_NAME_MAX = 100;
+export const SKILL_DISCOVERY_MAX = 500;
+
+export const BUNDLE_MAX_BYTES = 2 * 1024 * 1024;

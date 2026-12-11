@@ -3,6 +3,7 @@ import { Plus, Workflow } from "lucide-react";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { usePageCommands } from "@/app/page-commands";
+import { BundleActions } from "@/features/sharing/BundleActions";
 import { useFlowRuns, useFlows } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { Button } from "@/ui/button";
@@ -34,11 +35,14 @@ export function FlowsPage() {
       <PageHeader
         title="Flows"
         action={
-          query.data?.length ? (
-            <Button onClick={() => setSearch({ new: "1" })}>
-              <Plus /> New flow
-            </Button>
-          ) : undefined
+          <div className="flex gap-2">
+            <BundleActions />
+            {query.data?.length ? (
+              <Button onClick={() => setSearch({ new: "1" })}>
+                <Plus /> New flow
+              </Button>
+            ) : null}
+          </div>
         }
       />
       {query.isLoading ? (

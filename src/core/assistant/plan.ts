@@ -27,6 +27,7 @@ import {
 } from "@shared/flow-templates";
 import { ID_PATTERN } from "@shared/ids";
 import { FLOW_DEFAULT_MAX_STEPS, NAME_MAX } from "@shared/limits";
+import { nameIdentity } from "@shared/names";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import type { Connections } from "../connections/connections";
@@ -340,7 +341,7 @@ export function checkPlan(plan: Plan, deps: PlanDeps): string[] {
   const { db } = deps;
   const problems: string[] = [];
   const refs = new Map(plan.items.map((item, i) => [item.ref, i]));
-  const agentNames = new Set(listAgents(db).map((a) => a.name.toLowerCase()));
+  const agentNames = new Set(listAgents(db).map((a) => nameIdentity(a.name)));
   const connectionNames = new Set(deps.connections.list().map((c) => c.name.toLowerCase()));
   const folders = new Set<string>();
 
@@ -393,7 +394,7 @@ export function checkPlan(plan: Plan, deps: PlanDeps): string[] {
         if (!deps.engines.get(item.engineId)) {
           say(`there is no engine "${item.engineId}"; list_engines shows the engines.`);
         }
-        const name = item.name.toLowerCase();
+        const name = nameIdentity(item.name);
         if (agentNames.has(name)) say(`an agent named "${item.name}" exists already.`);
         agentNames.add(name);
         break;
