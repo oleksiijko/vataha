@@ -1,5 +1,5 @@
 import type { RoomWithMembers, Task } from "@shared/contracts";
-import { UserMinus, UserPlus } from "lucide-react";
+import { UserPlus } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
@@ -29,17 +29,14 @@ import { LiveLine, StatusGlyph } from "@/ui/status";
 import { MemberAvatar } from "./avatars";
 import type { Directory, MemberInfo } from "./members";
 
-/** The core has no route to take a task out of a room yet (named in the handoff). */
-const REMOVE_UNAVAILABLE = "Taking a task out of a room isn't available yet.";
-
 /** Each member's task and how it is doing; opens the task. Adds tasks to the room. */
 export function MembersPanel({ room, directory }: { room: RoomWithMembers; directory: Directory }) {
   return (
     <aside
       aria-label="Members"
-      className="flex w-70 shrink-0 flex-col border-l border-border bg-surface max-md:absolute max-md:top-14 max-md:right-0 max-md:bottom-0 max-md:z-10 max-md:max-w-[85%] max-md:shadow-dialog"
+      className="flex min-h-0 w-full min-w-0 flex-1 flex-col border-border bg-surface xl:w-70 xl:shrink-0 xl:flex-none xl:border-l"
     >
-      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border pr-3 pl-4">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border pr-12 pl-4 xl:pr-3">
         <h2 className="text-title-sm">
           Members{" "}
           <span className="font-normal text-muted-foreground">{directory.members.length}</span>
@@ -112,14 +109,6 @@ function MemberRow({ member }: { member: MemberInfo }) {
       ) : (
         <div className={bodyClass}>{body}</div>
       )}
-      <IconButton
-        label={`Take @${member.handle} out of the room`}
-        disabledReason={REMOVE_UNAVAILABLE}
-        size="icon-sm"
-        className="mt-1.5 mr-1"
-      >
-        <UserMinus />
-      </IconButton>
     </li>
   );
 }

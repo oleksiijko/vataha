@@ -1124,3 +1124,21 @@ the raw message available under "Details".
 
 History views are exercised in both themes at 1440 × 900, 1024 × 700 and
 390 × 844. No additional primary action or new color token was introduced.
+
+## As built — UI audit fixes
+
+- Dialogs constrain their grid track, wrap long text and footer actions, and
+  scroll within the viewport. Long project paths stay complete in confirmations.
+- Below 1280 px, room members use the shared Sheet with Close, Escape and focus
+  return. Room and task desktop panel preferences never open a narrow sheet on
+  resize; narrow panels open only by explicit action or a task Changes link.
+  Room member removal stays hidden until the core supports it.
+- Below 768 px, Board shows a wrapping status selector with counts and one
+  column, initially Needs you. Working and every other status remain reachable
+  without sideways scrolling. Task titles get two lines and Details moves into
+  More actions, leaving the primary action visible. Crew's desktop hierarchy
+  already keeps branch and project metadata out of the header.
+- Connections ask before discarding an edited draft on dismissal. Notes invite
+  the first project decision and show one accessible title in the reader.
+- The shortcut reference includes task details, composing, stopping and answers;
+  its wording distinguishes single-key and contextual shortcuts.
