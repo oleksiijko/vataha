@@ -34,6 +34,10 @@ import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+import { exitWithParent } from "../../platform/process";
+
+exitWithParent();
+
 const format = process.env.VATAHA_FAKE_CLI ?? "codex";
 const argv = process.argv.slice(2);
 

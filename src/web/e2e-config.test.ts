@@ -4,11 +4,17 @@ import { join } from "node:path";
 // A fixed folder, so importing the config creates none. The data folders are real paths
 // (the cores' VATAHA_DATA_DIR), built with node:path, so Windows gets backslashes.
 const root = "/nonexistent/vataha-e2e";
-process.env.VATAHA_E2E_DATA_DIR = root;
-process.env.VATAHA_E2E_PORT = "4900";
 
 test("each real-core group has its own core and never waits on another project", async () => {
-  const { default: config } = await import("../../playwright.config");
+  const previous = { root: process.env.VATAHA_E2E_DATA_DIR, port: process.env.VATAHA_E2E_PORT };
+  process.env.VATAHA_E2E_DATA_DIR = root;
+  process.env.VATAHA_E2E_PORT = "4900";
+  const { default: config } = await import("../../playwright.config").finally(() => {
+    if (previous.root === undefined) delete process.env.VATAHA_E2E_DATA_DIR;
+    else process.env.VATAHA_E2E_DATA_DIR = previous.root;
+    if (previous.port === undefined) delete process.env.VATAHA_E2E_PORT;
+    else process.env.VATAHA_E2E_PORT = previous.port;
+  });
   const projects = config.projects ?? [];
   for (const project of projects) expect(project.dependencies ?? []).toEqual([]);
   expect(
@@ -61,7 +67,7 @@ test("the flows worktree never assigns Chromium's refused 5060/5061 ports", () =
       ],
       {
         cwd: process.cwd(),
-        env: { ...process.env, VATAHA_E2E_PORT: String(base) },
+        env: { ...process.env, VATAHA_E2E_DATA_DIR: root, VATAHA_E2E_PORT: String(base) },
         stdout: "pipe",
         stderr: "pipe",
       },

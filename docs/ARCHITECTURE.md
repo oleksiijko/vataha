@@ -2302,3 +2302,10 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
 
 Git shutdown joins in-flight reads before the database and temporary worktrees are
 closed or removed; Windows keeps files locked until those child processes exit.
+
+E2E servers preload `e2e/parent-lifetime.ts` and watch the Playwright runner's PID,
+not its intermediate shell. Fake ACP and exec engines watch their immediate parent.
+`platform/process.ts:exitWithParent` exits on parent death; the existing core-exit
+reaper stops tracked engine groups. `killProcess` is the single-process crash-test
+counterpart to `stopProcessTree`. The runner-death test starts all ten servers,
+kills only Playwright and proves that the fake engine exits and every port is free.

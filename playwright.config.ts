@@ -42,7 +42,7 @@ const CORE_GROUPS: {
     name: "advisor",
     file: /advisor\.core\.spec\.ts$/,
     workers: 1,
-    command: "bun --no-env-file e2e/advisor-server.ts",
+    command: "bun --no-env-file --preload ./e2e/parent-lifetime.ts e2e/advisor-server.ts",
   },
   // One fake GitHub for the file: its pull requests are numbered in order.
   { name: "git", file: /git\.core\.spec\.ts$/, workers: 1, github: true },
@@ -63,13 +63,14 @@ const githubUrl = `http://127.0.0.1:${ports.at(-1)}`;
 const server = (
   serverPort: number,
   dataDir: string,
-  command = "bun --no-env-file src/cli/index.ts --no-open",
+  command = "bun --no-env-file --preload ./e2e/parent-lifetime.ts src/cli/index.ts --no-open",
   env: Record<string, string> = {},
 ) => ({
   command,
   url: `http://127.0.0.1:${serverPort}/api/health`,
   reuseExistingServer: false,
   env: {
+    VATAHA_E2E_PARENT_PID: String(process.pid),
     VATAHA_PORT: String(serverPort),
     VATAHA_DATA_DIR: dataDir,
     // The scripted engines, so specs run real turns without any agent CLI installed.
@@ -131,10 +132,13 @@ export default defineConfig({
       ),
     ),
     {
-      command: "bun --no-env-file e2e/fake-github-server.ts",
+      command: "bun --no-env-file --preload ./e2e/parent-lifetime.ts e2e/fake-github-server.ts",
       url: `${githubUrl}/__control/health`,
       reuseExistingServer: false,
-      env: { FAKE_GITHUB_PORT: new URL(githubUrl).port },
+      env: {
+        FAKE_GITHUB_PORT: new URL(githubUrl).port,
+        VATAHA_E2E_PARENT_PID: String(process.pid),
+      },
       gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
       stdout: "pipe" as const,
     },

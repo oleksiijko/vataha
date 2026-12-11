@@ -53,6 +53,10 @@ import {
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+import { exitWithParent } from "../../platform/process";
+
+exitWithParent();
+
 const VERSION = "vataha-fake-engine 1.0.0";
 const MODELS = ["fake-small", "fake-large"];
 const MODES = ["default", "plan"];

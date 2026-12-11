@@ -219,3 +219,23 @@ export function stopOnCoreExit(proc: ChildProcess): () => void {
   }
   return () => tracked.delete(proc);
 }
+
+/** Abruptly stops only this process, for crash tests that must leave its children alive. */
+export async function killProcess(proc: ChildProcess): Promise<void> {
+  proc.kill("SIGKILL");
+  await proc.exited;
+}
+
+/**
+ * A test server or fake engine belongs to its launcher. Exit also runs stopOnCoreExit's
+ * reaper, killing the engine process groups even when the launcher was killed outright.
+ */
+export function exitWithParent(parentPid = process.ppid): () => void {
+  const check = () => {
+    if (parentPid <= 1 || !isProcessRunning(parentPid)) process.exit(0);
+  };
+  check();
+  const timer = setInterval(check, 250);
+  timer.unref();
+  return () => clearInterval(timer);
+}
