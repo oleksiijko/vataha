@@ -3179,6 +3179,14 @@ recovery preserves the journal rather than inventing fresh user consent.
   Live items arriving during that read survive the snapshot merge. After two
   seconds without an acknowledgement HTTP remains available; a late acknowledgement
   refreshes it. Reconnects continue to refresh through the store and renewed watch.
+  Cached task history is stale when the watch enables its query, so reopening a
+  previously empty chat fetches messages and requests received while it was closed.
+- `core/tasks/tasks.ts` compares task values with Node's `isDeepStrictEqual`
+  before writing. Reordered Git snapshot keys do not advance task or assembly
+  revisions; real metadata changes still do and retain the consent checks.
+- `web/features/flows/NewFlowDialog.tsx` retains its last Agent-load error
+  during background refresh, preserving keyboard focus on Try again. Explicit
+  retry uses `readAgain` so an in-flight failed read cannot absorb the retry.
 - Codex's stdio launcher starts with `--env` before its variable mappings, so Bun
   cannot consume the separator when the mapping list is empty. The same launcher
   handles connections with or without variables.

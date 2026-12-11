@@ -33,6 +33,7 @@ for (const theme of ["light", "dark"] as const) {
         });
       };
       await harness.open("/board", theme);
+      if (width === 390) await page.getByRole("radio", { name: /^Working/ }).click();
       const card = page.getByTestId("task-card").filter({ hasText: "Ship the activity feed" });
       await expect(card).toBeVisible();
       await card.scrollIntoViewIfNeeded();
@@ -200,6 +201,7 @@ for (const theme of ["light", "dark"] as const) {
           : task,
       );
       await harness.open("/board", theme);
+      if (width === 390) await page.getByRole("radio", { name: /^Review/ }).click();
       await expect(card).toContainText("PR #42");
       await card.scrollIntoViewIfNeeded();
       await shot("board-pull-request");

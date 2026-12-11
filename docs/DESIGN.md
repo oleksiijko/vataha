@@ -1264,6 +1264,8 @@ History views are exercised in both themes at 1440 × 900, 1024 × 700 and
 
 ## As built — integration polish
 
+- Flow-template load failures keep Try again visible and focused during a
+  background refresh. A successful read replaces it with the Agent choices.
 - Cut-off names, paths and titles use the shared `Truncated` tooltip, including
   two-line mobile titles. Settings renders core command spans directly through
   `InlineCode`, retaining copy controls and punctuation spacing.

@@ -108,10 +108,10 @@ test("a 200-character note title fits its sheet at 390 px in both themes", async
     expect(await heading.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
       true,
     );
-    const fullTitle = sheet.getByRole("heading", { level: 3, name: title, exact: true });
-    await expect(fullTitle).toBeVisible();
+    await expect(sheet.getByRole("heading", { name: title, exact: true })).toHaveCount(1);
+    await expect(heading).toBeVisible();
     expect(
-      await fullTitle.evaluate(
+      await heading.evaluate(
         (element) =>
           element.getBoundingClientRect().height >
           Number.parseFloat(getComputedStyle(element).lineHeight),

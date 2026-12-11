@@ -232,9 +232,6 @@ for (const theme of ["light", "dark"] as const)
             : info.outputPath(`${name}.png`),
           animations: "disabled",
         });
-      // The inspector auto-opens on Review; the mobile sheet is closed to compose first.
-      const sheet = page.getByRole("dialog");
-      if (await sheet.isVisible()) await page.keyboard.press("Escape");
       await message(page).fill("Review @src");
       await expect(page.getByRole("option", { name: "src/", exact: true })).toBeVisible();
       await shot("references");
@@ -245,11 +242,10 @@ for (const theme of ["light", "dark"] as const)
       await expect(savedRows(page)).toHaveCount(1);
       await shot("saved-messages");
       const expand = page.getByRole("button", { name: "Expand diff" });
-      if (!(await expand.isVisible()))
-        await page
-          .getByRole("button", { name: /Show details|Open inspector|Task details/ })
-          .first()
-          .click();
+      if (width === 390) {
+        await page.getByRole("button", { name: "More actions", exact: true }).click();
+        await page.getByRole("menuitem", { name: "Show details", exact: true }).click();
+      }
       await expect(page.getByTestId("git-counts")).toContainText("2 uncommitted · 1 untracked");
       await shot("changes");
       await expand.click();

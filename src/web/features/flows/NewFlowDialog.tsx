@@ -1,12 +1,12 @@
 import { FLOW_TEMPLATES } from "@shared/flow-templates";
 import { FLOW_DEFAULT_MAX_STEPS } from "@shared/limits";
 import { ArrowLeft, Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { AgentPicker } from "@/features/agents/AgentPicker";
 import { api } from "@/lib/api";
 import { useCurrentProject } from "@/lib/current-project";
-import { applyLocally, useAgents, useFlows } from "@/lib/data";
+import { applyLocally, queryClient, readAgain, STATE_KEY, useAgents, useFlows } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
@@ -40,6 +40,12 @@ function NewFlowForm({ onClose }: { onClose: () => void }) {
   const flows = useFlows().data ?? [];
   const project = useCurrentProject();
   const agents = useAgents();
+  const [agentFailure, setAgentFailure] = useState(agents.error);
+  // A background refresh must not remove the retry button while it has keyboard focus.
+  useEffect(() => {
+    if (agents.error || agents.isSuccess) setAgentFailure(agents.error);
+  }, [agents.error, agents.isSuccess]);
+  const loadFailure = agents.error ?? agentFailure;
   const [template, setTemplate] = useState<TemplateId | null>(null);
   const [roles, setRoles] = useState<Record<string, string>>({});
   const guard = useGuardedAction();
@@ -107,15 +113,18 @@ function NewFlowForm({ onClose }: { onClose: () => void }) {
         </div>
       ) : (
         <div className="grid gap-4">
-          {agents.isLoading ? (
-            <ListSkeleton rows={3} />
-          ) : agents.error ? (
+          {loadFailure ? (
             <div role="alert">
-              <FailureMessage failure={describeFailure(agents.error)} />
-              <Button variant="outline" onClick={() => void agents.refetch()}>
+              <FailureMessage failure={describeFailure(loadFailure)} />
+              <Button
+                variant="outline"
+                onClick={() => void readAgain(queryClient, { queryKey: STATE_KEY })}
+              >
                 Try again
               </Button>
             </div>
+          ) : agents.isLoading ? (
+            <ListSkeleton rows={3} />
           ) : (
             templateRoles(template).map((role) => (
               <AgentPicker

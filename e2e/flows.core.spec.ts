@@ -379,15 +379,32 @@ test("Describe it opens the Home draft and template agent failures can be retrie
     "Create a flow that ",
   );
   await shoot(page, "29-describe-draft");
-  await page.route("**/api/state", (route) =>
-    route.fulfill({ status: 503, json: { error: "Agents could not be loaded. Try again." } }),
-  );
+  let holdRefresh = false;
+  const refreshing = Promise.withResolvers<void>();
+  const releaseRefresh = Promise.withResolvers<void>();
+  await page.route("**/api/state", async (route) => {
+    if (holdRefresh) {
+      refreshing.resolve();
+      await releaseRefresh.promise;
+    }
+    await route.fulfill({ status: 503, json: { error: "Agents could not be loaded. Try again." } });
+  });
   await page.goto("/flows?new=1");
   await page.getByRole("button", { name: "Plan, build, review", exact: true }).click();
   await expect(page.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
   await shoot(page, "30-template-error");
-  await page.getByRole("button", { name: "Try again", exact: true }).focus();
-  await page.unroute("**/api/state");
+  const retry = page.getByRole("button", { name: "Try again", exact: true });
+  await retry.focus();
+  holdRefresh = true;
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await refreshing.promise;
+    await expect(retry).toBeFocused();
+  } finally {
+    releaseRefresh.resolve();
+  }
+  await page.unrouteAll({ behavior: "wait" });
+  await expect(retry).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByLabel("Planner", { exact: true })).toBeVisible();
 });

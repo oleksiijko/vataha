@@ -774,6 +774,10 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
     await dialog.getByRole("button", { name: "Add connection" }).click();
     await expect(dialog.getByText("A connection with this name already exists.")).toBeVisible();
     await page.keyboard.press("Escape");
+    await page
+      .getByRole("alertdialog", { name: "Discard connection changes?" })
+      .getByRole("button", { name: "Discard changes" })
+      .click();
 
     // Turning it off is saved at once.
     await renamed.getByRole("switch").click();
@@ -1100,6 +1104,10 @@ test.describe("settings screenshots", () => {
         await page.getByRole("button", { name: "Add variable" }).click();
         await shot("dialog-add-connection", page.getByRole("dialog"));
         await page.keyboard.press("Escape");
+        await page
+          .getByRole("alertdialog", { name: "Discard connection changes?" })
+          .getByRole("button", { name: "Discard changes" })
+          .click();
         await page
           .getByRole("listitem")
           .filter({ hasText: "Linear" })

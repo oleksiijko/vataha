@@ -117,6 +117,13 @@ async function startedTask(
 }
 
 describe("git status and push", () => {
+  test("reading unchanged git metadata preserves the task revision", async () => {
+    const { task } = await startedTask("Read stable git metadata");
+    const before = getTask(core.db, task.id);
+    await core.services.git.refresh(task.id);
+    expect(getTask(core.db, task.id)).toEqual(before);
+  });
+
   test("the status follows the branch, and a push sends it to origin", async () => {
     const { task, worktree } = await startedTask("Add a health check");
     expect(task.git).toEqual({

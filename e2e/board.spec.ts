@@ -409,11 +409,15 @@ test.describe("board", () => {
     expect(scrolls).toBe(false);
   });
 
-  test("on a phone the columns keep a readable width and the board scrolls sideways", async ({
+  test("on a phone the selected column keeps a readable width without sideways scrolling", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openApp(page, "/board", { state: fresh() });
+    await expect(page.getByRole("radio", { name: /^Needs you/ })).toBeChecked();
+    await page.getByRole("radio", { name: /^To do/ }).click();
+    await expect(page.getByRole("radio", { name: /^To do/ })).toBeChecked();
+    await expect(page.locator("section[data-board-column]:visible")).toHaveCount(1);
     const todo = column(page, "todo");
     await expect(todo.getByText("Draft the Q3 roadmap")).toBeVisible();
     const width = await todo.evaluate((el) => el.getBoundingClientRect().width);
@@ -421,7 +425,7 @@ test.describe("board", () => {
     const scrolls = await page
       .getByTestId("board")
       .evaluate((board) => board.scrollWidth > board.clientWidth);
-    expect(scrolls).toBe(true);
+    expect(scrolls).toBe(false);
   });
 
   test("while the state loads: five column placeholders, no 'No project'", async ({ page }) => {
@@ -826,7 +830,9 @@ test("review 8: the working Board hover keeps its original content and right pla
       .join("\n"),
   );
   await expect(hover.locator("dt").first()).toHaveText("Project");
-  await shoot(page, "board-hover-regression", undefined, () =>
-    page.locator(`a[data-task-card="${task.id}"]`).hover(),
-  );
+  await shoot(page, "board-hover-regression", undefined, async () => {
+    if (page.viewportSize()?.width === 390)
+      await page.getByRole("radio", { name: /^Working/ }).click();
+    await page.locator(`a[data-task-card="${task.id}"]`).hover();
+  });
 });

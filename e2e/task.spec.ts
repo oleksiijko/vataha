@@ -183,38 +183,47 @@ test.describe("task page: requests", () => {
     await expect.poll(() => answer).toEqual({ optionId: "never" });
   });
 
-  test("a question is answered with an option or in the composer", async ({ page }) => {
-    const item = itemFactory(Date.now());
-    const items: Item[] = [
-      item("user_message", { text: "Export the audit log.", queued: false }),
-      item("question", {
-        requestId: "req-format",
-        text: "Which date format should the export use?",
-        options: ["ISO 8601", "The user's locale"],
-        status: "pending",
-        answer: null,
-        agentWaiting: true,
-      }),
-    ];
-    const answers: unknown[] = [];
-    await page.route("**/api/questions/req-format/answer", async (route) => {
-      answers.push(route.request().postDataJSON());
-      await route.fulfill({ json: { ok: true } });
+  for (const method of ["text", "option"] as const) {
+    test(`a question is answered with ${method}`, async ({ page }) => {
+      const item = itemFactory(Date.now());
+      const items: Item[] = [
+        item("user_message", { text: "Export the audit log.", queued: false }),
+        item("question", {
+          requestId: "req-format",
+          text: "Which date format should the export use?",
+          options: ["ISO 8601", "The user's locale"],
+          status: "pending",
+          answer: null,
+          agentWaiting: true,
+        }),
+      ];
+      const answers: unknown[] = [];
+      await page.route("**/api/questions/req-format/answer", async (route) => {
+        answers.push(route.request().postDataJSON());
+        await route.fulfill({ json: { ok: true } });
+      });
+      await openTask(page, {
+        task: {
+          status: "needs_you",
+          attention: { kind: "question", detail: "Which date format?" },
+        },
+        items,
+      });
+      if (method === "text") {
+        const box = page.getByRole("textbox", { name: "Your answer" });
+        await box.fill("ISO, with the time zone");
+        await box.press("Enter");
+        await expect.poll(() => answers).toEqual([{ answer: "ISO, with the time zone" }]);
+      } else {
+        await page
+          .getByTestId("request-card")
+          .getByRole("button", { name: /ISO 8601/ })
+          .click();
+        await expect.poll(() => answers).toEqual([{ answer: "ISO 8601" }]);
+      }
+      await expect(page.getByTestId("request-card").getByRole("button").first()).toBeDisabled();
     });
-    await openTask(page, {
-      task: { status: "needs_you", attention: { kind: "question", detail: "Which date format?" } },
-      items,
-    });
-    const box = page.getByPlaceholder("Answer the question above");
-    await box.fill("ISO, with the time zone");
-    await box.press("Enter");
-    await expect.poll(() => answers).toEqual([{ answer: "ISO, with the time zone" }]);
-    await page
-      .getByTestId("request-card")
-      .getByRole("button", { name: /ISO 8601/ })
-      .click();
-    await expect.poll(() => answers.length).toBe(2);
-  });
+  }
 });
 
 test("a question the agent stopped waiting for says so, and Stop stays offered", async ({

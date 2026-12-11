@@ -5,6 +5,7 @@ import { nameIdentity } from "@shared/names";
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { skillEngine } from "@shared/agent-skills";
 import type { ProjectSettings } from "@shared/config";
 import { rulesCannotStop } from "@shared/config-display";
@@ -249,7 +250,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         detail === CHECKS_COULD_NOT_RUN || Object.values(FAILED_DETAIL).includes(detail);
       next.attention = { kind: "failed", detail: knownDetail ? detail : failureSummary(detail) };
     }
-    const unchanged = JSON.stringify(next) === JSON.stringify(current);
+    const unchanged = isDeepStrictEqual(next, current);
     if (unchanged && !options.force && !options.check) return current;
     next.updatedAt = Date.now();
     const row = taskToRow(next);

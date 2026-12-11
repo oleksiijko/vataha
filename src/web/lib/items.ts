@@ -110,6 +110,9 @@ export function useSessionItems({ taskId, fetchPage }: SessionItemsOptions) {
   const query = useQuery({
     queryKey,
     enabled: watchedTask === taskId,
+    // A watch acknowledgement enables an already mounted query; refetchOnMount alone
+    // does not refresh cached history when the chat was closed during new output.
+    staleTime: 0,
     // Items already share by id. Query's positional sharing clones shifted rows on prepend.
     structuralSharing: false,
     queryFn: async ({ signal }) => {

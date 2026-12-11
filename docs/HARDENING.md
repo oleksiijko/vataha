@@ -224,3 +224,68 @@ The temporary importing wrapper and config were removed after measurement.
 Local adversarial, code-simplifier, code-humanizer and ponytail-review passes covered
 the resolutions and connected callers. An external engine review was not run because
 only fake engines are authorized. Windows, Linux and other browsers remain unverified.
+
+## Release integration test phase — 2026-12-11
+
+Tested `stream/release` on macOS with the installed Chromium, production UI,
+fake engines, disposable data and base port 4851. Playwright retries were zero.
+
+Product corrections:
+
+- Task writes compared JSON strings. Composer's new Git fields arrived in a
+  different key order from the parsed database snapshot, so unchanged reads
+  advanced task/assembly revisions and refused agent takeover and Resume.
+  Node's `isDeepStrictEqual` now compares values. The real-Git regression failed
+  first, then passed; real metadata changes still invalidate consent.
+- The watch-before-read query mounted disabled and inherited infinite freshness.
+  Enabling it did not fetch a cached empty conversation on reopening Floor's
+  task sheet. Task history is now stale when enabled; the existing permission
+  and failed-refresh/unread browser scenarios cover both paths.
+- A background state refresh replaced the flow-template Retry button with a
+  skeleton while it had focus. The last error now stays until a successful
+  read; explicit retry uses `readAgain`. A held refresh reproduces the focus
+  loss and asserts focus during and after the failed refresh, then Enter loads
+  the Agent choices.
+
+Test corrections follow deliberate product changes:
+
+- Phone Board, Assembly screenshots, Board hover, delete dialogs and history
+  select the desired status instead of expecting every column or sideways scroll.
+- Room removal stays absent until supported by the core; note readers have one
+  wrapping title; mobile Composer opens Details from More actions.
+- Connection tests confirm discarding an edited draft. Question text and option
+  answers use separate pending questions and assert controls disable after success.
+- The failed-history fixture sends the new `task.event` envelope.
+- The assembly deletion fixture waits for the card's first Git snapshot before
+  capturing consent. The snapshot legitimately changes the assembly revision.
+
+Verification and retained logs (all under `/tmp/vataha-release-`):
+
+- `check.log`: 1457 pass, 1 skip, 2 fail. This was the single full check run;
+  it includes the failing-first Git regression added while the run was active.
+  `core-final.log`: all 128 task, Git-route and assembly-route tests passed
+  after the fixes. `items.log`: all 6 item-query tests passed. Final typecheck
+  and lint passed; the rebuilt production bundle passed.
+- `e2e-initial.log`: 453 passed, 20 failed, 25 not run. Affected reruns fixed
+  the failures and exercised the previously skipped cases.
+- `e2e-final.log`: the one final full run ended with 497 passed and 2 failed.
+  It exposed the flow focus race above. A targeted runner was mistakenly
+  started before the final runner exited; although its port check refused
+  startup, it cleared shared trace artifacts and broke the last Floor test's
+  teardown. That Floor test passed separately (`final-fixes.log`), and the
+  corrected flow regression passed (`flow-final.log`). Subsequent runners
+  used separate output folders. Its controlled refresh fixture also waits for
+  the held route handler before removing routes, avoiding a route-already-handled
+  cleanup error. No third full suite was run.
+- `long-chat.log`: five of five 2,000-item chat runs passed at 4× CPU throttling,
+  one worker, zero retries, with no long animation frames in the measured phases.
+- `crash-sweep.log`: the standalone post-fix sweep passed all 8 tests and
+  recovered all 140 persisted checkpoints (1420 assertions, 175.83 seconds).
+- Screenshots cover the views in both themes at 1440 and 390 px (also 1024 where
+  specified), in `.crew/shots/release/`; 1166 PNGs were captured. Representative
+  Assembly, Composer, Rooms, Floor-sheet and flow-error views were visually inspected.
+
+No timeout was raised, test retry added or assertion weakened. Local
+code-simplifier, code-humanizer, ponytail-review and adversarial passes covered
+all changes. Independent engine review was excluded by the no-real-engines
+rule. Native Windows/Linux, other browsers and real engines remain unverified.

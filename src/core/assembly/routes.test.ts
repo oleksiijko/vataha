@@ -658,6 +658,8 @@ for (const action of ["delete", "archive", "refused delete"] as const) {
     writeFiles(task.worktreePath, { "new.ts": "new\n" });
     await commitAll(task.worktreePath, "New work");
     await h.core.services.git.refresh(partId);
+    // The first card Git read is real metadata, so settle it before reviewing consent.
+    await h.core.services.git.refresh(assembly.taskId);
     await h.core.services.assemblies.land(assembly.taskId, partId, {
       expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
       expectedTip: h.core.services.assemblies.get(assembly.taskId).verifiedTip,

@@ -234,6 +234,7 @@ for (const theme of THEMES) {
             : route.fallback(),
         );
         const card = page.getByTestId("task-card").filter({ hasText: "Write onboarding copy" });
+        if (size.width === 390) await page.getByRole("radio", { name: /^Review/ }).click();
         await card.focus();
         await page.keyboard.press("Delete");
         await shot(page, "delete-confirm");
