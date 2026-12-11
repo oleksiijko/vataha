@@ -256,7 +256,7 @@ test("a message sent during a turn is queued, then goes out", async ({ page, req
   await expect(agentText(page, "First turn done")).toBeVisible();
 });
 
-test("a message sent while the task starts goes out when the first turn begins", async ({
+test("a message composed while starting is saved until explicitly sent", async ({
   page,
   request,
 }) => {
@@ -264,29 +264,21 @@ test("a message sent while the task starts goes out when the first turn begins",
     request,
     slow,
     "reply: First turn\ndelay: 1500\nreply: end",
-    "Send while starting",
+    "Save while starting",
   );
   await openApp(page, `/tasks/${task.id}`, { sample: false });
   await header(page).getByRole("button", { name: "Start", exact: true }).click();
   await expect(header(page).getByText("Working")).toBeVisible();
-  const box = page.getByRole("textbox", { name: "Message" });
+  const box = page.getByRole("combobox", { name: "Message", exact: true });
   await box.fill("reply: typed while starting");
   await box.press("Enter");
-  const pending = page.getByText("Sends when the task starts");
-  await expect(pending).toBeVisible();
-  await expect(box).toHaveValue("reply: typed while starting");
-  // Cancel keeps the text; Enter arms it again.
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(pending).toHaveCount(0);
-  await expect(box).toHaveValue("reply: typed while starting");
-  await box.press("Enter");
-  await expect(pending).toBeVisible();
-
-  await expect(agentText(page, "First turn")).toBeVisible({ timeout: 20_000 });
-  await expect(userBubble(page, "reply: typed while starting")).toBeVisible();
-  await expect(agentText(page, "typed while starting")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("saved-message")).toContainText("typed while starting");
   await expect(box).toHaveValue("");
-  await expect(pending).toHaveCount(0);
+  await expect(agentText(page, "First turn")).toBeVisible({ timeout: 20_000 });
+  await expect(userBubble(page, "reply: typed while starting")).toHaveCount(0);
+  await page.getByRole("button", { name: "Send saved message now" }).click();
+  await expect(agentText(page, "typed while starting")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("saved-message")).toHaveCount(0);
 });
 
 test("a task whose agent was deleted chooses another one", async ({ page, request }) => {
@@ -344,7 +336,7 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
   await expect(agentText(page, "Old agent answer.")).toHaveCount(1);
   await page.getByRole("button", { name: "Agent", exact: true }).click();
   await page.getByRole("button", { name: new RegExp(`^${agent.name}`) }).click();
-  const box = page.getByRole("textbox", { name: "Message" });
+  const box = page.getByRole("combobox", { name: "Message" });
   await box.fill("echo-session");
   await box.press("Enter");
 

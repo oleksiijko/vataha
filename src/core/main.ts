@@ -351,7 +351,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       }),
       ...agentRoutes({ db, bus, engines }),
       ...settingsRoutes({ db }),
-      ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
+      ...taskRoutes({ db, bus, tasks: taskRuntime, pageItems }),
       ...assemblyRoutes({ db, assemblies: assemblyService }),
       ...gitRoutes({ git }),
       ...roomRoutes({ rooms: roomService }),

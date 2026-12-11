@@ -1,5 +1,10 @@
 // /api/tasks/** (docs/ARCHITECTURE.md, section 12).
 
+import {
+  referenceCheckSchema,
+  savedMessageActionSchema,
+  taskMessageSchema,
+} from "@shared/composer";
 import { continueTaskSchema } from "@shared/config";
 import {
   deleteTaskQuerySchema,
@@ -7,26 +12,30 @@ import {
   itemsQuerySchema,
   newTaskSchema,
   refreshTaskLaunchSchema,
-  sendMessageSchema,
   type Task,
   taskPatchSchema,
   taskSearchQuerySchema,
   taskSeenSchema,
 } from "@shared/contracts";
 import { revisionInputSchema } from "@shared/revision";
+import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import { getTask, listTaskSessionIds, listTasks } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
 import type { ItemPager } from "../sessions/types";
+import { listReferenceFiles, referenceScope, resolveReference } from "../workspaces/references";
 import { searchTaskHistory, taskItemContext } from "./history";
+import { createSavedMessages } from "./saved-messages";
 import type { TaskRuntime } from "./types";
 
 export function taskRoutes(deps: {
   db: Db;
+  bus: Bus;
   tasks: TaskRuntime;
   pageItems: ItemPager;
 }): RouteModule {
   const { db, tasks } = deps;
+  const saved = createSavedMessages(db, deps.bus, tasks.send);
   const current = (id: string | undefined): Task => {
     const task = id ? getTask(db, id) : null;
     if (!task) throw new HttpError(404, "No such task.");
@@ -36,6 +45,45 @@ export function taskRoutes(deps: {
   const inBackground = (done: Promise<void>) => done.catch(() => {});
 
   return [
+    {
+      method: "GET",
+      path: "/api/tasks/:id/saved-messages",
+      handler: ({ params }) => json(saved.read(current(params.id).id)),
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/saved-messages",
+      waits: true,
+      handler: async ({ req, params }) =>
+        json(
+          await saved.write(current(params.id).id, await readBody(req, savedMessageActionSchema)),
+        ),
+    },
+    {
+      method: "GET",
+      path: "/api/tasks/:id/reference-files",
+      handler: async ({ params }) =>
+        json(await listReferenceFiles(await referenceScope(db, current(params.id)))),
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/reference-check",
+      handler: async ({ req, params }) => {
+        const task = current(params.id);
+        const { paths } = await readBody(req, referenceCheckSchema);
+        const scope = await referenceScope(db, task);
+        const listed = scope.ref ? await listReferenceFiles(scope) : null;
+        const valid = paths.filter((path) =>
+          listed
+            ? listed.paths.includes(path) || listed.paths.includes(`${path}/`)
+            : resolveReference(scope.dir, path) !== null,
+        );
+        return json({
+          valid,
+          unresolved: paths.filter((path) => !valid.includes(path) && !listed?.truncated),
+        });
+      },
+    },
     {
       method: "GET",
       path: "/api/tasks/:id/search",
@@ -146,8 +194,8 @@ export function taskRoutes(deps: {
       path: "/api/tasks/:id/send",
       handler: async ({ req, params }) => {
         const id = current(params.id).id;
-        const { text } = await readBody(req, sendMessageSchema);
-        await tasks.send(id, text);
+        const { text, expectedRevision } = await readBody(req, taskMessageSchema);
+        await tasks.send(id, text, expectedRevision);
         return json(current(id));
       },
     },

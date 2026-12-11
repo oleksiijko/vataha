@@ -1,7 +1,7 @@
-import type { Agent, ChangedFile, Changes, Engine, Item, Project, Task } from "@shared/contracts";
+import type { Agent, Changes, Engine, Item, Project, Task } from "@shared/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckIcon, ChevronRightIcon, CircleAlertIcon, RefreshCwIcon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { CheckIcon, CircleAlertIcon, RefreshCwIcon } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api } from "@/lib/api";
 import { useRoom } from "@/lib/data";
@@ -18,8 +18,7 @@ import { Skeleton } from "@/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/ui/tabs";
 import type { TaskActions } from "./actions";
 import { senderName } from "./blocks";
-import { DiffView } from "./DiffView";
-import { parseFileDiff, splitDiffByFile } from "./diff";
+import { DiffReview } from "./DiffReview";
 import { GitSection } from "./GitSection";
 import { TaskLaunchDetails } from "./TaskLaunchDetails";
 import { type CheckRound, checkRounds, checksCouldNotRun } from "./transcript";
@@ -55,11 +54,15 @@ export function Inspector({
   actions,
   onOpenPullRequest,
 }: InspectorProps) {
+  const [changesFingerprint, setChangesFingerprint] = useState("");
+  const reviewed = useCallback((changes: Changes | null) => {
+    if (changes) setChangesFingerprint(changes.diff);
+  }, []);
   return (
     <Tabs
       value={tab}
       onValueChange={(value) => onTabChange(value as InspectorTab)}
-      className="flex min-h-0 flex-1 flex-col"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <TabsList aria-label="Task details" className="shrink-0 px-4">
         <TabsTrigger value="changes">Changes</TabsTrigger>
@@ -67,12 +70,17 @@ export function Inspector({
         <TabsTrigger value="details">Details</TabsTrigger>
         {task.roomId && <TabsTrigger value="room">Room</TabsTrigger>}
       </TabsList>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         <TabsContent value="changes" className="flex flex-col gap-4 p-4">
           {task.branch && (
-            <GitSection task={task} actions={actions} onOpenPullRequest={onOpenPullRequest} />
+            <GitSection
+              task={task}
+              actions={actions}
+              onOpenPullRequest={onOpenPullRequest}
+              changesFingerprint={changesFingerprint}
+            />
           )}
-          <ChangesTab task={task} />
+          <ChangesTab task={task} onReviewChange={reviewed} />
         </TabsContent>
         <TabsContent value="checks" className="p-4">
           <ChecksTab task={task} project={project} items={items} partial={partial} />
@@ -91,14 +99,6 @@ export function Inspector({
 }
 
 // ─── Changes ─────────────────────────────────────────────────────────────────────────────
-
-const STATUS_LETTER: Record<ChangedFile["status"], { letter: string; word: string; tone: string }> =
-  {
-    added: { letter: "A", word: "Added", tone: "text-success-foreground" },
-    modified: { letter: "M", word: "Modified", tone: "text-info-foreground" },
-    deleted: { letter: "D", word: "Deleted", tone: "text-danger-foreground" },
-    renamed: { letter: "R", word: "Renamed", tone: "text-muted-foreground" },
-  };
 
 export function ChangesTab({
   task,
@@ -125,12 +125,6 @@ export function ChangesTab({
   useEffect(() => {
     onReviewChange?.(query.isFetching || query.error ? null : (query.data ?? null));
   }, [query.data, query.isFetching, query.error, onReviewChange]);
-
-  const sections = useMemo(
-    () =>
-      query.data ? splitDiffByFile(query.data.diff, query.data.files) : new Map<string, string>(),
-    [query.data],
-  );
 
   if (query.isLoading) {
     return (
@@ -201,96 +195,7 @@ export function ChangesTab({
           <RefreshCwIcon />
         </IconButton>
       </div>
-      <ul className="flex flex-col gap-1">
-        {changes.files.map((file) => (
-          <li key={file.path}>
-            <FileRow
-              file={file}
-              section={sections.get(file.path) ?? null}
-              initiallyOpen={file.path === requestedFile}
-            />
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-function FileRow({
-  file,
-  section,
-  initiallyOpen,
-}: {
-  file: ChangedFile;
-  section: string | null;
-  initiallyOpen: boolean;
-}) {
-  const [open, setOpen] = useState(initiallyOpen);
-  const row = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (initiallyOpen) row.current?.scrollIntoView({ block: "nearest" });
-  }, [initiallyOpen]);
-  const id = useId();
-  const rows = useMemo(() => (open && section ? parseFileDiff(section) : []), [open, section]);
-  const status = STATUS_LETTER[file.status];
-  const slash = file.path.lastIndexOf("/");
-  return (
-    <div ref={row} className="overflow-hidden rounded-md border border-border">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => setOpen((v) => !v)}
-        title={file.oldPath ? `${file.oldPath} → ${file.path}` : undefined}
-        className="flex h-8 w-full min-w-0 items-center gap-2 px-2 text-left text-ui hover:bg-accent"
-      >
-        <ChevronRightIcon
-          aria-hidden
-          className={cn(
-            "size-4 shrink-0 text-muted-foreground transition-transform",
-            open && "rotate-90",
-          )}
-        />
-        <span aria-hidden className={cn("w-3 shrink-0 font-mono text-meta", status.tone)}>
-          {status.letter}
-        </span>
-        <span className="sr-only">{status.word}:</span>
-        <Truncated className="min-w-0">
-          {slash >= 0 && (
-            <span className="text-muted-foreground">{file.path.slice(0, slash + 1)}</span>
-          )}
-          {file.path.slice(slash + 1)}
-        </Truncated>
-        <span className="ml-auto shrink-0 font-mono text-meta">
-          {file.binary ? (
-            <span className="text-muted-foreground">binary</span>
-          ) : (
-            <>
-              <span className="text-success-foreground">+{file.added}</span>{" "}
-              <span className="text-danger-foreground">−{file.removed}</span>
-            </>
-          )}
-        </span>
-      </button>
-      {open && (
-        <div id={id} className="border-t border-border">
-          {file.binary ? (
-            <p className="p-3 text-meta text-muted-foreground">
-              A binary file; its contents are not shown.
-            </p>
-          ) : rows.length === 0 ? (
-            <p className="p-3 text-meta text-muted-foreground">
-              {file.status === "renamed" ? "Renamed without changes." : "No line changes to show."}
-            </p>
-          ) : (
-            <DiffView
-              rows={rows}
-              label={`Changes to ${file.path}`}
-              className="max-h-[60vh] overflow-y-auto"
-            />
-          )}
-        </div>
-      )}
+      <DiffReview task={task} changes={changes} requestedFile={requestedFile} />
     </div>
   );
 }

@@ -45,7 +45,7 @@ import {
 import { z } from "zod";
 import { periodOf, projectMetrics } from "./advisor/metrics";
 import { DAY, HOUR, MINUTE, seeder } from "./advisor/test-kit";
-import { getTaskSession, listTaskEvents, listTurns } from "./db/rows";
+import { getTask, getTaskSession, listTaskEvents, listTurns } from "./db/rows";
 import { fakeEngine, fakeExecEngine } from "./engines/registry";
 import { createPermissionPolicy } from "./policy/policy";
 import { makeTempDir, startTestCore, type TestCore, untrustedFolder } from "./testing";
@@ -1340,7 +1340,11 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
       const warned = await run(project, codex);
       expect(await noticesOf(warned.id)).toEqual([warning]);
       // One notice: a later turn of the same session adds none.
-      await to.post(`/api/tasks/${warned.id}/send`, { text: "reply: again" }, 200);
+      await to.post(
+        `/api/tasks/${warned.id}/send`,
+        { text: "reply: again", expectedRevision: getTask(exec.db, warned.id)?.revision },
+        200,
+      );
       await eventually(async () => {
         const items = (await to.get<ItemsPage>(`/api/tasks/${warned.id}/items?limit=200`)).items;
         return items.some((i) => i.kind === "agent_message" && i.text === "again") || undefined;
@@ -1476,7 +1480,12 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
       expect(cardItems.map((i) => i.kind)).toEqual(["notice"]);
 
       // Opening or resuming: refused before any turn exists.
-      await to.request("POST", `/api/tasks/${cardId}/send`, { text: "hello" }, 409);
+      await to.request(
+        "POST",
+        `/api/tasks/${cardId}/send`,
+        { text: "hello", expectedRevision: getTask(first.db, cardId)?.revision },
+        409,
+      );
       await to.request("POST", `/api/tasks/${cardId}/continue`, undefined, 409);
       await expect(
         first.services.sessions.prompt(noticeSessionId, { text: "hello", origin: "user" }),

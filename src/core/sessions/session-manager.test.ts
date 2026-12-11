@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { BusEventFrame, Item, ItemOfKind, Session, Turn } from "@shared/contracts";
 import { newId, randomHex } from "@shared/ids";
+import { composeLaunchPrompt } from "@shared/launch-prompt";
 import { z } from "zod";
+import { seeder } from "../advisor/test-kit";
 import { type Bus, createBus } from "../bus";
 import { type Db, openDatabase } from "../db/db";
 import { getSession, getTurn, insertRow, listItems, listTurns, turnToRow } from "../db/rows";
@@ -159,6 +161,66 @@ describe("SessionManager", () => {
       expect(questions).toHaveLength(1);
       expect(questions[0]?.options).toEqual(["Resend message", "Discard message"]);
       expect(questions[0]?.text).toContain(inputs[0] ?? "");
+    } finally {
+      gate.resolve();
+      sending.mockRestore();
+    }
+  });
+
+  test("held launch expands references once and replays the persisted skills and text", async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      beforeTurn: async () => {
+        await gate.promise;
+        return "Assembly context";
+      },
+    });
+    const seed = seeder(h.db);
+    const cwd = tempDir();
+    const task = seed.task(seed.project({ path: cwd }), null);
+    const session = h.create({ taskId: task.id, cwd, preamble: "Workspace rules" });
+    const input = composeLaunchPrompt(
+      { instructions: "Keep changes small.", skills: ["review"] },
+      "Read @late.ts and @missing.ts",
+    );
+    const received: string[][] = [];
+    const sending = spyOn(AcpSession.prototype, "prompt").mockImplementation(async (blocks) => {
+      received.push([...blocks]);
+      const row = h.db
+        .query<{ texts: string }, []>("SELECT texts FROM session_prompts WHERE state='sending'")
+        .get();
+      expect(JSON.parse(row?.texts ?? "null")).toEqual(blocks);
+      if (received.length === 1) throw new Error("Receipt was lost");
+      return { stopReason: "end_turn", usage: null };
+    });
+    try {
+      await h.sessions.prompt(session.id, { text: input, origin: "user" });
+      expect(received).toEqual([]);
+      writeFileSync(join(cwd, "late.ts"), "available at dispatch");
+      gate.resolve();
+      await until(() =>
+        ofKind(h.items(session.id), "question").some((item) => item.status === "pending"),
+      );
+      const expected = [
+        "Workspace rules",
+        `Assembly context\n\n${input.replace("@late.ts", join(cwd, "late.ts"))}`,
+      ];
+      expect(received).toEqual([expected]);
+      expect(expected.join("\n").match(/Skills to use for this task/g)).toHaveLength(1);
+      expect(ofKind(h.items(session.id), "user_message")[0]?.text).toBe(input);
+      rmSync(join(cwd, "late.ts"));
+      writeFileSync(join(cwd, "missing.ts"), "must stay unresolved on replay");
+      const restarted = await h.restart();
+      expect(restarted.recoverDispatches()).toEqual([]);
+      const review = ofKind(h.items(session.id), "question").find(
+        (item) => item.status === "pending",
+      );
+      if (!review) throw new Error("Missing delivery review");
+      expect(review.purpose).toBe("delivery_review");
+      restarted.answerQuestion(review.requestId, "Resend message");
+      await until(() => received.length === 2 && !restarted.isBusy(session.id));
+      expect(received).toEqual([expected, expected]);
+      expect(h.db.query("SELECT id FROM session_prompts").all()).toEqual([]);
     } finally {
       gate.resolve();
       sending.mockRestore();

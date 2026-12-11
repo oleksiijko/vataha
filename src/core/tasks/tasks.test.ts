@@ -562,6 +562,7 @@ describe("status", () => {
       status: "needs_you",
       attention: { kind: "permission", detail: "Allow: Run rm -rf build" },
     });
+    await expect(h.tasks.send(task.id, "Follow-up")).rejects.toThrow("pending request");
     h.sessions.question(session, { requestId: "q1", text: "Which database?", status: "pending" });
     // The oldest request stays on the card.
     expect(h.task(task.id).attention?.kind).toBe("permission");
@@ -570,6 +571,8 @@ describe("status", () => {
       status: "needs_you",
       attention: { kind: "question", detail: "Which database?" },
     });
+    await expect(h.tasks.send(task.id, "Follow-up")).rejects.toThrow("pending request");
+    expect(h.sessions.prompts).toHaveLength(1);
     h.sessions.question(session, { requestId: "q1", text: "Which database?", status: "answered" });
     expect(h.task(task.id)).toMatchObject({ status: "working", attention: null });
     expect(statusFlow(h, task.id)).toEqual([

@@ -43,6 +43,7 @@ import { SessionLostError, TurnFailedError } from "../engines/turn-failure";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import { bunChildArgs } from "../platform/bun-child";
+import { expandReferences } from "../workspaces/references";
 import type {
   CreateSessionInput,
   ItemPager,
@@ -837,6 +838,10 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       const text = prompt;
       const savedTexts = running.entry.texts;
       const engine = await ensureEngine(live);
+      const sentText =
+        savedTexts || live.session.taskId === null
+          ? text
+          : expandReferences(live.session.cwd, text);
       const preamble =
         !savedTexts && (live.sendPreamble || running.restorePreamble) && !running.cancelRequested
           ? await preambleOf(live, running, text)
@@ -845,7 +850,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         try {
           try {
             deps.engines.validateAccount(live.session.engineId);
-            const texts = savedTexts ?? (preamble ? [preamble, text] : [text]);
+            const texts = savedTexts ?? (preamble ? [preamble, sentText] : [sentText]);
             db.query(
               "UPDATE session_prompts SET state='sending',texts=?2 WHERE dispatch_id=?1",
             ).run(running.entry.dispatchId, JSON.stringify(texts));
@@ -863,7 +868,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
             });
             const again = savedTexts ? null : await preambleOf(live, running, text);
             deps.engines.validateAccount(live.session.engineId);
-            const texts = savedTexts ?? (again ? [again, text] : [text]);
+            const texts = savedTexts ?? (again ? [again, sentText] : [sentText]);
             running.entry.texts = texts;
             db.query("UPDATE session_prompts SET texts=?2 WHERE dispatch_id=?1").run(
               running.entry.dispatchId,

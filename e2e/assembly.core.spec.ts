@@ -172,7 +172,7 @@ fs.appendFileSync(${JSON.stringify(checks)}, JSON.stringify({ cwd: process.cwd()
     });
     for (const part of [a, b]) {
       await page.goto(`/tasks/${part.taskId}`);
-      const composer = page.getByRole("textbox", { name: "Message", exact: true });
+      const composer = page.getByRole("combobox", { name: "Message", exact: true });
       await composer.fill("Make the next scripted change.");
       await composer.press("Enter");
       await expect

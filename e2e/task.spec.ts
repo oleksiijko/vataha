@@ -125,7 +125,7 @@ test.describe("task page: every item kind", () => {
     await expect(inspector.getByRole("link", { name: "Open room" })).toBeVisible();
 
     // D toggles it; Escape leaves the composer so the shortcut works.
-    await page.getByRole("textbox", { name: "Message" }).focus();
+    await page.getByRole("combobox", { name: "Message" }).focus();
     await page.keyboard.press("Escape");
     await page.keyboard.press("d");
     await expect(inspector).toHaveCount(0);
@@ -174,7 +174,7 @@ test.describe("task page: requests", () => {
     const card = page.getByTestId("request-card");
     await expect(card).toContainText("Run the migration");
     await expect(card).toContainText("$ bun run migrate --env staging");
-    await expect(page.getByPlaceholder("Queue a message for when this turn ends")).toBeVisible();
+    await expect(page.getByPlaceholder("Write a message to save for later")).toBeVisible();
     // The header carries no second answer.
     await expect(header(page).getByRole("button", { name: "Continue", exact: true })).toHaveCount(
       0,
@@ -309,7 +309,7 @@ test.describe("task page: states", () => {
       task: { status: "todo", checks: null, branch: null, worktreePath: null, usage: null },
     });
     await expect(page.getByTestId("first-prompt")).toContainText("Start sends this to Ada.");
-    await expect(page.getByPlaceholder("Write a message for after the start")).toBeVisible();
+    await expect(page.getByPlaceholder("Write a message to save for later")).toBeVisible();
     await expect(page.getByRole("button", { name: "Send message" })).toHaveAttribute(
       "aria-disabled",
       "true",
@@ -401,7 +401,7 @@ test.describe("task page: states", () => {
     await expect(chat(page).getByText("Not sent")).toBeVisible();
     await expect(chat(page).getByRole("button", { name: "Create 2 items" })).toHaveCount(0);
     await expect(page.getByText("This task is archived. Its chat is read-only.")).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "Message" })).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "Message" })).toHaveCount(0);
     await expect(header(page).getByRole("button", { name: "Mark done", exact: true })).toHaveCount(
       0,
     );
@@ -665,7 +665,7 @@ test("each tab keeps its own draft across a reload", async ({ page, context }) =
   await openTask(page, { items: sampleTranscript(Date.now()) });
   const other = await context.newPage();
   await openTask(other, { items: sampleTranscript(Date.now()) });
-  const box = (p: Page) => p.getByRole("textbox", { name: "Message" });
+  const box = (p: Page) => p.getByRole("combobox", { name: "Message" });
   await box(page).fill("draft from tab A");
   await box(other).fill("x");
   await page.reload();

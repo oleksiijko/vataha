@@ -6,23 +6,26 @@ import {
   QUESTION_NOT_WAITING_NOTE,
   type Task,
 } from "@shared/contracts";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpIcon, ChevronRightIcon, ListChecksIcon, SquareIcon } from "lucide-react";
 import { type RefObject, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { insideLayer, isTyping } from "@/app/shortcuts";
 import { AgentPicker } from "@/features/agents/AgentPicker";
 import { api } from "@/lib/api";
-import { applyLocally, useAgents } from "@/lib/data";
+import { applyLocally, reloadAfterConflict, useAgents } from "@/lib/data";
 import { useGuardedAction } from "@/lib/guarded-action";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
-import { toastFailure } from "@/ui/failure";
+import { FailureMessage, toastFailure } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
 import { Kbd } from "@/ui/kbd";
 import { Truncated } from "@/ui/layout";
-import { useAutoGrow } from "@/ui/textarea";
 import type { TaskActions } from "./actions";
 import { PlanList } from "./blocks";
 import { browserStorage, loadDraft, saveDraft } from "./draft";
+import { ReferenceField } from "./ReferenceField";
+import { SavedMessages } from "./SavedMessages";
+import { messageSendReason, useSavedMessages } from "./saved-messages";
 import { STOP_SHORTCUT } from "./TaskHeader";
 import { TaskLaunchButton } from "./TaskLaunchDetails";
 import {
@@ -51,7 +54,7 @@ type ComposerProps = {
 
 /**
  * The docked request card and plan, then the message box. The box can always be typed in;
- * its placeholder says what sending does now, and a question turns sending into answering.
+ * its placeholder says whether Enter sends or saves. Questions have their own answer field.
  */
 export function Composer({
   handle,
@@ -66,15 +69,16 @@ export function Composer({
   onSent,
 }: ComposerProps) {
   const request = requests[0] ?? null;
-  const question = request?.kind === "question" ? request : null;
-  const deliveryReview = question?.purpose === "delivery_review";
   const archived = task.archivedAt !== null;
   const begun = items.some((item) => item.turnId !== null);
 
   if (archived) {
     return (
-      <div className="border-t border-border px-4 py-3 text-center text-ui text-muted-foreground">
-        This task is archived. Its chat is read-only.
+      <div className="border-t border-border px-4 py-3 text-ui">
+        <p className="text-center text-muted-foreground">
+          This task is archived. Its chat is read-only.
+        </p>
+        <SavedMessages task={task} />
       </div>
     );
   }
@@ -91,20 +95,22 @@ export function Composer({
             position={requests.length > 1 ? `1 of ${requests.length}` : null}
           />
         )}
-        {!deliveryReview && (
-          <MessageBox
-            handle={handle}
-            task={task}
-            agent={agent}
-            engine={engine}
-            question={question}
-            heldCount={heldCount}
-            begun={begun}
-            starting={task.status === "working" && !begun}
-            actions={actions}
-            onSent={onSent}
-          />
-        )}
+        <MessageBox
+          handle={handle}
+          task={task}
+          agent={agent}
+          engine={engine}
+          heldCount={heldCount}
+          begun={begun}
+          starting={task.status === "working" && !begun}
+          actions={actions}
+          onSent={onSent}
+        />
+        <SavedMessages
+          task={task}
+          onSent={onSent}
+          sendBlocked={!begun ? "Start the task first." : undefined}
+        />
       </div>
     </div>
   );
@@ -164,6 +170,7 @@ function RequestCard({
   items: Item[];
   position: string | null;
 }) {
+  const [answerText, setAnswerText] = useState("");
   const [answering, setAnswering] = useState<string | null>(null);
   const options =
     request.kind === "permission"
@@ -254,12 +261,36 @@ function RequestCard({
         </p>
       )}
       {request.kind === "question" && !deliveryReview && (
-        <p className="text-meta text-muted-foreground">
-          {options.length > 0
-            ? "Pick one, or type your own answer below."
-            : "Type your answer below."}
-          {!request.agentWaiting && ` ${QUESTION_NOT_WAITING_NOTE}`}
-        </p>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (answerText.trim()) void answer(answerText.trim());
+          }}
+          className="flex flex-col gap-2"
+        >
+          <textarea
+            aria-label="Your answer"
+            placeholder="Answer the question above"
+            value={answerText}
+            onChange={(event) => setAnswerText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                if (answerText.trim()) void answer(answerText.trim());
+              }
+            }}
+            className="min-h-16 rounded-md border border-border bg-surface p-2 text-body focus-visible:ring-2 focus-visible:ring-ring"
+          />
+          <Button type="submit" disabled={answering !== null || !answerText.trim()}>
+            Send answer
+          </Button>
+          <p className="text-meta text-muted-foreground">
+            {options.length > 0
+              ? "Pick one, or type your own answer below."
+              : "Type your answer below."}
+            {!request.agentWaiting && ` ${QUESTION_NOT_WAITING_NOTE}`}
+          </p>
+        </form>
       )}
     </section>
   );
@@ -287,29 +318,11 @@ function PermissionText({ permission, items }: { permission: Permission; items: 
 
 // ─── The message box ─────────────────────────────────────────────────────────────────────
 
-function placeholderFor(task: Task, question: boolean, starting: boolean): string {
-  if (question) return "Answer the question above";
-  if (task.status === "todo" || starting) return "Write a message for after the start";
-  if (task.status === "working" || task.attention?.kind === "permission") {
-    return "Queue a message for when this turn ends";
-  }
-  return "Message the agent";
-}
-
-/** Why the message cannot be sent now, or null. */
-function sendBlockedReason(task: Task, text: string): string | null {
-  if (task.status === "todo") return "Start the task first; this stays as a draft.";
-  if (task.kind === "flow") return "Messages go to the steps of a flow card, not the card.";
-  if (text.trim() === "") return "Type a message first.";
-  return null;
-}
-
 function MessageBox({
   handle,
   task,
   agent,
   engine,
-  question,
   heldCount,
   begun,
   starting,
@@ -320,7 +333,6 @@ function MessageBox({
   task: Task;
   agent: Agent | null;
   engine: Engine | null;
-  question: ItemOfKind<"question"> | null;
   heldCount: number;
   /** A turn has begun at some point. */
   begun: boolean;
@@ -329,16 +341,15 @@ function MessageBox({
   actions: TaskActions;
   onSent: () => void;
 }) {
+  const client = useQueryClient();
   const storage = browserStorage();
   const [text, setText] = useState(() => loadDraft(storage, task.id));
   const [sending, setSending] = useState(false);
-  // Sent while starting: goes out once the first turn begins (the core refuses it until then).
-  const [armed, setArmed] = useState(false);
+  const saved = useSavedMessages(task.id);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const latest = useRef(text);
   latest.current = text;
 
-  useAutoGrow(textareaRef, text);
   const hintId = useId();
 
   useImperativeHandle(handle, () => ({ focus: () => textareaRef.current?.focus() }), []);
@@ -348,10 +359,9 @@ function MessageBox({
   const update = (value: string) => {
     setText(value);
     saveDraft(storage, taskId, value);
-    if (value.trim() === "") setArmed(false);
   };
 
-  const blocked = question && text.trim() !== "" ? null : sendBlockedReason(task, text);
+  const blocked = messageSendReason(task) ?? (!begun ? "Start the task first." : null);
   const working = task.status === "working";
   const showStop = working && text.trim() === "";
 
@@ -361,33 +371,31 @@ function MessageBox({
     // Cleared at once so a slow core never invites a second send; restored on failure.
     update("");
     try {
-      if (question) await api.requests.answerQuestion(question.requestId, { answer: message });
-      else await api.tasks.send(taskId, { text: message });
+      await api.tasks.send(taskId, { text: message, expectedRevision: task.revision });
       onSent();
     } catch (error) {
       // Put the message back above anything typed while it was in flight.
       const typed = latest.current;
       update(typed.trim() === "" ? draft : `${draft}\n${typed}`);
-      toastFailure(question ? "Could not send the answer" : "Could not send the message", error);
+      await reloadAfterConflict(error, client, { queryKey: ["state"] });
+      toastFailure("Could not send the message", error);
     } finally {
       setSending(false);
     }
   };
 
+  const save = async () => {
+    if (!text.trim() || !saved.data || saved.busy || sending) return;
+    const draft = text;
+    if (await saved.write({ action: "add", text: draft, expectedRevision: saved.data.revision })) {
+      if (latest.current === draft) update("");
+    }
+  };
   const send = () => {
-    if (blocked || sending) return;
-    if (starting && !question) setArmed(true);
+    if (sending || saved.busy || !text.trim()) return;
+    if (blocked || starting) void save();
     else void deliver(text);
   };
-
-  // Once the first turn begins, the armed text goes out as it is then. A start that ends
-  // without a turn (failed, stopped) leaves the text in the box, unsent.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: fires on the start ending; the text is read as it is then
-  useEffect(() => {
-    if (!armed || starting) return;
-    setArmed(false);
-    if (begun) void deliver(latest.current);
-  }, [armed, starting, begun]);
 
   const hint =
     heldCount > 0
@@ -405,39 +413,36 @@ function MessageBox({
           {hint}
         </p>
       )}
-      {armed && (
-        <div className="flex items-center gap-2 px-3 pt-2 text-meta text-muted-foreground">
-          <span role="status">Sends when the task starts</span>
-          <Button variant="ghost" size="sm" onClick={() => setArmed(false)}>
-            Cancel
-          </Button>
+      <ReferenceField
+        task={task}
+        inputRef={textareaRef}
+        value={text}
+        onChange={update}
+        placeholder={
+          blocked || starting
+            ? "Write a message to save for later"
+            : working
+              ? "Queue a message for when this turn ends"
+              : "Message the agent"
+        }
+        onSubmit={send}
+      />
+      {saved.failure && (
+        <div role="alert" className="px-3 py-2 text-meta text-danger-foreground">
+          <FailureMessage failure={saved.failure} />
         </div>
       )}
-      <label htmlFor={`${hintId}-input`} className="sr-only">
-        {question ? "Your answer" : "Message"}
-      </label>
-      <textarea
-        id={`${hintId}-input`}
-        ref={textareaRef}
-        value={text}
-        rows={1}
-        placeholder={placeholderFor(task, question !== null, starting)}
-        aria-describedby={hint ? hintId : undefined}
-        onChange={(event) => update(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.currentTarget.blur();
-            return;
-          }
-          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          send();
-        }}
-        className="field-sizing-content max-h-[calc(8lh+1rem)] min-h-[calc(1lh+1rem)] w-full resize-none bg-transparent px-3 py-2 text-body outline-none placeholder:text-muted-foreground"
-      />
       <div className="flex items-center gap-1 px-2 pb-2">
         <ComposerChoices task={task} agent={agent} engine={engine} />
         <div className="ml-auto flex items-center gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!text.trim() || sending || saved.busy || !saved.data}
+            onClick={() => void save()}
+          >
+            Save for later
+          </Button>
           {showStop ? (
             <IconButton
               label="Stop the agent"
@@ -451,14 +456,23 @@ function MessageBox({
             </IconButton>
           ) : (
             <IconButton
-              label={question ? "Send answer" : working ? "Queue message" : "Send message"}
+              label={working ? "Queue message" : "Send message"}
               shortcut="Enter"
               variant={blocked ? "ghost" : "default"}
               className={cn(
                 "rounded-full",
                 !blocked && "text-primary-foreground hover:text-primary-foreground",
               )}
-              disabledReason={sending ? "Sending…" : (blocked ?? undefined)}
+              disabledReason={
+                sending
+                  ? "Sending…"
+                  : (blocked ??
+                    (starting
+                      ? "The task is starting."
+                      : !text.trim()
+                        ? "Type a message first."
+                        : undefined))
+              }
               onClick={send}
             >
               <ArrowUpIcon />

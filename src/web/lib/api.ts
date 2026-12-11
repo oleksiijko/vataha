@@ -1,4 +1,11 @@
 import {
+  referenceFilesSchema,
+  referenceResultSchema,
+  type SavedMessageAction,
+  savedMessagesSchema,
+  type TaskMessage,
+} from "@shared/composer";
+import {
   type ConfigDecision,
   configReviewSchema,
   type ExportSelection,
@@ -413,6 +420,17 @@ export const api = {
   },
 
   tasks: {
+    savedMessages: (taskId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/saved-messages`, savedMessagesSchema, { signal }),
+    writeSavedMessage: (taskId: string, body: SavedMessageAction) =>
+      request("POST", `/api/tasks/${id(taskId)}/saved-messages`, savedMessagesSchema, { body }),
+    referenceFiles: (taskId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/reference-files`, referenceFilesSchema, { signal }),
+    checkReferences: (taskId: string, paths: string[], signal?: AbortSignal) =>
+      request("POST", `/api/tasks/${id(taskId)}/reference-check`, referenceResultSchema, {
+        body: { paths },
+        signal,
+      }),
     search: (taskId: string, query: string, before: number | undefined, signal?: AbortSignal) => {
       const params = new URLSearchParams({ query });
       if (before !== undefined) params.set("before", String(before));
@@ -441,7 +459,7 @@ export const api = {
       ),
     start: (taskId: string) => taskAction(taskId, "start"),
     stop: (taskId: string) => taskAction(taskId, "stop"),
-    send: (taskId: string, body: SendMessage) => taskAction(taskId, "send", body),
+    send: (taskId: string, body: TaskMessage) => taskAction(taskId, "send", body),
     markDone: (taskId: string) => taskAction(taskId, "done"),
     archive: (taskId: string) => taskAction(taskId, "archive"),
     restore: (taskId: string, expectedRevision: number) =>

@@ -183,6 +183,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const removing = new Set<string>();
   const archiving = new Set<string>();
   const restoring = new Set<string>();
+  const userSends = new Set<string>();
   const refuseIfLifecycleBusy = (taskId: string) => {
     if (removing.has(taskId)) throw conflict("The task is being deleted.");
     if (archiving.has(taskId)) throw conflict("The task is being archived.");
@@ -1873,7 +1874,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       for (const id of ids) releaseSlots(id);
     },
 
-    send: (taskId, text) => deliver(taskId, { text, origin: "user" }),
+    send: async (taskId, text, expectedRevision) => {
+      const task = mustTask(taskId);
+      if (expectedRevision !== undefined) requireRevision(task.revision, expectedRevision);
+      if (userSends.has(taskId)) throw conflict("A message is being sent. Wait for it to finish.");
+      const pending = [
+        ...listPendingRequests(db, "permission"),
+        ...listPendingRequests(db, "question"),
+      ].some((item) => getSession(db, item.sessionId)?.taskId === taskId);
+      if (pending || task.attention?.kind === "permission" || task.attention?.kind === "question") {
+        throw conflict("Answer the pending request first. You can save this message for later.");
+      }
+      userSends.add(taskId);
+      try {
+        await deliver(taskId, { text, origin: "user" });
+        // Queuing can leave status unchanged. A consumed send revision must still advance.
+        if (getTask(db, taskId)) write(taskId, {}, { force: true });
+      } finally {
+        userSends.delete(taskId);
+      }
+    },
 
     wake: async (taskId, digest: WakeDigest) => {
       // A finished task is never woken by a room (section 9).

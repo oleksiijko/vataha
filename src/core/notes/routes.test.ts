@@ -1,3 +1,4 @@
+import { getTask } from "../db/rows";
 // Project notes through the HTTP API and the fake engine: what agents and the user can do,
 // and what a task's first prompt shows.
 
@@ -88,8 +89,11 @@ describe("project notes over HTTP", () => {
   const settled = (taskId: string) =>
     new Promise<TaskStatus>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("the task did not settle")), WAIT_MS);
+      let working = false;
       const off = core.bus.on("task.updated", ({ task: t }) => {
-        if (t.id !== taskId || (t.status !== "review" && t.status !== "needs_you")) return;
+        if (t.id !== taskId) return;
+        if (t.status === "working") working = true;
+        if (!working || (t.status !== "review" && t.status !== "needs_you")) return;
         clearTimeout(timer);
         off();
         resolve(t.status);
@@ -511,7 +515,10 @@ describe("project notes over HTTP", () => {
     const { taskId } = await runTaskItems(project, "echo-prompt", fresh);
     // The engine dies; the next prompt starts a new engine session that cannot load the old one.
     let done = settled(taskId);
-    await call("POST", `/api/tasks/${taskId}/send`, { text: "crash" });
+    await call("POST", `/api/tasks/${taskId}/send`, {
+      text: "crash",
+      expectedRevision: getTask(core.db, taskId)?.revision,
+    });
     await done;
     const uncertain = (await itemsOf(taskId)).find(
       (item) => item.kind === "question" && item.status === "pending",
@@ -521,7 +528,10 @@ describe("project notes over HTTP", () => {
     core.services.sessions.answerQuestion(uncertain.requestId, "Discard message");
     writeFiles(project.path, { "a.ts": "two\n" });
     done = settled(taskId);
-    await call("POST", `/api/tasks/${taskId}/send`, { text: "echo-prompt" });
+    await call("POST", `/api/tasks/${taskId}/send`, {
+      text: "echo-prompt",
+      expectedRevision: getTask(core.db, taskId)?.revision,
+    });
     await done;
     const sections = (await itemsOf(taskId)).flatMap((i) =>
       i.kind === "agent_message" && i.text.includes("project notes") ? [section(i.text)] : [],

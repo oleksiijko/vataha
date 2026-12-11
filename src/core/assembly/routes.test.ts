@@ -567,6 +567,7 @@ test("the real prompt queue holds during landing and carries contract changes wi
   });
   writeFiles(part.worktreePath, { "api.ts": "export const value = 1;\n" });
   const head = await commitAll(part.worktreePath, "API work");
+  await h.core.services.git.refresh(partId);
   await h.call("POST", `/api/assemblies/${assembly.taskId}/parts/${partId}/land`, {
     expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
     expectedTip: h.core.services.assemblies.get(assembly.taskId).verifiedTip,
@@ -577,7 +578,10 @@ test("the real prompt queue holds during landing and carries contract changes wi
     expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
     contract: "API owns routes and validation",
   });
-  await h.call("POST", `/api/tasks/${partId}/send`, { text: "echo-prompt" });
+  await h.call("POST", `/api/tasks/${partId}/send`, {
+    text: "echo-prompt",
+    expectedRevision: getTask(h.core.db, partId)?.revision,
+  });
   expect(
     listItems(h.core.db, session.id, { limit: 200 }).items.some(
       (i) => i.kind === "user_message" && i.queued,
@@ -591,7 +595,10 @@ test("the real prompt queue holds during landing and carries contract changes wi
   const wakes = h.core.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM room_wakes").get()?.n;
   expect(wakes).toBe(0);
   const seen = answers().length;
-  await h.call("POST", `/api/tasks/${partId}/send`, { text: "echo-prompt" });
+  await h.call("POST", `/api/tasks/${partId}/send`, {
+    text: "echo-prompt",
+    expectedRevision: getTask(h.core.db, partId)?.revision,
+  });
   await until(() => answers().length > seen && getTask(h.core.db, partId)?.status === "review");
   expect(answers().at(-1)).not.toContain("contract for this change was updated");
 }, 20_000);
@@ -650,6 +657,7 @@ for (const action of ["delete", "archive", "refused delete"] as const) {
     });
     writeFiles(task.worktreePath, { "new.ts": "new\n" });
     await commitAll(task.worktreePath, "New work");
+    await h.core.services.git.refresh(partId);
     await h.core.services.assemblies.land(assembly.taskId, partId, {
       expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
       expectedTip: h.core.services.assemblies.get(assembly.taskId).verifiedTip,

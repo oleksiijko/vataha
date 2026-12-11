@@ -121,6 +121,8 @@ describe("git status and push", () => {
     const { task, worktree } = await startedTask("Add a health check");
     expect(task.git).toEqual({
       state: "no_changes",
+      ahead: 0,
+      untracked: 0,
       uncommitted: 0,
       unpushed: 0,
       behind: 0,
@@ -210,8 +212,11 @@ describe("git status and push", () => {
 
 describe("commit", () => {
   test("sends the fixed instruction through the send path, queued while a turn runs", async () => {
-    const { task, sessionId } = await startedTask("Commit me");
-    await call("POST", `/api/tasks/${task.id}/send`, { text: "keep going" });
+    const { task, sessionId, worktree } = await startedTask("Commit me");
+    await call("POST", `/api/tasks/${task.id}/send`, {
+      text: "keep going",
+      expectedRevision: getTask(core.db, task.id)?.revision,
+    });
     const running = sessions.running(sessionId);
     expect(running).not.toBeNull();
     const res = await call<Task>("POST", `/api/tasks/${task.id}/commit`);
@@ -222,7 +227,13 @@ describe("commit", () => {
     });
     // The running turn goes on; the instruction waits for it.
     expect(sessions.running(sessionId)?.id).toBe(running?.id ?? "");
+    writeFiles(worktree, { "queued-turn.ts": "new file\n" });
     sessions.finish(sessionId, "completed");
+    await until(
+      () => (getTask(core.db, task.id)?.git?.untracked === 1 ? true : null),
+      "git refresh between queued turns",
+    );
+    expect(getTask(core.db, task.id)?.status).toBe("working");
     expect(sessions.running(sessionId)?.id).not.toBe(running?.id ?? "");
     expect(COMMIT_INSTRUCTION.toLowerCase()).not.toContain("vataha");
     expect(COMMIT_INSTRUCTION).toContain("never amend or rebase commits that were already pushed");

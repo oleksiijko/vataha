@@ -151,7 +151,12 @@ for (const theme of ["light", "dark"] as const)
       const card = page.getByTestId("request-card");
       await expect(card).toContainText("Review message delivery");
       await expect(card.getByRole("button")).toHaveCount(2);
-      await expect(page.getByRole("textbox")).toHaveCount(0);
+      await expect(card.getByRole("textbox")).toHaveCount(0);
+      await expect(page.getByRole("combobox", { name: "Message", exact: true })).toBeEditable();
+      await expect(page.getByRole("button", { name: "Send message", exact: true })).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
       await expect(card).not.toContainText("type your own answer");
       await expect(card).not.toContainText("sent to the agent");
       if (process.env.VATAHA_SHOTS) {

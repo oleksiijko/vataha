@@ -3,6 +3,7 @@ import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Agent, newProjectSchema, type Project, type Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
+import { getTask } from "../db/rows";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { makeRepo } from "../workspaces/test-repo";
 import { createFakeSessions, type FakeSessions } from "./fake-sessions";
@@ -251,9 +252,24 @@ describe("tasks", () => {
     }
     expect(session).not.toBe("");
 
-    expect((await call<Task>("POST", `/api/tasks/${id}/send`, { text: "and docs" })).status).toBe(
-      200,
-    );
+    const sendRevision = getTask(core.db, id)?.revision;
+    expect((await call("POST", `/api/tasks/${id}/send`, { text: "no revision" })).status).toBe(400);
+    expect(
+      (
+        await call<Task>("POST", `/api/tasks/${id}/send`, {
+          text: "and docs",
+          expectedRevision: sendRevision,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call("POST", `/api/tasks/${id}/send`, {
+          text: "duplicate",
+          expectedRevision: sendRevision,
+        })
+      ).status,
+    ).toBe(409);
     const page = await call<{ items: unknown[]; hasMore: boolean }>(
       "GET",
       `/api/tasks/${id}/items`,
@@ -317,7 +333,14 @@ describe("tasks", () => {
     });
     expect(hidden.status).toBe(400);
     expect(hidden.body.error).toContain("Remove the invisible character U+202E");
-    expect((await call("POST", `/api/tasks/${task.id}/send`, { text: "hi" })).status).toBe(409);
+    expect(
+      (
+        await call("POST", `/api/tasks/${task.id}/send`, {
+          text: "hi",
+          expectedRevision: task.revision,
+        })
+      ).status,
+    ).toBe(409);
     expect((await call("POST", `/api/tasks/${task.id}/stop`)).status).toBe(409);
     expect((await call("POST", `/api/tasks/${task.id}/continue`)).status).toBe(409);
     expect((await call("GET", `/api/tasks/${task.id}/items?limit=0`)).status).toBe(400);
