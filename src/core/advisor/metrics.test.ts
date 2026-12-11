@@ -571,7 +571,11 @@ setTimeout(() => {}, 60_000);
 `,
     );
     const exe = join(bin, process.platform === "win32" ? "git.exe" : "git");
-    const built = Bun.spawnSync([process.execPath, "build", "--compile", source, "--outfile", exe]);
+    // In `bin`: the compiler leaves a temporary file in its working folder.
+    const built = Bun.spawnSync(
+      [process.execPath, "build", "--compile", source, "--outfile", exe],
+      { cwd: bin },
+    );
     if (built.exitCode !== 0) throw new Error(built.stderr.toString());
     const logged = () =>
       readFileSync(log, "utf8")
