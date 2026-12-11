@@ -233,6 +233,7 @@ describe("create", () => {
     await expectHttp(h.create({ isolation: "worktree" }), 400);
     expect(await h.tasks.changes((await h.create()).id)).toEqual({
       comparable: false,
+      headSha: null,
       baseSha: null,
       files: [],
       diff: "",
@@ -613,6 +614,16 @@ describe("status", () => {
       status: "needs_you",
       attention: { kind: "failed", detail: "no such engine" },
     });
+  });
+
+  test("a restart respects work explicitly accepted after an interruption", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "interrupted");
+    h.tasks.markDone(task.id);
+    await h.restart();
+    expect(h.task(task.id)).toMatchObject({ status: "done", attention: null });
   });
 
   test("a restart turns running work and open requests into interruptions", async () => {

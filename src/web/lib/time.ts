@@ -25,10 +25,11 @@ export function relativeTime(at: number, now: number): string {
   return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-/** The current time, refreshed every `intervalMs`; one timer per component. */
-export function useNow(intervalMs = 15_000): number {
+/** The current time, refreshed every `intervalMs`; null freezes completed durations. */
+export function useNow(intervalMs: number | null = 15_000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    if (intervalMs === null) return;
     const timer = setInterval(() => setNow(Date.now()), intervalMs);
     return () => clearInterval(timer);
   }, [intervalMs]);

@@ -10,6 +10,7 @@ export const ROOM_ID = "rom000000001";
 const now = Date.now();
 
 export const ENGINE: Engine = {
+  revision: 1,
   id: "claude-code",
   label: "Claude Code",
   launch: { command: "claude-code-acp", args: [] },
@@ -71,6 +72,7 @@ export function baseTask(overrides: Partial<Task> = {}): Task {
 }
 
 export const CHANGES: Changes = {
+  headSha: "f".repeat(40),
   comparable: true,
   baseSha: "4f1c2d3e4f1c2d3e4f1c2d3e4f1c2d3e4f1c2d3e",
   files: [

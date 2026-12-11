@@ -4,7 +4,7 @@ import { InlineCode } from "@/ui/inline-code";
 
 type SectionHeaderProps = {
   title: string;
-  description: string;
+  description?: string;
   /** A `Hint` for the section's one unfamiliar word. */
   help?: React.ReactNode;
   /** The section's one primary action. */
@@ -23,7 +23,7 @@ export function SectionHeader({ title, description, help, action, id }: SectionH
           </h2>
           {help}
         </div>
-        <p className="text-ui text-muted-foreground">{description}</p>
+        {description && <p className="text-ui text-muted-foreground">{description}</p>}
       </div>
       {action}
     </div>

@@ -4,11 +4,17 @@ import { join } from "node:path";
 // A fixed folder, so importing the config creates none. The data folders are real paths
 // (the cores' VATAHA_DATA_DIR), built with node:path, so Windows gets backslashes.
 const root = "/nonexistent/vataha-e2e";
-process.env.VATAHA_E2E_DATA_DIR = root;
-process.env.VATAHA_E2E_PORT = "4900";
 
 test("each real-core group has its own core and never waits on another project", async () => {
-  const { default: config } = await import("../../playwright.config");
+  const previous = { root: process.env.VATAHA_E2E_DATA_DIR, port: process.env.VATAHA_E2E_PORT };
+  process.env.VATAHA_E2E_DATA_DIR = root;
+  process.env.VATAHA_E2E_PORT = "4900";
+  const { default: config } = await import("../../playwright.config").finally(() => {
+    if (previous.root === undefined) delete process.env.VATAHA_E2E_DATA_DIR;
+    else process.env.VATAHA_E2E_DATA_DIR = previous.root;
+    if (previous.port === undefined) delete process.env.VATAHA_E2E_PORT;
+    else process.env.VATAHA_E2E_PORT = previous.port;
+  });
   const projects = config.projects ?? [];
   for (const project of projects) expect(project.dependencies ?? []).toEqual([]);
   expect(
@@ -20,9 +26,10 @@ test("each real-core group has its own core and never waits on another project",
     ["core-rooms", "http://127.0.0.1:5200", join(root, "rooms")],
     ["core-agents", "http://127.0.0.1:5300", join(root, "agents")],
     ["core-settings", "http://127.0.0.1:5400", join(root, "settings")],
-    ["core-advisor", "http://127.0.0.1:5500", join(root, "advisor")],
-    ["core-git", "http://127.0.0.1:5600", join(root, "git")],
-    ["core-assembly", "http://127.0.0.1:5700", join(root, "assembly")],
+    ["core-flows", "http://127.0.0.1:5500", join(root, "flows")],
+    ["core-advisor", "http://127.0.0.1:5600", join(root, "advisor")],
+    ["core-git", "http://127.0.0.1:5700", join(root, "git")],
+    ["core-assembly", "http://127.0.0.1:5800", join(root, "assembly")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
@@ -35,9 +42,10 @@ test("each real-core group has its own core and never waits on another project",
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
   // Every core stays off the user's GitHub CLI; only the git specs exercise the fake API.
-  const github = "http://127.0.0.1:5800";
+  const github = "http://127.0.0.1:5900";
   expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
   expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual([
+    github,
     github,
     github,
     github,

@@ -27,12 +27,16 @@ import {
   type CustomEngineInput,
   changesSchema,
   dismissTipResultSchema,
+  type EngineAccountPatch,
   type EngineDriverInput,
   engineSchema,
   errorBodySchema,
   type FinishAssembly,
   type FlowPatch,
+  type FlowRunListQuery,
   finishPreviewSchema,
+  flowReplayPageSchema,
+  flowRunListSchema,
   flowRunSchema,
   flowRunViewSchema,
   flowSchema,
@@ -45,6 +49,7 @@ import {
   type NewAgent,
   type NewAssembly,
   type NewConnection,
+  type NewEngineAccount,
   type NewFlow,
   type NewProject,
   type NewPullRequest,
@@ -57,6 +62,7 @@ import {
   okSchema,
   type PauseRoom,
   type PermissionAnswer,
+  type PickFlow,
   type PostRoomMessage,
   type ProjectPatch,
   type ProposalAnswer,
@@ -80,6 +86,7 @@ import {
   type UpdateAssemblyBase,
   unsavedWorkSchema,
 } from "@shared/contracts";
+import { FLOW_REPLAY_PAGE_MAX } from "@shared/limits";
 import { z } from "zod";
 
 const TOKEN_KEY = "vataha.token";
@@ -358,8 +365,20 @@ export const api = {
       ),
     addCustom: (body: CustomEngineInput) =>
       request("POST", "/api/engines/custom", engineSchema, { body }),
-    removeCustom: (engineId: string) =>
-      request("DELETE", `/api/engines/custom/${id(engineId)}`, noContentSchema),
+    removeCustom: (engineId: string, expectedRevision: number) =>
+      request("DELETE", `/api/engines/custom/${id(engineId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
+    refreshModels: (engineId: string) =>
+      request("POST", `/api/engines/${id(engineId)}/models/refresh`, engineSchema),
+    addAccount: (body: NewEngineAccount) =>
+      request("POST", "/api/engines/accounts", engineSchema, { body }),
+    updateAccount: (engineId: string, body: EngineAccountPatch) =>
+      request("PATCH", `/api/engines/accounts/${id(engineId)}`, engineSchema, { body }),
+    removeAccount: (engineId: string, expectedRevision: number) =>
+      request("DELETE", `/api/engines/accounts/${id(engineId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
     /** Picks how Vataha runs the engine; only for one of `engine.drivers`. Answers the engine. */
     setDriver: (engineId: string, body: EngineDriverInput) =>
       request("PUT", `/api/engines/${id(engineId)}/driver`, engineSchema, { body }),
@@ -455,25 +474,52 @@ export const api = {
     resume: (roomId: string) => roomAction(roomId, "resume"),
   },
 
-  // Flows and the setup chat are Wave 2: their routes answer 404 until they land.
   flows: {
     list: (signal?: AbortSignal) => request("GET", "/api/flows", z.array(flowSchema), { signal }),
     create: (body: NewFlow) => request("POST", "/api/flows", flowSchema, { body }),
     update: (flowId: string, body: FlowPatch) =>
       request("PATCH", `/api/flows/${id(flowId)}`, flowSchema, { body }),
-    remove: (flowId: string) => request("DELETE", `/api/flows/${id(flowId)}`, noContentSchema),
+    remove: (flowId: string, expectedRevision: number) =>
+      request("DELETE", `/api/flows/${id(flowId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
     run: (flowId: string, body: RunFlow) =>
       request("POST", `/api/flows/${id(flowId)}/run`, flowRunSchema, { body }),
   },
 
   flowRuns: {
+    list: (query: Partial<FlowRunListQuery> = {}, signal?: AbortSignal) => {
+      const search = new URLSearchParams();
+      if (query.flowId) search.set("flowId", query.flowId);
+      if (query.before) search.set("before", query.before);
+      if (query.limit) search.set("limit", String(query.limit));
+      return request("GET", `/api/flow-runs?${search}`, flowRunListSchema, { signal });
+    },
+    replay: (runId: string, before?: string, signal?: AbortSignal) => {
+      const search = new URLSearchParams({ limit: String(FLOW_REPLAY_PAGE_MAX) });
+      if (before) search.set("before", before);
+      return request("GET", `/api/flow-runs/${id(runId)}/replay?${search}`, flowReplayPageSchema, {
+        signal,
+      });
+    },
+    pick: (runId: string, body: PickFlow) =>
+      request("POST", `/api/flow-runs/${id(runId)}/pick`, flowRunSchema, { body }),
     get: (runId: string, signal?: AbortSignal) =>
       request("GET", `/api/flow-runs/${id(runId)}`, flowRunViewSchema, { signal }),
-    approve: (runId: string, body: ApproveGate = {}) =>
-      ignore(request("POST", `/api/flow-runs/${id(runId)}/approve`, done, { body })),
-    retry: (runId: string) => ignore(request("POST", `/api/flow-runs/${id(runId)}/retry`, done)),
-    skip: (runId: string) => ignore(request("POST", `/api/flow-runs/${id(runId)}/skip`, done)),
-    stop: (runId: string) => ignore(request("POST", `/api/flow-runs/${id(runId)}/stop`, done)),
+    approve: (runId: string, body: ApproveGate) =>
+      request("POST", `/api/flow-runs/${id(runId)}/approve`, flowRunSchema, { body }),
+    retry: (runId: string, expectedRevision: number) =>
+      request("POST", `/api/flow-runs/${id(runId)}/retry`, flowRunSchema, {
+        body: { expectedRevision },
+      }),
+    skip: (runId: string, expectedRevision: number) =>
+      request("POST", `/api/flow-runs/${id(runId)}/skip`, flowRunSchema, {
+        body: { expectedRevision },
+      }),
+    stop: (runId: string, expectedRevision: number) =>
+      request("POST", `/api/flow-runs/${id(runId)}/stop`, flowRunSchema, {
+        body: { expectedRevision },
+      }),
   },
 
   setup: {

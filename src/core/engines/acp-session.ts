@@ -2,6 +2,7 @@ import { join } from "node:path";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import {
   type EngineChoice,
+  type EngineDefinition,
   type ItemOfKind,
   type StopReason,
   type ToolContent,
@@ -21,6 +22,7 @@ import {
 import type { McpServerSpec } from "../sessions/types";
 import { messageOf } from "./detect";
 import type { EngineSession } from "./engine-session";
+import { engineEnvironment } from "./environment";
 import { TurnFailedError } from "./turn-failure";
 
 /** Handshake requests (initialize, session/new, …) that take longer than this fail the turn. */
@@ -86,7 +88,7 @@ export interface AcpSessionHandlers {
 }
 
 export interface AcpSessionOptions {
-  launch: { command: string; args: string[]; env?: Record<string, string> | undefined };
+  launch: EngineDefinition["launch"];
   cwd: string;
   mcpServers: McpServerSpec[];
   /** The engine session to continue, or null for a new one. */
@@ -366,7 +368,7 @@ export class AcpSession implements EngineSession {
 
   /** Starts the engine, runs the handshake and opens (or continues) its session. */
   static async open(options: AcpSessionOptions): Promise<OpenedSession> {
-    const env = { ...process.env, ...options.launch.env };
+    const env = engineEnvironment(options.launch);
     const command = resolveExecutable(options.launch.command, env);
     if (!command) throw new Error(`Cannot find the command "${options.launch.command}"`);
     // The Claude Code adapter (and the fake engine) run on the core's own Bun.

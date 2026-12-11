@@ -93,6 +93,7 @@ interface RunningTurn {
   restorePreamble: boolean;
   cancelRequested: boolean;
   discardRequested: boolean;
+  interrupted: boolean;
   done: Promise<void>;
 }
 
@@ -143,7 +144,7 @@ interface PendingRequest {
 export interface SessionManagerDeps {
   db: Db;
   bus: Bus;
-  engines: Pick<EngineRegistry, "get" | "rememberChoices">;
+  engines: Pick<EngineRegistry, "get" | "rememberChoices" | "validateAccount">;
   /** The data folder, which holds the empty config a Bun engine child reads (bun-child.ts). */
   dataDir: string;
   /** MCP servers handed to the engine when its session opens (section 8). */
@@ -416,7 +417,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     live.stream.tools.set(toolCallId, item);
   }
 
-  function onEvent(live: Live, event: EngineEvent): void {
+  function onEvent(live: Live, event: EngineEvent, engineRevision: number): void {
     switch (event.type) {
       case "text":
         applyText(live, event);
@@ -441,7 +442,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         });
         return;
       case "choices":
-        deps.engines.rememberChoices(live.session.engineId, event.choices);
+        deps.engines.rememberChoices(live.session.engineId, event.choices, engineRevision);
         return;
     }
   }
@@ -610,6 +611,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   async function openEngine(live: Live): Promise<EngineSession> {
     const { session } = live;
+    deps.engines.validateAccount(session.engineId);
     // One driver cannot continue the other's engine session: a session keeps its driver.
     const engine = deps.engines.get(session.engineId, live.launch.driver ?? undefined);
     if (!engine) throw new Error(`The engine "${session.engineId}" no longer exists`);
@@ -626,11 +628,17 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     live.openAbort = abort;
     let current: EngineSession | null = null;
     const extras = launchExtras(live.launch.agentId);
-    const withExtras = <T extends { args: string[]; env?: Record<string, string> }>(l: T): T => ({
-      ...l,
-      args: [...l.args, ...extras.args],
-      env: { ...l.env, ...extras.env },
-    });
+    const withExtras = <T extends { args: string[]; env?: Record<string, string> }>(l: T): T => {
+      const extraEnv = { ...extras.env };
+      if (engine.account) {
+        // Windows treats environment names case-insensitively. Account folders must win.
+        const protectedKeys = new Set(Object.keys(l.env ?? {}).map((key) => key.toUpperCase()));
+        for (const key of Object.keys(extraEnv)) {
+          if (protectedKeys.has(key.toUpperCase())) delete extraEnv[key];
+        }
+      }
+      return { ...l, args: [...l.args, ...extras.args], env: { ...l.env, ...extraEnv } };
+    };
     const opened = await openEngineSession(
       {
         ...engine,
@@ -649,7 +657,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         // The setup chat may act only through its own tools (section 11).
         toolsOff: session.kind === "setup",
         handlers: {
-          onEvent: (event) => onEvent(live, event),
+          onEvent: (event) => onEvent(live, event, engine.revision),
           onPermission: (request, signal) => onPermission(live, request, signal),
           onSessionId: (engineSessionId) => saveEngineSessionId(live, engineSessionId),
           onExit: (problem) => {
@@ -668,7 +676,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     }
     if (opened.engineSessionId !== null) saveEngineSessionId(live, opened.engineSessionId);
     live.sendPreamble = opened.fresh;
-    if (opened.choices) deps.engines.rememberChoices(session.engineId, opened.choices);
+    if (opened.choices)
+      deps.engines.rememberChoices(session.engineId, opened.choices, engine.revision);
     for (const text of opened.notices) {
       addItem(session.id, live.stream.turnId, { kind: "notice", level: "warning", text });
     }
@@ -741,6 +750,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       restorePreamble,
       cancelRequested: false,
       discardRequested: false,
+      interrupted: false,
       done: Promise.resolve(),
     };
     live.turn = running;
@@ -783,6 +793,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       if (!running.cancelRequested) {
         try {
           try {
+            deps.engines.validateAccount(live.session.engineId);
             const texts = savedTexts ?? (preamble ? [preamble, text] : [text]);
             db.query(
               "UPDATE session_prompts SET state='sending',texts=?2 WHERE dispatch_id=?1",
@@ -800,6 +811,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
               text: SESSION_LOST_NOTICE,
             });
             const again = savedTexts ? null : await preambleOf(live, running, text);
+            deps.engines.validateAccount(live.session.engineId);
             const texts = savedTexts ?? (again ? [again, text] : [text]);
             running.entry.texts = texts;
             db.query("UPDATE session_prompts SET texts=?2 WHERE dispatch_id=?1").run(
@@ -834,7 +846,13 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
   ): void {
     closeText(live);
     const cancelled = running.cancelRequested || result?.stopReason === "cancelled";
-    const status = cancelled ? "cancelled" : failure ? "failed" : "completed";
+    const status = running.interrupted
+      ? "interrupted"
+      : cancelled
+        ? "cancelled"
+        : failure
+          ? "failed"
+          : "completed";
     if (status === "failed") {
       const reason = messageOf(failure);
       addItem(live.session.id, running.turn.id, {
@@ -855,7 +873,9 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const turn: Turn = {
       ...running.turn,
       status,
-      stopReason: result?.stopReason ?? (cancelled ? "cancelled" : null),
+      stopReason: running.interrupted
+        ? null
+        : (result?.stopReason ?? (cancelled ? "cancelled" : null)),
       usage: result?.usage ?? (failure instanceof TurnFailedError ? failure.usage : null),
       endedAt: Date.now(),
     };
@@ -1306,6 +1326,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     stop,
 
     async stopAll() {
+      // A core shutdown is not the user's Stop action. Persist the distinction before
+      // releasing permission callbacks, which can otherwise finish a turn synchronously.
+      for (const live of lives.values()) {
+        if (live.turn) live.turn.interrupted = true;
+      }
       await Promise.all([...lives.keys()].map((id) => stop(id, "release")));
     },
 

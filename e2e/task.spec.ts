@@ -485,6 +485,33 @@ test.describe("task page: long chats", () => {
     await openTask(page, { items: longTranscript(Date.now(), 400) });
     const log = chat(page);
     await expect(log.getByText("Step 99: tidy module 99.")).toBeVisible();
+    await log
+      .getByRole("button", { name: /read 1 file · edited 1 file/i })
+      .last()
+      .click();
+    const openedTool = log.getByRole("button", { name: "Done: Read src/module-99.ts" });
+    await expect(openedTool).toBeVisible();
+    const openedWork = log.getByRole("button", { name: /read 1 file · edited 1 file/i }).last();
+    await openedWork.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(openedWork).toBeFocused();
+    const focusRoom = await openedWork.evaluate((button) => {
+      const style = getComputedStyle(button);
+      const outline =
+        Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
+      const bounds = button.getBoundingClientRect();
+      for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+        if (!/paint|content|strict/.test(getComputedStyle(parent).contain)) continue;
+        const clip = parent.getBoundingClientRect();
+        return Math.min(bounds.left - clip.left, clip.right - bounds.right) - outline;
+      }
+      return Number.POSITIVE_INFINITY;
+    });
+    expect(
+      focusRoom,
+      "the keyboard focus ring must fit inside the paint boundary",
+    ).toBeGreaterThanOrEqual(0);
     // At the bottom on open.
     await expect
       .poll(() => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
@@ -514,6 +541,8 @@ test.describe("task page: long chats", () => {
     await expect
       .poll(async () => Math.abs(((await anchor.boundingBox())?.y ?? 0) - topBefore))
       .toBeLessThan(2);
+    // Prepending must preserve mounted controls, including details opened in an older page.
+    await expect(openedTool).toHaveCount(1);
 
     // Scrolling to the top loads the pages before, keeping the view where it was.
     // (Back over the middle of the chat: the pill under the pointer would take the wheel.)

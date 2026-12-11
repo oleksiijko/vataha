@@ -392,6 +392,16 @@ As built (ui-board), and why it differs:
 **As built — where the task page differs from the above, and why** (ui-task,
 December 2026):
 
+- Long chats load 100 items at a time. Fixed sequence ranges form separate
+  render and layout boundaries, so loading history stays responsive without
+  unmounting messages or closing open tool details. The task page and flow
+  chat sheet share this behavior and preserve the visible scroll position.
+- **As built (hardening):** after a restart, unfinished work shows Interrupted
+  in Needs you with Continue, including cancelled permission requests. A saved
+  question stays answerable and does not hide the interrupted turn.
+- **As built (hardening):** completed work rows have no clock timer. Plain prose
+  avoids the Markdown parser and a redundant wrapper; work chevrons use CSS to
+  keep long transcripts small. Every loaded message stays mounted and searchable.
 - **Inspector tabs are Changes, Checks, Details and Room.** Checks lists each
   round (command, result, output tail) and has its own "Checks could not run"
   state; Room shows the latest messages and links to the room. Both were asked
@@ -687,6 +697,63 @@ As built (ui-rooms), and why it differs:
 - The editor and the run view have a Canvas | Floor switch next to the flow
   name.
 
+**As built (flows-ui).** The list, four templates, all eight block settings,
+editor, run history, live run, race picker and replay are implemented.
+
+- The right panel stays 320 px at widths of at least 1024 px. Below that it
+  opens as a sheet from **Block panel** or **Timeline and room**, leaving a
+  usable canvas at 390 px. Race columns stack in a scrollable area on phones.
+  Dialogs and task chat take precedence over those sheets. Resizing fits the
+  graph again; normal live frames preserve its viewport and node measurements.
+- **Save flow** is a secondary toolbar icon. Run names the problem while a
+  draft is unsaved or invalid. Navigation and browser unload guard edits;
+  changes from another window offer **Reload flow** instead of overwriting the
+  local draft. A rejected save keeps the draft and offers **Review current flow**
+  with the changed blocks and current prompts. Save locks fields, Undo, Redo,
+  Auto layout and canvas mutations until the write finishes. Native field validity keeps an invalid numeric draft visible
+  until it is corrected or explicitly discarded by undo or navigation.
+- Undo/redo stores serialized graphs after 350 ms without changes and adds
+  checkpoints before structural edits, so a quick Delete can be undone by
+  itself. Recording pauses during a drag; one completed move is one undo step.
+  Auto layout handles branches, cycles and disconnected blocks.
+  Keyboard connections use **Connect to** and **Label** in block settings.
+  Enter/Space opens a focused block; Delete/Backspace ignore fields and layers.
+- Templates ask only for role assignments. Research starts with two researchers;
+  members can be changed in the editor. The check template uses the selected
+  project's check command, falling back to `bun test`; it remains an editable
+  `CommandField`. The empty Runs tab offers **Start**, which opens the run
+  dialog: the core creates a run only when its goal and project are submitted.
+- The Canvas | Floor switch checks the registered routes. Until `/floor` is
+  present, Floor is disabled with **Floor is not built yet**. **Describe it**
+  navigates to `/?prompt=Create%20a%20flow%20that%20`; Home displays that draft.
+  The setup-chat stream still owns sending and generating a flow; the draft
+  does not claim that chat is available.
+- Consent actions ignore repeated clicks from the same gesture and remain inert
+  for 600 ms after a new decision arrives. Pending requests also guard against
+  duplicates. Refusals preserve keyboard focus; transitions focus the next action
+  or the run heading. Long approval prompts and objections scroll above the
+  actions, including at 390 px.
+- Child permissions and questions show **Needs an answer** on the block and run,
+  using the board's status language. Retained active entries in a stopped run
+  never pulse, even when replay fails to load. Race Picks carry the head and
+  comparison base shown in Changes; a refusal refreshes the review before another
+  pick is possible.
+- Replay loads the paged event history before enabling its scrubber. It uses
+  task creation events to include late judges and critics and filters room
+  messages by time. The core stores only the latest version of each transcript
+  item, so items changed after the selected moment are hidden with a short
+  notice. Exact partial-message playback requires timestamped item revisions
+  or persisted deltas from the core. Existing events without a blocked `kind`
+  retain the older failure presentation. Edges follow recorded port decisions;
+  parallel edges to one block do not imply both were taken. The badge says
+  **Final result** while the scrubber shows an earlier moment.
+
+Verified with the real core and fake engines: template creation, save/reload,
+all settings, validation, approval, race pick, retry/skip/stop and refusal text,
+replay, stale frames, 20 successive updates of a graph with an edge, keyboard
+editing, empty/error recovery and both themes at 1440 and 390 px. Screenshots
+are in `.crew/shots/flows-ui/`.
+
 ### Floor
 
 - Reached from the board's title switch and from a flow. The sidebar collapses
@@ -862,21 +929,35 @@ Where the screen differs from the above, and why:
 - Notifications are off until turned on, and kept per browser like the theme,
   since the browser's permission is per browser too. A blocked or missing
   permission disables the switch and says how to fix it.
-- Engines are cards, not 56 px rows: one engine has several facts (status,
-  version, sign-in, models, notices, driver) and a row cannot hold them. A card
-  follows the engine's live updates; the answers of a driver change or an added
-  engine are not stored, since they can be older than the live check. The
-  driver choice shows one sentence per driver, built from the engine's flags,
-  and under the control that a change applies to sessions started after it;
-  it is locked while a change saves. Only a command line that refuses
-  connections under "Ask first" (Codex today) is said to; nothing is claimed
-  for a driver not in use. Every engine's `notice` is on its card; for Claude
-  Code a notice replaces the plan-usage line. An installed engine shows no
-  install step. A custom engine takes any name (its id is made from the Latin
-  letters and digits, or generated), a command and arguments; when it is
-  missing or doesn't answer, the card shows its command to check.
-  Environment variables are not offered because the engine list returns them
-  in the clear.
+- As built (accounts, P60/U14/U18): Engines use compact rows containing the
+  name, account, status and one Manage/Set up action. Details open in a dialog
+  so six default engines and additional accounts can be scanned at 390 px.
+  Installation commands and driver mechanics use disclosures; commands use
+  read-only `CommandField` with `CopyButton`, and prose uses inline code without
+  copy icons separating punctuation. Status problems and capability restrictions
+  remain beside the relevant choice inside details.
+- Add engine offers Another account and Custom engine. Named accounts have a
+  name, optional executable path, private configuration folder and account-specific
+  sign-in instructions. Account edit/delete and driver writes share the guarded
+  action lock and configuration revisions. A stale account edit keeps its draft;
+  Reload shows the latest saved name/executable before an explicit save. Removal
+  preserves the folder and is refused while an Agent or Session uses the account.
+  As built (accounts review): the refusal names dependent Agents and Task/Setup
+  Sessions. Invalid or shared account folders show a restore-or-change-account
+  error. Renaming keeps the executable unless explicitly changed.
+- Engine model lists and the Agent editor share `ModelDiscovery`: unknown-model
+  feedback, a short Hint explaining discovery/defaults, and Refresh models.
+  Curated exec lists are labeled Suggested models. Errors remain visible with
+  retry; a delayed request answer cannot overwrite a newer live engine check.
+  As built (accounts review): failed exec discovery keeps the last reported
+  models and shows the retryable problem beside them; it never relabels that
+  failure as a successful refresh of suggested models.
+  The Agent engine picker lists each named account and uses its base engine glyph.
+  These updates supersede the earlier first-task-only Agent model note above.
+- `ui/field.tsx` extends the existing CommandField with a read-only copy mode.
+  Editable setup/check fields keep their multiline-paste guard. Account command
+  paths and quoted login instructions fit the control and copy in full even
+  when the visible input scrolls horizontally.
 - Connections reach every agent whose engine can use them: the core has no
   per-agent list. The engines whose agents don't all get connections are
   named above the list, and the rows and the dialog say the same. The list is

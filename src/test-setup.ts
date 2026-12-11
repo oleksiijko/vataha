@@ -8,6 +8,19 @@ import { join } from "node:path";
 
 const dir = mkdtempSync(join(tmpdir(), "vataha-gitconfig-"));
 const empty = join(dir, "gitconfig");
+// All engine fixtures inherit a disposable home, even when a test forgets an override.
+Object.assign(process.env, {
+  HOME: dir,
+  USERPROFILE: dir,
+  XDG_CONFIG_HOME: join(dir, ".config"),
+  XDG_DATA_HOME: join(dir, ".local", "share"),
+  XDG_CACHE_HOME: join(dir, ".cache"),
+  APPDATA: join(dir, "AppData", "Roaming"),
+  LOCALAPPDATA: join(dir, "AppData", "Local"),
+  CLAUDE_CONFIG_DIR: join(dir, ".claude"),
+  CODEX_HOME: join(dir, ".codex"),
+  GEMINI_CLI_HOME: dir,
+});
 writeFileSync(empty, "");
 process.env.GIT_CONFIG_GLOBAL = empty;
 process.env.GIT_CONFIG_NOSYSTEM = "1";

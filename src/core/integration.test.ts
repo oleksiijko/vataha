@@ -35,6 +35,7 @@ import {
   taskSchema,
   unsavedWorkSchema,
 } from "@shared/contracts";
+import { blockAgentIds } from "@shared/flow-graph";
 import {
   CHECK_MAX_ROUNDS,
   EARNED_MIN_FINISHED,
@@ -46,7 +47,6 @@ import { periodOf, projectMetrics } from "./advisor/metrics";
 import { DAY, HOUR, MINUTE, seeder } from "./advisor/test-kit";
 import { getTaskSession, listTaskEvents, listTurns } from "./db/rows";
 import { fakeEngine, fakeExecEngine } from "./engines/registry";
-import { blockAgentIds } from "./flows/graph";
 import { createPermissionPolicy } from "./policy/policy";
 import { makeTempDir, startTestCore, type TestCore, untrustedFolder } from "./testing";
 import { gitOk } from "./workspaces/git";
@@ -637,7 +637,7 @@ describe("(g) a core restart", () => {
           (await api2.get<Task[]>("/api/tasks")).find((t) => t.id === task.id);
         const waiting = await taskOf();
         expect(waiting?.status).toBe("needs_you");
-        expect(waiting?.attention).toEqual({ kind: "question", detail: "Which colour?" });
+        expect(waiting?.attention?.kind).toBe("question");
         expect((await itemsOf(second)).find((i) => i.kind === "question")).toMatchObject({
           status: "pending",
           agentWaiting: false,
@@ -647,6 +647,7 @@ describe("(g) a core restart", () => {
           (item) => item.kind === "question" && item.requestId !== question.requestId,
         );
         if (delivery?.kind !== "question") throw new Error("Missing delivery review");
+        expect(delivery.purpose).toBe("delivery_review");
         await api2.post(`/api/questions/${delivery.requestId}/answer`, {
           answer: "Discard message",
         });
@@ -738,10 +739,10 @@ describe("(g) a core restart", () => {
         });
         const tasks = await api2.get<Task[]>("/api/tasks");
         const stopped = tasks.find((t) => t.id === task.id);
-        expect(stopped?.status).toBe("review");
-        expect(stopped?.attention).toBeNull();
+        expect(stopped?.status).toBe("needs_you");
+        expect(stopped?.attention?.kind).toBe("interrupted");
         // The Inbox lists the tasks that need the user.
-        expect(tasks.filter((t) => t.status === "needs_you")).toEqual([]);
+        expect(tasks.filter((t) => t.status === "needs_you").map((t) => t.id)).toContain(task.id);
         const after = await itemsOf(second);
         expect(after.find((i) => i.kind === "permission")).toMatchObject({
           status: "cancelled",
@@ -1211,7 +1212,7 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
     const blocked = await viewWhen("blocked");
     expect(blocked.run.state.blocked).toMatchObject({ kind: "max_steps", blockId: "Second" });
     expect(blocked.run.state.blocked?.reason).toContain("Retry to allow 1 more.");
-    await api.post(`/api/flow-runs/${run.id}/retry`, {});
+    await api.post(`/api/flow-runs/${run.id}/retry`, { expectedRevision: blocked.run.revision });
     const done = await viewWhen("completed");
     expect(done.run.state.steps).toBe(2);
   });

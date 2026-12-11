@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Assembly, BusEventFrame, Engine, Item, State } from "@shared/contracts";
-import { sampleState } from "@/app/preview/sample-data";
+import { sampleEngine, sampleState } from "@/app/preview/sample-data";
 import {
   foldItemFrame,
   type ItemsView,
@@ -78,6 +78,7 @@ describe("applyFrame", () => {
     const room = { ...(state.rooms[0] ?? never()), paused: true };
     const flow = { ...(state.flows[0] ?? never()), name: "Renamed flow", updatedAt: NOW + 5 };
     const engine: Engine = {
+      revision: 1,
       id: "codex",
       label: "Codex",
       launch: { command: "codex-acp", args: [] },
@@ -155,6 +156,32 @@ describe("applyFrame", () => {
     expect(applyFrame(state, { t: "item.delta", sessionId: "s", itemId: "i", delta: "x" })).toBe(
       state,
     );
+  });
+
+  test("late engine answers cannot undo account edits or newer status and model checks", () => {
+    const engine = sampleEngine("account-work", {
+      revision: 2,
+      status: { checkedAt: NOW },
+      modelDiscovery: { source: "reported", checkedAt: NOW, problem: null },
+    });
+    const state = { ...base(), engines: [engine] };
+    for (const stale of [
+      { ...engine, revision: 1, label: "Old account" },
+      { ...engine, status: null },
+      {
+        ...engine,
+        modelDiscovery: {
+          ...engine.modelDiscovery,
+          source: "unknown" as const,
+          checkedAt: NOW - 1,
+          problem: null,
+        },
+      },
+    ]) {
+      expect(applyFrame(state, { t: "engine.updated", engine: stale })).toBe(state);
+    }
+    const edited = sampleEngine(engine.id, { revision: 3, status: null });
+    expect(applyFrame(state, { t: "engine.updated", engine: edited }).engines).toEqual([edited]);
   });
 });
 

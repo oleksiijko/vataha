@@ -31,6 +31,7 @@ function engine(id: string, label: string, patch: Partial<Engine> = {}): Engine 
   return {
     id,
     label,
+    revision: 1,
     launch: { command: id, args: [] },
     exec: null,
     drivers: ["acp"],

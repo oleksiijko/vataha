@@ -4,6 +4,7 @@
 // environment takes over the billing.
 import type { EngineDefinition, EngineStatus } from "@shared/contracts";
 import pkg from "../../../package.json" with { type: "json" };
+import { engineEnvironment } from "./environment";
 
 export const CLAUDE_CODE_ID = "claude-code";
 
@@ -59,8 +60,9 @@ export function claudeCodeStatus(
   status: EngineStatus,
   env: Record<string, string | undefined> = process.env,
 ): EngineStatus {
-  if (definition.id !== CLAUDE_CODE_ID || !status.installed) return status;
-  const seen = { ...env, ...definition.launch.env };
+  if ((definition.account?.engineId ?? definition.id) !== CLAUDE_CODE_ID || !status.installed)
+    return status;
+  const seen = engineEnvironment(definition.launch, env);
   const keys = API_KEY_VARIABLES.filter((name) => (seen[name] ?? "").trim() !== "");
   const notices = [status.notice];
   if (keys.length > 0) {

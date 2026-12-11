@@ -1,6 +1,7 @@
 import type {
   AdvisorDays,
   BusEventFrame,
+  FlowRun,
   FlowRunView,
   LandingsPage,
   State,
@@ -11,12 +12,14 @@ import {
   type Query,
   QueryClient,
   type QueryFilters,
+  useInfiniteQuery,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import { ApiError, api } from "./api";
 import { landingsKey, mergeLandings } from "./assembly-store";
 import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
-import { applyFrameRemembering, StateLoader } from "./store";
+import { applyFrameRemembering, mergeFlowRunView, StateLoader } from "./store";
 
 /**
  * The client store: one TanStack Query cache. `["state"]` holds `GET /api/state` and live
@@ -117,10 +120,10 @@ export function connectStore(client: QueryClient = queryClient): () => void {
       void readAgain(client, { queryKey: ["advisor"] });
     }
     if (frame.t === "flow_run.updated") {
-      const key = ["flow-run", frame.run.id];
-      client.setQueryData<FlowRunView>(key, (view) => (view ? { ...view, run: frame.run } : view));
-      // The run's event list is not in the frame; fetch it in the background.
-      void client.invalidateQueries({ queryKey: key });
+      rememberFlowRun(frame.run, client);
+      // A frame may arrive while the initial event read is in flight.
+      void readAgain(client, { queryKey: ["flow-run", frame.run.id] });
+      void client.invalidateQueries({ queryKey: ["flow-runs"] });
     }
   });
 
@@ -163,8 +166,18 @@ export function connectStore(client: QueryClient = queryClient): () => void {
  * the screen follows the action even while the socket is slow. The frame still arrives
  * and is a no-op then; an older copy never overwrites a newer one.
  */
+export function rememberFlowRun(run: FlowRun, client: QueryClient = queryClient): void {
+  client.setQueryData<FlowRunView>(["flow-run", run.id], (view) =>
+    mergeFlowRunView(view, { run, events: [] }),
+  );
+}
+
 export function applyLocally(frame: BusEventFrame, client: QueryClient = queryClient): void {
   loader.record(frame);
+  if (frame.t === "flow_run.updated") {
+    rememberFlowRun(frame.run, client);
+    void client.invalidateQueries({ queryKey: ["flow-runs"] });
+  }
   client.setQueryData<State>(STATE_KEY, (state) => (state ? applyLive(state, frame) : state));
   if (frame.t === "landing.updated") {
     client.setQueryData<LandingsPage>(landingsKey(frame.landing.assemblyId), (page) =>
@@ -228,13 +241,39 @@ export const useHealth = () =>
   useQuery({ queryKey: ["health"], queryFn: ({ signal }) => api.health(signal) });
 
 /** A flow run with its events; kept current by `flow_run.updated` frames. */
-export const useFlowRun = (id: string | undefined) =>
-  useQuery({
+export function useFlowRun(id: string | undefined) {
+  const client = useQueryClient();
+  return useQuery({
     queryKey: ["flow-run", id],
-    queryFn: ({ signal }) => api.flowRuns.get(id ?? "", signal),
+    queryFn: async ({ signal }) => {
+      const view = await api.flowRuns.get(id ?? "", signal);
+      return mergeFlowRunView(client.getQueryData<FlowRunView>(["flow-run", id]), view);
+    },
     enabled: id !== undefined,
+    refetchOnMount: "always",
     placeholderData: (previous) => previous,
   });
+}
+
+export function useFlowRuns(flowId: string, limit = 20) {
+  const client = useQueryClient();
+  return useInfiniteQuery({
+    queryKey: ["flow-runs", flowId, limit],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await api.flowRuns.list({ flowId, before: pageParam, limit }, signal);
+      return {
+        ...page,
+        runs: page.runs.map((run) => {
+          const known = client.getQueryData<FlowRunView>(["flow-run", run.id])?.run;
+          return known && known.revision > run.revision ? known : run;
+        }),
+      };
+    },
+    getNextPageParam: (page) => page.before ?? undefined,
+    refetchOnMount: "always",
+  });
+}
 
 /** These read disk or time-based state; live events supplement a fresh read on entry. */
 export const useProjectConfig = (projectId: string) =>

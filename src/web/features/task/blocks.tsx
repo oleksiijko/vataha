@@ -113,6 +113,31 @@ function sameBlock(previous: { block: Block }, next: { block: Block }): boolean 
   return true;
 }
 
+/** Keep old pages out of a prepend's render, layout and paint without unmounting their controls. */
+export const BlockPage = memo(
+  function BlockPage({ blocks }: { blocks: Block[] }) {
+    return (
+      <div className="-m-4 flex flex-col gap-5 p-4 [contain:content]">
+        {blocks.map((block) =>
+          block.kind === "text" || block.kind === "work" ? (
+            <BlockView key={block.key} block={block} />
+          ) : (
+            <div key={block.key} data-block={block.kind}>
+              <BlockView block={block} />
+            </div>
+          ),
+        )}
+      </div>
+    );
+  },
+  (previous, next) =>
+    previous.blocks.length === next.blocks.length &&
+    previous.blocks.every((block, index) => {
+      const other = next.blocks[index];
+      return other !== undefined && sameBlock({ block }, { block: other });
+    }),
+);
+
 // ─── The user ────────────────────────────────────────────────────────────────────────────
 
 /** True for an archived task: its history shows, nothing in it can be acted on. */
@@ -179,7 +204,7 @@ const STREAMING_CARET =
 
 function AgentText({ item, streaming }: { item: ItemOfKind<"agent_message">; streaming: boolean }) {
   return (
-    <div className="relative" data-item-kind="agent_message">
+    <div className="relative" data-block="text" data-item-kind="agent_message">
       <Markdown text={item.text} className={streaming ? STREAMING_CARET : undefined} />
     </div>
   );
@@ -191,24 +216,20 @@ function AgentText({ item, streaming }: { item: ItemOfKind<"agent_message">; str
 function WorkGroup({ entries }: { entries: WorkEntry[] }) {
   const [open, setOpen] = useState(false);
   const running = runningEntry(entries);
-  const now = useNow(running ? 1_000 : 60_000);
+  const now = useNow(running ? 1_000 : null);
   const failed = failedCount(entries);
   const listId = useId();
   const summary = workSummary(entries, now);
 
   return (
-    <div className="flex flex-col" data-item-kind="work">
+    <div className="flex flex-col" data-block="work" data-item-kind="work">
       <button
         type="button"
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen((value) => !value)}
-        className="-mx-2 flex h-8 min-w-0 items-center gap-1.5 self-start rounded-md px-2 text-ui text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="-mx-2 flex h-8 min-w-0 items-center gap-1.5 self-start rounded-md px-2 text-ui text-muted-foreground before:mx-1.5 before:size-1.5 before:shrink-0 before:-rotate-45 before:border-r-[1.5px] before:border-b-[1.5px] before:transition-transform hover:bg-accent hover:text-foreground aria-expanded:before:rotate-45"
       >
-        <ChevronRightIcon
-          aria-hidden
-          className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")}
-        />
         <span className="truncate">{summary}</span>
         {running && (
           <span className="flex min-w-0 items-center gap-1.5 text-foreground">
@@ -277,7 +298,7 @@ function ThoughtRow({
   streaming: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const now = useNow(streaming ? 1_000 : 60_000);
+  const now = useNow(streaming ? 1_000 : null);
   const id = useId();
   return (
     <div>

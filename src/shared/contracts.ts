@@ -952,6 +952,7 @@ export type RoomMessage = z.infer<typeof roomMessageSchema>;
 // ─── Flows ───────────────────────────────────────────────────────────────────────────────
 
 export const flowSchema = z.object({
+  revision: revisionSchema,
   id: idSchema,
   name: z.string(),
   graph: flowGraphSchema,
@@ -1097,6 +1098,7 @@ export const flowRunStateSchema = z.object({
 export type FlowRunState = z.infer<typeof flowRunStateSchema>;
 
 export const flowRunSchema = z.object({
+  revision: revisionSchema,
   id: idSchema,
   /** null once the flow it came from is deleted; the snapshot keeps the run readable. */
   flowId: idSchema.nullable(),
@@ -1166,7 +1168,11 @@ export const flowEventSchema = z.discriminatedUnion("kind", [
   }),
   flowEventBase.extend({
     kind: z.literal("blocked"),
-    data: z.object({ blockId: z.string(), reason: z.string() }),
+    data: z.object({
+      blockId: z.string(),
+      reason: z.string(),
+      kind: z.enum(["failed", "debate", "max_steps"]).optional(),
+    }),
   }),
   flowEventBase.extend({
     kind: z.literal("gate_waiting"),
@@ -1440,7 +1446,53 @@ const launchSchema = z.object({
   command: z.string(),
   args: z.array(z.string()),
   env: z.record(z.string(), z.string()).optional(),
+  /** Inherited credentials/config that an isolated account must not reuse. */
+  unsetEnv: z.array(z.string()).optional(),
 });
+
+export const engineAccountSchema = z.object({
+  engineId: engineIdSchema,
+  name: nameInput,
+  directory: z.string(),
+  command: z.string().nullable(),
+});
+/** Non-secret fields from `claude auth status`; unknown fields are discarded. */
+export const claudeAuthStatusSchema = z.object({
+  authMethod: z.enum([
+    "none",
+    "claude.ai",
+    "oauth_token",
+    "api_key",
+    "api_key_helper",
+    "third_party",
+  ]),
+});
+export type EngineAccount = z.infer<typeof engineAccountSchema>;
+
+export const newEngineAccountSchema = z
+  .object({
+    engineId: engineIdSchema,
+    name: nameInput,
+    command: z
+      .string()
+      .trim()
+      .min(1)
+      .max(4096)
+      .superRefine(visibleAs("command"))
+      .nullable()
+      .default(null),
+  })
+  .strict();
+export type NewEngineAccount = z.infer<typeof newEngineAccountSchema>;
+export const engineAccountPatchSchema = z
+  .object({
+    name: nameInput.optional(),
+    command: newEngineAccountSchema.shape.command.removeDefault().optional(),
+    expectedRevision: revisionSchema,
+  })
+  .strict()
+  .refine(({ expectedRevision: _revision, ...patch }) => hasAnyField(patch), NOTHING_TO_UPDATE);
+export type EngineAccountPatch = z.infer<typeof engineAccountPatchSchema>;
 
 export const engineDefinitionSchema = z.object({
   id: engineIdSchema,
@@ -1456,6 +1508,7 @@ export const engineDefinitionSchema = z.object({
   /** One line shown when the binary is missing. */
   installHint: z.string(),
   builtin: z.boolean(),
+  account: engineAccountSchema.optional(),
   /**
    * The ACP `_meta` that opens a session with the engine's own tools turned off and no MCP
    * servers but the ones it is handed. Absent when the engine has no such option; only an
@@ -1502,6 +1555,20 @@ export type DriverCapabilities = z.infer<typeof driverCapabilitiesSchema>;
 
 /** An engine as the UI sees it. */
 export const engineSchema = engineDefinitionSchema.extend({
+  revision: revisionSchema.default(1),
+  setup: z
+    .object({
+      loginCommand: z.string().nullable(),
+      shell: z.enum(["posix", "powershell"]),
+    })
+    .optional(),
+  modelDiscovery: z
+    .object({
+      source: z.enum(["unknown", "curated", "reported"]),
+      checkedAt: timestampSchema.nullable(),
+      problem: z.string().nullable(),
+    })
+    .optional(),
   /** True when the launch line could not be verified on this machine's build. */
   experimental: z.boolean(),
   /** null until detection has run. */
@@ -1526,7 +1593,10 @@ export const engineSchema = engineDefinitionSchema.extend({
 });
 export type Engine = z.infer<typeof engineSchema>;
 
-export const engineDriverInputSchema = z.object({ driver: engineDriverSchema });
+export const engineDriverInputSchema = z.object({
+  driver: engineDriverSchema,
+  expectedRevision: revisionSchema,
+});
 export type EngineDriverInput = z.infer<typeof engineDriverInputSchema>;
 
 // ─── Settings ────────────────────────────────────────────────────────────────────────────
@@ -1784,6 +1854,8 @@ export const changedFileSchema = z.object({
 export type ChangedFile = z.infer<typeof changedFileSchema>;
 
 export const changesSchema = z.object({
+  /** The commit displayed; null before a workspace exists. Race diffs use this exact commit. */
+  headSha: z.string().nullable(),
   /** false outside git or with isolation "none": there is nothing to compare against. */
   comparable: z.boolean(),
   baseSha: z.string().nullable(),
@@ -1873,9 +1945,12 @@ export type PauseRoom = z.infer<typeof pauseRoomSchema>;
 export const newFlowSchema = z.object({ name: nameInput, graph: flowGraphInputSchema });
 export type NewFlow = z.infer<typeof newFlowSchema>;
 
-export const flowPatchSchema = z
-  .object({ name: nameInput.optional(), graph: flowGraphInputSchema.optional() })
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+export const flowPatchSchema = revisionInputSchema
+  .extend({
+    name: nameInput.optional(),
+    graph: flowGraphInputSchema.optional(),
+  })
+  .refine((patch) => patch.name !== undefined || patch.graph !== undefined, NOTHING_TO_UPDATE);
 export type FlowPatch = z.infer<typeof flowPatchSchema>;
 
 export const runFlowSchema = z.object({
@@ -1886,7 +1961,7 @@ export const runFlowSchema = z.object({
 export type RunFlow = z.infer<typeof runFlowSchema>;
 
 /** Approving a gate; the note is passed to the next block. */
-export const approveGateSchema = z.object({
+export const approveGateSchema = revisionInputSchema.extend({
   note: z.string().trim().max(L.SUMMARY_MAX).optional(),
 });
 export type ApproveGate = z.infer<typeof approveGateSchema>;
@@ -1894,13 +1969,41 @@ export type ApproveGate = z.infer<typeof approveGateSchema>;
 export const flowRunViewSchema = z.object({ run: flowRunSchema, events: z.array(flowEventSchema) });
 export type FlowRunView = z.infer<typeof flowRunViewSchema>;
 
+/** Saved run history, newest first; before is the last run id of the preceding page. */
+export const flowRunListQuerySchema = z.object({
+  flowId: idSchema.optional(),
+  before: idSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+export type FlowRunListQuery = z.infer<typeof flowRunListQuerySchema>;
+export const flowRunListSchema = z.object({
+  runs: z.array(flowRunSchema),
+  before: idSchema.nullable(),
+});
+export type FlowRunList = z.infer<typeof flowRunListSchema>;
+
+/** Structural graph refusals returned by save and run. */
+export const flowProblemsSchema = z.object({ problems: z.array(z.string()) });
+
 /** A race's winner (a contender task id), or the way on (an edge label or block name). */
-export const pickFlowSchema = z
-  .object({
+export const pickFlowSchema = revisionInputSchema
+  .extend({
     taskId: idSchema.optional(),
+    headSha: z
+      .string()
+      .regex(/^[a-f0-9]{40,64}$/)
+      .optional(),
+    baseSha: z
+      .string()
+      .regex(/^[a-f0-9]{40,64}$/)
+      .optional(),
     branch: z.string().trim().min(1).max(L.NAME_MAX).optional(),
   })
-  .refine((p) => (p.taskId === undefined) !== (p.branch === undefined), "Give taskId or branch");
+  .refine((p) => (p.taskId === undefined) !== (p.branch === undefined), "Give taskId or branch")
+  .refine(
+    (p) => p.taskId === undefined || (p.headSha !== undefined && p.baseSha !== undefined),
+    "A contender needs the head and comparison base shown in Changes",
+  );
 export type PickFlow = z.infer<typeof pickFlowSchema>;
 
 /**
