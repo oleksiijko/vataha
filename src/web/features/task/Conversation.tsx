@@ -252,5 +252,3 @@ function signature(block: Block): string {
       return "item" in block ? `${block.item.updatedAt}` : "";
   }
 }
-
-/** The first-load placeholder: a few message shapes. */

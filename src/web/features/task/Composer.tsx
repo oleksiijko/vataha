@@ -13,7 +13,6 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -28,6 +27,7 @@ import { AgentAvatar } from "@/ui/identity";
 import { Kbd } from "@/ui/kbd";
 import { Truncated } from "@/ui/layout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
+import { useAutoGrow } from "@/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import type { TaskActions } from "./actions";
 import { PlanList } from "./blocks";
@@ -332,14 +332,7 @@ function MessageBox({
   const latest = useRef(text);
   latest.current = text;
 
-  // Browsers without `field-sizing` (Firefox) grow the box here; CSS caps it at 8 lines.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the text is the trigger; the height is read from the element
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el || CSS.supports("field-sizing", "content")) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  }, [text]);
+  useAutoGrow(textareaRef, text);
   const hintId = useId();
 
   useImperativeHandle(handle, () => ({ focus: () => textareaRef.current?.focus() }), []);
