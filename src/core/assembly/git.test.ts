@@ -19,34 +19,40 @@ afterEach(() => {
   for (const repo of repos.splice(0)) rmSync(repo, { recursive: true, force: true });
 });
 
-for (const markerSize of [7, 11])
-  for (const keep of [true, false]) {
-    test(`remerge parsing with CRLF, diff3 and marker size ${markerSize} ${keep ? "keeps both sides" : "reports the dropped side"}`, async () => {
-      const repo = await makeRepo({
-        ".gitattributes": `*.txt text eol=crlf conflict-marker-size=${markerSize}\n`,
-        "routes.txt": "start\nbase\nend\n",
+for (const integratedParent of [1, 2] as const)
+  for (const markerSize of [7, 11])
+    for (const keep of [true, false]) {
+      test(`remerge parsing for parent ${integratedParent} with CRLF, diff3 and marker size ${markerSize} ${keep ? "keeps both sides" : "reports the dropped side"}`, async () => {
+        const repo = await makeRepo({
+          ".gitattributes": `*.txt text eol=crlf conflict-marker-size=${markerSize}\n`,
+          "routes.txt": "start\nbase\nend\n",
+        });
+        repos.push(repo);
+        await gitOk(repo, ["config", "merge.conflictStyle", "diff3"]);
+        await gitOk(repo, ["switch", "-c", "part"]);
+        writeFiles(repo, { "routes.txt": "start\r\nours\r\nend\r\n" });
+        await commitAll(repo, "Part");
+        await gitOk(repo, ["switch", "main"]);
+        writeFiles(repo, { "routes.txt": "start\r\ntheirs\r\nend\r\n" });
+        await commitAll(repo, "Integration");
+        await gitOk(repo, ["switch", "part"]);
+        expect((await git(repo, ["merge", "--no-edit", "main"])).exitCode).toBe(1);
+        const remaining = integratedParent === 1 ? "theirs" : "ours";
+        writeFiles(repo, {
+          "routes.txt": keep
+            ? "start\r\nours\r\ntheirs\r\nend\r\n"
+            : `start\r\n${remaining}\r\nend\r\n`,
+        });
+        const resolution = await commitAll(repo, "Resolve");
+        const diff = await remergeDiff(repo, resolution);
+        expect(inspectResolution(diff.replaceAll("\n", "\r\n"), integratedParent)).toEqual({
+          inspected: true,
+          drops: keep
+            ? []
+            : [{ path: "routes.txt", lines: [integratedParent === 1 ? "ours" : "theirs"] }],
+        });
       });
-      repos.push(repo);
-      await gitOk(repo, ["config", "merge.conflictStyle", "diff3"]);
-      await gitOk(repo, ["switch", "-c", "part"]);
-      writeFiles(repo, { "routes.txt": "start\r\nours\r\nend\r\n" });
-      await commitAll(repo, "Part");
-      await gitOk(repo, ["switch", "main"]);
-      writeFiles(repo, { "routes.txt": "start\r\ntheirs\r\nend\r\n" });
-      await commitAll(repo, "Integration");
-      await gitOk(repo, ["switch", "part"]);
-      expect((await git(repo, ["merge", "--no-edit", "main"])).exitCode).toBe(1);
-      writeFiles(repo, {
-        "routes.txt": keep ? "start\r\nours\r\ntheirs\r\nend\r\n" : "start\r\nours\r\nend\r\n",
-      });
-      const resolution = await commitAll(repo, "Resolve");
-      const diff = await remergeDiff(repo, resolution);
-      expect(inspectResolution(diff.replaceAll("\n", "\r\n"))).toEqual({
-        inspected: true,
-        drops: keep ? [] : [{ path: "routes.txt", lines: ["theirs"] }],
-      });
-    });
-  }
+    }
 
 test("EBUSY retries without converting permanent errors to success", async () => {
   let attempts = 0;

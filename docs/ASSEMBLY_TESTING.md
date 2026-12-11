@@ -101,6 +101,12 @@ control and existing real-git CRLF/diff3/custom-marker/keep-both tests remain.
 Unsupported output and older Git now use the binding review sentence and
 remain held until explicit approval.
 
+The reverse-parent proof is covered with the integrated parent first or
+second, at the verified tip or a descendant. Six cases failed first: reverse
+order, descendants and unsupported parent arrangements. Octopus merges and
+merges with zero or two parents descending from the tip remain held. Both
+parent regions also retain real-git CRLF, diff3 and marker-size coverage.
+
 Regressions were observed before fixes for copied/committed artifacts,
 shutdown/requeue, attempt reset and attention, reset history, notice durability,
 line ownership, merge-only work, custom markers, local-branch validation,

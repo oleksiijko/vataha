@@ -727,6 +727,99 @@ for (const mode of [
   });
 }
 
+for (const parent of ["first", "second"] as const) {
+  for (const ancestor of ["tip", "descendant"] as const) {
+    test(`the resolution guard protects the ${parent} parent at the verified ${ancestor}`, async () => {
+      const h = await harness();
+      const a = await h.part("Integration owner");
+      const b = await h.part("Resolving part");
+      writeFiles(a.worktreePath, { "api.ts": "INTEGRATION_SIDE_MUST_SURVIVE\n" });
+      await commitAll(a.worktreePath, "Protected side");
+      writeFiles(b.worktreePath, { "api.ts": "OUR_SIDE\n" });
+      const own = await commitAll(b.worktreePath, "Part side");
+      await h.land(a.id);
+      const tip = h.service.get(h.card.id).verifiedTip;
+      const integrated =
+        ancestor === "tip"
+          ? tip
+          : (
+              await gitOk(h.repo, [
+                "commit-tree",
+                await treeOf(h.repo, tip),
+                "-p",
+                tip,
+                "-m",
+                "Integrated descendant",
+              ])
+            ).trim();
+      if (parent === "first") await gitOk(b.worktreePath, ["reset", "--hard", integrated]);
+      expect(
+        (
+          await gitCommand(b.worktreePath, [
+            "merge",
+            "--no-edit",
+            parent === "first" ? own : integrated,
+          ])
+        ).exitCode,
+      ).toBe(1);
+      writeFiles(b.worktreePath, { "api.ts": "OUR_SIDE\n" });
+      await commitAll(b.worktreePath, "Resolve by dropping integrated work");
+      await h.land(b.id);
+      expect(h.log()[0]?.status).toBe("held_resolution");
+      expect(h.log()[0]?.droppedLines.flatMap((file) => file.lines)).toContain(
+        "INTEGRATION_SIDE_MUST_SURVIVE",
+      );
+      expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+    });
+  }
+}
+
+for (const arrangement of ["octopus", "unrelated parents", "two integrated parents"] as const) {
+  test(`the resolution guard holds ${arrangement}`, async () => {
+    const h = await harness();
+    const a = await h.part("Integration owner");
+    const b = await h.part("Merging part");
+    writeFiles(a.worktreePath, { "api.ts": "INTEGRATION_SIDE_MUST_SURVIVE\n" });
+    await commitAll(a.worktreePath, "Protected side");
+    await h.land(a.id);
+    const tip = h.service.get(h.card.id).verifiedTip;
+    const base = arrangement === "two integrated parents" ? tip : h.card.baseSha;
+    if (!base) throw new Error("Missing base");
+    await gitOk(b.worktreePath, ["reset", "--hard", base]);
+    writeFiles(b.worktreePath, { "ui.ts": "Our work\n" });
+    const own = await commitAll(b.worktreePath, "Part side");
+    const other = (
+      await gitOk(h.repo, [
+        "commit-tree",
+        await treeOf(h.repo, base),
+        "-p",
+        base,
+        "-m",
+        "Other parent",
+      ])
+    ).trim();
+    const parents = arrangement === "octopus" ? [tip, own, other] : [own, other];
+    const merge = (
+      await gitOk(h.repo, [
+        "commit-tree",
+        await treeOf(h.repo, own),
+        ...parents.flatMap((sha) => ["-p", sha]),
+        "-m",
+        "Agent merge",
+      ])
+    ).trim();
+    await gitOk(b.worktreePath, ["reset", "--hard", merge]);
+    await h.land(b.id);
+    expect(h.log()[0]?.status).toBe("held_resolution");
+    expect(h.log()[0]?.detail).toBe("This conflict can't be checked automatically — review it");
+    expect(getTask(h.db, b.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "landing" },
+    });
+    expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+  });
+}
+
 test("untracked check outputs never block or enter the landed tree", async () => {
   const h = await harness(
     bunLine(

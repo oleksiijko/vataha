@@ -401,12 +401,15 @@ export interface DroppedInFile {
 }
 
 /**
- * Reads `git show --remerge-diff` output of a merge whose second parent is the integration
- * side: the lines between `=======` and `>>>>>>>` of a conflict that the resolution removed.
+ * Reads `git show --remerge-diff` output, protecting the parent identified by ancestry:
+ * the first parent's `ours` region or the second parent's `theirs` region.
  * Tolerates CRLF and the diff3 layout (`|||||||` section). Empty, incomplete or non-text
  * output is not a successful inspection, even when it contains no recognizable drops.
  */
-export function inspectResolution(remerge: string): {
+export function inspectResolution(
+  remerge: string,
+  integratedParent: 1 | 2 = 2,
+): {
   inspected: boolean;
   drops: DroppedInFile[];
 } {
@@ -415,6 +418,7 @@ export function inspectResolution(remerge: string): {
   let dropped: string[] = [];
   let region: "none" | "ours" | "base" | "theirs" = "none";
   let markerSize = 0;
+  const protectedRegion = integratedParent === 1 ? "ours" : "theirs";
   let conflicts = 0;
   let completed = 0;
   let declared = false;
@@ -485,7 +489,7 @@ export function inspectResolution(remerge: string): {
       region = "none";
       completed++;
       conflicts++;
-    } else if (region === "theirs" && sign === "-") dropped.push(content);
+    } else if (region === protectedRegion && sign === "-") dropped.push(content);
   }
   flush();
   return { inspected: complete && conflicts > 0, drops: files };

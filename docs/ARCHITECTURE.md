@@ -2338,7 +2338,9 @@ otherwise an agent's resolution merge could disappear from this decision.
    `lastSyncedTip` and the task's `baseSha`. Transient locks and EBUSY are retried
    briefly; exhausting them is a refusal, never a counted conflict.
 4. **Guard resolutions.** Inspect merge commits in `<verified tip>..HEAD`, minus
-   `approvedMerges`, whose second parent belongs to the integration history.
+   `approvedMerges`. The unique parent descending from the verified tip is the
+   integrated side, regardless of parent order. Octopus merges, neither parent
+   descending, or both parents descending are held rather than guessing a side.
    `git show --remerge-diff` detects removed integration-side conflict lines,
    including CRLF, diff3 and custom conflict-marker sizes. First-parent blame
    attributes those lines to the original landing, rather than the last part

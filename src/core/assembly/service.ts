@@ -345,19 +345,39 @@ export function createAssemblyService(deps: AssemblyDeps) {
     const supported = await git.hasRemergeDiff(root);
     for (const sha of await git.mergeCommitsSince(root, tip)) {
       if (part.approvedMerges.includes(sha)) continue;
-      const parents = (await gitOk(root, ["rev-list", "--parents", "-n", "1", sha]))
-        .trim()
-        .split(/\s+/);
-      const integration = parents[2];
-      if (!integration || !(await git.isAncestor(root, integration, tip))) continue;
       if (!supported) {
         merges.push(sha);
         uninspectable = true;
         continue;
       }
+      let integration: string;
       let inspection: ReturnType<typeof git.inspectResolution>;
       try {
-        inspection = git.inspectResolution(await git.remergeDiff(root, sha));
+        const parents = (await gitOk(root, ["rev-list", "--parents", "-n", "1", sha]))
+          .trim()
+          .split(/\s+/)
+          .slice(1);
+        const [first, second] = parents;
+        if (parents.length !== 2 || !first || !second) {
+          merges.push(sha);
+          uninspectable = true;
+          continue;
+        }
+        const [firstIntegrated, secondIntegrated] = await Promise.all([
+          git.isAncestor(root, tip, first),
+          git.isAncestor(root, tip, second),
+        ]);
+        // Neither parent is the integrated side, or both are: there is no unique side to protect.
+        if (firstIntegrated === secondIntegrated) {
+          merges.push(sha);
+          uninspectable = true;
+          continue;
+        }
+        integration = firstIntegrated ? first : second;
+        inspection = git.inspectResolution(
+          await git.remergeDiff(root, sha),
+          firstIntegrated ? 1 : 2,
+        );
       } catch (error) {
         console.error(`[assembly] the resolution ${sha} could not be inspected:`, error);
         merges.push(sha);
