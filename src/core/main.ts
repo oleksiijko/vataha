@@ -34,6 +34,7 @@ import {
 import { registerCrewTools } from "./mcp/tools-crew";
 import { createNoteService } from "./notes/notes";
 import { noteRoutes, registerNoteTools } from "./notes/routes";
+import { bunChildArgs } from "./platform/bun-child";
 import { onStopSignal } from "./platform/process";
 import { createPermissionPolicy } from "./policy/policy";
 import { createRoomService, type Rooms } from "./rooms/rooms";
@@ -146,6 +147,9 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
   let flowRuns: FlowRunner | null = null;
   try {
     const token = loadOrCreateToken(config.dataDir);
+    // Writes the empty config every Bun child reads instead of its task folder's; each
+    // launch writes it again if it went missing.
+    bunChildArgs(config.dataDir);
     const bus = createBus();
     const hub = createWsHub({ bus, token });
     const ctx: ServiceContext = { db, bus, dataDir: config.dataDir };
@@ -179,6 +183,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         db,
         bus,
         engines,
+        dataDir: config.dataDir,
         mcpServersFor,
         // The setup chat's own policy first; task sessions go on to the project rules.
         permissionPolicy: setupPermissionPolicy(

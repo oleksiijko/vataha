@@ -40,6 +40,7 @@ import { type EngineSession, openEngineSession, plainFailure } from "../engines/
 import { SessionLostError, TurnFailedError } from "../engines/turn-failure";
 import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
+import { bunChildArgs } from "../platform/bun-child";
 import type {
   CreateSessionInput,
   ItemPager,
@@ -134,6 +135,8 @@ export interface SessionManagerDeps {
   db: Db;
   bus: Bus;
   engines: Pick<EngineRegistry, "get" | "rememberChoices">;
+  /** The data folder, which holds the empty config a Bun engine child reads (bun-child.ts). */
+  dataDir: string;
   /** MCP servers handed to the engine when its session opens (section 8). */
   mcpServersFor?: (session: Session) => McpServerSpec[];
   /** Rules consulted before a permission request reaches the user; by default always "ask". */
@@ -590,6 +593,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
         model: live.launch.model,
         mode: live.launch.engineMode,
         autonomy: live.launch.autonomy,
+        bunArgs: () => bunChildArgs(deps.dataDir),
         // The setup chat may act only through its own tools (section 11).
         toolsOff: session.kind === "setup",
         handlers: {

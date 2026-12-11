@@ -47,7 +47,7 @@ import { getTaskSession, listTaskEvents, listTurns } from "./db/rows";
 import { fakeEngine, fakeExecEngine } from "./engines/registry";
 import { blockAgentIds } from "./flows/graph";
 import { createPermissionPolicy } from "./policy/policy";
-import { makeTempDir, startTestCore, type TestCore } from "./testing";
+import { makeTempDir, startTestCore, type TestCore, untrustedFolder } from "./testing";
 import { gitOk } from "./workspaces/git";
 import { bunLine, makeRepo, writeFiles } from "./workspaces/test-repo";
 
@@ -291,6 +291,19 @@ describe("the integrated core", () => {
     expect(turnsOf(task.id).map((t) => t.status)).toEqual(["cancelled"]);
     expect(await agentText(task.id)).not.toContain("too late");
     expectOneEventPerStatusChange(task.id);
+  });
+
+  test("(d) a check runs as in the user's terminal: the project's .env and bunfig.toml reach it, not the engine", async () => {
+    const project = await newProject(
+      bunLine(
+        "process.exit(process.env.VATAHA_TEST_PRELOADED==='yes' && process.env.VATAHA_TEST_DOTENV==='from-the-folder' ? 0 : 1)",
+      ),
+    );
+    untrustedFolder(project.path);
+    const task = await newTask(project, await newAgent("free"), "echo-env: VATAHA_TEST_DOTENV");
+    const done = await run(task);
+    expect(done.checks).toEqual({ status: "passed", rounds: 0 });
+    expect(await agentText(task.id)).toContain("env:VATAHA_TEST_DOTENV unset");
   });
 
   test("(d) a check that fails once gets one fix round, then the task is in review", async () => {

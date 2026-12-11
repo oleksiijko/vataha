@@ -94,6 +94,11 @@ export interface AcpSessionOptions {
   mode: string | null;
   /** Sent as `_meta` when the session is opened or continued (the engine's `toolsOff`). */
   meta?: Record<string, unknown>;
+  /**
+   * What goes before the script of every Bun Vataha starts in `cwd`, asked at each launch
+   * (platform/bun-child.ts).
+   */
+  bunArgs: () => string[];
   handlers: AcpSessionHandlers;
   /** Aborting stops the child, which makes a handshake still in progress fail. */
   signal?: AbortSignal;
@@ -253,8 +258,15 @@ function toUsage(usage: acp.Usage | null | undefined): Usage | null {
 const pairs = (record: Record<string, string> | undefined) =>
   Object.entries(record ?? {}).map(([name, value]) => ({ name, value }));
 
-/** Engines without HTTP MCP support reach HTTP servers through the stdio shim. */
-export function acpMcpServers(specs: McpServerSpec[], http: boolean): acp.McpServer[] {
+/**
+ * Engines without HTTP MCP support reach HTTP servers through the stdio shim, which the engine
+ * starts in the task folder: `bunArgs` keep that folder's `.env` and `bunfig.toml` from it.
+ */
+export function acpMcpServers(
+  specs: McpServerSpec[],
+  http: boolean,
+  bunArgs: string[],
+): acp.McpServer[] {
   return specs.map((spec) => {
     if (spec.transport === "stdio") {
       return { name: spec.name, command: spec.command, args: spec.args, env: pairs(spec.env) };
@@ -268,7 +280,7 @@ export function acpMcpServers(specs: McpServerSpec[], http: boolean): acp.McpSer
     return {
       name: spec.name,
       command: process.execPath,
-      args: [CLI_ENTRY, "mcp-shim", shim.url],
+      args: [...bunArgs, CLI_ENTRY, "mcp-shim", shim.url],
       env,
     };
   });
@@ -356,9 +368,14 @@ export class AcpSession implements EngineSession {
     const env = { ...process.env, ...options.launch.env };
     const command = resolveExecutable(options.launch.command, env);
     if (!command) throw new Error(`Cannot find the command "${options.launch.command}"`);
+    // The Claude Code adapter (and the fake engine) run on the core's own Bun.
+    const args =
+      options.launch.command === process.execPath
+        ? [...options.bunArgs(), ...options.launch.args]
+        : options.launch.args;
     let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
     try {
-      proc = Bun.spawn([command, ...options.launch.args], {
+      proc = Bun.spawn([command, ...args], {
         cwd: options.cwd,
         env,
         stdin: "pipe",
@@ -406,7 +423,11 @@ export class AcpSession implements EngineSession {
       );
     }
     const caps = init.agentCapabilities;
-    const mcpServers = acpMcpServers(options.mcpServers, caps?.mcpCapabilities?.http === true);
+    const mcpServers = acpMcpServers(
+      options.mcpServers,
+      caps?.mcpCapabilities?.http === true,
+      options.bunArgs(),
+    );
     const meta = options.meta ? { _meta: options.meta } : {};
     const notices: string[] = [];
 

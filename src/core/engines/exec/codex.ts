@@ -43,7 +43,10 @@ export function gitMetadataOutside(cwd: string): boolean {
   }
 }
 
-/** Run by `process.execPath`: starts a stdio server with its own variables (launch-stdio.ts). */
+/**
+ * Run by `process.execPath` with the Bun arguments, since Codex starts it in the task folder:
+ * starts a stdio server with its own variables (launch-stdio.ts).
+ */
 const LAUNCH_STDIO = join(import.meta.dir, "launch-stdio.ts");
 
 /**
@@ -55,7 +58,12 @@ const LAUNCH_STDIO = join(import.meta.dir, "launch-stdio.ts");
  * since a headless turn refuses a tool it would have to ask about. When Codex runs through a
  * Windows `.cmd` script, a connection whose settings cmd.exe would read as commands is left out.
  */
-export function codexMcp(specs: McpServerSpec[], autonomy: Autonomy, cmdShim = false): McpForTurn {
+export function codexMcp(
+  specs: McpServerSpec[],
+  autonomy: Autonomy,
+  bunArgs: string[],
+  cmdShim = false,
+): McpForTurn {
   const args: string[] = [];
   const env: Record<string, string> = {};
   const withheld: string[] = [];
@@ -86,6 +94,7 @@ export function codexMcp(specs: McpServerSpec[], autonomy: Autonomy, cmdShim = f
       const vars = hide(spec.env);
       set("command", process.execPath);
       set("args", [
+        ...bunArgs,
         LAUNCH_STDIO,
         ...vars.map(([name, variable]) => `${name}=${variable}`),
         "--",
@@ -298,7 +307,8 @@ export const codexAdapter: ExecAdapter = {
   issuesSessionId: false,
   // codexMcp approves a connection's tools only for an agent that works freely.
   connections: "free-only",
-  prepareMcp: (specs, _dir, autonomy, cmdShim) => codexMcp(specs, autonomy, cmdShim),
+  prepareMcp: (specs, _dir, autonomy, cmdShim, bunArgs) =>
+    codexMcp(specs, autonomy, bunArgs, cmdShim),
   buildTurn(input) {
     const outside = input.autonomy === "free" && gitMetadataOutside(input.cwd);
     return { args: codexArgs(input, outside), stdin: input.prompt, env: {} };

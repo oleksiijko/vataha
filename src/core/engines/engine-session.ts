@@ -38,6 +38,11 @@ export interface OpenEngineOptions {
   autonomy: Autonomy;
   /** Only the MCP servers given and none of the engine's own tools; refused by an engine without `toolsOff`. */
   toolsOff?: boolean;
+  /**
+   * What goes before the script of every Bun Vataha starts in `cwd`, asked at each launch
+   * (platform/bun-child.ts).
+   */
+  bunArgs: () => string[];
   handlers: EngineSessionHandlers;
   /** Aborting stops what is still starting. */
   signal?: AbortSignal;
