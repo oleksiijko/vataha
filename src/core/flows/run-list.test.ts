@@ -34,6 +34,11 @@ test("run history is filtered, paged and retained when a flow is deleted", async
       await post(`/api/flows/${flow.id}/run`, { projectId: project.id, goal: "Second" }),
     );
     await post(`/api/flows/${other.id}/run`, { projectId: project.id, goal: "Other" });
+    const forTask = flowRunListSchema.parse(
+      await (await core.api(`/api/flow-runs?taskId=${first.taskId}`)).json(),
+    );
+    expect(forTask.runs.map((run) => run.id)).toEqual([first.id]);
+    expect(forTask.before).toBeNull();
     const newest = flowRunListSchema.parse(
       await (await core.api(`/api/flow-runs?flowId=${flow.id}&limit=1`)).json(),
     );

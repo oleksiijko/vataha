@@ -511,8 +511,10 @@ test("390 px editing, running and replay keep controls in view in both themes", 
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
   }
-  await page.getByRole("button", { name: "Floor", exact: true }).focus();
-  await expect(page.getByRole("tooltip", { name: "Floor is not built yet" })).toBeVisible();
+  const floor = page.getByRole("link", { name: "Floor", exact: true });
+  await floor.focus();
+  await expect(floor).toHaveAttribute("href", `/floor?flow=${flow.id}`);
+  await expect(floor).toBeInViewport();
   const { run } = await saveAndRun(request, approvalGraph());
   await runState(request, run.id, "waiting");
   await page.goto(`/flow-runs/${run.id}`);

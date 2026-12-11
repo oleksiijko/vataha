@@ -105,6 +105,8 @@ export function useSessionItems({
       return mergeNewestPage(queryClient.getQueryData<ItemsView>(queryKey), page);
     },
     placeholderData: (previous) => previous,
+    // A closed chat watches no session; even a cached empty chat may now have requests.
+    refetchOnMount: "always",
   });
 
   const view = query.isPlaceholderData ? undefined : query.data;

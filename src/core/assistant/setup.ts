@@ -31,6 +31,7 @@ import { REVISION_CONFLICT } from "@shared/revision";
 import { setupEngineAvailability } from "@shared/setup-engine";
 import { z } from "zod";
 import { transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import {
   getAgent,
   getItem,
@@ -43,7 +44,6 @@ import {
   listTurns,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
-import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 import { ToolError } from "../mcp/server";
 import type { ItemPager, SessionManager } from "../sessions/types";

@@ -674,7 +674,7 @@ interface TaskService {
 
 interface RoomService {
   create(name: string): Room;
-  join(roomId: string, taskId: string, handle: string): void;
+  join(roomId: string, taskId: string, handle: string, expectedRevision?: number): void;
   post(
     roomId: string,
     message: {
@@ -684,10 +684,16 @@ interface RoomService {
       mentions: string[];
       depth: number;
     },
+    expectedRevision?: number,
   ): RoomMessage;
   read(roomId: string, taskId: string): RoomMessage[]; // unread for that member, marks them read
-  pause(roomId: string, reason: string): void;
-  resume(roomId: string): void;
+  pause(
+    roomId: string,
+    reason: string,
+    kind: "user" | "wake-limit" | "other",
+    expectedRevision?: number,
+  ): void;
+  resume(roomId: string, expectedRevision?: number): void;
 }
 ```
 
@@ -837,8 +843,8 @@ when the task belongs to a room:
 
 | Tool                                                                                                                 | Purpose                                                                                 |
 | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `room_post({ text, to? })`                                                                                           | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
-| `room_read()`                                                                                                        | Unread room messages for this agent.                                                    |
+| `room_post({ text, to?, expectedRevision })`                                                                         | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
+| `room_read({ expectedRevision })`                                                                                    | Unread room messages for this agent.                                                    |
 | `room_members()`                                                                                                     | Who is in the room, what each is working on, their status.                              |
 | `ask_user({ question, options? })`                                                                                   | Ask the user. The call returns when they answer, or the answer comes as a message.      |
 | `set_status({ text })`                                                                                               | One short line shown live on the card.                                                  |
@@ -923,6 +929,22 @@ Implementation notes (`src/core/mcp`, `src/core/connections`):
   and a key with `null` removes it. A field of the other transport is a 400.
 
 ## 9. Rooms
+
+Rooms carry a monotonic `revision`. Migration 111 advances it in the same SQLite
+transaction for room fields and membership insert/update/delete, including read
+markers and task-deletion cascades. Lists and `room.updated` include it; the store
+orders rooms by revision. Task deletion publishes the surviving room snapshot.
+
+HTTP room posts, membership additions, pause and resume require `expectedRevision`.
+MCP `room_post` and `room_read` require the revision returned by `room_members`.
+They use the existing `requireRevision` helper, moved unchanged to its canonical
+`src/core/db/revision.ts` location. A mismatch changes nothing and returns the
+shared 409 refusal. Internal flow/wake operations own their transactions and
+advance the same revision triggers. Appending a message alone leaves the room
+snapshot unchanged; a resulting read marker or pause advances it.
+
+Room UI actions share `useGuardedAction` and `reloadAfterConflict`. A refused
+message keeps its draft; a retry explicitly submits the freshly shown revision.
 
 A room is where "agents talk to each other" happens. Members are tasks (their
 agents) and the user. Each member has a handle (the agent's name, made unique
@@ -1141,7 +1163,7 @@ becomes null.
 
 Approve, Pick, Retry, Skip and Stop require `expectedRevision`. The runner
 checks it inside that queue, before any effect, through the same
-`requireRevision` in `src/core/http/revision.ts` as configuration, rules and notes.
+`requireRevision` in `src/core/db/revision.ts` as configuration, rules and notes.
 A mismatch answers 409: "This changed since you opened it. Reload to see the latest."
 No decision, task or Git change is made. A block id alone cannot identify a loop visit.
 
@@ -1481,7 +1503,7 @@ before it goes unseen.
   (DNS rebinding). In development the Vite origin (`VATAHA_DEV_UI`) is also
   allowed.
 - MCP keys are per-session secrets and only grant that session's tools.
-- Configuration, rules and notes use monotonically increasing revisions. A write
+- Configuration, rules, notes and saved flows use monotonically increasing revisions. A write
   compares the submitted revision inside its transaction and refuses stale or
   missing revisions; a title-based note creation never replaces existing data.
   MCP note updates obey the same rule as the UI (sections 19 and 20).
@@ -1682,7 +1704,7 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
   flow actions. It reloads refused writes without retrying or discarding drafts.
   `web/lib/media.ts` owns the media-query subscription used by task and flow views.
 
-### Implemented UI entry points (advisor-ui)
+### Implemented UI entry points
 
 - `features/task/transcript.ts` groups tool work and renders setup outcome
   messages as system lines; internal outcome instructions and ids stay out of
@@ -1705,6 +1727,26 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
   after its first chunk until the browser has inspected the partial response.
   Its groups use base port +900
   and +1000 (skipping refused browser ports); no production code invents test plans.
+- `/floor`: `web/features/floor/FloorPage.tsx` reads the current project's
+  tasks, rooms, agents and tips; `?flow=<id>` opens `ArrangeFloor`. `floor-model`
+  owns deterministic packing, desk state and room-message endpoints.
+  `RunFloor` reads a run snapshot and shared live block states at `?run=<id>`.
+  `FloorPlan` draws HTML rooms/desks and SVG lines; `use-floor-viewport` uses
+  native scroll, pointer pan/pinch and keyboard zoom. It stores no domain data.
+- `shared/flow-graph.ts` owns the complete graph validation, traversal, agent
+  mapping and control block ports, moved from `core/flows/graph.ts`.
+  The Floor never imports a core module.
+- `web/features/board/BoardFloorSwitch.tsx` owns the per-project Board/Floor
+  preference. `/advisor?tip=<id>` focuses the exact tip row.
+
+- `web/features/board/TaskCard.tsx` exports `TaskSurface`, shared by the Board
+  and Floor: hover facts, the context menu, task shortcuts and focus return.
+- `web/features/task/TaskPage.tsx` exports `TaskChat` for the page and
+  `web/features/flow-run/TaskChatSheet.tsx`. The sheet uses the same conversation,
+  composer, requests and inspector; Back closes the sheet. `useTaskActions`'s
+  optional `onDeleted` closes an embedding sheet instead of navigating away.
+  `TaskChatSheet` retains its opener through closing and accepts `onFocusLost` for
+  an opener removed by a live update.
 - `web/lib/guarded-action.ts` exports `useGuardedAction`: share its returned
   guard across competing writes to one object. `run(action, onError)` takes a
   synchronous ref lock before calling the async action, keeps it through error
@@ -1735,6 +1777,11 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
   and starts the real core with fake engines in a throwaway data directory.
   `e2e/advisor.core.spec.ts` exercises the UI against that core on the
   `core-advisor` port (`VATAHA_E2E_PORT + 700`, skipping refused browser ports).
+- `e2e/floor-server.ts` seeds earned Advisor history and 50 agents in 10 rooms
+  in temporary storage, then serves the real core with fake engines.
+  `e2e/floor.core.spec.ts` covers live state transitions, messages, tips, shared
+  task controls, Arrange writes/refusals, keyboard/touch, reduced motion and
+  measured frame time. Its group is `core-floor` (`VATAHA_E2E_PORT + 1100`, skipping refused browser ports).
 
 ## 16. Advisor
 
@@ -1899,6 +1946,16 @@ event.
 
 ## 17. Floor and replay
 
+Tasks report `activityAt` independently of metadata `updatedAt`. Text, thoughts,
+item deltas and other session items update the task service's in-memory activity.
+Activity-only writes and `task.updated` frames are coalesced to at most one per
+five seconds per task, with a trailing flush. Status and attention changes remain
+immediate. Migration 110 backfills the timestamp. Quiet detection uses this field.
+
+The run Floor at `/floor?run=<id>` uses `FlowRun.snapshot` and the shared
+`liveState` reducer, never the editable saved flow. It shows live block/run
+states and links back to run controls; `/floor?flow=<id>` remains Arrange.
+
 **Floor.** A top-down plan of one project, drawn with the same `@xyflow/react`
 canvas as flows (rooms are group nodes, desks and agents are their children).
 It has two modes and no data of its own:
@@ -1920,6 +1977,22 @@ It has two modes and no data of its own:
 Everything the floor shows or edits is also reachable from the board, the
 flow canvas and the keyboard; the floor is never the only way to do something.
 Motion respects `prefers-reduced-motion`.
+
+**As built (floor-ui).** `/floor` renders HTML and SVG, without a canvas
+library. Live rooms are the current core Room membership, filtered by project;
+flow child tasks participate through their actual rooms or the open area.
+Flow-parent attention is a chip beside You linking to the run, resolved through
+`GET /api/flow-runs?taskId=…`; it never creates a desk. The existing run list
+accepts a validated task id as well as its flow filter.
+It does not synthesize snapshot wings. Arrange uses saved block positions to
+order a deterministic packed plan, preserving the positions in every edit.
+Assignment and connection writes use `api.flows.update`, `expectedRevision`,
+`useGuardedAction` and the shared `reloadAfterConflict` after a 409. The chooser
+keeps its destination, role and label independently of the refreshed graph, and
+only an explicit retry submits the new revision. Agent/task tip markers open the
+matching Advisor row; block targets mark Arrange rooms. Live room targets need
+a core tip contract/rule. See DESIGN's Floor As built notes for interaction and
+Flows integration details.
 
 **Replay.** `GET /api/flow-runs/:id/replay?limit=&before=` returns one
 time-ordered list for a finished or running run: its `flow_events`, the
@@ -2047,7 +2120,7 @@ As built (`core/config/`, migrations 060 and 080):
   too. A database trigger increments it for command changes, including setup
   proposals. Configuration, rules and file writes therefore invalidate one
   another, and revisions survive a restart. `shared/revision.ts` owns the
-  schema and refusal; `core/http/revision.ts` checks the precondition.
+  schema and refusal; `core/db/revision.ts` checks the precondition.
 
 - The core reads the file whenever it reads the project's configuration (a
   task start, `GET /api/projects/:id/config`, `GET /api/config/reviews`); there

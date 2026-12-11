@@ -73,6 +73,7 @@ function RunForm({
   }
   return (
     <DialogContent
+      className="grid-cols-1"
       showCloseButton={!busy}
       onInteractOutside={(event) => {
         if (guard.isRunning()) event.preventDefault();
@@ -82,7 +83,7 @@ function RunForm({
       }}
     >
       <DialogHeader>
-        <DialogTitle>Run {flow.name}</DialogTitle>
+        <DialogTitle className="break-words">Run {flow.name}</DialogTitle>
         <DialogDescription className={contenders ? "" : "sr-only"}>
           {contenders
             ? `Runs up to ${contenders} agents on the same job`
@@ -90,7 +91,7 @@ function RunForm({
         </DialogDescription>
       </DialogHeader>
       <form
-        className="grid gap-4"
+        className="grid min-w-0 gap-4"
         onSubmit={(event) => {
           event.preventDefault();
           void run();
@@ -109,7 +110,7 @@ function RunForm({
         <Field id="flow-project" label="Project">
           <select
             id="flow-project"
-            className={`${fieldClass} h-9 px-2`}
+            className={`${fieldClass} h-9 min-w-0 px-2`}
             value={projectId}
             disabled={busy}
             onChange={(event) => setProjectId(event.target.value)}

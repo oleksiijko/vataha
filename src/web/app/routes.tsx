@@ -2,6 +2,7 @@ import { Navigate, type RouteObject } from "react-router";
 import { AdvisorPage } from "@/features/advisor/AdvisorPage";
 import { AgentsPage } from "@/features/agents/AgentsPage";
 import { BoardPage } from "@/features/board/BoardPage";
+import { FloorPage } from "@/features/floor/FloorPage";
 import { FlowsPage } from "@/features/flows/FlowsPage";
 import { HomePage } from "@/features/home/HomePage";
 import { InboxPage } from "@/features/inbox/InboxPage";
@@ -25,6 +26,7 @@ export const routes: RouteObject[] = [
       { index: true, element: <HomePage /> },
       { path: "inbox", element: <InboxPage /> },
       { path: "board", element: <BoardPage /> },
+      { path: "floor", element: <FloorPage />, handle: { rail: true } },
       // Load the task chat and graph editor only on screens that need them.
       {
         path: "tasks/:taskId",

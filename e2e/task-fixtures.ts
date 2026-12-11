@@ -52,6 +52,7 @@ export function baseTask(overrides: Partial<Task> = {}): Task {
     status: "review",
     attention: null,
     activity: null,
+    activityAt: now - 30_000,
     checks: { status: "passed", rounds: 1 },
     position: 99,
     isolation: "worktree",

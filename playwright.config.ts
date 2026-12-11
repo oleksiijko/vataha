@@ -58,6 +58,12 @@ const CORE_GROUPS: {
     workers: 1,
     command: "bun --no-env-file --preload ./e2e/parent-lifetime.ts e2e/home-server.ts",
   },
+  {
+    name: "floor",
+    file: /floor\.core\.spec\.ts$/,
+    workers: 1,
+    command: "bun --no-env-file --preload ./e2e/parent-lifetime.ts e2e/floor-server.ts",
+  },
 ];
 
 /** The fake GitHub (e2e/fake-github-server.ts), on the port after the last group's. */

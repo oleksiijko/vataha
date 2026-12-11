@@ -59,6 +59,17 @@ const WIDE = "(min-width: 1280px)";
 
 export function TaskPage() {
   const { taskId } = useParams();
+  return <TaskChat taskId={taskId} />;
+}
+
+/** Shared chat for the full page and task sheets. */
+export function TaskChat({
+  taskId,
+  onClose,
+}: {
+  taskId: string | undefined;
+  onClose?: () => void;
+}) {
   const query = useTask(taskId);
   const task = query.data;
 
@@ -84,25 +95,31 @@ export function TaskPage() {
           headline="Task not found"
           description="It may have been deleted, or the link is wrong."
           actions={[
-            <Button key="board" asChild>
-              <Link to="/board">Go to the board</Link>
-            </Button>,
+            onClose ? (
+              <Button key="back" onClick={onClose}>
+                Back
+              </Button>
+            ) : (
+              <Button key="board" asChild>
+                <Link to="/board">Go to the board</Link>
+              </Button>
+            ),
           ]}
         />
       </>
     );
   }
   // A new task is a new page: drafts, scroll and requests never carry over.
-  return <TaskView key={task.id} task={task} />;
+  return <TaskView key={task.id} task={task} onClose={onClose} />;
 }
 
-function TaskView({ task }: { task: Task }) {
+function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
   const [params] = useSearchParams();
   const openChanges = params.get("view") === "changes";
   const agent = useAgent(task.agentId).data ?? null;
   const project = useProjects().data?.find((p) => p.id === task.projectId) ?? null;
   const engine = useEngines().data?.find((e) => e.id === agent?.engineId) ?? null;
-  const actions = useTaskActions(task);
+  const actions = useTaskActions(task, onClose);
 
   const fetchPage = useCallback(
     (before: number | undefined, signal: AbortSignal) =>
@@ -157,11 +174,12 @@ function TaskView({ task }: { task: Task }) {
         .length,
     [items, task],
   );
-  const lastEventAt = lastActivityAt(items.slice(-50), task.updatedAt);
+  const lastEventAt = lastActivityAt(items.slice(-50), task.activityAt);
   const forward = forwardAction(task);
 
   // ─── Inspector: beside the chat when wide, a sheet otherwise ────────────────────────────
-  const wide = useMediaQuery(WIDE);
+  const windowWide = useMediaQuery(WIDE);
+  const wide = windowWide && !onClose;
   const [inspectorOpen, setInspectorOpen] = useState(
     () => openChanges || (wide && task.status === "review"),
   );
@@ -376,6 +394,7 @@ function TaskView({ task }: { task: Task }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <TaskHeader
+        onBack={onClose}
         task={task}
         agent={agent}
         project={project}

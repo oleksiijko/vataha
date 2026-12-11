@@ -6,6 +6,7 @@ import {
   postRoomMessageSchema,
   roomMessagesQuerySchema,
 } from "@shared/contracts";
+import { revisionInputSchema } from "@shared/revision";
 import {
   HttpError,
   json,
@@ -44,8 +45,8 @@ export function roomRoutes(deps: { rooms: Rooms }): RouteModule {
       path: "/api/rooms/:id/messages",
       handler: async (ctx) => {
         const id = roomId(ctx);
-        const { text } = await readBody(ctx.req, postRoomMessageSchema);
-        return json(rooms.postFromUser(id, text), 201);
+        const { text, expectedRevision } = await readBody(ctx.req, postRoomMessageSchema);
+        return json(rooms.postFromUser(id, text, expectedRevision), 201);
       },
     },
     {
@@ -53,8 +54,8 @@ export function roomRoutes(deps: { rooms: Rooms }): RouteModule {
       path: "/api/rooms/:id/members",
       handler: async (ctx) => {
         const id = roomId(ctx);
-        const { taskId, handle } = await readBody(ctx.req, addRoomMemberSchema);
-        return json(rooms.addMember(id, taskId, handle), 201);
+        const { taskId, handle, expectedRevision } = await readBody(ctx.req, addRoomMemberSchema);
+        return json(rooms.addMember(id, taskId, handle, expectedRevision), 201);
       },
     },
     {
@@ -62,17 +63,18 @@ export function roomRoutes(deps: { rooms: Rooms }): RouteModule {
       path: "/api/rooms/:id/pause",
       handler: async (ctx) => {
         const id = roomId(ctx);
-        const { reason } = await readBody(ctx.req, pauseRoomSchema);
-        rooms.pause(id, reason || "Paused by the user.", "user");
+        const { reason, expectedRevision } = await readBody(ctx.req, pauseRoomSchema);
+        rooms.pause(id, reason || "Paused by the user.", "user", expectedRevision);
         return json(rooms.get(id));
       },
     },
     {
       method: "POST",
       path: "/api/rooms/:id/resume",
-      handler: (ctx) => {
+      handler: async (ctx) => {
         const id = roomId(ctx);
-        rooms.resume(id);
+        const { expectedRevision } = await readBody(ctx.req, revisionInputSchema);
+        rooms.resume(id, expectedRevision);
         return json(rooms.get(id));
       },
     },

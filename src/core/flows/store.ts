@@ -7,8 +7,8 @@ import { newId } from "@shared/ids";
 import { NAME_MAX } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import { flowToRow, getFlow, getFlowRun, insertRow, listFlows } from "../db/rows";
-import { requireRevision } from "../http/revision";
 import { HttpError } from "../http/server";
 
 export interface FlowStore {

@@ -104,6 +104,7 @@ function task(seed: TaskSeed, n: number, now: number): Task {
     status: seed.status,
     attention: seed.attention ?? null,
     activity: seed.activity ?? null,
+    activityAt: at,
     checks: null,
     position: n,
     isolation: "worktree",
@@ -147,6 +148,7 @@ export function sampleState(now = Date.now()): State {
     tasks: TASKS.map((seed, n) => task(seed, n, now)),
     rooms: [
       {
+        revision: 1,
         id: id("rom", 1),
         name: "API change",
         paused: false,

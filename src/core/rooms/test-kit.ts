@@ -174,6 +174,7 @@ export function openKit(): Kit {
         status: "working",
         attention: null,
         activity: null,
+        activityAt: now,
         checks: null,
         position: 1,
         isolation: "none",

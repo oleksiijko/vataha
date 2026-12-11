@@ -13,9 +13,9 @@ import { newId } from "@shared/ids";
 import { REVISION_CONFLICT, revisionInputSchema } from "@shared/revision";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import { agentToRow, getAgent, getTask, insertRow, listAgents } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
-import { requireRevision } from "../http/revision";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 
 /** The colour fewest agents wear, in the design system's order. */

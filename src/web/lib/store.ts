@@ -40,7 +40,7 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
     case "project.removed":
       return withList(state, "projects", remove(state.projects, frame.projectId));
     case "room.updated":
-      return withList(state, "rooms", upsert(state.rooms, frame.room));
+      return withList(state, "rooms", upsertNewer(state.rooms, frame.room));
     case "room.removed":
       return withList(state, "rooms", remove(state.rooms, frame.roomId));
     case "engine.updated":
@@ -92,16 +92,18 @@ function upsert<T extends { id: string }>(
 }
 
 /** Like `upsert`, but an older copy (a replayed frame) never overwrites a newer one. */
-export function upsertNewer<T extends { id: string; updatedAt: number; revision?: number }>(
-  list: T[],
-  next: T,
-): T[] {
+export function upsertNewer<
+  T extends { id: string } & (
+    | { updatedAt: number; revision?: number }
+    | { revision: number; updatedAt?: number }
+  ),
+>(list: T[], next: T): T[] {
   const current = list.find((entry) => entry.id === next.id);
   if (
     current &&
     (current.revision !== undefined && next.revision !== undefined
       ? current.revision > next.revision
-      : current.updatedAt > next.updatedAt)
+      : (current.updatedAt ?? 0) > (next.updatedAt ?? 0))
   )
     return list;
   return upsert(list, next);

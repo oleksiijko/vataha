@@ -1,10 +1,10 @@
 import type { FlowGraph, Task } from "@shared/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useTaskActions } from "@/features/task/actions";
 import { Composer, type ComposerHandle } from "@/features/task/Composer";
 import { Conversation, type ConversationHandle } from "@/features/task/Conversation";
-import { ConversationSkeleton } from "@/features/task/skeletons";
+import { ConversationSkeleton, TaskSkeleton } from "@/features/task/skeletons";
 import {
   buildBlocks,
   lastActivityAt,
@@ -24,74 +24,113 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { itemsAt } from "../flows/replay";
 
+const FullTaskChat = lazy(() =>
+  import("../task/TaskPage").then((module) => ({ default: module.TaskChat })),
+);
+
 export function TaskChatSheet({
+  taskId,
+  opener = null,
+  onFocusLost,
   blockId,
-  taskIds,
+  taskIds = [],
   graph,
-  at,
+  at = null,
   onClose,
 }: {
-  blockId: string | null;
-  taskIds: string[];
-  graph: FlowGraph;
-  at: number | null;
+  taskId?: string | null;
+  opener?: HTMLElement | null;
+  onFocusLost?: () => boolean;
+  blockId?: string | null;
+  taskIds?: string[];
+  graph?: FlowGraph;
+  at?: number | null;
   onClose: () => void;
 }) {
+  const returnTo = useRef(opener);
+  useEffect(() => {
+    if (taskId) returnTo.current = opener;
+  }, [taskId, opener]);
   const tasks = useAllTasks().data ?? [];
   const [chosen, setChosen] = useState("");
   const id = taskIds.includes(chosen) ? chosen : taskIds[0];
   const task = tasks.find((task) => task.id === id);
-  const block = graph.blocks.find((block) => block.id === blockId);
+  const block = graph?.blocks.find((block) => block.id === blockId);
   return (
     <Sheet
-      open={blockId !== null}
+      open={!!taskId || blockId != null}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
     >
-      <SheetContent className="gap-0 p-0 pt-4 sm:w-[760px]">
-        <div className="grid gap-2 border-b border-border px-4 pb-3 pr-12">
-          <SheetTitle className="truncate">{block?.name ?? "Task chat"}</SheetTitle>
-          <SheetDescription>
-            {at === null ? "Task conversation" : `Replay · ${new Date(at).toLocaleTimeString()}`}
-          </SheetDescription>
-          {taskIds.length > 1 && (
-            <select
-              aria-label="Task conversation"
-              className={`${fieldClass} h-8 px-2`}
-              value={id}
-              onChange={(event) => setChosen(event.target.value)}
-            >
-              {taskIds.map((id, i) => (
-                <option key={id} value={id}>
-                  {tasks.find((task) => task.id === id)?.title ?? `Task ${i + 1}`}
-                </option>
-              ))}
-            </select>
-          )}
-          {task && at === null && (
-            <Link
-              to={`/tasks/${task.id}`}
-              className="text-meta text-muted-foreground underline underline-offset-4"
-            >
-              Open task
-            </Link>
-          )}
-        </div>
-        {task ? (
-          <TaskChat key={task.id} task={task} at={at} />
+      <SheetContent
+        className={taskId ? "w-[800px] gap-0 overflow-hidden p-0" : "gap-0 p-0 pt-4 sm:w-[760px]"}
+        showCloseButton={!taskId}
+        onCloseAutoFocus={(event) => {
+          if (returnTo.current?.isConnected) {
+            event.preventDefault();
+            returnTo.current.focus({ preventScroll: true });
+          } else if (onFocusLost?.()) event.preventDefault();
+        }}
+      >
+        {taskId ? (
+          <>
+            <SheetTitle className="sr-only">Task chat</SheetTitle>
+            <SheetDescription className="sr-only">
+              Conversation, actions and task details.
+            </SheetDescription>
+            <Suspense fallback={<TaskSkeleton />}>
+              <FullTaskChat taskId={taskId} onClose={onClose} />
+            </Suspense>
+          </>
         ) : (
-          <EmptyState
-            headline={taskIds.length ? "Task not found" : "No task chat at this moment"}
-            description={
-              block?.type === "gate" ||
-              block?.type === "condition" ||
-              block?.type === "loop" ||
-              block?.type === "command"
-                ? "This block runs without an agent."
-                : undefined
-            }
-          />
+          <>
+            <div className="grid gap-2 border-b border-border px-4 pb-3 pr-12">
+              <SheetTitle className="truncate">{block?.name ?? "Task chat"}</SheetTitle>
+              <SheetDescription>
+                {at === null
+                  ? "Task conversation"
+                  : `Replay · ${new Date(at).toLocaleTimeString()}`}
+              </SheetDescription>
+              {taskIds.length > 1 && (
+                <select
+                  aria-label="Task conversation"
+                  className={`${fieldClass} h-8 px-2`}
+                  value={id}
+                  onChange={(event) => setChosen(event.target.value)}
+                >
+                  {taskIds.map((id, i) => (
+                    <option key={id} value={id}>
+                      {tasks.find((task) => task.id === id)?.title ?? `Task ${i + 1}`}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {task && at === null && (
+                <Link
+                  to={`/tasks/${task.id}`}
+                  className="text-meta text-muted-foreground underline underline-offset-4"
+                >
+                  Open task
+                </Link>
+              )}
+            </div>
+            {task ? (
+              <TaskChat key={task.id} task={task} at={at} />
+            ) : (
+              <EmptyState
+                headline={taskIds.length ? "Task not found" : "No task chat at this moment"}
+                description={
+                  block?.type === "gate" ||
+                  block?.type === "condition" ||
+                  block?.type === "loop" ||
+                  block?.type === "command"
+                    ? "This block runs without an agent."
+                    : undefined
+                }
+              />
+            )}
+          </>
         )}
       </SheetContent>
     </Sheet>
@@ -156,7 +195,7 @@ function TaskChat({ task, at }: { task: Task; at: number | null }) {
         offers={noticeOffers(task)}
         blocks={blocks}
         readOnly={at !== null || task.archivedAt !== null}
-        lastEventAt={lastActivityAt(items, task.updatedAt)}
+        lastEventAt={lastActivityAt(items, task.activityAt)}
         hasMore={session.hasMore}
         loadOlder={session.loadOlder}
         loadingOlder={session.loadingOlder}

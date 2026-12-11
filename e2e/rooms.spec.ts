@@ -75,6 +75,7 @@ test.describe("rooms, injected states", () => {
     await expect(dialog.getByText("Name the room.")).toBeVisible();
 
     const made: RoomWithMembers = {
+      revision: 1,
       id: "rom000000009",
       name: "Roadmap",
       paused: false,

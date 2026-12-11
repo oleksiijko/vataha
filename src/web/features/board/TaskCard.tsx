@@ -61,13 +61,59 @@ const unavailable = (reason: string | undefined, reasonId: string) =>
  * a right-click, or Shift+F10 / "." on a focused card.
  */
 export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete }: TaskCardProps) {
+  const needsYou = task.status === "needs_you";
+  return (
+    <TaskSurface
+      task={task}
+      project={project}
+      onDelete={onDelete}
+      className={cn(
+        "relative flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 text-left transition-colors hover:bg-accent/60 data-[state=open]:bg-accent/60",
+        needsYou && needsYouEdge,
+      )}
+    >
+      <span className="flex min-w-0 items-start gap-2 pr-6">
+        <StatusGlyph status={task.status} attention={task.attention} className="mt-0.5" />
+        <span className="line-clamp-2 min-w-0 font-medium text-ui break-words">{task.title}</span>
+      </span>
+      <CardMeta task={task} agent={agent} />
+      {needsYou && task.attention?.detail && (
+        <span className="line-clamp-2 text-meta text-muted-foreground break-words">
+          {task.attention.detail}
+        </span>
+      )}
+    </TaskSurface>
+  );
+});
+
+/** The Board and Floor share the same hover facts, shortcuts, menu and focus return. */
+export function TaskSurface({
+  task,
+  project,
+  onDelete,
+  onOpen,
+  children,
+  className,
+  label,
+  showActions = true,
+  hoverSide = "right",
+  showActivity = false,
+}: Omit<TaskCardProps, "agent"> & {
+  onOpen?: (task: Task, from: HTMLElement | null) => void;
+  children: React.ReactNode;
+  className?: string;
+  label?: string;
+  showActions?: boolean;
+  hoverSide?: React.ComponentProps<typeof HoverCardContent>["side"];
+  showActivity?: boolean;
+}) {
   const ref = useRef<HTMLAnchorElement>(null);
   /** What opened the menu, so focus goes back there when it closes. */
   const opener = useRef<HTMLElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [hoverOpen, setHoverOpen] = useState(false);
   const navigate = useNavigate();
   const actions = taskActions(task);
-  const needsYou = task.status === "needs_you";
   const runReason = actions.run?.disabledReason;
   const doneReason = actions.markDone?.disabledReason;
 
@@ -103,11 +149,12 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
       <ContextMenu
         onOpenChange={(open) => {
           setMenuOpen(open);
+          if (open) setHoverOpen(false);
           // A right-click opens it without `openMenu`: focus then goes back to the card.
           if (open) opener.current ??= ref.current;
         }}
       >
-        <HoverCard>
+        <HoverCard open={hoverOpen && !menuOpen} onOpenChange={setHoverOpen}>
           <ContextMenuTrigger asChild>
             <HoverCardTrigger asChild>
               <Link
@@ -117,27 +164,26 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
                 data-testid="task-card"
                 aria-keyshortcuts="Shift+F10 . Delete Backspace"
                 onKeyDown={onKeyDown}
-                className={cn(
-                  "relative flex flex-col gap-2 rounded-lg border border-border bg-surface p-3 text-left transition-colors hover:bg-accent/60 data-[state=open]:bg-accent/60",
-                  needsYou && needsYouEdge,
-                )}
+                aria-label={label}
+                onClick={(event) => {
+                  setHoverOpen(false);
+                  if (!onOpen || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+                    return;
+                  event.preventDefault();
+                  onOpen(task, event.currentTarget);
+                }}
+                className={className}
               >
-                <span className="flex min-w-0 items-start gap-2 pr-6">
-                  <StatusGlyph status={task.status} attention={task.attention} className="mt-0.5" />
-                  <span className="line-clamp-2 min-w-0 font-medium text-ui break-words">
-                    {task.title}
-                  </span>
-                </span>
-                <CardMeta task={task} agent={agent} />
-                {needsYou && task.attention?.detail && (
-                  <span className="line-clamp-2 text-meta text-muted-foreground break-words">
-                    {task.attention.detail}
-                  </span>
-                )}
+                {children}
               </Link>
             </HoverCardTrigger>
           </ContextMenuTrigger>
-          <TaskHoverCard task={task} project={project} />
+          <TaskHoverCard
+            task={task}
+            project={project}
+            side={hoverSide}
+            showActivity={showActivity}
+          />
         </HoverCard>
         <ContextMenuContent
           className="w-52"
@@ -149,7 +195,9 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
             back?.focus({ preventScroll: true });
           }}
         >
-          <ContextMenuItem onSelect={() => navigate(`/tasks/${task.id}`)}>
+          <ContextMenuItem
+            onSelect={() => (onOpen ? onOpen(task, ref.current) : navigate(`/tasks/${task.id}`))}
+          >
             <ExternalLink />
             Open
             <ContextMenuShortcut>↵</ContextMenuShortcut>
@@ -217,30 +265,32 @@ export const TaskCard = memo(function TaskCard({ task, agent, project, onDelete 
         </ContextMenuContent>
       </ContextMenu>
       {/* Not a Tab stop: the cards move with the arrow keys, and "." opens this menu. */}
-      <IconButton
-        label="Task actions"
-        shortcut="."
-        tabIndex={-1}
-        size="icon-sm"
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        className={cn(
-          "absolute top-2 right-2 opacity-0 focus-visible:opacity-100 group-focus-within/card:opacity-100 group-hover/card:opacity-100 [@media(hover:none)]:opacity-100",
-          menuOpen && "opacity-100",
-        )}
-        onClick={(event) => openMenu(event.currentTarget)}
-      >
-        <Ellipsis />
-      </IconButton>
+      {showActions && (
+        <IconButton
+          label="Task actions"
+          shortcut="."
+          tabIndex={-1}
+          size="icon-sm"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          className={cn(
+            "absolute top-2 right-2 opacity-0 focus-visible:opacity-100 group-focus-within/card:opacity-100 group-hover/card:opacity-100 [@media(hover:none)]:opacity-100",
+            menuOpen && "opacity-100",
+          )}
+          onClick={(event) => openMenu(event.currentTarget)}
+        >
+          <Ellipsis />
+        </IconButton>
+      )}
     </div>
   );
-});
+}
 
 /** Line 2: the live line while working, otherwise who, what is notable, and when. */
 function CardMeta({ task, agent }: { task: Task; agent: Agent | null }) {
   const now = useNow(30_000);
   if (task.status === "working") {
-    return <LiveLine text={task.activity} lastEventAt={task.updatedAt} className="block" />;
+    return <LiveLine text={task.activity} lastEventAt={task.activityAt} className="block" />;
   }
   const chip =
     task.status === "needs_you" ? (
@@ -267,16 +317,34 @@ function CardMeta({ task, agent }: { task: Task; agent: Agent | null }) {
 
 const PROMPT_LINES = 4;
 
-function TaskHoverCard({ task, project }: { task: Task; project: Project | null }) {
+function TaskHoverCard({
+  task,
+  project,
+  side,
+  showActivity,
+}: {
+  task: Task;
+  project: Project | null;
+  side: React.ComponentProps<typeof HoverCardContent>["side"];
+  showActivity: boolean;
+}) {
   const lines = task.prompt.split("\n").filter((line) => line.trim() !== "");
   const shown = lines.slice(0, PROMPT_LINES).join("\n");
   const gitLine = gitStatusLine(task);
   return (
-    <HoverCardContent side="right" align="start" className="grid w-72 gap-2 text-ui">
+    <HoverCardContent
+      side={side}
+      align="start"
+      collisionPadding={showActivity ? 8 : undefined}
+      className={cn("grid w-72 gap-2 text-ui", showActivity && "max-w-[calc(100vw-1rem)]")}
+    >
       <p className="line-clamp-4 whitespace-pre-line break-words">
         {shown}
         {lines.length > PROMPT_LINES && "…"}
       </p>
+      {showActivity && task.status === "working" && (
+        <LiveLine text={task.activity} lastEventAt={task.activityAt} />
+      )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta">
         <dt className="text-muted-foreground">Project</dt>
         <dd className="min-w-0">

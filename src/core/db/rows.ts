@@ -265,6 +265,7 @@ export interface TaskRow {
   status: string;
   attention: string | null;
   activity: string | null;
+  activity_at: number;
   checks: string | null;
   position: number;
   isolation: string;
@@ -296,6 +297,7 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
       status: row.status,
       attention: json(row.attention, "tasks", row.id),
       activity: row.activity,
+      activityAt: row.activity_at,
       checks: json(row.checks, "tasks", row.id),
       position: row.position,
       isolation: row.isolation,
@@ -329,6 +331,7 @@ export function taskToRow(t: Task): TaskRow {
     status: t.status,
     attention: toJson(t.attention),
     activity: t.activity,
+    activity_at: t.activityAt,
     checks: toJson(t.checks),
     position: t.position,
     isolation: t.isolation,
@@ -623,6 +626,7 @@ export function listItems(
 // ─── Rooms ───────────────────────────────────────────────────────────────────────────────
 
 export interface RoomRow {
+  revision: number;
   id: string;
   name: string;
   paused: number;
@@ -635,6 +639,7 @@ export function roomFromRow(row: RoomRow): Room {
   return parse(
     roomSchema,
     {
+      revision: row.revision,
       id: row.id,
       name: row.name,
       paused: bool(row.paused),
@@ -649,6 +654,7 @@ export function roomFromRow(row: RoomRow): Room {
 
 export function roomToRow(r: Room): RoomRow {
   return {
+    revision: r.revision,
     id: r.id,
     name: r.name,
     paused: bit(r.paused),
