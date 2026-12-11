@@ -70,8 +70,8 @@ export function taskRoutes(deps: {
       path: "/api/tasks/:id/seen",
       handler: async ({ req, params }) => {
         const id = current(params.id).id;
-        const { throughSeq } = await readBody(req, taskSeenSchema);
-        return json(tasks.markSeen(id, throughSeq));
+        const { throughSeq, expectedRevision } = await readBody(req, taskSeenSchema);
+        return json(tasks.markSeen(id, throughSeq, expectedRevision));
       },
     },
     {

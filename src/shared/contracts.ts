@@ -276,7 +276,9 @@ export const taskReadStateSchema = z.object({
   revision: revisionSchema,
 });
 export type TaskReadState = z.infer<typeof taskReadStateSchema>;
-export const taskSeenSchema = z.object({ throughSeq: z.number().int().nonnegative() }).strict();
+export const taskSeenSchema = z
+  .object({ throughSeq: z.number().int().nonnegative(), expectedRevision: revisionSchema })
+  .strict();
 
 export const taskSchema = z.object({
   id: idSchema,

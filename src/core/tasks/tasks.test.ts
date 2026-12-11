@@ -183,23 +183,30 @@ describe("task read watermarks", () => {
     h.tasks.update(task.id, { title: "Renamed" });
     expect(h.task(task.id).readState.outputSeq).toBe(5);
     h.bus.emit("item.upsert", { item: { ...item, id: newId(), seq: 8 } });
-    expect(h.tasks.markSeen(task.id, 5)).toEqual({ outputSeq: 8, seenSeq: 5, revision: 3 });
-    expect(h.tasks.markSeen(task.id, 2).seenSeq).toBe(5);
-    h.tasks.markSeen(task.id, 8);
+    expect(h.tasks.markSeen(task.id, 5, h.task(task.id).readState.revision)).toEqual({
+      outputSeq: 8,
+      seenSeq: 5,
+      revision: 3,
+    });
+    expect(h.tasks.markSeen(task.id, 2, h.task(task.id).readState.revision).seenSeq).toBe(5);
+    h.tasks.markSeen(task.id, 8, h.task(task.id).readState.revision);
     expect(() => h.tasks.markUnread(task.id, 1)).toThrow("changed since you opened");
     const read = h.task(task.id).readState;
     expect(h.tasks.markUnread(task.id, read.revision).seenSeq).toBe(7);
+    const unread = h.task(task.id).readState;
+    expect(h.tasks.markSeen(task.id, 8, read.revision)).toEqual(unread);
+    expect(h.task(task.id).readState.seenSeq).toBe(7);
     await h.restart();
     expect(h.task(task.id).readState).toEqual({ outputSeq: 8, seenSeq: 7, revision: 5 });
     await h.tasks.archive(task.id);
-    expect(h.tasks.markSeen(task.id, 8).seenSeq).toBe(8);
+    expect(h.tasks.markSeen(task.id, 8, h.task(task.id).readState.revision).seenSeq).toBe(8);
   });
 
   test("a task without agent output cannot be marked unread", async () => {
     const h = await harness({ git: false });
     const task = await h.create();
     expect(() => h.tasks.markUnread(task.id, 0)).toThrow("has not written a message");
-    expect(h.tasks.markSeen(task.id, 100).seenSeq).toBe(0);
+    expect(h.tasks.markSeen(task.id, 100, h.task(task.id).readState.revision).seenSeq).toBe(0);
   });
 });
 
@@ -671,7 +678,11 @@ describe("status", () => {
       updatedAt: 1,
     };
     h.bus.emit("item.upsert", { item });
-    h.tasks.markSeen(task.id, h.task(task.id).readState.outputSeq);
+    h.tasks.markSeen(
+      task.id,
+      h.task(task.id).readState.outputSeq,
+      h.task(task.id).readState.revision,
+    );
     const finished = { ...item, text: "Starting and now finished", updatedAt: 2 };
     h.bus.emit("item.upsert", { item: finished });
     const read = h.task(task.id).readState;
@@ -1421,7 +1432,7 @@ describe("changes, archive and remove", () => {
         "UPDATE tasks SET last_output_seq = 5, read_revision = read_revision + 1 WHERE id = ?1",
       )
       .run(task.id);
-    h.tasks.markSeen(task.id, 5);
+    h.tasks.markSeen(task.id, 5, h.task(task.id).readState.revision);
     expect(h.task(task.id).revision).toBe(archived.revision);
     const restored = await h.tasks.restore(task.id, archived.revision);
     expect(restored.archivedAt).toBeNull();

@@ -12,11 +12,13 @@ export function hasUnread(task: Task): boolean {
 export function useMarkTaskSeen(task: Task, ready: boolean): void {
   const taskId = task.id;
   const throughSeq = task.readState.outputSeq;
+  const seenSeq = task.readState.seenSeq;
+  const readRevision = task.readState.revision;
   useEffect(() => {
-    if (!ready || throughSeq === 0) return;
+    if (!ready || throughSeq <= seenSeq) return;
     const markSeen = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-      void api.tasks.seen(taskId, throughSeq).then(
+      void api.tasks.seen(taskId, throughSeq, readRevision).then(
         (readState) => applyLocally({ t: "task.read", taskId, readState }),
         (error: unknown) => toastFailure("Could not mark the task seen", error),
       );
@@ -28,5 +30,5 @@ export function useMarkTaskSeen(task: Task, ready: boolean): void {
       window.removeEventListener("focus", markSeen);
       document.removeEventListener("visibilitychange", markSeen);
     };
-  }, [taskId, throughSeq, ready]);
+  }, [taskId, throughSeq, seenSeq, readRevision, ready]);
 }

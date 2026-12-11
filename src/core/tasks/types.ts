@@ -53,7 +53,7 @@ export interface TaskService {
    */
   create(input: CreateTaskInput): Promise<Task>;
   update(taskId: string, patch: TaskPatch): Task;
-  markSeen(taskId: string, throughSeq: number): Task["readState"];
+  markSeen(taskId: string, throughSeq: number, expectedRevision: number): Task["readState"];
   markUnread(taskId: string, expectedRevision: number): Task["readState"];
   /** Prepares the workspace, runs the setup command once, creates the session and sends the prompt. */
   start(taskId: string): Promise<void>;

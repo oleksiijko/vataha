@@ -321,9 +321,9 @@ export const api = {
     archive: (taskId: string) => taskAction(taskId, "archive"),
     restore: (taskId: string, expectedRevision: number) =>
       taskAction(taskId, "restore", { expectedRevision }),
-    seen: (taskId: string, throughSeq: number) =>
+    seen: (taskId: string, throughSeq: number, expectedRevision: number) =>
       request("POST", `/api/tasks/${id(taskId)}/seen`, taskReadStateSchema, {
-        body: { throughSeq },
+        body: { throughSeq, expectedRevision },
       }),
     unread: (taskId: string, expectedRevision: number) =>
       request("POST", `/api/tasks/${id(taskId)}/unread`, taskReadStateSchema, {

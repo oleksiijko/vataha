@@ -48,7 +48,7 @@ for (const theme of ["light", "dark"] as const) {
       const task = await findTask(request);
       await request.post(`/api/tasks/${task.id}/seen`, {
         headers: auth(),
-        data: { throughSeq: task.readState.outputSeq },
+        data: { throughSeq: task.readState.outputSeq, expectedRevision: task.readState.revision },
       });
       const seen = await findTask(request);
       const marked = await request.post(`/api/tasks/${task.id}/unread`, {
@@ -157,6 +157,11 @@ test("unread survives reload, metadata changes preserve it, and stale unread is 
   });
   expect(res.ok()).toBe(true);
   const read = taskReadStateSchema.parse(await res.json());
+  const delayedSeen = await request.post(`/api/tasks/${task.id}/seen`, {
+    headers: auth(),
+    data: { throughSeq: task.readState.outputSeq, expectedRevision: task.readState.revision },
+  });
+  expect(taskReadStateSchema.parse(await delayedSeen.json())).toEqual(read);
   await request.patch(`/api/tasks/${task.id}`, {
     headers: auth(),
     data: { position: task.position + 1 },

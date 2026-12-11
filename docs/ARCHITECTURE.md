@@ -620,9 +620,11 @@ Rules that keep the system predictable:
   Existing conversations migrate as seen. `task.read` changes only this state;
   it never changes `updatedAt` or sends a full task snapshot. The UI merges read
   and task revisions separately and ignores stale or duplicate receipts.
-  `POST /api/tasks/:id/seen` takes `{ throughSeq }`, clamps to known output and
-  never moves seen backwards. Opening a visible, focused, loaded chat records
-  that watermark; a history search does not acknowledge new live output.
+  `POST /api/tasks/:id/seen` takes `{ throughSeq, expectedRevision }`, clamps to
+  known output and never moves seen backwards. A stale read revision is a no-op:
+  a delayed acknowledgement cannot undo a newer Mark as unread. Opening a
+  visible, focused, loaded chat records that watermark; a history search does
+  not acknowledge new live output.
   `POST /api/tasks/:id/unread` takes `{ expectedRevision }` for the **read**
   revision. It refuses empty output and stale intent, then moves seen behind
   the latest output. This local app has one user's read state, shared across tabs.

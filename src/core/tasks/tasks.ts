@@ -1553,8 +1553,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return write(taskId, change);
     },
 
-    markSeen(taskId, throughSeq) {
+    markSeen(taskId, throughSeq, expectedRevision) {
       const current = mustTask(taskId).readState;
+      // A delayed read receipt must not undo a later explicit Mark as unread.
+      if (current.revision !== expectedRevision) return current;
       const seen = Math.min(throughSeq, current.outputSeq);
       if (seen <= current.seenSeq) return current;
       db.query(`UPDATE tasks SET last_seen_seq = ?2, read_revision = read_revision + 1
