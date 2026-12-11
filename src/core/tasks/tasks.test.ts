@@ -233,6 +233,7 @@ describe("create", () => {
     await expectHttp(h.create({ isolation: "worktree" }), 400);
     expect(await h.tasks.changes((await h.create()).id)).toEqual({
       comparable: false,
+      headSha: null,
       baseSha: null,
       files: [],
       diff: "",

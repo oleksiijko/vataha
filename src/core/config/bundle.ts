@@ -25,13 +25,13 @@ import {
   nameInput,
   visibleAs,
 } from "@shared/contracts";
+import { blockAgentIds, graphProblems, mapAgentIds } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { agentToRow, insertRow, listAgents } from "../db/rows";
-import { blockAgentIds, graphProblems, mapAgentIds } from "../flows/graph";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 import type { AgentLaunchStore } from "./agent-launch";
 

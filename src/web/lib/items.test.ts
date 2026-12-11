@@ -1,7 +1,66 @@
 import { describe, expect, test } from "bun:test";
 import type { Item } from "@shared/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
 import { itemFactory } from "../app/preview/sample-transcript";
-import { foldItemFrame, mergeNewestPage } from "./items";
+import {
+  foldItemFrame,
+  type ItemsView,
+  mergeNewestPage,
+  mergeOlderPage,
+  upsertItems,
+  useSessionItems,
+} from "./items";
+
+function SessionQuery({ queryKey, items }: { queryKey: string[]; items: Item[] }) {
+  useSessionItems({
+    queryKey,
+    fetchPage: async () => ({ items, hasMore: true }),
+  });
+  return null;
+}
+
+test("prepending through the session query preserves existing item identities", () => {
+  const client = new QueryClient();
+  const queryKey = ["items", "task", "identity-test"];
+  const item = itemFactory(Date.now());
+  const earlier = item("agent_message", { text: "Earlier" });
+  const reply = item("agent_message", { text: "Keep this row mounted" });
+  const later = item("agent_message", { text: "Later" });
+  client.setQueryData<ItemsView>(queryKey, { items: [reply, later], hasMore: true });
+  try {
+    // Register the real hook's query options without starting effects, HTTP or a socket.
+    renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(SessionQuery, { queryKey, items: [reply, later] }),
+      ),
+    );
+    const current = client.getQueryData<ItemsView>(queryKey);
+    if (!current) throw new Error("Missing session items");
+    client.setQueryData(queryKey, mergeOlderPage(current, { items: [earlier], hasMore: false }));
+    const after = client.getQueryData<ItemsView>(queryKey);
+    expect(after?.items.map((entry) => entry.id)).toEqual([earlier.id, reply.id, later.id]);
+    expect(after?.items[1]).toBe(reply);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a re-read shares unchanged items by id while an updated row still changes", () => {
+  const item = itemFactory(Date.now());
+  const earlier = item("agent_message", { text: "Earlier" });
+  const reply = item("agent_message", { text: "Still the same" });
+  const current = [reply];
+  const reread = upsertItems(current, [earlier, structuredClone(reply)]);
+  expect(reread[1]).toBe(reply);
+  const updated = upsertItems(reread, [{ ...reply, text: "Changed" }]);
+  expect(updated[0]).toBe(earlier);
+  expect(updated[1]).not.toBe(reply);
+  expect(updated[1]).toMatchObject({ text: "Changed" });
+});
 
 describe("mergeNewestPage", () => {
   const item = itemFactory(Date.now());

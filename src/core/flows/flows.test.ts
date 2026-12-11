@@ -8,6 +8,7 @@ import { join } from "node:path";
 import type {
   Agent,
   Block,
+  Changes,
   Flow,
   FlowEdge,
   FlowGraph,
@@ -19,6 +20,7 @@ import type {
   Project,
   Task,
 } from "@shared/contracts";
+import { graphProblems } from "@shared/flow-graph";
 import {
   buildCheckApprove,
   planBuildReview,
@@ -26,12 +28,12 @@ import {
   researchInParallel,
 } from "@shared/flow-templates";
 import { HALT_WAIT_MS } from "@shared/limits";
+import { REVISION_CONFLICT } from "@shared/revision";
 import { apiOf } from "../config/test-api";
 import { getFlowRun, getTask, getTaskSession, listTurns } from "../db/rows";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { git, gitOk } from "../workspaces/git";
 import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
-import { graphProblems } from "./graph";
 
 setDefaultTimeout(60_000);
 const WAIT_MS = 20_000;
@@ -123,8 +125,32 @@ function flows(core: TestCore, dirs: string[]) {
     },
     status: (runId: string, status: FlowRun["status"]) =>
       helpers.until(runId, (v) => v.run.status === status),
-    act: (runId: string, action: string, body: unknown = {}, status = 200) =>
-      api.post<FlowRun>(`/api/flow-runs/${runId}/${action}`, body, status),
+    act: async (
+      runId: string,
+      action: string,
+      body: { taskId?: string; branch?: string; note?: string } = {},
+      status = 200,
+    ) => {
+      const { run } = await helpers.view(runId);
+      const changes =
+        body.taskId && getTask(core.db, body.taskId)
+          ? await api.get<Changes>(`/api/tasks/${body.taskId}/changes`)
+          : null;
+      return api.post<FlowRun>(
+        `/api/flow-runs/${runId}/${action}`,
+        {
+          ...body,
+          expectedRevision: run.revision,
+          ...(body.taskId
+            ? {
+                headSha: changes?.headSha ?? "0".repeat(40),
+                baseSha: changes?.baseSha ?? "0".repeat(40),
+              }
+            : {}),
+        },
+        status,
+      );
+    },
     task: (taskId: string): Task => {
       const task = getTask(core.db, taskId);
       if (!task) throw new Error(`No task ${taskId}`);
@@ -171,11 +197,199 @@ describe("the flow runner", () => {
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   });
 
+  // Regressions from .crew/review-flows-ui.md and the reviewer's HTTP/Git proofs.
+  test("review 1: queued approvals cannot approve an unseen second gate", async () => {
+    const gates: Block[] = ["A", "B"].map((id) => ({
+      id,
+      name: id,
+      type: "gate",
+      prompt: `Approve ${id} only.`,
+      position: at(),
+    }));
+    const run = await f.start(graphOf(gates, [edge("A", "B")]), await f.newProject());
+    const shown = await f.status(run.id, "waiting");
+    const send = () =>
+      core.api(`/api/flow-runs/${run.id}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedRevision: shown.run.revision }),
+      });
+    const replies = await Promise.all([send(), send()]);
+    expect(replies.map((r) => r.status).sort()).toEqual([200, 409]);
+    const refused = replies.find((r) => r.status === 409);
+    expect(await refused?.json()).toMatchObject({
+      error: REVISION_CONFLICT,
+    });
+    const latest = await f.view(run.id);
+    expect(latest.run.state.waiting?.blockId).toBe("B");
+    expect(latest.events.filter((e) => e.kind === "approved")).toHaveLength(1);
+    expect(latest.run.revision).toBeGreaterThan(shown.run.revision);
+  });
+
+  test("review 1: stale branch picks and every stale action leave the run untouched", async () => {
+    const choices: Block[] = ["C1", "C2"].map((id) => ({
+      id,
+      name: id,
+      type: "condition",
+      when: { field: "outcome", op: "==", value: "ok" },
+      position: at(),
+    }));
+    const gate: Block = { id: "End", name: "End", type: "gate", prompt: "Approve", position: at() };
+    const run = await f.start(
+      graphOf([...choices, gate], [edge("C1", "C2", "yes"), edge("C2", "End", "yes")]),
+      await f.newProject(),
+    );
+    const shown = await f.status(run.id, "waiting");
+    await api.post(`/api/flow-runs/${run.id}/pick`, {
+      expectedRevision: shown.run.revision,
+      branch: "yes",
+    });
+    const latest = await f.view(run.id);
+    expect(latest.run.state.waiting?.blockId).toBe("C2");
+    for (const action of ["pick", "approve", "retry", "skip", "stop"]) {
+      const refusal = await api.post<{ error: string }>(
+        `/api/flow-runs/${run.id}/${action}`,
+        { expectedRevision: shown.run.revision, ...(action === "pick" && { branch: "yes" }) },
+        409,
+      );
+      expect(refusal.error).toBe(REVISION_CONFLICT);
+      expect(await f.view(run.id)).toEqual(latest);
+      await api.post(
+        `/api/flow-runs/${run.id}/${action}`,
+        action === "pick" ? { branch: "yes" } : {},
+        400,
+      );
+    }
+  });
+
+  test("flow writes and run actions use the shared revision input contract", async () => {
+    const flow = await f.save(
+      graphOf([{ id: "A", name: "Gate", type: "gate", prompt: "Approve", position: at() }]),
+    );
+    const project = await f.newProject();
+    const run = await api.post<FlowRun>(
+      `/api/flows/${flow.id}/run`,
+      {
+        projectId: project.id,
+        goal: "Read the shared revision",
+      },
+      201,
+    );
+    const shown = await f.status(run.id, "waiting");
+    for (const [method, path, fields] of [
+      ["PATCH", `/api/flows/${flow.id}`, { name: "Changed" }],
+      ["DELETE", `/api/flows/${flow.id}`, {}],
+      ...["approve", "pick", "retry", "skip", "stop"].map(
+        (action) =>
+          [
+            "POST",
+            `/api/flow-runs/${run.id}/${action}`,
+            action === "pick" ? { branch: "yes" } : {},
+          ] as const,
+      ),
+    ] as const) {
+      // Zero is a valid shared revision (an absent configuration starts there), but stale here.
+      expect(await api.request(method, path, { ...fields, expectedRevision: 0 }, 409)).toEqual({
+        error: REVISION_CONFLICT,
+      });
+      for (const expectedRevision of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", null, undefined]) {
+        await api.request(method, path, { ...fields, expectedRevision }, 400);
+      }
+    }
+    expect(await f.view(run.id)).toEqual(shown);
+    expect((await api.get<Flow[]>("/api/flows")).find((saved) => saved.id === flow.id)).toEqual(
+      flow,
+    );
+  });
+
+  for (const changed of ["contender", "comparison base"] as const) {
+    test(`review 2: race Pick refuses a changed ${changed} before applying code`, async () => {
+      const repo = await makeRepo();
+      const project = await f.newProject(repo);
+      const graph = raceTwoModels({ first: ann.id, second: bob.id });
+      graph.blocks = graph.blocks.map((block) =>
+        block.type === "race"
+          ? { ...block, instructions: finish({ summary: "Candidate ready" }) }
+          : block,
+      );
+      const run = await f.start(graph, project);
+      const shown = await f.status(run.id, "waiting");
+      const contenderId = shown.run.state.waiting?.options?.[0] ?? "";
+      const contender = f.task(contenderId);
+      const card = f.task(run.taskId);
+      if (!contender.worktreePath || !card.worktreePath) throw new Error("Missing race worktrees");
+      const changes = await api.get<Changes>(`/api/tasks/${contenderId}/changes`);
+      expect(changes.files).toEqual([]);
+      const reviewedHead = (await gitOk(contender.worktreePath, ["rev-parse", "HEAD"])).trim();
+      const changedPath = changed === "contender" ? contender.worktreePath : card.worktreePath;
+      writeFiles(changedPath, { "unreviewed.txt": "This commit was never displayed.\n" });
+      await commitAll(changedPath, "External change after review");
+      const beforeHead = (await gitOk(card.worktreePath, ["rev-parse", "HEAD"])).trim();
+      const before = await f.view(run.id);
+      const refusal = await api.post<{ error: string }>(
+        `/api/flow-runs/${run.id}/pick`,
+        {
+          expectedRevision: shown.run.revision,
+          taskId: contenderId,
+          headSha: reviewedHead,
+          baseSha: changes.baseSha,
+        },
+        409,
+      );
+      expect(refusal.error).toBe(
+        "This contender changed since it was shown. Read its Changes again before picking it.",
+      );
+      expect(await f.view(run.id)).toEqual(before);
+      expect((await gitOk(card.worktreePath, ["rev-parse", "HEAD"])).trim()).toBe(beforeHead);
+      expect(changes.headSha).toBe(reviewedHead);
+    });
+  }
+
+  test("review 3: a stale full-graph save cannot erase another editor's safety prompt", async () => {
+    const graph = graphOf([
+      { id: "A", name: "Gate A", type: "gate", prompt: "Approve A only.", position: at() },
+    ]);
+    const shown = await f.save(graph);
+    const remote = await api.request<Flow>("PATCH", `/api/flows/${shown.id}`, {
+      expectedRevision: shown.revision,
+      graph: {
+        ...graph,
+        blocks: graph.blocks.map((b) => ({
+          ...b,
+          name: "Remote critical gate",
+          prompt: "Remote safety instruction",
+        })),
+      },
+    });
+    await api.request(
+      "PATCH",
+      `/api/flows/${shown.id}`,
+      { expectedRevision: shown.revision, name: "Local rename", graph },
+      409,
+    );
+    const saved = (await api.get<Flow[]>("/api/flows")).find((flow) => flow.id === shown.id);
+    expect(saved).toEqual(remote);
+    expect(remote.revision).toBe(shown.revision + 1);
+    await api.request(
+      "DELETE",
+      `/api/flows/${shown.id}`,
+      { expectedRevision: shown.revision },
+      409,
+    );
+    expect((await api.get<Flow[]>("/api/flows")).find((flow) => flow.id === shown.id)).toEqual(
+      remote,
+    );
+    await api.request("PATCH", `/api/flows/${shown.id}`, { name: "Missing precondition" }, 400);
+  });
+
   test("flows are saved, validated, renamed and deleted", async () => {
     const graph = graphOf([agent("Only", ann.id, "")]);
     const flow = await f.save(graph, "Saved flow");
     expect((await api.get<Flow[]>("/api/flows")).map((x) => x.id)).toContain(flow.id);
-    const renamed = await api.request<Flow>("PATCH", `/api/flows/${flow.id}`, { name: "Renamed" });
+    const renamed = await api.request<Flow>("PATCH", `/api/flows/${flow.id}`, {
+      name: "Renamed",
+      expectedRevision: flow.revision,
+    });
     expect(renamed.name).toBe("Renamed");
     await api.request("POST", "/api/flows", { name: "Renamed", graph }, 409);
     const bad = graphOf(
@@ -189,7 +403,12 @@ describe("the flow runner", () => {
     });
     expect(refused.status).toBe(400);
     expect(await refused.text()).toContain("each needs a label");
-    await api.request("DELETE", `/api/flows/${flow.id}`, undefined, 204);
+    await api.request(
+      "DELETE",
+      `/api/flows/${flow.id}`,
+      { expectedRevision: renamed.revision },
+      204,
+    );
     await api.request("GET", `/api/flows/${flow.id}`, undefined, 404).catch(() => {});
     expect((await api.get<Flow[]>("/api/flows")).map((x) => x.id)).not.toContain(flow.id);
   });
