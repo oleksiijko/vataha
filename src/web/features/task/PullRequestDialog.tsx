@@ -13,7 +13,7 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import type * as React from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { settingsHref } from "@/features/settings/sections";
 import { api } from "@/lib/api";
@@ -110,7 +110,9 @@ function PullRequestBody({
       </div>
     );
   }
-  if (draft.error || !draft.data) {
+  // A later read (a reconnect, focus) never replaces a form already shown: it keeps the data.
+  if (!draft.data) {
+    if (task.archivedAt !== null) return <Archived onClose={onClose} />;
     return (
       <div className="grid gap-3">
         <div role="alert" className="text-ui text-danger-foreground">
@@ -148,12 +150,33 @@ const REWRITE: Partial<Record<PullRequestField, string>> = {
   base: "Name a branch on GitHub, such as main.",
 };
 
-/** The core's refusals about the base branch belong under its field. */
-const placeRefusal = (message: string): PullRequestField | null =>
-  /\bbase\b|into itself/i.test(message) ? "base" : null;
+/**
+ * The core's refusals about the base branch belong under its field. The branch's own name is
+ * left out of the match: `fix-base-url` says nothing about the base.
+ */
+const placeRefusal =
+  (branch: string | null) =>
+  (message: string): PullRequestField | null =>
+    /\bbase\b|into itself/i.test(branch ? message.replaceAll(branch, "") : message) ? "base" : null;
 
 type StepState = "waiting" | "running" | "done" | "skipped" | "failed";
 type Steps = { push: StepState; open: StepState };
+type StepFailure = { step: keyof Steps; failure: Failure };
+
+/** Shown instead of the form once the task is archived: nothing of it goes to GitHub. */
+function Archived({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="grid gap-4" data-testid="pull-request-archived">
+      <p className="text-ui">This task was archived, so no pull request opens for it.</p>
+      <DialogFooter>
+        {/* Focus was in the form, which is gone. */}
+        <Button size="lg" autoFocus onClick={onClose}>
+          Close
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
 
 function PullRequestForm({
   task,
@@ -169,8 +192,13 @@ function PullRequestForm({
   const [values, setValues] = useState<Record<PullRequestField, string>>(draft);
   const [errors, setErrors] = useState<FieldErrors<PullRequestField>>({});
   const [steps, setSteps] = useState<Steps | null>(null);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [failure, setFailure] = useState<StepFailure | null>(null);
   const [opened, setOpened] = useState<PullRequest | null>(null);
+  // Focused once, when the opened view comes; a later render (a live frame) leaves focus be.
+  const openedLink = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (opened) openedLink.current?.focus();
+  }, [opened]);
   // Focused after the render that enables the fields again (they are disabled while running).
   const [focusTarget, setFocusTarget] = useState<{ id: string } | null>(null);
   useEffect(() => {
@@ -219,15 +247,16 @@ function PullRequestForm({
       setSteps({ ...current, open: "done" });
       setOpened(next.pullRequest);
     } catch (error) {
-      const failed: Steps =
-        current.push === "running"
-          ? { push: "failed", open: "waiting" }
-          : { ...current, open: "failed" };
-      setSteps(failed);
-      const placed = fieldErrorsFromApi(error, FIELDS, placeRefusal);
+      const step: keyof Steps = current.push === "running" ? "push" : "open";
+      setSteps(
+        step === "push" ? { push: "failed", open: "waiting" } : { ...current, open: "failed" },
+      );
+      // Only the open step's refusals are about the fields; a push refusal is about the branch.
+      const placed =
+        step === "open" ? fieldErrorsFromApi(error, FIELDS, placeRefusal(task.branch)) : {};
       if (placed.base || placed.title || placed.body) showErrors(placed);
       else {
-        setFailure(describeFailure(error));
+        setFailure({ step, failure: describeFailure(error) });
         setFocusTarget({ id: SUBMIT_ID });
       }
     } finally {
@@ -253,7 +282,7 @@ function PullRequestForm({
               target="_blank"
               rel="noreferrer"
               aria-describedby="pull-request-opened-text"
-              ref={(link) => link?.focus()}
+              ref={openedLink}
             >
               View on GitHub
               <ExternalLinkIcon aria-hidden />
@@ -263,6 +292,9 @@ function PullRequestForm({
       </div>
     );
   }
+
+  // Archived while open: a run already going finishes first and shows how it ended.
+  if (task.archivedAt !== null && !running) return <Archived onClose={onClose} />;
 
   return (
     <form className="grid gap-4" onSubmit={submit} noValidate>
@@ -304,12 +336,7 @@ function PullRequestForm({
           />
         </Field>
       </fieldset>
-      {steps && <StepList steps={steps} />}
-      {failure && (
-        <div role="alert" className="text-ui text-danger-foreground">
-          <FailureMessage failure={failure} commands />
-        </div>
-      )}
+      {steps && <StepList steps={steps} failure={failure} onClose={onClose} />}
       <DialogFooter>
         <Button type="button" variant="ghost" size="lg" disabled={running} onClick={onClose}>
           Cancel
@@ -334,8 +361,19 @@ const STATE_WORDS: Record<Exclude<StepState, "skipped">, string> = {
   failed: "failed",
 };
 
-/** The two steps with their state; the running one is announced. */
-function StepList({ steps }: { steps: Steps | null }) {
+/**
+ * The two steps with their state; the running one is announced, and a refusal shows under the
+ * step it stopped, its commands as code. GitHub's refusals link to the GitHub settings.
+ */
+function StepList({
+  steps,
+  failure = null,
+  onClose,
+}: {
+  steps: Steps | null;
+  failure?: StepFailure | null;
+  onClose?: () => void;
+}) {
   if (!steps) return null;
   const order = ["push", "open"] as const;
   const current = order.find((step) => steps[step] === "running");
@@ -350,17 +388,33 @@ function StepList({ steps }: { steps: Steps | null }) {
               data-step={step}
               data-state={state}
               className={cn(
-                "flex items-center gap-2 text-ui",
+                "grid gap-1 text-ui",
                 state === "waiting" && "text-muted-foreground",
                 state === "failed" && "text-danger-foreground",
               )}
             >
-              <StepIcon state={state} />
-              <span>{STEP_LABEL[step]}</span>
-              {state === "skipped" ? (
-                <span className="text-meta text-muted-foreground">· already on GitHub</span>
-              ) : (
-                <span className="sr-only">: {STATE_WORDS[state]}</span>
+              <div className="flex items-center gap-2">
+                <StepIcon state={state} />
+                <span>{STEP_LABEL[step]}</span>
+                {state === "skipped" ? (
+                  <span className="text-meta text-muted-foreground">· already on GitHub</span>
+                ) : (
+                  <span className="sr-only">: {STATE_WORDS[state]}</span>
+                )}
+              </div>
+              {failure?.step === step && (
+                <div role="alert" className="grid gap-1 pl-6 text-ui text-danger-foreground">
+                  <FailureMessage failure={failure.failure} commands />
+                  {step === "open" && (
+                    <Link
+                      to={settingsHref("github")}
+                      onClick={onClose}
+                      className="w-fit text-foreground underline underline-offset-2"
+                    >
+                      GitHub settings
+                    </Link>
+                  )}
+                </div>
               )}
             </li>
           );

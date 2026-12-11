@@ -171,7 +171,12 @@ function TokenRow({ auth }: { auth: GitHubAuth }) {
         </>
       }
     >
-      <form className="flex items-center gap-2" onSubmit={save} noValidate>
+      <form
+        className="flex min-w-0 flex-wrap items-center gap-2"
+        data-testid="github-token-form"
+        onSubmit={save}
+        noValidate
+      >
         <Input
           ref={input}
           id="github-token"
@@ -181,7 +186,7 @@ function TokenRow({ auth }: { auth: GitHubAuth }) {
           placeholder={auth.saved ? "Paste a new token" : "github_pat_…"}
           aria-invalid={problem ? true : undefined}
           aria-describedby={problem ? problemId : undefined}
-          className="w-56 font-mono text-mono"
+          className="w-full font-mono text-mono sm:w-56"
           value={value}
           onChange={(event) => {
             setValue(event.target.value);

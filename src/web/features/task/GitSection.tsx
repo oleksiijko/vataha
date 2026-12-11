@@ -64,6 +64,8 @@ export function GitSection({
   const [failure, setFailure] = useState<{ title: string; failure: Failure } | null>(null);
   const [githubProblem, setGithubProblem] = useState<string | null>(null);
   const [outcome, setOutcome] = useState("");
+  // Whether a read came back: then no git state means no branch, not "not read yet".
+  const [read, setRead] = useState(false);
 
   const run = async (kind: "commit" | "push" | "refresh", call: () => Promise<Task>) => {
     if (busy) return;
@@ -90,14 +92,17 @@ export function GitSection({
     if (await run("push", () => api.tasks.push(task.id))) setOutcome("Pushed.");
   };
   const refresh = async () => {
+    if (busy) return;
     let problem: string | null = null;
     const ok = await run("refresh", async () => {
       const { github, ...next } = await api.tasks.refreshGit(task.id);
       problem = github;
       return next;
     });
+    // The note is about the last read, whatever this one's outcome.
+    setGithubProblem(ok ? problem : null);
     if (ok) {
-      setGithubProblem(problem);
+      setRead(true);
       setOutcome("Git read again.");
     }
   };
@@ -135,7 +140,13 @@ export function GitSection({
             label="Read git again"
             size="icon-sm"
             className="ml-auto"
-            disabledReason={busy === "refresh" ? "Reading…" : undefined}
+            disabledReason={
+              busy === "refresh"
+                ? "Reading…"
+                : working
+                  ? "Wait for the current git action to finish"
+                  : undefined
+            }
             onClick={() => void refresh()}
           >
             <RefreshCwIcon className={cn(busy === "refresh" && "motion-safe:animate-spin")} />
@@ -149,7 +160,11 @@ export function GitSection({
           )}
         >
           {git && <GitStateIcon state={git.state} className="size-4" />}
-          {line ?? <span className="text-muted-foreground">Not read yet</span>}
+          {line ?? (
+            <span className="text-muted-foreground">
+              {read ? "No branch to read" : "Not read yet"}
+            </span>
+          )}
         </p>
         {git?.state === "diverged" && (
           <p data-testid="git-diverged" className="text-ui break-words">
@@ -167,7 +182,8 @@ export function GitSection({
               <Button
                 key={action}
                 size="sm"
-                variant={index === 0 ? "default" : "outline"}
+                // The header's Mark done is the primary one; here it is a second way.
+                variant={index === 0 && action !== "markDone" ? "default" : "outline"}
                 data-git-action={action}
                 // Not `disabled`: that would drop keyboard focus to the page mid-action.
                 aria-disabled={working || undefined}

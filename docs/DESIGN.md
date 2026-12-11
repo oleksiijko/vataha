@@ -456,20 +456,30 @@ December 2026):
 - **Git is a section at the top of Changes**, not a tab: review the diff,
   then commit, push or open a pull request in the same place. It shows the
   status in words ("Uncommitted changes (3 files)", "Committed (2 not
-  pushed)", "PR #12 open"), the pull request's link, and the actions the state
-  offers, the first one primary: Commit (asks the agent), then Open pull
-  request on GitHub or Push elsewhere, and Mark done once the pull request is
-  merged. A diverged branch offers nothing but its command to copy; Vataha
-  never force-pushes. A refusal shows the core's sentence under the buttons,
-  its commands as code to copy. "Read git again" refreshes it. Buttons stay
-  focusable while an action runs, and focus stays in the section when the
-  pressed one goes.
+  pushed)", "PR #12 open"; "Not read yet" before a read comes back, "No branch
+  to read" after one finds none), the pull request's link, and the actions the
+  state offers, the first one primary: Commit (asks the agent), then Open pull
+  request on GitHub or Push elsewhere. Mark done, once the pull request is
+  merged, is secondary here: the header's is the primary one. An archived task
+  offers none. A diverged branch offers nothing but its command to copy;
+  Vataha never force-pushes. A refusal (a 4xx, or a 502 carrying git's or
+  GitHub's reason) shows the core's sentence under the buttons, its commands
+  as code to copy. "Read git again" refreshes it and says why it waits while
+  another git action runs; its "GitHub could not be read" note lasts until the
+  next read comes back. Buttons stay focusable while an action runs, and focus
+  stays in the section when the pressed one goes.
 - **The pull request dialog** starts from the core's draft (title, prompt,
-  base) with every field editable, and lists its two steps while it runs: push
-  the branch (marked "already on GitHub" when origin has every commit) and
-  open the pull request. It cannot be closed mid-step, and ends on "View on
-  GitHub". A draft the core refuses (no token) says how to sign in and links
-  to Settings → GitHub. The task page owns it, so it stays open when the
+  base) with every field editable; the form is seeded once, so a later re-read
+  (a reconnect) never replaces what was typed, and the "could not be
+  prepared" view shows only when there is no draft at all. While it runs it
+  lists its two steps: push the branch (marked "already on GitHub" when origin
+  has every commit) and open the pull request. A refusal shows under the step
+  it stopped, its commands as code; only the open step's refusals about the
+  base land under "Merge into", and GitHub's link to Settings → GitHub. It
+  cannot be closed mid-step, and ends on "View on GitHub", focused once. A
+  task archived while it is open turns it into "This task was archived" with
+  only Close. A draft the core refuses (no token) says how to sign in and
+  links to Settings → GitHub. The task page owns it, so it stays open when the
   inspector turns into a sheet.
 
 ### Rooms
@@ -755,7 +765,8 @@ Where the screen differs from the above, and why:
 - **GitHub** says where the next pull request takes its token from ("Using
   gh's sign-in", "Using a saved token", "Not signed in", with what to run) and
   takes a token in a write-only field: once saved it is never shown again, and
-  Forget asks first. A `?` says which permissions a token needs; one line says
+  Forget asks first. In a narrow window the field takes the row and the
+  buttons wrap below it. A `?` says which permissions a token needs; one line says
   that a fork's origin opens the pull request inside the fork.
 
 ## 6. Help system
