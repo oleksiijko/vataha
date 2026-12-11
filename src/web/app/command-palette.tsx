@@ -1,5 +1,6 @@
 import { FolderPlus, Keyboard, Monitor, Moon, Plus, Sun } from "lucide-react";
 import { useNavigate } from "react-router";
+import { useCurrentProject } from "@/lib/current-project";
 import { useAgents, useFlows, useRooms, useTasks } from "@/lib/data";
 import { THEME_LABELS, type ThemePreference, useTheme } from "@/lib/theme";
 import {
@@ -37,6 +38,7 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
   const agents = useAgents().data ?? [];
   const flows = useFlows().data ?? [];
   const rooms = useRooms().data ?? [];
+  const project = useCurrentProject();
   const pageCommands = useRegisteredPageCommands();
   const pageGroups = [...new Set(pageCommands.map((command) => command.group))];
 
@@ -89,6 +91,22 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
             </CommandItem>
           </CommandGroup>
           <CommandGroup heading="Go to">
+            {project && (
+              <>
+                <CommandItem
+                  value="Go to Project notes"
+                  onSelect={() => go(`/projects/${project.id}`)}
+                >
+                  Project notes
+                </CommandItem>
+                <CommandItem
+                  value="Go to Rules and limits"
+                  onSelect={() => go(`/projects/${project.id}?view=rules`)}
+                >
+                  Rules
+                </CommandItem>
+              </>
+            )}
             {ALL_NAV.map((entry) => (
               <CommandItem
                 key={entry.to}

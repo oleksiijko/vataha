@@ -7,6 +7,7 @@ import { FlowRunPage } from "@/features/flow-run/FlowRunPage";
 import { FlowsPage } from "@/features/flows/FlowsPage";
 import { HomePage } from "@/features/home/HomePage";
 import { InboxPage } from "@/features/inbox/InboxPage";
+import { ProjectPage } from "@/features/project/ProjectPage";
 import { RoomPage } from "@/features/room/RoomPage";
 import { RoomsPage } from "@/features/rooms/RoomsPage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
@@ -38,6 +39,7 @@ export const routes: RouteObject[] = [
       { path: "flow-runs/:runId", element: <FlowRunPage />, handle: { rail: true } },
       { path: "agents", element: <AgentsPage /> },
       { path: "advisor", element: <AdvisorPage /> },
+      { path: "projects/:projectId", element: <ProjectPage /> },
       { path: "settings", element: <SettingsPage /> },
     ],
   },

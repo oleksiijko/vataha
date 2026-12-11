@@ -1,4 +1,12 @@
 import {
+  type ConfigDecision,
+  configReviewSchema,
+  type ProjectConfigInput,
+  projectConfigViewSchema,
+  type RulesInput,
+  rulesViewSchema,
+} from "@shared/config";
+import {
   type AddRoomMember,
   type AdvisorDays,
   type AgentPatch,
@@ -191,6 +199,35 @@ export const api = {
       request("DELETE", `/api/projects/${id(projectId)}`, noContentSchema),
     branches: (projectId: string, signal?: AbortSignal) =>
       request("GET", `/api/projects/${id(projectId)}/branches`, branchesSchema, { signal }),
+  },
+
+  config: {
+    get: (projectId: string, signal?: AbortSignal) =>
+      request("GET", `/api/projects/${id(projectId)}/config`, projectConfigViewSchema, { signal }),
+    /** PUT replaces the source; read it first so edits keep fields this form does not own. */
+    update: async (projectId: string, patch: ProjectConfigInput) => {
+      const current = await api.config.get(projectId);
+      const { rules: _rules, ...stored } = current.stored;
+      return request("PUT", `/api/projects/${id(projectId)}/config`, projectConfigViewSchema, {
+        body: {
+          ...stored,
+          ...patch,
+          ...(patch.limits ? { limits: { ...stored.limits, ...patch.limits } } : {}),
+        },
+      });
+    },
+    decide: (projectId: string, body: ConfigDecision) =>
+      request("POST", `/api/projects/${id(projectId)}/config/approve`, projectConfigViewSchema, {
+        body,
+      }),
+    saveToRepository: (projectId: string) =>
+      request("POST", `/api/projects/${id(projectId)}/config/save`, projectConfigViewSchema),
+    reviews: (signal?: AbortSignal) =>
+      request("GET", "/api/config/reviews", z.array(configReviewSchema), { signal }),
+    rules: (projectId: string, signal?: AbortSignal) =>
+      request("GET", `/api/projects/${id(projectId)}/rules`, rulesViewSchema, { signal }),
+    saveRules: (projectId: string, body: RulesInput) =>
+      request("PUT", `/api/projects/${id(projectId)}/rules`, rulesViewSchema, { body }),
   },
 
   notes: {

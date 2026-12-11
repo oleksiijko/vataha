@@ -1,4 +1,4 @@
-import type { BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
+import type { AdvisorDays, BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
 import {
   onlineManager,
   type Query,
@@ -52,8 +52,42 @@ const LIVE_WAIT_MS = 2_000;
  */
 export function connectStore(client: QueryClient = queryClient): () => void {
   const unsubscribe = subscribe((frame) => {
+    const previous = client.getQueryData<State>(STATE_KEY);
     loader.record(frame);
     client.setQueryData<State>(STATE_KEY, (state) => (state ? applyFrame(state, frame) : state));
+    if (frame.t === "task.removed") {
+      void readAgain(client, { queryKey: ["notes"] });
+    }
+    if (frame.t === "notes.updated") {
+      void readAgain(client, { queryKey: ["notes", frame.projectId] });
+    }
+    if (frame.t === "project.updated" || frame.t === "project.removed") {
+      const projectId = frame.t === "project.updated" ? frame.project.id : frame.projectId;
+      void readAgain(client, { queryKey: ["project-config", projectId] });
+      void readAgain(client, { queryKey: ["project-rules", projectId] });
+      void readAgain(client, { queryKey: ["config-reviews"] });
+    }
+    const oldTask =
+      frame.t === "task.updated"
+        ? previous?.tasks.find((task) => task.id === frame.task.id)
+        : undefined;
+    const taskHistoryChanged =
+      frame.t === "task.updated" &&
+      (oldTask?.status !== frame.task.status ||
+        oldTask?.archivedAt !== frame.task.archivedAt ||
+        oldTask?.agentId !== frame.task.agentId ||
+        JSON.stringify(oldTask?.checks) !== JSON.stringify(frame.task.checks));
+    if (
+      taskHistoryChanged ||
+      frame.t === "task.removed" ||
+      frame.t === "agent.updated" ||
+      frame.t === "agent.removed" ||
+      frame.t === "project.updated" ||
+      frame.t === "project.removed" ||
+      frame.t === "engine.updated"
+    ) {
+      void readAgain(client, { queryKey: ["advisor"] });
+    }
     if (frame.t === "flow_run.updated") {
       const key = ["flow-run", frame.run.id];
       client.setQueryData<FlowRunView>(key, (view) => (view ? { ...view, run: frame.run } : view));
@@ -158,4 +192,51 @@ export const useFlowRun = (id: string | undefined) =>
     queryFn: ({ signal }) => api.flowRuns.get(id ?? "", signal),
     enabled: id !== undefined,
     placeholderData: (previous) => previous,
+  });
+
+/** These read disk or time-based state; live events supplement a fresh read on entry. */
+export const useProjectConfig = (projectId: string) =>
+  useQuery({
+    queryKey: ["project-config", projectId],
+    queryFn: ({ signal }) => api.config.get(projectId, signal),
+    refetchOnMount: "always",
+    staleTime: 0,
+  });
+
+export const useProjectRules = (projectId: string) =>
+  useQuery({
+    queryKey: ["project-rules", projectId],
+    queryFn: ({ signal }) => api.config.rules(projectId, signal),
+    refetchOnMount: "always",
+  });
+
+export const useConfigReviews = () =>
+  useQuery({
+    queryKey: ["config-reviews"],
+    queryFn: ({ signal }) => api.config.reviews(signal),
+    staleTime: 0,
+    // The core has no file watcher. Looking here discovers changes made by a pull or an agent.
+    refetchInterval: 30_000,
+  });
+
+export const useNotes = (projectId: string, query = "") =>
+  useQuery({
+    queryKey: ["notes", projectId, query],
+    queryFn: ({ signal }) => api.notes.list(projectId, query, signal),
+    staleTime: 0,
+  });
+
+export const useAdvisor = (projectId: string | undefined, days: AdvisorDays) =>
+  useQuery({
+    queryKey: ["advisor", "project", projectId, days],
+    queryFn: ({ signal }) => api.advisor.view(projectId ?? "", days, signal),
+    enabled: projectId !== undefined,
+    staleTime: 60_000,
+  });
+
+export const useAgentRecords = () =>
+  useQuery({
+    queryKey: ["advisor", "agents"],
+    queryFn: ({ signal }) => api.advisor.agents(signal),
+    staleTime: 60_000,
   });

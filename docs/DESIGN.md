@@ -603,6 +603,21 @@ As built (ui-rooms), and why it differs:
 - The map of the project will be a second view here (Notes | Map); until it
   exists there is no switch.
 
+As built (advisor-ui):
+
+- The project page is `/projects/:id`, with Notes, Settings, and Rules and
+  limits tabs. These tabs expose the configuration requested for this stream;
+  there is still no Map tab. The content is 720 px wide inside its padding.
+- Settings reuses the project form and `CommandField`. Copy-file patterns are
+  one per line. The approved project file, its source, and any pending review
+  appear below the form. The older Settings → Projects detail links here.
+- An agent note's file opens `/tasks/:id?view=changes&file=…`; that file expands
+  when it is part of the task's diff. Other notes offer a copyable relative
+  path. Files absent from the diff are not claimed to have changes.
+- Add note refuses an existing normalized title rather than silently using
+  the core's title-based replacement. Concurrent edits detected before save
+  ask the user to reopen the note.
+
 ### Advisor
 
 - One 720 px column, like Home. The only control is the period: 7 days |
@@ -621,6 +636,21 @@ As built (ui-rooms), and why it differs:
 - Empty states: "Not enough finished work yet" (tips need about five finished
   tasks) and "Nothing to fix".
 
+As built (advisor-ui):
+
+- The period is the only view control. Figures wrap into two columns on small
+  screens. Counting definitions and missing-usage explanations are in `?`
+  popovers; the core's tips retain their severity order.
+- Only Set to Work freely changes configuration. Its Undo calls the exact
+  agent PATCH route with the previous autonomy returned by the core. The other tip kinds navigate to their
+  named destination and offer no Undo because the core performs no mutation.
+- A project can show a current overlap or backlog tip before five tasks
+  finish; the insufficient-history sentence remains visible, as the core
+  returns those tips independently of `enoughData`.
+- The Advisor and rule editor use the same engine limitation sentence as the
+  core's task notice. The sidebar count reflects the current project's
+  seven-day tips.
+
 ### Agents
 
 - A grid of agent cards: avatar tile, name, engine glyph and model on the
@@ -635,8 +665,9 @@ As built (ui-rooms), and why it differs:
 
 As built (ui-rooms), and why it differs:
 
-- No Record section: it needs the Advisor, which lands in a later stream.
-  The sheet ends after the fields; nothing stands in for it.
+- Updated by advisor-ui: the sheet now includes the 30-day Record section
+  and the core-backed Work freely action when eligible. Dismissal is shared
+  with Advisor.
 - No effort field and no sign-in state yet. Main now reports both (an
   engine's `status.loggedIn` and `notice`; efforts as `modes` with
   `modeSupport` for exec engines), but the editor does not show them: a
@@ -688,8 +719,9 @@ As built (ui-rooms), and why it differs:
 Where the screen differs from the above, and why:
 
 - Sections are General, Engines, Connections and Projects. There is no About
-  section: the version is a row in General. Rules and limits are not built
-  yet; they join the section list (`SETTINGS_SECTIONS`) when they are.
+  section: the version is a row in General. Updated by advisor-ui: project
+  Rules and limits live on the Project page, reached from the project
+  switcher, board menu, palette and Settings → Projects.
 - General shows a **default agent**, not a default engine: the core keeps only
   `defaultAgentId`, and a new task takes the agent of the last task first.
   The data folder row shows the folder the core reports in `GET /api/state`.
@@ -728,6 +760,25 @@ Where the screen differs from the above, and why:
   against every surface; `--border` was too faint for a control.
 - At 390 px the shell's 1024 px minimum width applies, so the page scrolls
   sideways; the dialogs fit.
+
+As built (advisor-ui, project configuration):
+
+- Permission rules use a sheet with Agent, Action and Decision pickers, file
+  pattern, and separate program/argument inputs. Rows reuse the core's plain
+  descriptions and preserve first-match order; their menus edit, move or
+  delete. Warnings name engines used by the crew, rather than every installed
+  engine. Limits show defaults as placeholders and the check timeout in seconds.
+- Configuration reviews share one component between the Project page and the
+  Inbox's Configuration changes to review group. It shows the core's Now /
+  After approving rows. Invalid files offer only Reject; deletions offer
+  Confirm deletion / Keep the approved version. A changed hash cannot be
+  approved using a stale review.
+- The core has no file watcher. Reviews refresh every 30 seconds while the
+  app is active, on focus/entry, and after project events; Read file again is
+  available on the Project page. A rejected file stays visible as rejected.
+- These views fit 390 px using the responsive sidebar, stacked review values
+  and full-width sheets. Settings saves preserve fields outside the form by
+  reading the current configuration before sending the core's replacement.
 
 ## 6. Help system
 

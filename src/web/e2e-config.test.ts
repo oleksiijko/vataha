@@ -20,6 +20,7 @@ test("each real-core group has its own core and never waits on another project",
     ["core-rooms", "http://127.0.0.1:5200", join(root, "rooms")],
     ["core-agents", "http://127.0.0.1:5300", join(root, "agents")],
     ["core-settings", "http://127.0.0.1:5400", join(root, "settings")],
+    ["core-advisor", "http://127.0.0.1:5500", join(root, "advisor")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];

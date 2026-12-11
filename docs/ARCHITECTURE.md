@@ -1390,6 +1390,29 @@ A stream is finished when `bun run check` (typecheck, lint, tests) passes, its
 behaviour is covered by tests against the fake engine, and — for UI — it has
 been opened in a browser in both themes and exercised by hand or by Playwright.
 
+### Implemented UI entry points (advisor-ui)
+
+- `/advisor`: `features/advisor/AdvisorPage.tsx`; `TipRow` is shared with the
+  Agents sheet's `AgentRecordSection`. Counting copy lives in `advisor-model`;
+  duration formatting is shared with the core in `shared/advisor-display.ts`.
+- `/projects/:id` with `?view=settings` or `?view=rules`:
+  `features/project/ProjectPage.tsx`, `NotesSection`/`NoteSheet`,
+  `ProjectSettings`/`ProjectFileSection`, `RulesSection`/`RuleEditor`/`LimitsForm`.
+  `ConfigReviewCard` also renders the Inbox configuration group.
+- `web/lib/api.ts` owns `config.{get,update,decide,saveToRepository,reviews,rules,saveRules}`
+  and the existing `agents.update` carries the Advisor Undo body. `config.update` preserves unrelated configuration fields and
+  merges edited limits; the core's PUT routes still replace their input.
+- `web/lib/data.ts` owns notes, project configuration/rules, reviews, Advisor
+  and agent-record queries. Live frames invalidate affected queries; reviews
+  also poll because file changes outside the app have no push notification.
+- `shared/config-display.ts` owns `describeRule`, `formatLimit` and
+  `rulesCannotStop`, shared by the core and UI. No new dependencies or protocol
+  shapes were introduced.
+- `e2e/advisor-server.ts` seeds real history using `core/advisor/test-kit.ts`
+  and starts the real core with fake engines in a throwaway data directory.
+  `e2e/advisor.core.spec.ts` exercises the UI against that core on the
+  `core-advisor` port (`VATAHA_E2E_PORT + 600`).
+
 ## 16. Advisor
 
 The advisor answers two questions from data the core already stores: where
@@ -1529,7 +1552,8 @@ finished tasks) and the tips, dismissed ones left out. A figure is
 `reason` then says why; next to a number, `reason` is a caveat or null.
 
 `POST /api/advisor/tips/:id/apply` recomputes the tip, refuses (409) if it no
-longer holds, and performs a `set_agent_autonomy` action through the same
+longer holds (using the engine limitation sentence from §19 when rules can no
+longer stop it), and performs a `set_agent_autonomy` action through the same
 `updateAgent` a manual edit uses. It answers `{ agent, undo }`, where `undo`
 is the `PATCH /api/agents/:id` request that restores the previous autonomy.
 Only `earned_autonomy` can be applied; other tips answer 400, because `open`

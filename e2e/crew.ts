@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { type APIRequestContext, expect, type Page } from "@playwright/test";
+import { type APIRequestContext, expect, type Locator, type Page } from "@playwright/test";
 import type {
   Agent,
   Engine,
@@ -309,7 +309,7 @@ export async function openWithDialog(
 export function core(request: APIRequestContext) {
   const headers = { Authorization: `Bearer ${token()}` };
   const call = async <T>(
-    method: "GET" | "POST" | "PATCH" | "DELETE",
+    method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
     path: string,
     data?: unknown,
   ) => {
@@ -368,17 +368,17 @@ export function core(request: APIRequestContext) {
 
 /**
  * With VATAHA_SHOTS_DIR set, saves the page in light and dark at 1440 and 390 wide as
- * `<name>-<width>-<theme>.png`. The app's shell keeps a 1024 px minimum width, so the
- * 390 px shots are full-page captures of that layout. Restores 1440 × 900 and the system
+ * `<name>-<width>-<theme>.png`. An optional anchor is scrolled into view at each size. Restores 1440 × 900 and the system
  * theme afterwards.
  */
-export async function shoot(page: Page, name: string): Promise<void> {
+export async function shoot(page: Page, name: string, anchor?: Locator): Promise<void> {
   const dir = process.env.VATAHA_SHOTS_DIR;
   if (!dir) return;
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+      if (anchor) await anchor.scrollIntoViewIfNeeded();
       await page.waitForTimeout(200);
       await page.screenshot({
         path: join(dir, `${name}-${width}-${colorScheme}.png`),
