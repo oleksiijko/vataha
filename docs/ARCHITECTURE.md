@@ -2073,4 +2073,14 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   an empty file and sets `GIT_CONFIG_NOSYSTEM=1`, so no developer's git
   configuration changes a result. Tests use the fake in
   `src/core/git/fake-github.ts` and push to a local bare repository set as
-  origin's push URL; no test reaches the network.
+  origin's push URL; no test reaches the network. The e2e group `core-git`
+  serves the same fake on a fixed port (`e2e/fake-github-server.ts`, with
+  `/__control/*` to add repositories and merge a pull request) and points its
+  core at it.
+- **Screens.** The task's Changes tab opens with a Git section: the status in
+  words, the actions the state offers (`gitActions` in `src/web/lib/git.ts`),
+  a diverged branch's command to copy, and a refusal's sentence under the
+  buttons. The pull request dialog (owned by the task page, so it outlives the
+  inspector's switch to a sheet) shows its two steps, pushing only when origin
+  lacks commits. Board cards carry a git chip; Settings → GitHub shows the
+  token's source and takes a write-only token (DESIGN.md).
