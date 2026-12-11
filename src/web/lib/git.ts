@@ -1,5 +1,5 @@
 import type { Task } from "@shared/contracts";
-import { forcePushCommand } from "@shared/pull-request";
+import { codeSpan, forcePushCommand } from "@shared/pull-request";
 
 // A task's git state in words, and the actions it offers: the one place the Git section and
 // the board's badge read them from (docs/ARCHITECTURE.md, section 21).
@@ -40,7 +40,7 @@ export function gitStatusLine(task: Pick<Task, "git" | "pullRequest">): string |
 /** Why a diverged branch cannot be pushed, ending in the command that would replace it. */
 export function divergedSentence(task: Pick<Task, "git" | "branch">): string {
   const command = forcePushCommand(task.branch ?? "<branch>");
-  return `The branch on ${remoteName(task)} has commits this branch no longer has. Vataha never force-pushes: ask the agent to bring them back, or replace them yourself: \`${command}\``;
+  return `The branch on ${remoteName(task)} has commits this branch no longer has. Vataha never force-pushes: ask the agent to bring them back, or replace them yourself: ${codeSpan(command)}`;
 }
 
 export type GitBadge = {

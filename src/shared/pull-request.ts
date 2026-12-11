@@ -1,6 +1,6 @@
 // What a new pull request is prefilled with (docs/ARCHITECTURE.md, section 21). The core
 // uses it for fields a request leaves out; the dialog shows the same text to edit. Also the
-// one command the core and the Git section both name for a diverged branch.
+// commands the core and the Git section name for a branch, and how a sentence quotes them.
 
 import type { Task } from "./contracts";
 import { PULL_REQUEST_DRAFT_BODY_MAX } from "./limits";
@@ -22,11 +22,26 @@ export function pullRequestDraft(task: Pick<Task, "title" | "prompt">): {
   return { title: task.title.trim(), body };
 }
 
+/** `text` as one shell word: as it is when plain, else single-quoted. */
+export function shellWord(text: string): string {
+  return /^[\w./-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
+}
+
 /**
  * The command that replaces origin's copy of a diverged branch. Vataha never runs it; the
- * refusal and the Git section show it to copy. A branch name with shell characters is quoted.
+ * refusal and the Git section show it to copy.
  */
 export function forcePushCommand(branch: string): string {
-  const word = /^[\w./-]+$/.test(branch) ? branch : `'${branch.replaceAll("'", `'\\''`)}'`;
-  return `git push --force-with-lease origin ${word}`;
+  return `git push --force-with-lease origin ${shellWord(branch)}`;
+}
+
+/**
+ * `text` as a Markdown code span in a sentence: fenced by one backtick more than its longest
+ * run, padded when it starts or ends with one. A project's branch template may hold backticks.
+ */
+export function codeSpan(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
 }

@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { PullRequestState, TaskGitState } from "@shared/contracts";
 import * as L from "@shared/limits";
+import { codeSpan, shellWord } from "@shared/pull-request";
 import { GIT_TIMEOUT_MS, git, gitOk, resolveCommit, uncommittedFiles } from "../workspaces/git";
 import { cleanOutput } from "./clean";
 
@@ -157,7 +158,7 @@ function explain(output: string, exitCode: number, branch: string): string {
   const shown = cleanOutput(output, L.PUSH_OUTPUT_MAX_LINES, L.PUSH_OUTPUT_MAX_CHARS);
   const next =
     NEXT_STEPS.find(([pattern]) => pattern.test(output))?.[1](branch) ??
-    `Run \`git push -u origin ${branch}\` in a terminal in the worktree to see more.`;
+    `Run ${codeSpan(`git push -u origin ${shellWord(branch)}`)} in a terminal in the worktree to see more.`;
   return shown
     ? `git push failed:\n${shown}\n\n${next}`
     : `git push failed (exit code ${exitCode}). ${next}`;

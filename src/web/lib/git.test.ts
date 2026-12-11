@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PullRequest, Task, TaskGit } from "@shared/contracts";
-import { forcePushCommand } from "@shared/pull-request";
+import { codeSpan, forcePushCommand } from "@shared/pull-request";
+import { codeSpans } from "@/ui/inline-code";
 import { divergedSentence, gitActions, gitBadge, gitNote, gitStatusLine } from "./git";
 
 const GITHUB = { host: "github.com", provider: "github" } as const;
@@ -168,5 +169,15 @@ describe("the diverged command", () => {
       "yourself: `git push --force-with-lease origin vataha/add-pagination`",
     );
     expect(divergedSentence(task())).toStartWith("The branch on GitHub has commits");
+  });
+
+  test("a branch with backticks (a project's branch template allows them) stays one span", () => {
+    const branch = "feat`x``y`/a-1";
+    expect(codeSpans(divergedSentence(task({ branch })))[1]).toBe(forcePushCommand(branch));
+    expect(codeSpan("a`b")).toBe("``a`b``");
+    expect(codeSpan("`x")).toBe("`` `x ``");
+    for (const text of ["plain", "a`b", "``x``", "`", "a ``` b"]) {
+      expect([text, codeSpans(`see ${codeSpan(text)}.`)[1]]).toEqual([text, text]);
+    }
   });
 });

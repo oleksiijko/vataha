@@ -14,7 +14,7 @@ import type {
   TaskStatus,
 } from "@shared/contracts";
 import * as L from "@shared/limits";
-import { forcePushCommand, pullRequestDraft } from "@shared/pull-request";
+import { codeSpan, forcePushCommand, pullRequestDraft } from "@shared/pull-request";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import { getAgent, getProject, getSetting, getTask, listTasks } from "../db/rows";
@@ -472,7 +472,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
       const command = forcePushCommand(branch);
       throw new HttpError(
         409,
-        `The branch on ${where} has commits this branch no longer has (its history was rewritten after a push). Vataha never force-pushes. Ask the agent to bring them back, or replace them yourself: \`${command}\`.`,
+        `The branch on ${where} has commits this branch no longer has (its history was rewritten after a push). Vataha never force-pushes. Ask the agent to bring them back, or replace them yourself: ${codeSpan(command)}.`,
         { command },
       );
     }
