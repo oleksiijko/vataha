@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import type { LaunchExtras } from "@shared/config";
 import type { Agent, Item, Project, Room, Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { composeLaunchPrompt } from "@shared/launch-prompt";
@@ -176,6 +177,7 @@ describe("retained launch settings", () => {
 });
 
 interface HarnessOptions {
+  launchExtras?: (agentId: string) => LaunchExtras;
   git?: boolean;
   setupCommand?: string | null;
   checkCommand?: string | null;
@@ -226,6 +228,7 @@ async function harness(options: HarnessOptions = {}): Promise<Harness> {
       bus,
       sessions,
       dataDir,
+      launchExtras: options.launchExtras,
       checkTimeoutMs: options.checkTimeoutMs,
       haltWaitMs: options.haltWaitMs,
       settingsFor: (project) => {
@@ -1908,7 +1911,8 @@ test("an approved start launches the captured agent configuration", async () => 
 
 for (const restart of [false, true]) {
   test(`approved starts retain their agent while queued${restart ? " across restart" : ""}`, async () => {
-    const h = await harness({ maxWorkingTasks: 1 });
+    let extras = { args: ["--approved"], env: { PRIVATE: "approved" } };
+    const h = await harness({ maxWorkingTasks: 1, launchExtras: () => extras });
     const first = await h.create({ title: "Occupies the slot" });
     await h.start(first.id);
     const firstSession = h.sessionOf(first.id);
@@ -1918,6 +1922,7 @@ for (const restart of [false, true]) {
     const second = await h.create({ title: "Approved and waiting" });
     await h.tasks.begin(second.id, { agent: approved }).done;
     expect(h.task(second.id).status).toBe("todo");
+    extras = { args: ["--unapproved"], env: { PRIVATE: "unapproved" } };
     h.db.query("UPDATE agents SET autonomy = 'free' WHERE id = ?1").run(h.agent.id);
     if (restart) await h.restart();
     if (h.sessions.running(firstSession)) h.sessions.finish(firstSession, "completed");
@@ -1930,6 +1935,10 @@ for (const restart of [false, true]) {
       if (attempt > 100) throw new Error("The queued task did not start");
       await Bun.sleep(20);
     }
+    expect(h.sessions.created.find((session) => session.taskId === second.id)?.extras).toEqual({
+      args: ["--approved"],
+      env: { PRIVATE: "approved" },
+    });
     expect(h.sessions.created.find((session) => session.taskId === second.id)?.autonomy).toBe(
       "ask",
     );

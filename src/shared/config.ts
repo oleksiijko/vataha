@@ -309,6 +309,13 @@ const envKeyInput = z
 const launchArgInput = z.string().min(1).max(L.COMMAND_MAX).superRefine(visibleAs("command"));
 
 /** `GET /api/agents/:id/launch`. Variable values never leave the core once saved. */
+/** Private persisted launch values; never part of an HTTP or WebSocket response. */
+export const launchExtrasSchema = z.object({
+  args: z.array(z.string()),
+  env: z.record(z.string(), z.string()),
+});
+export type LaunchExtras = z.infer<typeof launchExtrasSchema>;
+
 export const agentLaunchSchema = z.object({
   revision: revisionSchema,
   /** Added after the engine's own arguments. */

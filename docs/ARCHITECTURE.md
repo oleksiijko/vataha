@@ -179,6 +179,10 @@ Tasks follow the Agent until their first prompt. Each prompted Session retains
 its Agent identity/revision, engine/driver, model, mode, effective autonomy,
 instructions and skills. `Task.launch` exposes the latest prompted Session's
 snapshot; an unprompted replacement cannot rewrite the displayed history.
+Private `sessions.launch_extras` freezes arguments and environment at creation.
+Approved starts also retain those values in `task_start_agents` through slot and
+workspace waits. Neither column is returned publicly. Sessions predating this
+record have no recoverable Agent extras and use empty extras.
 Older sessions retain recorded fields and mark unavailable identity/skills as
 unknown. Editing or deleting an Agent never rewrites this snapshot.
 

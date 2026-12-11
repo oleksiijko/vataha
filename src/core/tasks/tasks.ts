@@ -1,3 +1,4 @@
+import { type LaunchExtras, launchExtrasSchema } from "@shared/config";
 // The task service (docs/ARCHITECTURE.md, sections 4, 6 and 7): task lifecycle, workspaces,
 // the setup command, the check gate, and the one place task status is derived.
 
@@ -104,6 +105,7 @@ export interface TaskServiceDeps {
   haltWaitMs?: number;
   /** Engines as their driver in use sees them: one that cannot follow rules gets a notice. */
   engines?: Pick<EngineRegistry, "get">;
+  launchExtras?: (agentId: string) => LaunchExtras;
 }
 
 /** What the service knows about a task beyond its row; lost on restart by design. */
@@ -694,7 +696,15 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   function createTaskSession(task: Task, agent: Agent, cwd: string): Session {
     const engine = deps.engines?.get(agent.engineId);
     const autonomy = accessOf(task.id) === "read" ? "ask" : agent.autonomy;
+    const approvedExtras = db
+      .query<{ launch_extras: string }, [string]>(
+        "SELECT launch_extras FROM task_start_agents WHERE task_id = ?1",
+      )
+      .get(task.id);
     const session = sessions.create({
+      ...(approvedExtras
+        ? { extras: launchExtrasSchema.parse(JSON.parse(approvedExtras.launch_extras)) }
+        : {}),
       kind: "task",
       taskId: task.id,
       engineId: agent.engineId,
@@ -948,8 +958,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       if (options.agent.id !== task.agentId)
         throw conflict("The task's agent changed after approval.");
       db.query(
-        "INSERT INTO task_start_agents (task_id, agent) VALUES (?1, ?2) ON CONFLICT(task_id) DO UPDATE SET agent = excluded.agent",
-      ).run(taskId, JSON.stringify(options.agent));
+        "INSERT INTO task_start_agents (task_id, agent, launch_extras) VALUES (?1, ?2, ?3) ON CONFLICT(task_id) DO UPDATE SET agent = excluded.agent, launch_extras = excluded.launch_extras",
+      ).run(
+        taskId,
+        JSON.stringify(options.agent),
+        JSON.stringify(deps.launchExtras?.(options.agent.id) ?? { args: [], env: {} }),
+      );
     }
     // Section 19: past the project's limit of working tasks, a start waits in To do.
     if (mode === "start" && task.parentTaskId === null) {
@@ -1730,8 +1744,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       requireRevision(agent.revision, input.expectedRevision);
       return transaction(db, () => {
         db.query(
-          "INSERT INTO task_start_agents (task_id, agent) VALUES (?1, ?2) ON CONFLICT(task_id) DO UPDATE SET agent = excluded.agent",
-        ).run(taskId, JSON.stringify(agent));
+          "INSERT INTO task_start_agents (task_id, agent, launch_extras) VALUES (?1, ?2, ?3) ON CONFLICT(task_id) DO UPDATE SET agent = excluded.agent, launch_extras = excluded.launch_extras",
+        ).run(
+          taskId,
+          JSON.stringify(agent),
+          JSON.stringify(deps.launchExtras?.(agent.id) ?? { args: [], env: {} }),
+        );
         return write(taskId, { agentId: agent.id, refreshLaunch: true });
       });
     },

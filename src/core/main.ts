@@ -248,6 +248,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       ...ctx,
       sessions,
       settingsFor: projectConfig.settingsFor,
+      launchExtras: launch.extrasFor,
       engines,
     });
     tasks = taskRuntime;

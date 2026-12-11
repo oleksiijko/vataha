@@ -2,22 +2,19 @@
 // secrets, like a connection's: stored, handed to the engine when its session opens, and never
 // returned by the API.
 
-import { type AgentLaunch, type AgentLaunchPatch, agentLaunchPatchSchema } from "@shared/config";
+import {
+  type AgentLaunch,
+  type AgentLaunchPatch,
+  agentLaunchPatchSchema,
+  type LaunchExtras,
+  launchExtrasSchema,
+} from "@shared/config";
 import { AGENT_ENV_MAX } from "@shared/limits";
-import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { requireRevision } from "../db/revision";
 import { getAgent } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
-
-const argsSchema = z.array(z.string());
-const envSchema = z.record(z.string(), z.string());
-
-export interface LaunchExtras {
-  args: string[];
-  env: Record<string, string>;
-}
 
 export interface AgentLaunchStore {
   /** What the API shows: the arguments and the names of the variables. */
@@ -35,10 +32,7 @@ export function createAgentLaunch(db: Db, bus: Bus): AgentLaunchStore {
       )
       .get(agentId);
     if (!row) return { args: [], env: {} };
-    return {
-      args: argsSchema.parse(JSON.parse(row.args)),
-      env: envSchema.parse(JSON.parse(row.env)),
-    };
+    return launchExtrasSchema.parse({ args: JSON.parse(row.args), env: JSON.parse(row.env) });
   };
   const mustAgent = (agentId: string) => {
     const agent = getAgent(db, agentId);

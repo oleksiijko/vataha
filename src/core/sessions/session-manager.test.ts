@@ -692,6 +692,29 @@ describe("SessionManager", () => {
     expect(texts(h.items(custom.id)).at(-1)).toBe("Remember this. | echo-prompt");
   }, 30_000);
 
+  test("a reopened session keeps private launch arguments and environment", async () => {
+    let extras = {
+      args: ["--approved-extra"],
+      env: { CREW_PRIVATE_VALUE: "approved-private-value" },
+    };
+    const h = setup({ launchExtras: () => extras });
+    const session = h.create();
+    await promptTurn(h, session.id, "echo-args\necho-env: CREW_PRIVATE_VALUE");
+    extras = {
+      args: ["--unapproved-extra"],
+      env: { CREW_PRIVATE_VALUE: "unapproved-private-value" },
+    };
+    await h.restart();
+    await promptTurn(h, session.id, "echo-args\necho-env: CREW_PRIVATE_VALUE");
+    const replies = ofKind(h.items(session.id), "agent_message").map((item) => item.text);
+    expect(replies.filter((text) => text.includes("--approved-extra"))).toHaveLength(2);
+    expect(
+      replies.filter((text) => text === "env:CREW_PRIVATE_VALUE=approved-private-value"),
+    ).toHaveLength(2);
+    expect(JSON.stringify(getSession(h.db, session.id))).not.toContain("private-value");
+    expect(JSON.stringify(getSession(h.db, session.id))).not.toContain("--approved-extra");
+  });
+
   test("an engine that starts over retains frozen instructions and skills", async () => {
     const h = setup();
     h.engines.addCustom({

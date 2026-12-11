@@ -1,3 +1,4 @@
+import { type LaunchExtras, launchExtrasSchema } from "@shared/config";
 import {
   type Autonomy,
   autonomySchema,
@@ -91,6 +92,7 @@ interface RunningTurn {
 }
 
 interface Launch {
+  extras: LaunchExtras;
   model: string | null;
   engineMode: string | null;
   autonomy: Autonomy;
@@ -162,6 +164,7 @@ export interface SessionManagerService extends SessionManager {
 }
 
 const launchRowSchema = z.object({
+  launch_extras: z.string(),
   model: z.string().nullable(),
   engine_mode: z.string().nullable(),
   autonomy: autonomySchema,
@@ -277,7 +280,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const row = launchRowSchema.parse(
       db
         .query(
-          "SELECT model, engine_mode, autonomy, preamble, agent_id, driver FROM sessions WHERE id = ?1",
+          "SELECT model, engine_mode, autonomy, preamble, agent_id, driver, launch_extras FROM sessions WHERE id = ?1",
         )
         .get(sessionId),
     );
@@ -297,6 +300,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const live: Live = {
       session,
       launch: {
+        extras: launchExtrasSchema.parse(JSON.parse(row.launch_extras)),
         model: row.model,
         engineMode: row.engine_mode,
         autonomy: row.autonomy,
@@ -576,7 +580,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     const abort = new AbortController();
     live.openAbort = abort;
     let current: EngineSession | null = null;
-    const extras = launchExtras(live.launch.agentId);
+    const extras = live.launch.extras;
     const withExtras = <T extends { args: string[]; env?: Record<string, string> }>(l: T): T => {
       const extraEnv = { ...extras.env };
       if (engine.account) {
@@ -995,6 +999,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       };
       insertRow(db, "sessions", {
         ...sessionToRow(session, randomHex()),
+        launch_extras: JSON.stringify(input.extras ?? launchExtras(input.agentId ?? null)),
         model: input.model,
         engine_mode: input.engineMode,
         autonomy: input.autonomy,
