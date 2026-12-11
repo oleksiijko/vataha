@@ -22,7 +22,7 @@ import { composeLaunchPrompt } from "@shared/launch-prompt";
 import { SESSION_IDLE_STOP_MS } from "@shared/limits";
 import { z } from "zod";
 import type { Bus } from "../bus";
-import type { Db } from "../db/db";
+import { type Db, transaction } from "../db/db";
 import {
   getItem,
   getSession,
@@ -630,11 +630,16 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     }
     if (opened.engineSessionId !== null) saveEngineSessionId(live, opened.engineSessionId);
     if (session.launch) {
-      db.query(
-        "UPDATE sessions SET launch_snapshot = json_set(launch_snapshot, '$.effectiveModel', ?2, '$.effectiveMode', ?3) WHERE id = ?1",
-      ).run(session.id, opened.effectiveModel, opened.effectiveMode);
+      transaction(db, () => {
+        db.query(
+          "UPDATE sessions SET launch_snapshot = json_set(launch_snapshot, '$.effectiveModel', ?2, '$.effectiveMode', ?3) WHERE id = ?1",
+        ).run(session.id, opened.effectiveModel, opened.effectiveMode);
+        // The live store accepts task metadata only with a newer lifecycle revision.
+        if (session.taskId)
+          db.query("UPDATE tasks SET updated_at = ? WHERE id = ?").run(Date.now(), session.taskId);
+      });
       live.session = {
-        ...session,
+        ...live.session,
         launch: {
           ...session.launch,
           effectiveModel: opened.effectiveModel,

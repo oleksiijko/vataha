@@ -671,3 +671,27 @@ test("import offers only matching engine kinds and shows readiness and unknown s
   await expect.soft(page.getByText(/unknown-skill.*not found/)).toBeVisible();
   await shoot(page, "crew-import-settings-warnings");
 });
+
+test("negotiated launch settings reach an already open task before engine output", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const agent = await api.call<Agent>("POST", "/api/agents", {
+    name: `Live negotiation ${unique()}`,
+    engineId: "fake",
+    model: "does-not-exist",
+    engineMode: "ultra",
+  });
+  const task = await api.task(agent, "Watch negotiated settings", "delay: 30000\nreply: finished");
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  try {
+    await api.call("POST", `/api/tasks/${task.id}/start`);
+    await page.getByRole("button", { name: "Launch settings", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Launch settings", exact: true });
+    await expect(dialog).toContainText("Requested does-not-exist — the engine is using fake-small");
+    await expect(dialog).toContainText("Requested ultra — the engine is using default");
+  } finally {
+    await api.call("POST", `/api/tasks/${task.id}/stop`);
+  }
+});
