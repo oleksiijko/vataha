@@ -10,6 +10,8 @@ import { cursorArgs, mapCursorEvent } from "./cursor";
 import { geminiArgs, mapGeminiEvent } from "./gemini";
 import type { TurnInput } from "./types";
 
+/** What a Bun Vataha starts gets before its script (platform/bun-child.ts). */
+const BUN_ARGS = ["--no-env-file", "--config=/data/empty-bunfig.toml"];
 const ctx = (textSeen = false) => ({ textSeen, line: 0 });
 const input = (over: Partial<TurnInput> = {}): TurnInput => ({
   prompt: "hello",
@@ -174,6 +176,7 @@ describe("codex", () => {
         { name: "bad name", transport: "http", url: "http://x" },
       ],
       "free",
+      BUN_ARGS,
     );
     expect(mcp.args).toEqual([
       "-c",
@@ -210,18 +213,20 @@ describe("codex", () => {
     args.filter((a) => a.endsWith('default_tools_approval_mode="approve"'));
 
   test("Vataha's server waits a day for a call such as ask_user; a connection keeps Codex's 60 s", () => {
-    const timeouts = codexMcp(scope, "free").args.filter((a) => a.includes("tool_timeout_sec"));
+    const timeouts = codexMcp(scope, "free", BUN_ARGS).args.filter((a) =>
+      a.includes("tool_timeout_sec"),
+    );
     expect(timeouts).toEqual([`mcp_servers.crew.tool_timeout_sec=${MCP_TOOL_TIMEOUT_MS / 1000}`]);
     expect(MCP_TOOL_TIMEOUT_MS / 1000).toBe(86_400);
   });
 
   test("Vataha's server is always approved; a connection only when the agent works freely", () => {
-    const ask = codexMcp(scope, "ask");
+    const ask = codexMcp(scope, "ask", BUN_ARGS);
     expect(approved(ask.args)).toEqual(['mcp_servers.crew.default_tools_approval_mode="approve"']);
     expect(ask.problem).toBe(
       'Under "Ask first", Codex refuses the tools of github, db when it runs from its command line: the agent must work freely to use them on this engine.',
     );
-    const free = codexMcp(scope, "free");
+    const free = codexMcp(scope, "free", BUN_ARGS);
     expect(approved(free.args)).toHaveLength(3);
     expect(free.problem).toBeUndefined();
   });
@@ -234,7 +239,7 @@ describe("codex", () => {
       args: [],
       env: { TOOL_KEY: "s3cr3t-value" },
     };
-    const mcp = codexMcp([...scope, x86], "free", true);
+    const mcp = codexMcp([...scope, x86], "free", BUN_ARGS, true);
     expect(mcp.args.join(" ")).not.toContain("mcp_servers.tool.");
     expect(Object.values(mcp.env)).not.toContain("s3cr3t-value");
     expect(mcp.args).toContain('mcp_servers.github.default_tools_approval_mode="approve"');
@@ -242,11 +247,13 @@ describe("codex", () => {
     const argv = ["C:\\npm\\codex.cmd", "exec", ...mcp.args, "-"];
     expect(commandLineProblem(argv, null, "win32")).toBeNull();
     // Without the script in between, nothing is left out.
-    expect(codexMcp([x86], "free", false).args.join(" ")).toContain("Program Files (x86)");
+    expect(codexMcp([x86], "free", BUN_ARGS, false).args.join(" ")).toContain(
+      "Program Files (x86)",
+    );
   });
 
   test("a stdio server gets its variables through the launcher, never under their real names", () => {
-    const mcp = codexMcp(scope, "free");
+    const mcp = codexMcp(scope, "free", BUN_ARGS);
     expect(Object.keys(mcp.env).sort()).toEqual([
       "VATAHA_MCP_TOKEN_1_0",
       "VATAHA_MCP_TOKEN_2_0",
@@ -254,7 +261,11 @@ describe("codex", () => {
     ]);
     expect(mcp.args).toContain(`mcp_servers.db.command=${JSON.stringify(process.execPath)}`);
     const args = mcp.args.find((a) => a.startsWith("mcp_servers.db.args="));
-    expect(JSON.parse(args?.slice(args.indexOf("=") + 1) ?? "[]").slice(1)).toEqual([
+    const launcher: string[] = JSON.parse(args?.slice(args.indexOf("=") + 1) ?? "[]");
+    // Vataha's own Bun runs the launcher, in the task folder: the Bun arguments go first.
+    expect(launcher.slice(0, BUN_ARGS.length)).toEqual(BUN_ARGS);
+    expect(launcher[BUN_ARGS.length]).toEndWith("launch-stdio.ts");
+    expect(launcher.slice(BUN_ARGS.length + 1)).toEqual([
       "PGPASSWORD=VATAHA_MCP_TOKEN_2_0",
       "PATH=VATAHA_MCP_TOKEN_2_1",
       "--",

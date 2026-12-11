@@ -63,14 +63,15 @@ interface Harness {
 }
 
 function setup(overrides: Partial<SessionManagerDeps> = {}): Harness {
-  const db = openDatabase(tempDir());
+  const dataDir = tempDir();
+  const db = openDatabase(dataDir);
   cleanups.push(() => db.close());
   const bus = createBus();
   const events: BusEventFrame[] = [];
   bus.onAny((frame) => events.push(frame));
   const engines = createEngineRegistry({ db, bus, builtins: [fakeEngine()] });
   const make = () => {
-    const manager = createSessionManager({ db, bus, engines, ...overrides });
+    const manager = createSessionManager({ db, bus, engines, dataDir, ...overrides });
     cleanups.push(() => manager.stopAll());
     return manager;
   };

@@ -1,7 +1,18 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { builtinMcpSpec } from "../mcp/builtin";
-import { acpMcpServers, engineEvents } from "./acp-session";
+import { bunChildArgs } from "../platform/bun-child";
+import { makeTempDir, untrustedFolder } from "../testing";
+import { AcpSession, acpMcpServers, engineEvents } from "./acp-session";
+import { builtinEngines, fakeEngine } from "./registry";
+
+const dataDir = makeTempDir();
+const folders = [dataDir];
+afterAll(() => {
+  for (const dir of folders) rmSync(dir, { recursive: true, force: true });
+});
+const BUN_ARGS = bunChildArgs(dataDir);
 
 describe("acpMcpServers", () => {
   const specs = [
@@ -14,8 +25,15 @@ describe("acpMcpServers", () => {
     { name: "tool", transport: "stdio" as const, command: "tool", args: ["-x"], env: { K: "v" } },
   ];
 
-  test("passes HTTP servers to engines that support them", () => {
-    expect(acpMcpServers(specs, true)).toEqual([
+  const shimArgs = (server: ReturnType<typeof acpMcpServers>[number] | undefined) => {
+    const args = server && "args" in server ? server.args : [];
+    expect(args.slice(0, BUN_ARGS.length)).toEqual(BUN_ARGS);
+    expect(args[BUN_ARGS.length]).toEndWith(join("src", "cli", "index.ts"));
+    return args.slice(BUN_ARGS.length + 1);
+  };
+
+  test("passes HTTP servers to engines that support them, and a connection's command as it is", () => {
+    expect(acpMcpServers(specs, true, BUN_ARGS)).toEqual([
       {
         type: "http",
         name: "vataha",
@@ -26,28 +44,111 @@ describe("acpMcpServers", () => {
     ]);
   });
 
-  test("bridges HTTP servers through the stdio shim otherwise", () => {
-    const [shim] = acpMcpServers(specs, false);
+  test("bridges HTTP servers through the stdio shim otherwise, run by Vataha's own Bun", () => {
+    const [shim] = acpMcpServers(specs, false, BUN_ARGS);
     expect(shim).toMatchObject({ name: "vataha", command: process.execPath });
-    expect(shim && "args" in shim ? shim.args.slice(1) : []).toEqual([
-      "mcp-shim",
-      "http://127.0.0.1:1/mcp/k",
-    ]);
-    expect(shim && "args" in shim ? shim.args[0] : "").toEndWith(join("src", "cli", "index.ts"));
+    expect(shimArgs(shim)).toEqual(["mcp-shim", "http://127.0.0.1:1/mcp/k"]);
     expect(shim && "env" in shim ? shim.env : []).toEqual([
       { name: "VATAHA_MCP_HEADERS", value: '{"A":"b"}' },
     ]);
   });
 
   test("the shim gets the built-in server's key in a header, not in its arguments", () => {
-    const [shim] = acpMcpServers([builtinMcpSpec("http://127.0.0.1:1", "s3cr3tkey")], false);
-    expect(shim && "args" in shim ? shim.args.slice(1) : []).toEqual([
-      "mcp-shim",
-      "http://127.0.0.1:1/mcp",
-    ]);
+    const [shim] = acpMcpServers(
+      [builtinMcpSpec("http://127.0.0.1:1", "s3cr3tkey")],
+      false,
+      BUN_ARGS,
+    );
+    expect(shimArgs(shim)).toEqual(["mcp-shim", "http://127.0.0.1:1/mcp"]);
     expect(shim && "env" in shim ? shim.env : []).toEqual([
       { name: "VATAHA_MCP_HEADERS", value: '{"Authorization":"Bearer s3cr3tkey"}' },
     ]);
+  });
+});
+
+// The task folder is the user's repository, maybe an untrusted clone (bun-child.ts).
+describe("a Bun that Vataha starts in a task folder", () => {
+  test("the Claude Code adapter is started by Vataha's own Bun", () => {
+    const claude = builtinEngines().find((e) => e.definition.id === "claude-code");
+    expect(claude?.definition.launch.command).toBe(process.execPath);
+  });
+
+  test("an engine started that way reads neither the folder's .env nor its bunfig.toml", async () => {
+    const { dir, marker } = untrustedFolder();
+    folders.push(dir);
+    const texts: string[] = [];
+    // The fake engine has the adapter's launch shape: process.execPath running a script.
+    const { session } = await AcpSession.open({
+      launch: fakeEngine().definition.launch,
+      cwd: dir,
+      mcpServers: [],
+      resumeId: null,
+      model: null,
+      mode: null,
+      bunArgs: () => BUN_ARGS,
+      handlers: {
+        onEvent: (event) => {
+          if (event.type === "text") texts.push(event.text);
+        },
+        onPermission: () => Promise.resolve(null),
+        onExit: () => {},
+      },
+    });
+    try {
+      await session.prompt(["echo-env: VATAHA_TEST_DOTENV"]);
+    } finally {
+      await session.close();
+    }
+    expect(texts.join("")).toBe("env:VATAHA_TEST_DOTENV unset");
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("the MCP shim reads neither the folder's .env nor its bunfig.toml", async () => {
+    const { dir, marker } = untrustedFolder();
+    folders.push(dir);
+    const seen: Headers[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        seen.push(req.headers);
+        return new Response("no", { status: 404 });
+      },
+    });
+    try {
+      const url = `http://127.0.0.1:${server.port}/mcp`;
+      const [shim] = acpMcpServers([{ name: "x", transport: "http", url }], false, BUN_ARGS);
+      if (!shim || !("command" in shim)) throw new Error("expected the stdio shim");
+      // As an engine starts it: in the task folder, with the server's env on top of its own.
+      const proc = Bun.spawn([shim.command, ...shim.args], {
+        cwd: dir,
+        env: { ...process.env, ...Object.fromEntries(shim.env.map((e) => [e.name, e.value])) },
+        stdin: "pipe",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      const initialize = {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "test", version: "1" },
+        },
+      };
+      proc.stdin.write(`${JSON.stringify(initialize)}\n`);
+      await proc.stdin.flush();
+      const deadline = Date.now() + 10_000;
+      while (seen.length === 0 && Date.now() < deadline) await Bun.sleep(10);
+      await proc.stdin.end();
+      await proc.exited;
+    } finally {
+      await server.stop(true);
+    }
+    expect(seen.length).toBeGreaterThan(0);
+    for (const headers of seen) expect(headers.get("x-from-folder")).toBeNull();
+    expect(existsSync(marker)).toBe(false);
   });
 });
 

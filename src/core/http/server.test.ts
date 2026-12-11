@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { healthSchema, stateSchema } from "@shared/contracts";
 import { z } from "zod";
 import pkg from "../../../package.json" with { type: "json" };
 import { createBus } from "../bus";
+import { EMPTY_BUN_CONFIG } from "../platform/bun-child";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { HttpError, json, type Route, readBody, startServer } from "./server";
 import { createWsHub } from "./ws";
@@ -35,6 +36,10 @@ describe("core API", () => {
       flows: [],
       engines: [expect.objectContaining({ id: "fake", builtin: true })],
     });
+  });
+
+  test("start-up writes the empty config every Bun child reads instead of its folder's", () => {
+    expect(readFileSync(join(core.config.dataDir, EMPTY_BUN_CONFIG), "utf8")).toBe("");
   });
 
   test("GET /api/state refuses a missing or wrong token", async () => {

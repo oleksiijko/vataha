@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -10,6 +10,7 @@ import { createBus } from "../../bus";
 import { type Db, openDatabase } from "../../db/db";
 import { getSession, getTurn, insertRow, turnToRow } from "../../db/rows";
 import { builtinMcpSpec } from "../../mcp/builtin";
+import { bunChildArgs, EMPTY_BUN_CONFIG } from "../../platform/bun-child";
 import { isProcessRunning } from "../../platform/process";
 import {
   createSessionManager,
@@ -18,10 +19,11 @@ import {
   type SessionManagerService,
 } from "../../sessions/session-manager";
 import type { CreateSessionInput } from "../../sessions/types";
-import { makeTempDir } from "../../testing";
+import { makeTempDir, untrustedFolder } from "../../testing";
 import { EXEC_CATALOGS } from "../catalog";
 import { createEngineRegistry, FAKE_AGENT_PATH, FAKE_CLI_PATH, fakeExecEngine } from "../registry";
 import type { EngineRegistry } from "../types";
+import { codexMcp } from "./codex";
 import { ExecSession } from "./exec-session";
 
 const LAUNCH_STDIO = join(import.meta.dir, "launch-stdio.ts");
@@ -52,6 +54,7 @@ async function until<T>(read: () => T | null | undefined | false, ms = 15_000): 
 
 interface Harness {
   db: Db;
+  dataDir: string;
   engines: EngineRegistry;
   sessions: SessionManagerService;
   create(input?: Partial<CreateSessionInput>): Session;
@@ -70,12 +73,13 @@ function setup(
   overrides: Partial<SessionManagerDeps> = {},
   builtin = fakeExecEngine(adapter),
 ): Harness {
-  const db = openDatabase(tempDir());
+  const dataDir = tempDir();
+  const db = openDatabase(dataDir);
   cleanups.push(() => db.close());
   const bus = createBus();
   const engines = createEngineRegistry({ db, bus, builtins: [builtin] });
   const make = () => {
-    const manager = createSessionManager({ db, bus, engines, ...overrides });
+    const manager = createSessionManager({ db, bus, engines, dataDir, ...overrides });
     cleanups.push(() => manager.stopAll());
     return manager;
   };
@@ -86,6 +90,7 @@ function setup(
     });
   const harness: Harness = {
     db,
+    dataDir,
     engines,
     sessions: make(),
     create: (input = {}) =>
@@ -266,6 +271,70 @@ test("a session keeps the driver it was created with; a new one takes the new dr
   expect(answers(h.items(after.id)).at(-1)).not.toStartWith("[");
 }, 30_000);
 
+// The task folder is the user's repository, maybe an untrusted clone (platform/bun-child.ts).
+describe("a Bun that Vataha starts in a task folder", () => {
+  test("a CLI started by Vataha's own Bun reads neither the folder's .env nor its bunfig.toml", async () => {
+    const { dir, marker } = untrustedFolder();
+    dirs.push(dir);
+    const h = setup("codex");
+    const session = h.create({ cwd: dir });
+    expect((await h.turn(session.id, "echo-var: VATAHA_TEST_DOTENV")).status).toBe("completed");
+    expect(answers(h.items(session.id)).at(-1)).toBe("env:VATAHA_TEST_DOTENV unset");
+    expect(existsSync(marker)).toBe(false);
+  }, 20_000);
+
+  test("an empty config removed between turns is written again before the next", async () => {
+    const h = setup("codex");
+    const session = h.create();
+    expect((await h.turn(session.id, "reply: one")).status).toBe("completed");
+    rmSync(join(h.dataDir, EMPTY_BUN_CONFIG));
+    expect((await h.turn(session.id, "reply: two")).status).toBe("completed");
+    expect(existsSync(join(h.dataDir, EMPTY_BUN_CONFIG))).toBe(true);
+  }, 20_000);
+
+  test("the launcher of a stdio connection reads neither the folder's .env nor its bunfig.toml", async () => {
+    const { dir, marker } = untrustedFolder();
+    dirs.push(dir);
+    const bunArgs = bunChildArgs(tempDir());
+    // The connection itself is the user's command; here one that reads neither, so whatever
+    // reaches it came through the launcher.
+    const script = "console.log(process.env.VATAHA_TEST_DOTENV ?? 'unset')";
+    const mcp = codexMcp(
+      [
+        {
+          name: "db",
+          transport: "stdio",
+          command: process.execPath,
+          args: [...bunArgs, "-e", script],
+          // With no variables the launcher's arguments start with "--", which Bun drops.
+          env: { VATAHA_TEST_CONNECTION: "yes" },
+        },
+      ],
+      "free",
+      bunArgs,
+    );
+    const setting = (field: string): unknown => {
+      const prefix = `mcp_servers.db.${field}=`;
+      const arg = mcp.args.find((a) => a.startsWith(prefix));
+      if (!arg) throw new Error(`no ${field} override`);
+      return JSON.parse(arg.slice(prefix.length));
+    };
+    const command = setting("command");
+    const args = setting("args");
+    if (typeof command !== "string" || !Array.isArray(args)) throw new Error("bad overrides");
+    // As Codex starts it: in the task folder.
+    const child = Bun.spawn([command, ...args.map(String)], {
+      cwd: dir,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect((await new Response(child.stdout).text()).trim()).toBe("unset");
+    expect(await child.exited).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+  }, 20_000);
+});
+
 describe("launch-stdio", () => {
   test("gives the server its variables under their real names and drops the hidden ones", async () => {
     const script =
@@ -349,9 +418,9 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
     expect(turn.status).toBe("failed");
     const text = notices(h.items(session.id)).join("\n");
     expect(text).toContain("exited with code 0 without printing anything Vataha understands");
-    expect(text).toContain(
-      `It ran: ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_CLI_PATH)}`,
-    );
+    // The fake runs on the core's own Bun, so the Bun arguments come first.
+    const bun = [process.execPath, ...bunChildArgs(h.dataDir), FAKE_CLI_PATH];
+    expect(text).toContain(`It ran: ${bun.map((arg) => JSON.stringify(arg)).join(" ")} `);
     expect(text).toContain(
       adapter === "codex" || adapter === "gemini"
         ? "the message went to its input: 6 bytes, 6 written, input closed"
@@ -512,6 +581,7 @@ describe("command-line engine details", () => {
       model: "gpt-6.1-sol",
       mode: null,
       autonomy: "free",
+      bunArgs: () => [],
       handlers: {
         onEvent: () => {},
         onPermission: async () => null,

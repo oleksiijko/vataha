@@ -25,6 +25,7 @@
  *   echo-argv         replies with the arguments as JSON
  *   echo-env          replies with the environment of a command it runs, as JSON (Codex drops
  *                     names containing KEY, SECRET or TOKEN from it, as its default policy does)
+ *   echo-var: <name>  replies "env:<name>=<value>", or "env:<name> unset", from its own environment
  *   mcp: <tool> <json>  calls the tool on the MCP server handed over the CLI's own way
  *
  * Outside a turn: `--version` prints a version; `login status` exits 0.
@@ -306,6 +307,7 @@ const MARKERS = new Set([
   "echo-prompt",
   "echo-argv",
   "echo-env",
+  "echo-var",
   "leave-child",
   "after-done",
   "lost-session",
@@ -420,6 +422,11 @@ async function main(): Promise<void> {
         );
         const command = [process.execPath, "-e", "console.log(JSON.stringify(process.env))"];
         replies.push(Bun.spawnSync(command, { env, stdout: "pipe" }).stdout.toString().trim());
+        break;
+      }
+      case "echo-var": {
+        const value = process.env[rest];
+        replies.push(value === undefined ? `env:${rest} unset` : `env:${rest}=${value}`);
         break;
       }
       case "leave-child": {

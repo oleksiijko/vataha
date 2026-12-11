@@ -323,7 +323,9 @@ Agent SDK, which runs the `claude` CLI in stream-json mode. Per Anthropic's
 support page "Use the Claude Agent SDK with your Claude plan" (2026-10-30), SDK
 and `claude -p` use draws on the user's Claude subscription limits (the separate
 SDK credit announced for 2026-06-15 was paused). The adapter is run by the Bun
-running the core, with `CLAUDE_AGENT_SDK_CLIENT_APP=vataha/<version>` so
+running the core, with the Bun arguments that keep the task folder's `.env` and
+`bunfig.toml` out (section 12, Security), and with
+`CLAUDE_AGENT_SDK_CLIENT_APP=vataha/<version>` so
 Anthropic sees which app drives it; `CLAUDE_CODE_ENTRYPOINT` is never set. It
 hands Claude Code a session's MCP servers and settings over stdin, which needs
 Claude Code 2.1.328: `CLAUDE_CODE_EXECUTABLE` names the user's `claude` when the
@@ -432,7 +434,8 @@ key-less `/mcp` URL with the session key as an `Authorization: Bearer` header
 (`keyInHeader`, `mcp/builtin.ts`). Codex gets `-c mcp_servers.<name>.url=…` with
 the headers in `env_http_headers`, their values in hidden environment variables
 `VATAHA_MCP_TOKEN_<i>_<j>`. A stdio connection is started through
-`engines/exec/launch-stdio.ts`, run by the core's own runtime (no shell), which
+`engines/exec/launch-stdio.ts`, run by the core's own runtime with the Bun
+arguments of section 12 (Security) and no shell, which
 gives that server alone its variables under their real names from the hidden
 ones (`env_vars`); the real names never reach Codex's environment, and Codex's
 default `shell_environment_policy` keeps names containing `TOKEN` out of the
@@ -475,7 +478,8 @@ one does not type the turn usage in `session/prompt`'s response, which the
 adapters send and turns record).
 Handshake requests time out after 90 s; a prompt has no deadline. An engine
 without HTTP MCP support gets each HTTP server as the stdio shim
-`[bun, src/cli/index.ts, "mcp-shim", url]`, with the headers as JSON in
+`[bun, --no-env-file, --config=<empty>, src/cli/index.ts, "mcp-shim", url]`
+(section 12, Security), with the headers as JSON in
 `VATAHA_MCP_HEADERS`; for Vataha's own server the shim's URL is the key-less
 `/mcp` and the key is a Bearer header there, never an argument. An engine that
 takes HTTP servers gets the `/mcp/<key>` URL over its stdio connection. MCP URLs, headers and env values are redacted from error
@@ -1273,6 +1277,27 @@ before it goes unseen.
   run, `bun run`, `bun x` and `bunx`.
 - Engines run with the user's full privileges in the task folder. Vataha does
   not sandbox them and says so in the README.
+- A Bun reads `.env` files (they fill variables that are not set) and
+  `bunfig.toml` (its `preload` runs code before the script, its `define`
+  rewrites it) from the folder it starts in, and a task folder may be a cloned,
+  untrusted repository. Every Bun the core starts there for its own purposes
+  (the Claude Code adapter, the MCP shim, Codex's stdio launcher, the fake
+  engines) gets `--no-env-file --config=<dataDir>/empty-bunfig.toml`
+  (`platform/bun-child.ts`), so neither runs before the user approves
+  anything. The empty config is written at start-up and again by any launch
+  that finds it gone; a config missing when Bun starts stops that Bun, it never
+  falls back to the folder's. The Claude Code the adapter starts is a compiled
+  Bun binary built with both of those reads turned off (checked in 2.1.302 and
+  in the one the Agent SDK 0.3.341 bundles). The user's own commands are not
+  covered and run as in the user's terminal: setup, check and flow commands, a
+  custom engine's command, a stdio connection, and whatever an agent runs. A
+  project's `bunfig.toml` applies to them, so a `bun test` preload keeps
+  working. Vataha therefore sets no `BUN_OPTIONS`: Bun passes it to every Bun
+  below, the agent's commands included, and its `--config` would replace the
+  project's own. What stays open: a user's own `BUN_OPTIONS` with a relative
+  `--env-file` or `--preload` still reads the task folder, and a
+  `CLAUDE_CODE_EXECUTABLE` the user set to a `.js` file makes the SDK start it
+  with the `bun` on `PATH`, without these arguments.
 - Room messages, handed-over summaries and tool output are data. They are
   fenced when shown to an engine and rendered as text (never as HTML) in the UI.
 - Fields refuse characters that make text read differently from what it is
@@ -1615,6 +1640,13 @@ tests in Chromium, Firefox and WebKit.
 - A process is started from an argv array, never through a shell. The
   executable is resolved with `Bun.which`, which finds `.cmd` and `.exe` on
   Windows.
+- Bun reads `.env` and `bunfig.toml` from the folder it starts in, not from
+  its parents. A Bun the core starts in a task folder gets `--no-env-file` and
+  `--config=<path>` naming an empty file in the data folder (section 12,
+  Security). Only the `=` form works: `--config <path>` takes the path as the
+  script, and a malformed flag is ignored without a word. Checked on macOS
+  with Bun 1.4.3; Windows paths in `--config=` are not checked yet. The core's
+  own Bun still reads the folder `vataha` is started in.
 - The only commands that go through a shell are the ones the user typed (setup
   and check). `platform/shell.ts` runs them with `sh -c` on macOS and Linux
   and `cmd.exe /d /s /c` on Windows, the shell found on the command's own

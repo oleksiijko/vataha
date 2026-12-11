@@ -48,6 +48,11 @@ export interface ExecSessionOptions {
   /** The reasoning effort asked for. */
   mode: string | null;
   autonomy: Autonomy;
+  /**
+   * What goes before the script of every Bun Vataha starts in `cwd`, asked at each launch
+   * (platform/bun-child.ts).
+   */
+  bunArgs: () => string[];
   handlers: EngineSessionHandlers;
   signal?: AbortSignal;
 }
@@ -123,7 +128,7 @@ export class ExecSession implements EngineSession {
       if (adapter.prepareMcp) {
         mcpDir = mkdtempSync(join(tmpdir(), "vataha-exec-"));
         const cmdShim = process.platform === "win32" && isCmdShim(binary);
-        mcp = adapter.prepareMcp(specs, mcpDir, options.autonomy, cmdShim);
+        mcp = adapter.prepareMcp(specs, mcpDir, options.autonomy, cmdShim, options.bunArgs());
         if (mcp.problem) notices.push(mcp.problem);
       } else {
         notices.push(
@@ -184,7 +189,9 @@ export class ExecSession implements EngineSession {
       cwd: this.options.cwd,
       mcp: this.mcp,
     });
-    const argv = [this.binary, ...this.options.launch.args, ...turn.args];
+    // The fake CLIs run on the core's own Bun.
+    const bun = this.options.launch.command === process.execPath ? this.options.bunArgs() : [];
+    const argv = [this.binary, ...bun, ...this.options.launch.args, ...turn.args];
     const problem = commandLineProblem(argv, turn.stdin === null ? prompt : null);
     if (problem) throw new Error(problem);
 

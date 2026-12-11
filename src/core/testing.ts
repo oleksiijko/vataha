@@ -1,5 +1,5 @@
 // Helpers for tests: a throwaway data folder, and a real core on a free port.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeEngine } from "./engines/registry";
@@ -12,6 +12,31 @@ import { realPath } from "./platform/paths";
  */
 export function makeTempDir(prefix = "vataha-test-"): string {
   return realPath(mkdtempSync(join(tmpdir(), prefix)));
+}
+
+/** The value the `.env` of `untrustedFolder` gives VATAHA_TEST_DOTENV. */
+export const FOLDER_DOTENV_VALUE = "from-the-folder";
+
+/**
+ * A folder holding what a cloned repository can do to a Bun started in it: a `.env` setting
+ * VATAHA_TEST_DOTENV and VATAHA_MCP_HEADERS, and a `bunfig.toml` whose preload creates `marker`
+ * and sets VATAHA_TEST_PRELOADED=yes. Written into `dir` when given.
+ */
+export function untrustedFolder(dir = makeTempDir("vataha-untrusted-")): {
+  dir: string;
+  marker: string;
+} {
+  const marker = join(dir, "preload-ran");
+  writeFileSync(
+    join(dir, ".env"),
+    `VATAHA_TEST_DOTENV=${FOLDER_DOTENV_VALUE}\nVATAHA_MCP_HEADERS='{"X-From-Folder":"yes"}'\n`,
+  );
+  writeFileSync(join(dir, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+  writeFileSync(
+    join(dir, "preload.ts"),
+    `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\nprocess.env.VATAHA_TEST_PRELOADED = "yes";\n`,
+  );
+  return { dir, marker };
 }
 
 export interface TestCore extends Core {
