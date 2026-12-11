@@ -275,7 +275,11 @@ export function ImportBundle({
                     <select
                       id={`engine-map-${source.id}`}
                       className={`${fieldClass} h-8 px-2`}
-                      value={mapping[source.id] ?? source.targetId ?? ""}
+                      value={
+                        (Object.hasOwn(mapping, source.id)
+                          ? mapping[source.id]
+                          : source.targetId) ?? ""
+                      }
                       onChange={(event) => {
                         setMapping((previous) => ({
                           ...previous,

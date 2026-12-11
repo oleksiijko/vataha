@@ -501,3 +501,25 @@ test("Duplicate detects canonically identical copy names", async ({ page, reques
   await page.getByRole("button", { name: "Create agent", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
+
+test("import engine mapping ignores inherited object properties", async ({ page, request }) => {
+  const api = core(request);
+  const agent = await api.agent(`Prototype mapping ${unique()}`);
+  const exported = await api.call<ExportDocument>("POST", "/api/export", {
+    agentIds: [agent.id],
+    flowIds: [],
+  });
+  await openApp(page, "/agents", { sample: false });
+  await share(page, "Import…");
+  {
+    const id = "constructor";
+    const document = {
+      ...exported,
+      engines: [{ id, kind: "fake", label: `Source ${id}` }],
+      agents: exported.agents.map((entry) => ({ ...entry, engineId: id })),
+    };
+    await page.getByLabel("Paste a bundle").fill(JSON.stringify(document));
+    await expect(page.getByLabel(`Source ${id} · fake`, { exact: true })).toHaveValue("fake");
+    await expect(page.getByRole("button", { name: "Confirm import" })).toBeEnabled();
+  }
+});
