@@ -1,7 +1,7 @@
 import type { Agent, ChangedFile, Engine, Item, Project, Task } from "@shared/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, ChevronRightIcon, CircleAlertIcon, RefreshCwIcon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
 import { useRoom } from "@/lib/data";
@@ -23,19 +23,6 @@ import { parseFileDiff, splitDiffByFile } from "./diff";
 import { type CheckRound, checkRounds, checksCouldNotRun } from "./transcript";
 
 export type InspectorTab = "changes" | "checks" | "details" | "room";
-
-/** True while the media query matches; follows changes. */
-export function useMediaQuery(query: string): boolean {
-  return useSyncExternalStore(
-    (listener) => {
-      const list = window.matchMedia(query);
-      list.addEventListener("change", listener);
-      return () => list.removeEventListener("change", listener);
-    },
-    () => window.matchMedia(query).matches,
-    () => false,
-  );
-}
 
 type InspectorProps = {
   task: Task;
@@ -102,7 +89,7 @@ const STATUS_LETTER: Record<ChangedFile["status"], { letter: string; word: strin
     renamed: { letter: "R", word: "Renamed", tone: "text-muted-foreground" },
   };
 
-function ChangesTab({ task }: { task: Task }) {
+export function ChangesTab({ task }: { task: Task }) {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["task", task.id, "changes"],

@@ -25,6 +25,7 @@ import { api } from "@/lib/api";
 import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useSessionItems } from "@/lib/items";
+import { useMediaQuery } from "@/lib/media";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
 import { InlineCode } from "@/ui/inline-code";
@@ -36,7 +37,7 @@ import { useTaskActions } from "./actions";
 import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Conversation, type ConversationHandle } from "./Conversation";
-import { Inspector, type InspectorTab, useMediaQuery } from "./Inspector";
+import { Inspector, type InspectorTab } from "./Inspector";
 import { ConversationSkeleton, TaskSkeleton } from "./skeletons";
 import { INSPECTOR_SHORTCUT, STOP_SHORTCUT, TaskHeader } from "./TaskHeader";
 import {
