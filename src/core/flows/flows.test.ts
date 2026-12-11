@@ -513,6 +513,8 @@ describe("the flow runner", () => {
         `refs/heads/${contender.branch}`,
       ]);
       expect(ref.exitCode).not.toBe(0);
+      // A released worktree takes the git status with it: nothing is left to push.
+      expect(f.task(contender.id)).toMatchObject({ branch: null, worktreePath: null, git: null });
     }
     expect(existsSync(card.worktreePath ?? "")).toBe(true);
   });

@@ -226,6 +226,8 @@ export const taskGitStateSchema = z.enum([
   "no_changes",
   "uncommitted",
   "committed",
+  /** origin's copy of the branch has commits the branch lost: history rewritten after a push. */
+  "diverged",
   "pushed",
   "pr_open",
   "pr_merged",
@@ -240,6 +242,8 @@ export const taskGitSchema = z.object({
   uncommitted: count,
   /** Commits on the branch that origin lacks, as far as this clone knows (no fetch). */
   unpushed: count,
+  /** Commits origin's copy of the branch has that the branch lacks (`diverged` when > 0). */
+  behind: count,
   /** Whether origin has the branch, as far as this clone knows. */
   pushed: z.boolean(),
   /** null without an `origin` remote. */
@@ -254,11 +258,12 @@ export type PullRequestState = z.infer<typeof pullRequestStateSchema>;
 export const pullRequestSchema = z.object({
   provider: gitProviderSchema,
   number: z.number().int().positive(),
-  url: z.string(),
+  url: z.url({ protocol: /^https$/ }),
   /** "owner/name" on the host. */
-  repo: z.string(),
+  repo: z.string().regex(/^(?!\.\.?\/)[\w.-]+\/(?!\.\.?$)[\w.-]+$/, "Not owner/name"),
   /** The branch it merges into. */
   base: z.string(),
+  title: z.string(),
   state: pullRequestStateSchema,
 });
 export type PullRequest = z.infer<typeof pullRequestSchema>;
@@ -1449,8 +1454,25 @@ export type SendMessage = z.infer<typeof sendMessageSchema>;
 export const newPullRequestSchema = z.object({
   title: titleInput.optional(),
   body: z.string().trim().max(L.PULL_REQUEST_BODY_MAX).superRefine(visibleAs("text")).optional(),
+  /** The branch to merge into; the draft's base when left out. */
+  base: gitRefInput.optional(),
 });
 export type NewPullRequest = z.infer<typeof newPullRequestSchema>;
+
+/** `GET /api/tasks/:id/pull-request/draft`: what the pull request dialog starts from. */
+export const pullRequestDraftSchema = z.object({
+  title: z.string(),
+  body: z.string(),
+  base: z.string(),
+});
+export type PullRequestDraft = z.infer<typeof pullRequestDraftSchema>;
+
+/**
+ * `POST /api/tasks/:id/git/refresh`: the task as saved, and why its pull request could not be
+ * read from GitHub (null when it was, or when there is none). Local state is saved either way.
+ */
+export const gitRefreshSchema = taskSchema.extend({ github: z.string().nullable() });
+export type GitRefresh = z.infer<typeof gitRefreshSchema>;
 
 /** Body of `PUT /api/github/token`. Write-only: no route returns it. */
 export const githubTokenInputSchema = z.object({

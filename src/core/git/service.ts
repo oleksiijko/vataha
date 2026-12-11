@@ -4,24 +4,34 @@
 // the app is open, backing off on errors and rate limits.
 
 import { existsSync } from "node:fs";
-import type { GitHubAuth, NewPullRequest, PullRequest, Task, TaskStatus } from "@shared/contracts";
+import type {
+  GitHubAuth,
+  GitRefresh,
+  NewPullRequest,
+  PullRequest,
+  PullRequestDraft,
+  Task,
+  TaskStatus,
+} from "@shared/contracts";
 import * as L from "@shared/limits";
 import { pullRequestDraft } from "@shared/pull-request";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
-import { getProject, getSetting, getTask, listTasks } from "../db/rows";
+import { getAgent, getProject, getSetting, getTask, listTasks } from "../db/rows";
 import { messageOf } from "../engines/detect";
 import { HttpError } from "../http/server";
 import { resolveExecutable } from "../platform/process";
 import type { TaskService } from "../tasks/types";
-import { defaultBranches, repoOf } from "../workspaces/git";
+import { defaultBranches, git, repoOf } from "../workspaces/git";
 import {
   type BranchStatus,
   gitStateOf,
+  operationInProgress,
   originUrl,
   PushError,
   pushBranch,
   readBranch,
+  unpushedPaths,
 } from "./branch";
 import {
   GITHUB_API_URL,
@@ -33,9 +43,16 @@ import {
 } from "./github";
 import { describeRemote, type SshHostname, sshHostname } from "./remote";
 
-/** The one text the Commit action adds; it goes through the ordinary send path. */
+/** The text the Commit action sends; it goes through the ordinary send path. */
 export const COMMIT_INSTRUCTION =
-  "Commit all of your changes on the current branch now, with a clear commit message that follows this repository's conventions (see its recent history). Do not push.";
+  "Commit all of your changes on the current branch now, with a clear commit message that follows this repository's conventions (see its recent history). Make new commits; never amend or rebase commits that were already pushed. Do not push.";
+
+/** The instruction, naming the files copied in for setup when there are any. */
+export function commitInstruction(copied: readonly string[]): string {
+  return copied.length === 0
+    ? COMMIT_INSTRUCTION
+    : `${COMMIT_INSTRUCTION} Never commit these files, copied in for setup: ${copied.join(", ")}.`;
+}
 
 /** The saved GitHub token's settings key; not one of /api/settings's keys, so never returned. */
 const TOKEN_KEY = "github.token";
@@ -45,6 +62,8 @@ export interface GitServiceDeps {
   db: Db;
   bus: Bus;
   tasks: Pick<TaskService, "setGit" | "send">;
+  /** Whether an engine sends its requests to be decided (ACP); false for command-line ones. */
+  followsRules?: (engineId: string) => boolean;
   /** VATAHA_GITHUB_API_URL; null is github.com, where the GitHub CLI's token is used first. */
   githubApiUrl: string | null;
   /** Whether a window of the app is open: pull requests are polled only then. */
@@ -56,12 +75,17 @@ export interface GitServiceDeps {
 }
 
 export interface GitService {
-  /** Reads the task's git status now, and its open pull request's state from GitHub. */
-  refresh(taskId: string): Promise<Task>;
+  /**
+   * Reads the task's git status now, and its pull request from GitHub. When only GitHub
+   * could not be read, the local state is saved and answered with the reason.
+   */
+  refresh(taskId: string): Promise<GitRefresh>;
   /** Asks the task's agent to commit (queued while a turn runs). */
   commit(taskId: string): Promise<Task>;
   push(taskId: string): Promise<Task>;
-  /** Pushes when origin lacks commits, then opens a pull request into the default branch. */
+  /** What the pull request dialog starts from: title, body and the base to merge into. */
+  draft(taskId: string): Promise<PullRequestDraft>;
+  /** Pushes when origin lacks commits, then opens a pull request into `input.base`. */
   openPullRequest(taskId: string, input: NewPullRequest): Promise<Task>;
   auth(): Promise<GitHubAuth>;
   saveToken(token: string): Promise<GitHubAuth>;
@@ -82,7 +106,12 @@ interface Workspace {
   dir: string;
   repo: string;
   worktree: string | null;
+  /** Files copyFiles placed, from the repository's top. */
+  copied: Set<string>;
 }
+
+const NO_ORIGIN =
+  "This repository has no remote named origin. Add one with `git remote add origin <url>`, then try again.";
 
 export function createGitService(deps: GitServiceDeps): GitService {
   const { db, bus, tasks } = deps;
@@ -93,6 +122,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
   const resolveAlias = deps.sshHostname ?? sshHostname;
   // gh's token belongs to github.com: another API (the test seam) only gets a saved one.
   const ghAllowed = deps.githubApiUrl === null;
+  const followsRules = deps.followsRules ?? (() => true);
 
   const locks = new Map<string, Promise<void>>();
   const acting = new Set<string>();
@@ -158,6 +188,16 @@ export function createGitService(deps: GitServiceDeps): GitService {
 
   // ─── Reading state ─────────────────────────────────────────────────────────────────────
 
+  function copiedFiles(taskId: string): string[] {
+    const raw = db
+      .query<{ copied_files: string | null }, [string]>(
+        "SELECT copied_files FROM tasks WHERE id = ?1",
+      )
+      .get(taskId)?.copied_files;
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string") : [];
+  }
+
   /** The task's branch and where to run git; null when there is nothing to read. */
   async function workspaceOf(task: Task): Promise<Workspace | null> {
     if (task.branch === null) return null;
@@ -166,7 +206,14 @@ export function createGitService(deps: GitServiceDeps): GitService {
     if (repo === null) return null;
     const worktree =
       task.worktreePath !== null && existsSync(task.worktreePath) ? task.worktreePath : null;
-    return { task, branch: task.branch, dir: worktree ?? repo, repo, worktree };
+    return {
+      task,
+      branch: task.branch,
+      dir: worktree ?? repo,
+      repo,
+      worktree,
+      copied: new Set(copiedFiles(task.id)),
+    };
   }
 
   function refuseWithoutBranch(task: Task): void {
@@ -176,6 +223,32 @@ export function createGitService(deps: GitServiceDeps): GitService {
         ? "This task works in the project folder, not on a branch of its own. Commit and push there yourself."
         : "The task has no branch yet. Start it first.",
     );
+  }
+
+  /** An agent that cannot write files cannot commit: say so instead of sending the request. */
+  function refuseReadOnlyAgent(task: Task): void {
+    const access = db
+      .query<{ access: string }, [string]>("SELECT access FROM tasks WHERE id = ?1")
+      .get(task.id)?.access;
+    if (access === "read") {
+      throw conflict(
+        "This task only reads: its agent may not change files. Commit yourself in the worktree.",
+      );
+    }
+    // The task's session keeps the autonomy it was launched with; the agent's applies to a new one.
+    const session = db
+      .query<{ engine_id: string; autonomy: string }, [string]>(
+        "SELECT engine_id, autonomy FROM sessions WHERE task_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      )
+      .get(task.id);
+    const agent = task.agentId ? getAgent(db, task.agentId) : null;
+    const engineId = session?.engine_id ?? agent?.engineId;
+    const autonomy = session?.autonomy ?? agent?.autonomy;
+    if (engineId && !followsRules(engineId) && autonomy === "ask") {
+      throw conflict(
+        "This agent runs read-only under Ask first. Commit yourself, or switch it to Work freely.",
+      );
+    }
   }
 
   async function mustWorkspace(task: Task): Promise<Workspace> {
@@ -225,6 +298,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
       workspace.branch,
       workspace.worktree,
       task.baseSha,
+      workspace.copied,
     );
     return save(taskId, status, await remoteOf(workspace.dir), pullRequest);
   }
@@ -234,14 +308,15 @@ export function createGitService(deps: GitServiceDeps): GitService {
     return { owner, name };
   }
 
-  /** Reads an open pull request's state; saves and re-reads local state when it changed. */
+  /** Reads the task's pull request; saves it, and local state, when anything shown changed. */
   async function checkPull(taskId: string, api: GitHub): Promise<void> {
     const pr = getTask(db, taskId)?.pullRequest;
-    if (pr?.state !== "open") return;
+    if (!pr) return;
     const answer = await api.getPull(repoOfPull(pr), pr.number, etags.get(taskId) ?? null);
     if (answer === null || disposed) return;
-    if (answer.pull.state !== pr.state) {
-      await readLocal(taskId, { ...pr, state: answer.pull.state });
+    const { state, base, url, title } = answer.pull;
+    if (state !== pr.state || base !== pr.base || url !== pr.url || title !== pr.title) {
+      await readLocal(taskId, { ...pr, state, base, url, title });
     }
     // Only once the answer is saved: a 304 must never hide a change that was not.
     if (answer.etag) etags.set(taskId, answer.etag);
@@ -375,19 +450,32 @@ export function createGitService(deps: GitServiceDeps): GitService {
    * a success (opening a pull request); for the Push action it is a refusal.
    */
   async function pushIfNeeded(workspace: Workspace, alreadyFine: boolean): Promise<void> {
-    const { dir, repo, branch, task } = workspace;
-    if ((await originUrl(dir)) === null) {
-      throw conflict(
-        "This repository has no remote named origin. Add one with `git remote add origin <url>`, then try again.",
-      );
-    }
+    const { dir, repo, branch, task, worktree, copied } = workspace;
+    const url = await originUrl(dir);
+    if (url === null) throw conflict(NO_ORIGIN);
     if ((await defaultBranches(repo)).has(branch)) {
       throw conflict(
         `${branch} is the repository's default branch; Vataha pushes only a task's own branch.`,
       );
     }
-    const status = await readBranch(dir, branch, workspace.worktree, task.baseSha);
+    const operation = worktree === null ? null : await operationInProgress(worktree);
+    if (operation !== null) {
+      throw conflict(
+        `A ${operation} is in progress in the worktree. Finish it or abort it, then try again.`,
+      );
+    }
+    const status = await readBranch(dir, branch, worktree, task.baseSha, copied);
     if (status === null) throw conflict(`The branch ${branch} no longer exists.`);
+    if (status.behind > 0) {
+      const where =
+        (await describeRemote(url, resolveAlias)).provider === "github" ? "GitHub" : "origin";
+      const command = `git push --force-with-lease origin ${branch}`;
+      throw new HttpError(
+        409,
+        `The branch on ${where} has commits this branch no longer has (its history was rewritten after a push). Vataha never force-pushes. Ask the agent to bring them back, or replace them yourself: \`${command}\`.`,
+        { command },
+      );
+    }
     const nothing = `Nothing to push: origin already has every commit on ${branch}.`;
     if (!status.pushed && status.unpushed === 0) {
       throw conflict(`Nothing to push: ${branch} has no commits yet. Commit first.`);
@@ -395,6 +483,15 @@ export function createGitService(deps: GitServiceDeps): GitService {
     if (status.unpushed === 0) {
       if (alreadyFine) return;
       throw conflict(nothing);
+    }
+    const leaked = (await unpushedPaths(dir, branch, task.baseSha)).filter((p) => copied.has(p));
+    if (leaked.length > 0) {
+      const names = leaked.map((p) => `\`${p}\``).join(", ");
+      throw conflict(
+        leaked.length === 1
+          ? `The commits include ${names}, a file copied in for setup. Remove it from the commits before pushing.`
+          : `The commits include ${names}, files copied in for setup. Remove them from the commits before pushing.`,
+      );
     }
     let result: "pushed" | "up_to_date";
     try {
@@ -406,6 +503,54 @@ export function createGitService(deps: GitServiceDeps): GitService {
     if (result === "up_to_date" && !alreadyFine) throw conflict(nothing);
   }
 
+  /** origin on GitHub, or a sentence saying why a pull request cannot be opened there. */
+  async function mustGitHubRemote(workspace: Workspace): Promise<GitHubRepo> {
+    const url = await originUrl(workspace.dir);
+    if (url === null) throw conflict(NO_ORIGIN);
+    const remote = await describeRemote(url, resolveAlias);
+    if (remote.provider !== "github" || remote.repo === null) {
+      throw conflict(
+        remote.host === null
+          ? "origin is not on a host Vataha knows, so it cannot open a pull request there."
+          : `Pull requests for ${remote.host} come later.`,
+      );
+    }
+    return remote.repo;
+  }
+
+  /** The task's base when it names a branch here: `develop`, or `origin/develop`. */
+  async function baseBranchName(dir: string, baseRef: string | null): Promise<string | null> {
+    if (baseRef === null || baseRef === "HEAD" || baseRef.startsWith("-")) return null;
+    const result = await git(dir, ["rev-parse", "--symbolic-full-name", baseRef]);
+    const full = result.exitCode === 0 ? result.stdout.trim() : "";
+    if (full.startsWith("refs/heads/")) return full.slice("refs/heads/".length);
+    if (full.startsWith("refs/remotes/origin/") && !full.endsWith("/HEAD")) {
+      return full.slice("refs/remotes/origin/".length);
+    }
+    return null;
+  }
+
+  /**
+   * Where a new pull request merges by default: the task's base branch when GitHub has it,
+   * else the repository's default branch. Refuses a task whose branch is the default one.
+   */
+  async function defaultBase(api: GitHub, repo: GitHubRepo, workspace: Workspace): Promise<string> {
+    const main = await api.defaultBranch(repo);
+    if (main === workspace.branch) {
+      throw conflict(
+        `${main} is the repository's default branch; open a pull request from a task's own branch.`,
+      );
+    }
+    const named = await baseBranchName(workspace.dir, workspace.task.baseRef);
+    if (named === null || named === workspace.branch || named === main) return main;
+    return (await api.branchExists(repo, named)) ? named : main;
+  }
+
+  /** Copies the write-ahead log into the database and empties it, so no old token lingers. */
+  function flushWal(): void {
+    db.query("PRAGMA wal_checkpoint(TRUNCATE)").get();
+  }
+
   async function savedOrGone(taskId: string, read: Promise<Task | null>): Promise<Task> {
     return (await read) ?? mustTask(taskId);
   }
@@ -415,19 +560,25 @@ export function createGitService(deps: GitServiceDeps): GitService {
       mustTask(taskId);
       return locked(taskId, async () => {
         const task = await savedOrGone(taskId, readLocal(taskId));
-        if (task.pullRequest?.state !== "open") return task;
+        if (task.pullRequest === null) return { ...task, github: null };
         try {
           await checkPull(taskId, await mustToken());
         } catch (error) {
-          throw error instanceof GitHubError ? upstream(error) : error;
+          // The local half is saved: answer it, with why GitHub could not be read.
+          if (error instanceof GitHubError || error instanceof HttpError) {
+            return { ...mustTask(taskId), github: error.message };
+          }
+          throw error;
         }
-        return mustTask(taskId);
+        return { ...mustTask(taskId), github: null };
       });
     },
 
     async commit(taskId) {
-      refuseWithoutBranch(mustTask(taskId));
-      await tasks.send(taskId, COMMIT_INSTRUCTION);
+      const task = mustTask(taskId);
+      refuseWithoutBranch(task);
+      refuseReadOnlyAgent(task);
+      await tasks.send(taskId, commitInstruction(copiedFiles(taskId)));
       return mustTask(taskId);
     },
 
@@ -439,6 +590,18 @@ export function createGitService(deps: GitServiceDeps): GitService {
       });
     },
 
+    async draft(taskId) {
+      const task = mustTask(taskId);
+      const workspace = await mustWorkspace(task);
+      const repo = await mustGitHubRemote(workspace);
+      try {
+        const base = await defaultBase(await mustToken(), repo, workspace);
+        return { ...pullRequestDraft(task), base };
+      } catch (error) {
+        throw error instanceof GitHubError ? upstream(error) : error;
+      }
+    },
+
     openPullRequest(taskId, input) {
       return act(taskId, async () => {
         const task = mustTask(taskId);
@@ -446,29 +609,15 @@ export function createGitService(deps: GitServiceDeps): GitService {
         if (task.pullRequest?.state === "open") {
           throw conflict(`The task already has pull request #${task.pullRequest.number}.`);
         }
-        const url = await originUrl(workspace.dir);
-        const remote = url === null ? null : await describeRemote(url, resolveAlias);
-        if (remote === null) {
-          throw conflict(
-            "This repository has no remote named origin. Add one with `git remote add origin <url>`, then try again.",
-          );
-        }
-        if (remote.provider !== "github" || remote.repo === null) {
-          throw conflict(
-            remote.host === null
-              ? "origin is not on a host Vataha knows, so it cannot open a pull request there."
-              : `Pull requests for ${remote.host} come later.`,
-          );
-        }
-        const repo = remote.repo;
+        const repo = await mustGitHubRemote(workspace);
         const api = await mustToken();
+        const head = workspace.branch;
         let pushed = false;
         try {
-          const base = await api.defaultBranch(repo);
-          if (base === workspace.branch) {
-            throw conflict(
-              `${base} is the repository's default branch; open a pull request from a task's own branch.`,
-            );
+          const preferred = await defaultBase(api, repo, workspace);
+          const base = input.base ?? preferred;
+          if (base === head) {
+            throw conflict(`A pull request cannot merge ${head} into itself. Choose another base.`);
           }
           await pushIfNeeded(workspace, true);
           pushed = true;
@@ -476,7 +625,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
           const fields = {
             title: input.title ?? draft.title,
             body: input.body ?? draft.body,
-            head: workspace.branch,
+            head,
             base,
           };
           let pull: Awaited<ReturnType<GitHub["createPull"]>>;
@@ -486,7 +635,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
             // One already exists for this branch (opened by hand, or by the agent): adopt it.
             const existing =
               error instanceof GitHubError && error.status === 422
-                ? await api.openPullFrom(repo, workspace.branch)
+                ? await api.openPullFrom(repo, head)
                 : null;
             if (existing === null) throw error;
             pull = existing;
@@ -499,6 +648,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
             url: pull.url,
             repo: `${repo.owner}/${repo.name}`,
             base: pull.base,
+            title: pull.title,
             state: pull.state,
           };
           return savedOrGone(taskId, readLocal(taskId, pullRequest));
@@ -523,6 +673,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
       db.query(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
       ).run(TOKEN_KEY, JSON.stringify(value));
+      flushWal();
       // A new token may read what the old one could not.
       backoff.clear();
       pausedUntil = 0;
@@ -531,6 +682,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
 
     forgetToken() {
       db.query("DELETE FROM settings WHERE key = ?1").run(TOKEN_KEY);
+      flushWal();
     },
 
     poll,

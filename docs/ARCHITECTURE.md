@@ -1181,15 +1181,17 @@ All routes are JSON, validated with zod, under `/api`. Errors are
 What action routes answer (the schemas sit in the meta section of
 `src/shared/contracts.ts`): every DELETE answers 204 with no body; answers to
 permissions and questions answer `{ ok: true }`; task actions (start, continue,
-stop, send, done, archive, commit, push, git refresh) answer the task as it is
-afterwards, and `POST /api/tasks/:id/pull-request` answers 201 with it; room actions
+stop, send, done, archive, commit, push) answer the task as it is afterwards,
+`POST /api/tasks/:id/git/refresh` adds `github` (why GitHub could not be read, or
+null), and `POST /api/tasks/:id/pull-request` answers 201 with it; room actions
 (members, pause, resume) answer the room; `POST /api/engines/refresh` answers
 the engine list; `PUT /api/settings/:key` answers all settings.
 
 The server keeps Bun's idle timeout (10 seconds). A route that may
 legitimately take longer is marked `waits` and is never timed out: `POST /mcp[/:mcpKey]`,
 `POST /api/engines/refresh`, `DELETE /api/tasks/:id`, the task stop and
-archive actions, and `POST /api/tasks/:id/{push,pull-request,git/refresh}`.
+archive actions, `POST /api/tasks/:id/{push,pull-request,git/refresh}` and
+`GET /api/tasks/:id/pull-request/draft`.
 
 `startCore(config, services)` in `src/core/main.ts` builds the whole core: the
 bus, the database, the services in dependency order, the routes and the MCP
@@ -1212,7 +1214,7 @@ core on a free port with a fresh data folder and only the fake engine;
 | Setup       | `GET /api/setup` (session + items), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                                            |
 | Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                     |
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
-| Git         | `POST /api/tasks/:id/{commit,push,pull-request,git/refresh}`, `GET /api/github`, `PUT/DELETE /api/github/token`                                                                                      |
+| Git         | `POST /api/tasks/:id/{commit,push,pull-request,git/refresh}`, `GET /api/tasks/:id/pull-request/draft`, `GET /api/github`, `PUT/DELETE /api/github/token`                                             |
 | Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                         |
 | Notes       | `GET/POST /api/projects/:id/notes`, `PATCH/DELETE /api/notes/:id`                                                                                                                                    |
 | MCP         | `POST /mcp[/:mcpKey]`                                                                                                                                                                                |
@@ -1965,62 +1967,98 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
 
 - **Commit.** `POST /api/tasks/:id/commit` sends the task's agent one fixed
   instruction (`COMMIT_INSTRUCTION`: commit everything on the current branch
-  with a message that follows the repository's conventions, and do not push)
-  through the ordinary send path, so it waits in the queue while a turn runs.
-  It is the only agent-facing text these actions add, and it does not name the
-  product.
+  with a message that follows the repository's conventions, make new commits
+  and never amend or rebase ones already pushed, and do not push) through the
+  ordinary send path, so it waits in the queue while a turn runs. When copyFiles
+  placed files in the worktree, `commitInstruction` adds "Never commit these
+  files, copied in for setup: …". It is the only agent-facing text these
+  actions add, and it does not name the product. It is refused (409) for an
+  agent that cannot write files: a task with read access (section 19), or an
+  engine run from its command line (`followsRules: false`) whose session runs
+  under Ask first.
 - **Push.** `POST /api/tasks/:id/push` runs `git push --porcelain
-  --set-upstream origin refs/heads/<branch>:refs/heads/<branch>` in the task's
-  worktree (its repository when the worktree is gone) with the user's own git
-  credentials. It never forces. It is refused with a sentence (409) when there
-  is no `origin`, when the branch is one of the repository's default branches
-  (`defaultBranches`), and when there is nothing to push: no commits past the
-  base, or origin already has them all. ssh runs with `BatchMode=yes` unless the
-  user set `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand`, so a passphrase
-  or host-key prompt fails the push instead of hanging it. A push git refuses
-  answers 502 with git's own words (`cleanOutput`: credentials in URLs
-  masked, control characters removed, the last 20 lines and 2,000 characters)
-  and one next step.
-- **Pull request.** `POST /api/tasks/:id/pull-request` with `{ title?, body? }`
-  is refused unless origin is on github.com: https, or ssh with an alias
-  resolved the way ssh resolves it (`ssh -G`); `ssh.github.com` counts, GitHub
-  Enterprise does not. Every other host gets "Pull requests for <host> come
-  later." The base is the repository's default branch as GitHub reports it.
-  The branch is pushed first when origin lacks commits. Fields left out come
-  from `pullRequestDraft(task)` (`src/shared/pull-request.ts`): the task's
-  title, and its prompt shortened to 2,000 characters; the dialog shows the
-  same draft to edit. When GitHub answers 422 because the branch already has an
-  open pull request (opened by hand or by the agent), the task adopts it.
-  `task.pullRequest` stores provider, number, URL, `owner/name`, base and state.
+  --no-follow-tags --no-recurse-submodules origin <tip>:refs/heads/<branch>` in
+  the task's worktree (its repository when the worktree is gone) with the user's
+  own git credentials. Naming the commit on the command line overrides
+  configured push refspecs (a `+` one included), `push.followTags` and
+  `push.recurseSubmodules`: only the branch goes, and it never forces. After a
+  push, `refs/remotes/origin/<branch>` is set to the pushed commit (a
+  single-branch or shallow clone never maps it) and the upstream is configured,
+  as `git push -u` does; a failure there is logged, not reported. It is refused
+  with a sentence (409) when there is no `origin`; when the branch is one of the
+  repository's default branches (`defaultBranches`); while a merge, rebase,
+  cherry-pick or revert is in progress in the worktree; when the branch is
+  `diverged` (the answer carries `command`, `git push --force-with-lease origin
+  <branch>`, for the user to run themselves); when there is nothing to push (no
+  commits past the base, or origin already has them all); and when a commit
+  being pushed touches a file copyFiles placed, even one a later commit removed.
+  ssh runs with `BatchMode=yes` unless the user set `GIT_SSH_COMMAND`, `GIT_SSH`
+  or `core.sshCommand`, so a passphrase or host-key prompt fails the push
+  instead of hanging it. A push is stopped after two minutes (`GIT_TIMEOUT_MS`)
+  and says so. A push git refuses answers 502 with git's own words
+  (`cleanOutput`: credentials and query strings in URLs masked, control
+  characters removed, the last 20 lines and 2,000 characters) and one next step;
+  "pull or rebase" is that step only for a rejection where origin moved on.
+- **Pull request.** `GET /api/tasks/:id/pull-request/draft` answers what the
+  dialog starts from: `pullRequestDraft(task)` (`src/shared/pull-request.ts`:
+  the task's title, and its prompt shortened to 2,000 characters) and a base:
+  the task's base ref when it names a branch here (`develop`, or
+  `origin/develop`) that GitHub has (one request; a 404 means it does not),
+  else the repository's default branch as GitHub reports it.
+  `POST /api/tasks/:id/pull-request` with `{ title?, body?, base? }` uses the
+  same values for fields left out, and is refused unless origin is on
+  github.com: https, or ssh with an alias resolved the way ssh resolves it
+  (`ssh -G`); `ssh.github.com` counts, GitHub Enterprise does not. Every other
+  host gets "Pull requests for <host> come later." A base equal to the branch
+  is refused, and so is a task whose branch is GitHub's default branch. The
+  branch is pushed first when origin lacks commits, with the Push action's
+  refusals. When GitHub answers 422 because the branch already has an open pull
+  request (opened by hand or by the agent), the task adopts it, looked up as
+  `<owner>:<branch>` so a fork's branch of the same name is never taken.
+  `task.pullRequest` stores provider, number, https URL, `owner/name`, base,
+  title and state. Forks are out of scope in v0.1: when origin is a fork, the
+  pull request opens inside the fork; one into its upstream comes later.
 - **Token.** At call time: `gh auth token --hostname github.com` when the GitHub
   CLI is installed and signed in, otherwise the token saved with
   `PUT /api/github/token`. `GET /api/github` answers where the next call takes
   its token from (`gh`, `saved` or none), whether one is saved and whether gh
-  is installed, never the token; `DELETE /api/github/token` forgets it. See
-  Security (section 12).
-- **Status.** `task.git` is `{ state, uncommitted, unpushed, pushed, remote }`,
-  read from git without fetching and without taking the index lock (an agent's
-  own `git commit` never meets it): when a task leaves `working`, after a push or
-  a pull request, on `POST /api/tasks/:id/git/refresh`, and at boot for every
-  task with a branch, one task at a time. `unpushed` counts commits past
-  origin's copy of the branch (`refs/remotes/origin/<branch>`), or past the
-  base commit while origin has none. `state`, first match wins: pull request
-  merged (`pr_merged`), closed (`pr_closed`), uncommitted files
-  (`uncommitted`), unpushed commits (`committed`), pull request open
-  (`pr_open`), branch on origin (`pushed`), else `no_changes`. It is null for
-  a task without a branch and when the branch is gone. Writes go through
-  `TaskService.setGit`, so the board hears `task.updated`.
+  is installed, never the token; `DELETE /api/github/token` forgets it. Saving
+  or forgetting it checkpoints the write-ahead log (`wal_checkpoint(TRUNCATE)`),
+  so an old token is not left in `vataha.sqlite-wal`. See Security (section 12).
+- **Status.** `task.git` is `{ state, uncommitted, unpushed, behind, pushed,
+  remote }`, read from git without fetching and without taking the index lock
+  (an agent's own `git commit` never meets it): when a task leaves `working`,
+  after a push or a pull request, on `POST /api/tasks/:id/git/refresh`, and at
+  boot for every task with a branch, one task at a time. `uncommitted` leaves
+  out the files copyFiles placed (kept in the task row's `copied_files`).
+  `unpushed` counts the commits `rev-list <tip> --not <base> --remotes=origin`
+  lists: on the branch, past the base, under no name on origin, so a rebase
+  onto a newer default branch counts only the task's own commits. `behind`
+  counts the commits origin's copy of the branch has that the branch lacks.
+  `state`, first match wins: pull request merged (`pr_merged`), closed
+  (`pr_closed`), history rewritten after a push (`diverged`, `behind > 0`),
+  uncommitted files (`uncommitted`), unpushed commits (`committed`), pull
+  request open (`pr_open`), branch on origin (`pushed`), else `no_changes`. It
+  is null for a task without a branch, when the branch is gone and when a block
+  task's worktree is released. Writes go through `TaskService.setGit`, so the
+  board hears `task.updated`.
 - **Pull request state.** Read from GitHub every minute
   (`PULL_REQUEST_POLL_MS`) for each task that is not archived and has an open
   pull request, only while a window of the app is connected to the WebSocket,
   with `If-None-Match`, so an unchanged pull request costs no rate limit. A
   failed read doubles that task's wait, up to 15 minutes; a rate-limited answer
   pauses every read until GitHub's reset (`retry-after`, else
-  `x-ratelimit-reset`, at most an hour); saving a token lifts the pause. A refresh reads the
-  state at once. A merged pull request offers Mark done; it never moves the
-  card itself.
+  `x-ratelimit-reset`, at most an hour); saving a token lifts the pause. A
+  refresh reads any linked pull request at once, closed ones included, and
+  saves it when its state, base, URL or title changed. When only GitHub could
+  not be read (no token, an error, a rate limit), the refresh still saves the
+  local state and answers 200 with the reason in `github`. A merged pull
+  request offers Mark done; it never moves the card itself.
 - **Tests.** `VATAHA_GITHUB_API_URL` points the core at a GitHub API on this
   computer (`CoreConfig.githubApiUrl`): http or https on `127.0.0.1`,
-  `localhost` or `[::1]`, nothing else. With it set, gh's token is never read. Tests use the fake in
+  `localhost` or `[::1]`, nothing else. With it set, gh's token is never read.
+  `bun test` preloads `src/test-setup.ts`, which points `GIT_CONFIG_GLOBAL` at
+  an empty file and sets `GIT_CONFIG_NOSYSTEM=1`, so no developer's git
+  configuration changes a result. Tests use the fake in
   `src/core/git/fake-github.ts` and push to a local bare repository set as
   origin's push URL; no test reaches the network.

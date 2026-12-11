@@ -1,5 +1,6 @@
 // Git and GitHub routes (docs/ARCHITECTURE.md, sections 12 and 21). Task actions answer the
-// task as it is afterwards. No route returns the saved GitHub token.
+// task as it is afterwards (a refresh adds why GitHub could not be read). No route returns
+// the saved GitHub token.
 
 import { githubTokenInputSchema, idSchema, newPullRequestSchema } from "@shared/contracts";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
@@ -30,6 +31,12 @@ export function gitRoutes(deps: { git: GitService }): RouteModule {
       path: "/api/tasks/:id/push",
       waits: true,
       handler: async ({ params }) => json(await git.push(taskId(params))),
+    },
+    {
+      method: "GET",
+      path: "/api/tasks/:id/pull-request/draft",
+      waits: true,
+      handler: async ({ params }) => json(await git.draft(taskId(params))),
     },
     {
       method: "POST",

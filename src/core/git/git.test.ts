@@ -4,9 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { configFromEnv } from "../main";
 import { makeTempDir } from "../testing";
-import { gitOk, resolveCommit } from "../workspaces/git";
+import { git, gitOk, resolveCommit } from "../workspaces/git";
 import { commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
-import { gitStateOf, PushError, pushBranch, readBranch } from "./branch";
+import {
+  gitStateOf,
+  operationInProgress,
+  PushError,
+  pushBranch,
+  readBranch,
+  unpushedPaths,
+} from "./branch";
 import { cleanLine, cleanOutput } from "./clean";
 import { type FakeGitHub, startFakeGitHub } from "./fake-github";
 import { GitHubError, gitHub } from "./github";
@@ -87,6 +94,16 @@ describe("cleaning git's and GitHub's words", () => {
     expect(clean).not.toContain("ghp_secret");
   });
 
+  test("query strings and fragments in URLs are masked whole", () => {
+    const raw =
+      "fatal: unable to access 'http://127.0.0.1:9/acme/w.git?access_token=SECRET_D/': refused\n" +
+      "see https://u:p@ss@example.invalid/a#token=SECRET_E and https://example.invalid/b?x=1";
+    const clean = cleanOutput(raw, 20, 2_000);
+    expect(clean).not.toMatch(/SECRET|p@ss|x=1/);
+    expect(clean).toContain("'http://127.0.0.1:9/acme/w.git?***'");
+    expect(clean).toContain("https://***@example.invalid/a#***");
+  });
+
   test("only the last lines and characters are kept", () => {
     const raw = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n");
     expect(cleanOutput(raw, 20, 2_000).split("\n")).toHaveLength(20);
@@ -97,7 +114,7 @@ describe("cleaning git's and GitHub's words", () => {
 });
 
 test("the derived state puts a finished pull request first, then local work", () => {
-  const clean = { uncommitted: 0, unpushed: 0, pushed: false };
+  const clean = { uncommitted: 0, unpushed: 0, behind: 0, pushed: false };
   expect(gitStateOf(clean, null)).toBe("no_changes");
   expect(gitStateOf({ ...clean, pushed: true }, null)).toBe("pushed");
   expect(gitStateOf({ ...clean, uncommitted: 2, unpushed: 1 }, "open")).toBe("uncommitted");
@@ -105,6 +122,16 @@ test("the derived state puts a finished pull request first, then local work", ()
   expect(gitStateOf({ ...clean, pushed: true }, "open")).toBe("pr_open");
   expect(gitStateOf({ ...clean, uncommitted: 1 }, "merged")).toBe("pr_merged");
   expect(gitStateOf(clean, "closed")).toBe("pr_closed");
+  expect(gitStateOf({ ...clean, uncommitted: 1, unpushed: 1, behind: 1 }, "open")).toBe("diverged");
+});
+
+test("tests read no git configuration but each repository's own", async () => {
+  const lonely = await makeRepo();
+  cleanups.push(() => rmSync(lonely, { recursive: true, force: true }));
+  for (const scope of ["--global", "--system"]) {
+    const listed = await git(lonely, ["config", scope, "--list"]);
+    expect([scope, listed.stdout]).toEqual([scope, ""]);
+  }
 });
 
 describe("a branch against a local bare origin", () => {
@@ -127,6 +154,7 @@ describe("a branch against a local bare origin", () => {
     expect(await readBranch(repo, "vataha/feature", repo, base)).toEqual({
       uncommitted: 0,
       unpushed: 0,
+      behind: 0,
       pushed: false,
     });
     writeFiles(repo, { "a.txt": "a\n" });
@@ -135,6 +163,7 @@ describe("a branch against a local bare origin", () => {
     expect(await readBranch(repo, "vataha/feature", repo, base)).toEqual({
       uncommitted: 0,
       unpushed: 1,
+      behind: 0,
       pushed: false,
     });
     expect(await pushBranch(repo, "vataha/feature")).toBe("pushed");
@@ -144,6 +173,7 @@ describe("a branch against a local bare origin", () => {
     expect(await readBranch(repo, "vataha/feature", repo, base)).toEqual({
       uncommitted: 0,
       unpushed: 0,
+      behind: 0,
       pushed: true,
     });
     expect(await pushBranch(repo, "vataha/feature")).toBe("up_to_date");
@@ -183,6 +213,169 @@ describe("a branch against a local bare origin", () => {
   });
 });
 
+/** A repository on `vataha/t` with origin a local bare repository holding `main`. */
+async function withOrigin(): Promise<{ repo: string; bare: string; base: string }> {
+  const repo = await makeRepo();
+  const bare = makeTempDir("vataha-origin-");
+  cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+  cleanups.push(() => rmSync(bare, { recursive: true, force: true }));
+  await gitOk(bare, ["init", "--bare", "-q", "-b", "main"]);
+  await gitOk(repo, ["remote", "add", "origin", bare]);
+  await gitOk(repo, ["push", "-q", "origin", "main"]);
+  const base = (await resolveCommit(repo, "main")) ?? "";
+  await gitOk(repo, ["switch", "-q", "-c", "vataha/t"]);
+  return { repo, bare, base };
+}
+
+const refsOf = async (bare: string) =>
+  (await gitOk(bare, ["for-each-ref", "--format=%(refname)"])).trim().split("\n");
+
+describe("what a push sends", () => {
+  test("the branch alone: no tags, even with push.followTags", async () => {
+    const { repo, bare } = await withOrigin();
+    await commitAll(repo, "work");
+    await gitOk(repo, ["tag", "-a", "v9.9.9", "-m", "by the agent"]);
+    await gitOk(repo, ["config", "push.followTags", "true"]);
+    expect(await pushBranch(repo, "vataha/t")).toBe("pushed");
+    expect(await refsOf(bare)).toEqual(["refs/heads/main", "refs/heads/vataha/t"]);
+    expect(await pushBranch(repo, "vataha/t")).toBe("up_to_date");
+  });
+
+  test("a configured force refspec is ignored: nothing else goes, nothing is forced", async () => {
+    const { repo, bare } = await withOrigin();
+    await commitAll(repo, "first");
+    expect(await pushBranch(repo, "vataha/t")).toBe("pushed");
+    const pushed = await resolveCommit(bare, "refs/heads/vataha/t");
+    await gitOk(repo, ["branch", "other"]);
+    await gitOk(repo, ["config", "remote.origin.push", "+refs/heads/*:refs/heads/*"]);
+    await gitOk(repo, ["commit", "-q", "--amend", "--allow-empty", "-m", "rewritten"]);
+    await expect(pushBranch(repo, "vataha/t")).rejects.toBeInstanceOf(PushError);
+    expect(await resolveCommit(bare, "refs/heads/vataha/t")).toBe(pushed);
+    expect(await refsOf(bare)).toEqual(["refs/heads/main", "refs/heads/vataha/t"]);
+  });
+
+  test("submodules are never pushed, whatever push.recurseSubmodules says", async () => {
+    const sub = makeTempDir("vataha-sub-origin-");
+    cleanups.push(() => rmSync(sub, { recursive: true, force: true }));
+    await gitOk(sub, ["init", "--bare", "-q", "-b", "main"]);
+    const seed = await makeRepo();
+    cleanups.push(() => rmSync(seed, { recursive: true, force: true }));
+    await gitOk(seed, ["push", "-q", sub, "main"]);
+    const { repo, bare } = await withOrigin();
+    const file = ["-c", "protocol.file.allow=always"];
+    await gitOk(repo, [...file, "submodule", "add", "-q", sub, "sub"]);
+    await commitAll(repo, "add sub");
+    const inner = join(repo, "sub");
+    for (const [key, value] of [
+      ["user.name", "T"],
+      ["user.email", "t@example.invalid"],
+    ] as const) {
+      await gitOk(inner, ["config", key, value]);
+    }
+    await gitOk(inner, ["checkout", "-q", "main"]);
+    writeFiles(inner, { "s.txt": "agent change\n" });
+    await commitAll(inner, "on the submodule's main");
+    await commitAll(repo, "bump sub");
+    const before = await resolveCommit(sub, "refs/heads/main");
+    await gitOk(repo, ["config", "push.recurseSubmodules", "on-demand"]);
+    await gitOk(repo, ["config", "protocol.file.allow", "always"]);
+    expect(await pushBranch(repo, "vataha/t")).toBe("pushed");
+    expect(await resolveCommit(sub, "refs/heads/main")).toBe(before);
+    expect(await resolveCommit(bare, "refs/heads/vataha/t")).toBe(
+      await resolveCommit(repo, "HEAD"),
+    );
+  });
+
+  test("a single-branch clone learns origin has the branch, push after push", async () => {
+    const { bare, base } = await withOrigin();
+    const clone = makeTempDir("vataha-single-");
+    cleanups.push(() => rmSync(clone, { recursive: true, force: true }));
+    await gitOk(clone, ["clone", "-q", "--single-branch", "-b", "main", bare, "."]);
+    await gitOk(clone, ["config", "user.name", "T"]);
+    await gitOk(clone, ["config", "user.email", "t@example.invalid"]);
+    await gitOk(clone, ["switch", "-q", "-c", "vataha/t"]);
+    for (const message of ["one", "two"]) {
+      await commitAll(clone, message);
+      expect(await pushBranch(clone, "vataha/t")).toBe("pushed");
+      expect(await readBranch(clone, "vataha/t", clone, base)).toEqual({
+        uncommitted: 0,
+        unpushed: 0,
+        behind: 0,
+        pushed: true,
+      });
+    }
+    expect(await pushBranch(clone, "vataha/t")).toBe("up_to_date");
+  });
+
+  test("unpushed counts only the task's commits after a rebase onto a newer main", async () => {
+    const { repo, base } = await withOrigin();
+    await gitOk(repo, ["switch", "-q", "main"]);
+    for (let i = 0; i < 3; i++) await commitAll(repo, `main ${i}`);
+    await gitOk(repo, ["push", "-q", "origin", "main"]);
+    await gitOk(repo, ["switch", "-q", "vataha/t"]);
+    writeFiles(repo, { "t.txt": "t\n" });
+    await commitAll(repo, "the task's one commit");
+    await gitOk(repo, ["rebase", "-q", "main"]);
+    expect((await readBranch(repo, "vataha/t", repo, base))?.unpushed).toBe(1);
+    expect(await unpushedPaths(repo, "vataha/t", base)).toEqual(["t.txt"]);
+  });
+
+  test("history rewritten after a push reads as diverged", async () => {
+    const { repo, base } = await withOrigin();
+    await commitAll(repo, "first");
+    await pushBranch(repo, "vataha/t");
+    await gitOk(repo, ["commit", "-q", "--amend", "--allow-empty", "-m", "amended"]);
+    const status = await readBranch(repo, "vataha/t", repo, base);
+    expect(status).toEqual({ uncommitted: 0, unpushed: 1, behind: 1, pushed: true });
+    expect(status && gitStateOf(status, "open")).toBe("diverged");
+  });
+
+  test("files copied in for setup are not uncommitted; committed ones are found", async () => {
+    const { repo, base } = await withOrigin();
+    writeFiles(repo, { ".env.local": "SECRET=1\n", "app.ts": "x\n" });
+    const copied = new Set([".env.local"]);
+    expect((await readBranch(repo, "vataha/t", repo, base, copied))?.uncommitted).toBe(1);
+    await commitAll(repo, "everything");
+    await gitOk(repo, ["rm", "-q", ".env.local"]);
+    await commitAll(repo, "oops, removed again");
+    // Still in the history being pushed.
+    expect(await unpushedPaths(repo, "vataha/t", base)).toEqual([".env.local", "app.ts"]);
+  });
+
+  test("an operation in progress is named", async () => {
+    const { repo } = await withOrigin();
+    expect(await operationInProgress(repo)).toBeNull();
+    writeFiles(repo, { "README.md": "branch\n" });
+    await commitAll(repo, "branch side");
+    await gitOk(repo, ["switch", "-q", "main"]);
+    writeFiles(repo, { "README.md": "main\n" });
+    await commitAll(repo, "main side");
+    await gitOk(repo, ["switch", "-q", "vataha/t"]);
+    expect((await git(repo, ["rebase", "main"])).exitCode).not.toBe(0);
+    expect(await operationInProgress(repo)).toBe("rebase");
+    await gitOk(repo, ["rebase", "--abort"]);
+    expect((await git(repo, ["merge", "main"])).exitCode).not.toBe(0);
+    expect(await operationInProgress(repo)).toBe("merge");
+  });
+
+  test("a push that hangs is stopped and says it timed out", async () => {
+    const { repo } = await withOrigin();
+    await commitAll(repo, "work");
+    // A transport that never answers: ssh is this command, which sleeps.
+    await gitOk(repo, ["remote", "set-url", "origin", "ssh://example.invalid/acme/w.git"]);
+    await gitOk(repo, [
+      "config",
+      "core.sshCommand",
+      `"${process.execPath}" -e "Bun.sleepSync(60000)"`,
+    ]);
+    const started = Date.now();
+    const failure = await pushBranch(repo, "vataha/t", 1_000).catch((e: unknown) => e);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(failure).toBeInstanceOf(PushError);
+    expect((failure as Error).message).toStartWith("git push did not finish within 1 s");
+  });
+});
+
 describe("GitHub's API", () => {
   let fake: FakeGitHub;
   const repo = { owner: "acme", name: "widgets" };
@@ -205,6 +398,7 @@ describe("GitHub's API", () => {
       number: 1,
       url: "https://github.com/acme/widgets/pull/1",
       base: "trunk",
+      title: "T",
       state: "open",
     });
     const first = await api.getPull(repo, 1, null);

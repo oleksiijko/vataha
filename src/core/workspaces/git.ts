@@ -12,7 +12,8 @@ import { OWN_PROCESS_GROUP, resolveExecutable, stopProcessTree } from "../platfo
 /** Every branch Vataha creates starts with this; only such branches are ever deleted. */
 export const BRANCH_PREFIX = "vataha/";
 
-const GIT_TIMEOUT_MS = 120_000;
+/** How long one git command may run before it is stopped. */
+export const GIT_TIMEOUT_MS = 120_000;
 // A caller's environment (a git hook, a shell inside a worktree) may carry these; any of them
 // would redirect -C to a different repository or index.
 const REPO_VARIABLES = [
@@ -29,6 +30,8 @@ export interface GitResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  /** git ran past its time limit and was stopped. */
+  timedOut?: boolean;
 }
 
 export class GitError extends Error {}
@@ -48,13 +51,15 @@ function gitEnv(extra: Record<string, string>): Record<string, string> {
 
 /**
  * Runs git in `dir`. Resolves with the exit code; rejects only when git cannot run at all or
- * `signal` stopped it. An abort stops git and its children and resolves once they are gone.
+ * `signal` stopped it. An abort stops git and its children and resolves once they are gone;
+ * so does running past `timeoutMs`, which resolves with `timedOut`.
  */
 export async function git(
   dir: string,
   args: string[],
   env: Record<string, string> = {},
   signal?: AbortSignal,
+  timeoutMs = GIT_TIMEOUT_MS,
 ): Promise<GitResult> {
   const binary = resolveExecutable("git");
   if (!binary) throw new GitError("Could not find git. Install git and make sure it is on PATH.");
@@ -80,7 +85,11 @@ export async function git(
       console.error(`[git] could not stop git ${args[0]}:`, error),
     );
   };
-  const timer = setTimeout(() => stop(1_000), GIT_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    stop(1_000);
+  }, timeoutMs);
   const onAbort = () => stop(0);
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
@@ -91,7 +100,7 @@ export async function git(
     ]);
     if (signal?.aborted) throw new GitError(`git ${args[0]} was stopped.`);
     // Plumbing output is LF everywhere, but a Windows build may still end lines with CRLF.
-    return { exitCode, stdout: stdout.replace(/\r\n/g, "\n"), stderr };
+    return { exitCode, stdout: stdout.replace(/\r\n/g, "\n"), stderr, timedOut };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);

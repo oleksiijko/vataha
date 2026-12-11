@@ -6,3 +6,6 @@
 --               URL, repository, base and its last known state.
 ALTER TABLE tasks ADD COLUMN git TEXT CHECK (git IS NULL OR json_valid(git));
 ALTER TABLE tasks ADD COLUMN pull_request TEXT CHECK (pull_request IS NULL OR json_valid(pull_request));
+-- Files copyFiles placed in the task's worktree (paths from the repository's top): never
+-- counted as uncommitted, never to be committed or pushed (section 21).
+ALTER TABLE tasks ADD COLUMN copied_files TEXT CHECK (copied_files IS NULL OR json_valid(copied_files));

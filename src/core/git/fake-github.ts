@@ -4,12 +4,21 @@
 export interface FakePull {
   number: number;
   head: string;
+  /** Who owns the head branch: the repository's owner unless the pull request is from a fork. */
+  headOwner?: string;
   base: string;
   title: string;
   body: string;
   state: "open" | "closed" | "merged";
   /** Bumped on every change; part of the ETag. */
   version: number;
+}
+
+export interface FakeRepo {
+  defaultBranch: string;
+  /** Branches besides the default one. */
+  branches?: string[];
+  pulls: FakePull[];
 }
 
 export interface FakeRequest {
@@ -24,11 +33,13 @@ export interface FakeGitHub {
   /** The only token the fake accepts. */
   token: string;
   requests: FakeRequest[];
-  /** "owner/name" → its default branch and pull requests. */
-  repos: Map<string, { defaultBranch: string; pulls: FakePull[] }>;
+  /** "owner/name" → its default branch, other branches and pull requests. */
+  repos: Map<string, FakeRepo>;
   /** The next request (of any kind) gets this answer instead. */
   answerNext(status: number, body: unknown, headers?: Record<string, string>): void;
   setState(repo: string, number: number, state: FakePull["state"]): void;
+  /** Changes a pull request as someone on GitHub would (a new title, another base). */
+  edit(repo: string, number: number, change: Partial<Pick<FakePull, "title" | "base">>): void;
   stop(): Promise<void>;
 }
 
@@ -39,7 +50,7 @@ const respond = (status: number, body: unknown, headers: Record<string, string> 
   });
 
 export function startFakeGitHub(token = "test-token-1234"): FakeGitHub {
-  const repos = new Map<string, { defaultBranch: string; pulls: FakePull[] }>();
+  const repos = new Map<string, FakeRepo>();
   const requests: FakeRequest[] = [];
   const queued: Response[] = [];
 
@@ -55,6 +66,14 @@ export function startFakeGitHub(token = "test-token-1234"): FakeGitHub {
     body: pull.body,
   });
 
+  /** "owner:branch" or "branch" (the repository's owner). */
+  const headOf = (raw: string, owner: string) => {
+    const at = raw.indexOf(":");
+    return at < 0 ? { owner, branch: raw } : { owner: raw.slice(0, at), branch: raw.slice(at + 1) };
+  };
+  const sameHead = (pull: FakePull, owner: string, head: { owner: string; branch: string }) =>
+    pull.head === head.branch && (pull.headOwner ?? owner) === head.owner;
+
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const authorized = req.headers.get("authorization") === `Bearer ${token}`;
@@ -68,31 +87,42 @@ export function startFakeGitHub(token = "test-token-1234"): FakeGitHub {
     if (next) return next;
     if (!authorized) return respond(401, { message: "Bad credentials" });
 
-    const match = /^\/repos\/([^/]+)\/([^/]+)(\/pulls(?:\/(\d+))?)?$/.exec(url.pathname);
-    const name = match ? `${match[1]}/${match[2]}` : "";
+    const match = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
+    const owner = match?.[1] ?? "";
+    const name = match ? `${owner}/${match[2]}` : "";
     const repo = repos.get(name);
     if (!match || !repo) return respond(404, { message: "Not Found" });
+    const rest = match[3] ?? "";
+    const pullNumber = /^\/pulls\/(\d+)$/.exec(rest)?.[1];
 
-    if (!match[3] && req.method === "GET")
+    if (rest === "" && req.method === "GET")
       return respond(200, { default_branch: repo.defaultBranch });
-    if (match[3] && !match[4] && req.method === "POST") {
+    if (rest.startsWith("/git/ref/heads/") && req.method === "GET") {
+      const branch = decodeURIComponent(rest.slice("/git/ref/heads/".length));
+      const known = branch === repo.defaultBranch || (repo.branches ?? []).includes(branch);
+      return known
+        ? respond(200, { ref: `refs/heads/${branch}`, object: { sha: "0".repeat(40) } })
+        : respond(404, { message: "Not Found" });
+    }
+    if (rest === "/pulls" && req.method === "POST") {
       const input = (await req.json()) as Record<string, unknown>;
-      const head = String(input.head);
-      if (repo.pulls.some((p) => p.head === head && p.state === "open")) {
+      const head = headOf(String(input.head), owner);
+      if (repo.pulls.some((p) => p.state === "open" && sameHead(p, owner, head))) {
         return respond(422, {
           message: "Validation Failed",
           errors: [
             {
               resource: "PullRequest",
               code: "custom",
-              message: `A pull request already exists for ${match[1]}:${head}.`,
+              message: `A pull request already exists for ${head.owner}:${head.branch}.`,
             },
           ],
         });
       }
       const pull: FakePull = {
         number: repo.pulls.length + 1,
-        head,
+        head: head.branch,
+        headOwner: head.owner,
         base: String(input.base),
         title: String(input.title),
         body: String(input.body),
@@ -102,16 +132,20 @@ export function startFakeGitHub(token = "test-token-1234"): FakeGitHub {
       repo.pulls.push(pull);
       return respond(201, pullJson(name, pull));
     }
-    if (match[3] && !match[4] && req.method === "GET") {
-      const head = url.searchParams.get("head")?.split(":")[1];
-      const open = repo.pulls.filter((p) => p.state === "open" && (!head || p.head === head));
+    if (rest === "/pulls" && req.method === "GET") {
+      // GitHub filters only by "owner:branch"; a bare branch name filters nothing.
+      const raw = url.searchParams.get("head");
+      const head = raw?.includes(":") ? headOf(raw, owner) : null;
+      const open = repo.pulls.filter(
+        (p) => p.state === "open" && (head === null || sameHead(p, owner, head)),
+      );
       return respond(
         200,
         open.map((p) => pullJson(name, p)),
       );
     }
-    if (match[4] && req.method === "GET") {
-      const pull = repo.pulls.find((p) => p.number === Number(match[4]));
+    if (pullNumber && req.method === "GET") {
+      const pull = repo.pulls.find((p) => p.number === Number(pullNumber));
       if (!pull) return respond(404, { message: "Not Found" });
       const etag = `"${pull.number}-${pull.version}"`;
       if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304 });
@@ -119,6 +153,12 @@ export function startFakeGitHub(token = "test-token-1234"): FakeGitHub {
     }
     return respond(404, { message: "Not Found" });
   }
+
+  const find = (repo: string, number: number) => {
+    const pull = repos.get(repo)?.pulls.find((p) => p.number === number);
+    if (!pull) throw new Error(`No pull request ${repo}#${number}`);
+    return pull;
+  };
 
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handle });
   return {
@@ -130,10 +170,12 @@ export function startFakeGitHub(token = "test-token-1234"): FakeGitHub {
       queued.push(respond(status, body, headers));
     },
     setState(repo, number, state) {
-      const pull = repos.get(repo)?.pulls.find((p) => p.number === number);
-      if (!pull) throw new Error(`No pull request ${repo}#${number}`);
+      const pull = find(repo, number);
       pull.state = state;
       pull.version++;
+    },
+    edit(repo, number, change) {
+      Object.assign(find(repo, number), change).version++;
     },
     stop: () => server.stop(true),
   };

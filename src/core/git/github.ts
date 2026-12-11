@@ -23,6 +23,7 @@ export interface GitHubPull {
   number: number;
   url: string;
   base: string;
+  title: string;
   state: PullRequestState;
 }
 
@@ -47,6 +48,7 @@ const pullSchema = z.object({
   merged_at: z.string().nullable().optional(),
   merged: z.boolean().optional(),
   base: z.object({ ref: z.string() }),
+  title: z.string(),
 });
 const repoSchema = z.object({ default_branch: z.string().min(1) });
 const errorSchema = z.object({
@@ -64,6 +66,7 @@ function toPull(raw: unknown): GitHubPull {
     number: pull.number,
     url: pull.html_url,
     base: pull.base.ref,
+    title: pull.title,
     state: pull.state === "open" ? "open" : merged ? "merged" : "closed",
   };
 }
@@ -206,6 +209,20 @@ export function gitHub(apiUrl: string, token: string) {
       if (!parsed.success)
         throw new GitHubError("GitHub answered with a repository Vataha cannot read.");
       return parsed.data.default_branch;
+    },
+
+    /** Whether the repository on GitHub has `branch`; false on GitHub's 404. */
+    async branchExists(repo: GitHubRepo, branch: string): Promise<boolean> {
+      const ref = branch.split("/").map(encodeURIComponent).join("/");
+      const { res, body } = await call(
+        apiUrl,
+        token,
+        "GET",
+        `${repoPath(repo)}/git/ref/heads/${ref}`,
+      );
+      if (res.status === 404) return false;
+      if (!res.ok) throw failure(res, body, repo);
+      return true;
     },
 
     async createPull(

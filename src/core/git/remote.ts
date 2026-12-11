@@ -65,7 +65,8 @@ export const sshHostname: SshHostname = (alias) => {
 /** owner/name of a GitHub repository, when the path is exactly that. */
 function githubRepo(path: string): { owner: string; name: string } | null {
   const [owner, name, ...rest] = path.split("/");
-  const segment = (s: string | undefined): s is string => !!s && s !== "." && s !== "..";
+  const segment = (s: string | undefined): s is string =>
+    !!s && /^[\w.-]+$/.test(s) && s !== "." && s !== "..";
   return segment(owner) && segment(name) && rest.length === 0 ? { owner, name } : null;
 }
 

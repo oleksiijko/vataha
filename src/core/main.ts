@@ -245,6 +245,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       tasks: taskRuntime,
       githubApiUrl: config.githubApiUrl ?? null,
       appOpen: () => hub.clients() > 0,
+      followsRules: (engineId) => engines.get(engineId)?.followsRules ?? true,
     });
     gitService = git;
     // A raised limit of working tasks starts waiting tasks at once.
