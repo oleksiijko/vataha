@@ -13,7 +13,7 @@ import {
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
-import { MOD } from "@/app/nav";
+import { MOD, SHORTCUTS } from "@/app/nav";
 import { CreateAssemblyDialog } from "@/features/assembly/CreateAssemblyDialog";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
@@ -35,15 +35,14 @@ import {
 } from "@/ui/dropdown-menu";
 import { IconButton } from "@/ui/icon-button";
 import { Input } from "@/ui/input";
-import { Truncated } from "@/ui/layout";
 import { StatusGlyph } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import type { TaskActions } from "./actions";
 import { TaskLaunchButton } from "./TaskLaunchDetails";
 import type { ForwardAction } from "./transcript";
 
-export const STOP_SHORTCUT = `${MOD}.`;
-export const INSPECTOR_SHORTCUT = "D";
+export const STOP_SHORTCUT = SHORTCUTS.stop;
+export const INSPECTOR_SHORTCUT = SHORTCUTS.inspector;
 
 type TaskHeaderProps = {
   task: Task;
@@ -78,6 +77,7 @@ export function TaskHeader({
 }: TaskHeaderProps) {
   const navigate = useNavigate();
   const findAfterMenu = useRef(false);
+  const detailsAfterMenu = useRef(false);
   const archived = task.archivedAt !== null;
   const [splitting, setSplitting] = useState(false);
   const ownMenuTrigger = useRef<HTMLButtonElement>(null);
@@ -85,7 +85,7 @@ export function TaskHeader({
   const canStop = task.status === "needs_you" && !archived && hasRunningTurn(task);
 
   return (
-    <header className="flex h-16 shrink-0 items-center gap-2 border-b border-border px-3 md:px-4">
+    <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 md:h-16 md:flex-nowrap md:px-4 md:py-0">
       <IconButton
         label="Back"
         onClick={() => {
@@ -101,12 +101,14 @@ export function TaskHeader({
       >
         <ArrowLeftIcon />
       </IconButton>
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col max-md:order-first max-md:w-full max-md:flex-none">
         <Title task={task} actions={actions} />
         <div className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
           <StatusGlyph status={task.status} attention={task.attention} size={14} withLabel />
           {archived && <span className="shrink-0">· Archived</span>}
-          <TaskLaunchButton task={task} agent={agent} />
+          <div className="min-w-0 flex-1">
+            <TaskLaunchButton task={task} agent={agent} />
+          </div>
         </div>
       </div>
 
@@ -126,12 +128,30 @@ export function TaskHeader({
         <DropdownMenuContent
           align="end"
           onCloseAutoFocus={(event) => {
+            if (detailsAfterMenu.current) {
+              event.preventDefault();
+              detailsAfterMenu.current = false;
+              moreButton.current?.focus();
+              onToggleInspector();
+              return;
+            }
             if (!findAfterMenu.current) return;
             event.preventDefault();
             findAfterMenu.current = false;
             onSearch?.();
           }}
         >
+          {showInspector && (
+            <DropdownMenuItem
+              className="md:hidden"
+              onSelect={() => {
+                detailsAfterMenu.current = true;
+              }}
+            >
+              <PanelRightIcon />
+              {inspectorOpen ? "Hide details" : "Show details"}
+            </DropdownMenuItem>
+          )}
           {menuItems}
           {!archived && task.kind === "single" && (
             <DropdownMenuItem onSelect={() => setSplitting(true)}>
@@ -188,7 +208,7 @@ export function TaskHeader({
           shortcut={INSPECTOR_SHORTCUT}
           aria-pressed={inspectorOpen}
           onClick={onToggleInspector}
-          className={cn(inspectorOpen && "bg-accent text-foreground")}
+          className={cn("max-md:hidden", inspectorOpen && "bg-accent text-foreground")}
         >
           <PanelRightIcon />
         </IconButton>
@@ -239,7 +259,7 @@ function ForwardButton({ forward, actions }: { forward: ForwardAction; actions: 
       variant={forward.action === "stop" ? "outline" : "default"}
       aria-disabled={forward.disabledReason !== undefined || busy || undefined}
       aria-busy={busy || undefined}
-      className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+      className="max-md:ml-auto aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
       onClick={() => {
         if (forward.disabledReason || busy) return;
         void run();
@@ -304,14 +324,16 @@ function Title({ task, actions }: { task: Task; actions: TaskActions }) {
   }
 
   return (
-    <h1 className="min-w-0 truncate text-title-sm">
+    <h1 className="min-w-0 text-title-sm md:truncate">
       {archived ? (
-        <Truncated>{task.title}</Truncated>
+        <span className="line-clamp-2 [overflow-wrap:anywhere] md:block md:truncate">
+          {task.title}
+        </span>
       ) : (
         <button
           type="button"
           title={`${task.title} — click to rename`}
-          className="max-w-full cursor-text truncate rounded-sm text-left hover:bg-accent"
+          className="max-w-full cursor-text rounded-sm text-left hover:bg-accent max-md:line-clamp-2 max-md:[overflow-wrap:anywhere] md:truncate"
           onClick={() => {
             setDraft(task.title);
             setEditing(true);

@@ -112,7 +112,10 @@ test.describe("rooms, injected states", () => {
     await expect(members.locator('[data-member="Ada"]')).toBeVisible();
     // Over the conversation, not beside it.
     expect(await wide()).toBeGreaterThanOrEqual(300);
-    await page.getByRole("button", { name: "Hide members" }).click();
+    await page
+      .getByRole("dialog", { name: "Room members" })
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
     await expect(members).toHaveCount(0);
   });
 

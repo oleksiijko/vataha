@@ -407,7 +407,7 @@ test("a confirmation sends one delete for two clicks before the next render", as
       button.click();
     });
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
-  await expect(page.getByText("No notes yet. Agents add them as they work.")).toBeVisible();
+  await expect(page.getByText("Keep your first project decision")).toBeVisible();
   expect(calls).toBe(2);
 });
 
@@ -558,7 +558,7 @@ test("Advisor and notes have distinct empty states", async ({ page, request }) =
   await expect(page.getByText("Nothing to fix")).toBeVisible();
   await shoot(page, "advisor-clear");
   await visitProject(page, request, "New project");
-  await expect(page.getByText("No notes yet. Agents add them as they work.")).toBeVisible();
+  await expect(page.getByText("Keep your first project decision")).toBeVisible();
   await shoot(page, "notes-empty");
 });
 

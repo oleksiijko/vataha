@@ -19,6 +19,7 @@ import {
 } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
+import { SHORTCUTS } from "@/app/nav";
 import { type PageCommand, usePageCommands } from "@/app/page-commands";
 import { insideLayer, isTyping } from "@/app/shortcuts";
 import { AssemblyPage } from "@/features/assembly/AssemblyPage";
@@ -198,9 +199,16 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
   // ─── Inspector: beside the chat when wide, a sheet otherwise ────────────────────────────
   const windowWide = useMediaQuery(WIDE);
   const wide = windowWide && !onClose;
-  const [inspectorOpen, setInspectorOpen] = useState(
-    () => openChanges || (wide && task.status === "review"),
+  const [desktopInspectorOpen, setDesktopInspectorOpen] = useState(
+    () => openChanges || task.status === "review",
   );
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(() => !wide && openChanges);
+  const inspectorOpen = wide ? desktopInspectorOpen : mobileInspectorOpen;
+  const setInspectorOpen = wide ? setDesktopInspectorOpen : setMobileInspectorOpen;
+  // A desktop panel is a preference; a phone sheet is an explicit action for this visit.
+  useEffect(() => {
+    if (wide) setMobileInspectorOpen(false);
+  }, [wide]);
   const [tab, setTab] = useState<InspectorTab>(() =>
     !openChanges && checksCouldNotRun(task) ? "checks" : "changes",
   );
@@ -219,8 +227,8 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
       setTab("checks");
       if (wide) setInspectorOpen(true);
     }
-  }, [statusKey, task, wide]);
-  const toggleInspector = useCallback(() => setInspectorOpen((open) => !open), []);
+  }, [statusKey, task, wide, setInspectorOpen]);
+  const toggleInspector = useCallback(() => setInspectorOpen((open) => !open), [setInspectorOpen]);
   // The pull request dialog lives here: the inspector remounts when the window crosses WIDE.
   const [pullRequestFrom, setPullRequestFrom] = useState<HTMLElement | null>(null);
   const [pullRequestOpen, setPullRequestOpen] = useState(false);
@@ -248,7 +256,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
       if (key === INSPECTOR_SHORTCUT.toLowerCase()) {
         event.preventDefault();
         toggleInspector();
-      } else if (key === "c" && task.archivedAt === null) {
+      } else if (key === SHORTCUTS.compose.toLowerCase() && task.archivedAt === null) {
         event.preventDefault();
         composer.current?.focus();
       }
@@ -302,7 +310,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
         group,
         label: "Write a message",
         icon: MessageSquareIcon,
-        shortcut: "C",
+        shortcut: SHORTCUTS.compose,
         // The palette returns focus to its opener as it closes; focus after that.
         run: () => setTimeout(() => composer.current?.focus(), 0),
       });

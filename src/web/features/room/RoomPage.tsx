@@ -1,6 +1,6 @@
 import type { RoomWithMembers } from "@shared/contracts";
 import { PanelRightClose, PanelRightOpen, Pause, Play, Plus, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { CreateRoomDialog } from "@/features/rooms/CreateRoomDialog";
 import { useNewRoomFlag } from "@/features/rooms/RoomsPage";
@@ -17,10 +17,12 @@ import {
 } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
+import { useMediaQuery } from "@/lib/media";
 import { useRoomMessages } from "@/lib/room-messages";
 import { Button } from "@/ui/button";
 import { IconButton } from "@/ui/icon-button";
 import { PageHeader } from "@/ui/layout";
+import { Sheet, SheetContent, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { Channel } from "./Channel";
 import { Composer } from "./Composer";
@@ -123,7 +125,14 @@ export function RoomPage() {
 function RoomView({ room }: { room: RoomWithMembers }) {
   const directory = useDirectory(room);
   const feed = useRoomMessages(room.id);
-  const [membersOpen, toggleMembers] = useMembersPanel();
+  const wide = useMediaQuery("(min-width: 1280px)");
+  const [desktopMembersOpen, toggleDesktopMembers] = useMembersPanel();
+  const [mobileMembersOpen, setMobileMembersOpen] = useState(false);
+  const membersOpen = wide ? desktopMembersOpen : mobileMembersOpen;
+  const toggleMembers = wide ? toggleDesktopMembers : () => setMobileMembersOpen((open) => !open);
+  useEffect(() => {
+    if (wide) setMobileMembersOpen(false);
+  }, [wide]);
   const guard = useGuardedAction();
   const busy = guard.busy;
   const [failure, setFailure] = useState<string | null>(null);
@@ -186,7 +195,23 @@ function RoomView({ room }: { room: RoomWithMembers }) {
         <Channel room={room} directory={directory} feed={feed} sentId={sentId} />
         <Composer key={room.id} room={room} directory={directory} onSent={setSentId} />
       </section>
-      {membersOpen && <MembersPanel room={room} directory={directory} />}
+      {wide ? (
+        membersOpen && <MembersPanel room={room} directory={directory} />
+      ) : (
+        <Sheet open={mobileMembersOpen} onOpenChange={setMobileMembersOpen}>
+          <SheetContent
+            className="gap-0 overflow-hidden p-0"
+            aria-describedby={undefined}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
+            }}
+          >
+            <SheetTitle className="sr-only">Room members</SheetTitle>
+            <MembersPanel room={room} directory={directory} />
+          </SheetContent>
+        </Sheet>
+      )}
     </>
   );
 }
