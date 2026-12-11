@@ -389,6 +389,7 @@ export const api = {
     list: (query: Partial<FlowRunListQuery> = {}, signal?: AbortSignal) => {
       const search = new URLSearchParams();
       if (query.flowId) search.set("flowId", query.flowId);
+      if (query.taskId) search.set("taskId", query.taskId);
       if (query.before) search.set("before", query.before);
       if (query.limit) search.set("limit", String(query.limit));
       return request("GET", `/api/flow-runs?${search}`, flowRunListSchema, { signal });

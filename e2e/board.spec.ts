@@ -792,3 +792,29 @@ test.describe("add project dialog", () => {
     expect(posts[0]).not.toHaveProperty("checkCommand");
   });
 });
+
+test("review 8: the working Board hover keeps its original content and right placement", async ({
+  page,
+}) => {
+  const state = fresh();
+  const task = state.tasks.find((task) => task.status === "working" && task.parentTaskId === null);
+  if (!task) throw new Error("No working fixture task");
+  task.updatedAt = Date.now();
+  task.activity = "Review activity from core";
+  await page.addInitScript((id) => localStorage.setItem("vataha.project", id), task.projectId);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page, "/board", { state });
+  await page.locator(`a[data-task-card="${task.id}"]`).hover();
+  const hover = page.locator('[data-slot="hover-card-content"]');
+  await expect(hover).toBeVisible();
+  await expect(hover).toHaveAttribute("data-side", "right");
+  await expect(hover).not.toContainText(task.activity);
+  await expect(hover.locator("p").first()).toHaveText(
+    task.prompt
+      .split("\n")
+      .filter((line) => line.trim())
+      .slice(0, 4)
+      .join("\n"),
+  );
+  await expect(hover.locator("dt").first()).toHaveText("Project");
+});

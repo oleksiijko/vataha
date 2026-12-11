@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 import { useCurrentProject } from "@/lib/current-project";
 import { Segmented } from "@/ui/segmented";
@@ -23,6 +24,16 @@ export function rememberBoardView(projectId: string, view: "board" | "floor") {
 export function BoardFloorSwitch({ view }: { view: "board" | "floor" }) {
   const project = useCurrentProject();
   const navigate = useNavigate();
+  const projectId = project?.id;
+  const previousProject = useRef(projectId);
+  useEffect(() => {
+    const previous = previousProject.current;
+    previousProject.current = projectId;
+    if (previous && projectId && previous !== projectId) {
+      const preferred = preferredBoardView(projectId);
+      if (preferred !== view) navigate(`/${preferred}`, { replace: true });
+    }
+  }, [projectId, view, navigate]);
   return (
     <Segmented
       label="Board view"

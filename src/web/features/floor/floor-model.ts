@@ -35,6 +35,7 @@ export interface FloorLayout {
   height: number;
   you: Point;
   review: Task[];
+  attention: Task[];
 }
 
 export const DESK_CELL = { width: 144, height: 112 };
@@ -84,7 +85,7 @@ function desksFor(tasks: readonly Task[], agents: readonly Agent[]): FloorDesk[]
 }
 
 /** Packed rows reserve room for flags and labels; input order never changes the plan. */
-function pack(rooms: FloorRoom[], review: Task[]): FloorLayout {
+function pack(rooms: FloorRoom[], review: Task[], attention: Task[] = []): FloorLayout {
   for (const room of rooms) {
     const columns = Math.max(1, Math.min(3, room.desks.length));
     room.width = Math.max(240, columns * DESK_CELL.width + ROOM_PADDING * 2);
@@ -115,7 +116,7 @@ function pack(rooms: FloorRoom[], review: Task[]): FloorLayout {
     y += Math.max(...entries.map((room) => room.height)) + ROOM_GAP;
   }
   const you = { x: width / 2, y: y + 44 };
-  return { rooms, width, height: y + REVIEW_HEIGHT, you, review };
+  return { rooms, width, height: y + REVIEW_HEIGHT, you, review, attention };
 }
 
 export function liveLayout(
@@ -166,10 +167,23 @@ export function liveLayout(
         task.status === "review",
     )
     .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-  return pack(groups, review);
+  const attention = tasks
+    .filter(
+      (task) =>
+        task.projectId === projectId &&
+        task.archivedAt === null &&
+        task.kind === "flow" &&
+        task.status === "needs_you",
+    )
+    .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+  return pack(groups, review, attention);
 }
 
-export function arrangeLayout(graph: FlowGraph, agents: readonly Agent[]): FloorLayout {
+export function arrangeLayout(
+  graph: FlowGraph,
+  agents: readonly Agent[],
+  tasks: readonly Task[] = [],
+): FloorLayout {
   const rooms = [...graph.blocks]
     .sort(
       (a, b) =>
@@ -185,13 +199,18 @@ export function arrangeLayout(graph: FlowGraph, agents: readonly Agent[]): Floor
         y: 0,
         width: 0,
         height: 0,
-        desks: blockAgentIds(block).map((id, index) => ({
-          id: `${id}-${index}`,
-          agent: agents.find((agent) => agent.id === id) ?? null,
-          tasks: [],
-          x: 0,
-          y: 0,
-        })),
+        desks: tasks.some((task) => task.flowBlockId === block.id)
+          ? desksFor(
+              tasks.filter((task) => task.flowBlockId === block.id),
+              agents,
+            )
+          : blockAgentIds(block).map((id, index) => ({
+              id: `${id}-${index}`,
+              agent: agents.find((agent) => agent.id === id) ?? null,
+              tasks: [],
+              x: 0,
+              y: 0,
+            })),
       }),
     );
   return pack(rooms, []);
@@ -212,7 +231,11 @@ export function messageLines(
   layout: FloorLayout,
 ): { from: Point; to: Point; taskId: string }[] {
   if (message.sender === "system") return [];
-  const room = layout.rooms.find((room) => room.id === message.roomId);
+  const room = layout.rooms.find(
+    (room) =>
+      room.id === message.roomId ||
+      room.desks.some((desk) => desk.tasks.some((task) => task.roomId === message.roomId)),
+  );
   if (!room) return [];
   const positions = new Map(
     room.desks.flatMap((desk) =>

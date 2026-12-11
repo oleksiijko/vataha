@@ -1,4 +1,4 @@
-import type { Agent, Flow, FlowGraph, Project, Task, Tip } from "@shared/contracts";
+import type { Agent, Flow, FlowGraph, Project, State, Task, Tip } from "@shared/contracts";
 import { PORTS } from "@shared/flow-graph";
 import { ArrowRight, Play } from "lucide-react";
 import { Toolbar } from "radix-ui";
@@ -69,10 +69,13 @@ export function ArrangeFloor({
         const conflict = error instanceof ApiError && error.status === 409;
         setFailure(describeFailure(error));
         if (conflict) {
-          setIntent(null);
-          toast("The flow changed. Your move was not saved.");
+          toast("The flow changed. Your edit was not saved.");
           try {
             await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+            const latest = queryClient
+              .getQueryData<State>(STATE_KEY)
+              ?.flows.find((entry) => entry.id === base.id);
+            if (latest) setIntent((current) => (current ? { ...current, flow: latest } : null));
           } catch (reloadError) {
             setFailure(describeFailure(reloadError));
           }
@@ -127,6 +130,12 @@ export function ArrangeFloor({
     onPointerCancel() {
       drag.current = null;
       suppressClick.current = true;
+    },
+    onLostPointerCapture() {
+      if (drag.current) {
+        drag.current = null;
+        suppressClick.current = true;
+      }
     },
     onClick() {
       if (suppressClick.current) {
@@ -285,7 +294,10 @@ function ArrangeDialog({
   const room = intent.flow.graph.blocks.find((block) => block.id === roomId);
   const placing = intent.source.kind === "agent";
   const agent = agents.find((agent) => agent.id === intent.source.id);
-  const problem = placing && room ? assignmentProblem(room, intent.source.id) : null;
+  let problem: string | null = null;
+  if (!placing && !source) problem = "The source room was removed. Cancel and choose another room.";
+  else if (roomId && !room) problem = "The destination room was removed. Choose another room.";
+  else if (placing && room) problem = assignmentProblem(room, intent.source.id);
   const ports = source && source.type in PORTS ? PORTS[source.type as keyof typeof PORTS] : null;
   return (
     <Dialog

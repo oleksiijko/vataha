@@ -1729,6 +1729,10 @@ event.
 
 ## 17. Floor and replay
 
+The run Floor at `/floor?run=<id>` uses `FlowRun.snapshot` and the shared
+`liveState` reducer, never the editable saved flow. It shows live block/run
+states and links back to run controls; `/floor?flow=<id>` remains Arrange.
+
 **Floor.** A top-down plan of one project, drawn with the same `@xyflow/react`
 canvas as flows (rooms are group nodes, desks and agents are their children).
 It has two modes and no data of its own:
@@ -1754,10 +1758,15 @@ Motion respects `prefers-reduced-motion`.
 **As built (floor-ui).** `/floor` renders HTML and SVG, without a canvas
 library. Live rooms are the current core Room membership, filtered by project;
 flow child tasks participate through their actual rooms or the open area.
+Flow-parent attention is a chip beside You linking to the run, resolved through
+`GET /api/flow-runs?taskId=…`; it never creates a desk. The existing run list
+accepts a validated task id as well as its flow filter.
 It does not synthesize snapshot wings. Arrange uses saved block positions to
 order a deterministic packed plan, preserving the positions in every edit.
 Assignment and connection writes use `api.flows.update`, `expectedRevision`,
-`useGuardedAction` and the shared `reloadAfterConflict` after a 409. Agent/task tip markers open the
+`useGuardedAction` and the shared `reloadAfterConflict` after a 409. The chooser
+keeps its destination, role and label independently of the refreshed graph, and
+only an explicit retry submits the new revision. Agent/task tip markers open the
 matching Advisor row; block targets mark Arrange rooms. Live room targets need
 a core tip contract/rule. See DESIGN's Floor As built notes for interaction and
 Flows integration details.

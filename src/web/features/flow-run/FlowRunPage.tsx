@@ -141,7 +141,7 @@ function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
         >
           <Truncated>{flow?.name ?? "Flow run"}</Truncated>
         </h1>
-        <CanvasFloorSwitch flowId={run.flowId} />
+        <CanvasFloorSwitch flowId={run.flowId} runId={run.id} />
         <div className="flex w-full items-center justify-end gap-2 md:w-auto">
           {at !== null && at < run.updatedAt && (
             <span className="text-meta text-muted-foreground">Final result</span>

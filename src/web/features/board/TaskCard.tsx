@@ -96,12 +96,16 @@ export function TaskSurface({
   className,
   label,
   showActions = true,
+  hoverSide = "right",
+  showActivity = false,
 }: Omit<TaskCardProps, "agent"> & {
   onOpen?: (task: Task, from: HTMLElement | null) => void;
   children: React.ReactNode;
   className?: string;
   label?: string;
   showActions?: boolean;
+  hoverSide?: React.ComponentProps<typeof HoverCardContent>["side"];
+  showActivity?: boolean;
 }) {
   const ref = useRef<HTMLAnchorElement>(null);
   /** What opened the menu, so focus goes back there when it closes. */
@@ -174,7 +178,12 @@ export function TaskSurface({
               </Link>
             </HoverCardTrigger>
           </ContextMenuTrigger>
-          <TaskHoverCard task={task} project={project} />
+          <TaskHoverCard
+            task={task}
+            project={project}
+            side={hoverSide}
+            showActivity={showActivity}
+          />
         </HoverCard>
         <ContextMenuContent
           className="w-52"
@@ -308,22 +317,34 @@ function CardMeta({ task, agent }: { task: Task; agent: Agent | null }) {
 
 const PROMPT_LINES = 4;
 
-function TaskHoverCard({ task, project }: { task: Task; project: Project | null }) {
+function TaskHoverCard({
+  task,
+  project,
+  side,
+  showActivity,
+}: {
+  task: Task;
+  project: Project | null;
+  side: React.ComponentProps<typeof HoverCardContent>["side"];
+  showActivity: boolean;
+}) {
   const lines = task.prompt.split("\n").filter((line) => line.trim() !== "");
   const shown = lines.slice(0, PROMPT_LINES).join("\n");
   const gitLine = gitStatusLine(task);
   return (
     <HoverCardContent
-      side="bottom"
+      side={side}
       align="start"
-      collisionPadding={8}
-      className="grid w-72 max-w-[calc(100vw-1rem)] gap-2 text-ui"
+      collisionPadding={showActivity ? 8 : undefined}
+      className={cn("grid w-72 gap-2 text-ui", showActivity && "max-w-[calc(100vw-1rem)]")}
     >
       <p className="line-clamp-4 whitespace-pre-line break-words">
         {shown}
         {lines.length > PROMPT_LINES && "…"}
       </p>
-      {task.status === "working" && <LiveLine text={task.activity} lastEventAt={task.updatedAt} />}
+      {showActivity && task.status === "working" && (
+        <LiveLine text={task.activity} lastEventAt={task.updatedAt} />
+      )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-meta">
         <dt className="text-muted-foreground">Project</dt>
         <dd className="min-w-0">

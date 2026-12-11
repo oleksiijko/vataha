@@ -11,7 +11,8 @@ export function useFloorViewport(width: number, height: number) {
   const viewport = useRef<HTMLElement>(null);
   const [zoom, setZoom] = useState(1);
   const zoomRef = useRef(1);
-  const pointers = useRef(new Map<number, Point>());
+  const pointers = useRef(new Map<number, Point & { canPan: boolean }>());
+  const pinched = useRef(false);
   const pendingScroll = useRef<Point | null>(null);
 
   const zoomAt = useCallback(
@@ -107,21 +108,33 @@ export function useFloorViewport(width: number, height: number) {
     zoomIn,
     zoomOut,
     pan: {
-      onPointerDown(event: React.PointerEvent<HTMLElement>) {
+      onPointerDownCapture(event: React.PointerEvent<HTMLElement>) {
         if (
           event.button !== 0 ||
           !(event.target instanceof Element) ||
-          !event.currentTarget.contains(event.target) ||
-          event.target.closest("a,button,input,select,textarea")
+          !event.currentTarget.contains(event.target)
         )
           return;
-        pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-        event.currentTarget.setPointerCapture(event.pointerId);
+        const canPan = !event.target.closest("a,button,input,select,textarea");
+        if (event.pointerType !== "touch" && !canPan) return;
+        if (pointers.current.size === 0) pinched.current = false;
+        pointers.current.set(event.pointerId, {
+          x: event.clientX,
+          y: event.clientY,
+          canPan,
+        });
+        if (pointers.current.size > 1) {
+          pinched.current = true;
+          // The second contact takes ownership from a desk's drag handler.
+          for (const id of pointers.current.keys()) event.currentTarget.setPointerCapture(id);
+          event.preventDefault();
+          event.stopPropagation();
+        } else if (canPan) event.currentTarget.setPointerCapture(event.pointerId);
       },
-      onPointerMove(event: React.PointerEvent<HTMLElement>) {
+      onPointerMoveCapture(event: React.PointerEvent<HTMLElement>) {
         const previous = pointers.current.get(event.pointerId);
         if (!previous) return;
-        const next = { x: event.clientX, y: event.clientY };
+        const next = { x: event.clientX, y: event.clientY, canPan: previous.canPan };
         const other = [...pointers.current].find(([id]) => id !== event.pointerId)?.[1];
         if (other) {
           const before = Math.hypot(previous.x - other.x, previous.y - other.y);
@@ -133,20 +146,37 @@ export function useFloorViewport(width: number, height: number) {
               y: (next.y + other.y) / 2 - box.top,
             });
           }
-        } else {
+        } else if (previous.canPan && !pinched.current) {
           event.currentTarget.scrollLeft -= next.x - previous.x;
           event.currentTarget.scrollTop -= next.y - previous.y;
         }
         pointers.current.set(event.pointerId, next);
+        if (pinched.current) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       },
-      onPointerUp(event: React.PointerEvent<HTMLElement>) {
+      onPointerUpCapture(event: React.PointerEvent<HTMLElement>) {
         pointers.current.delete(event.pointerId);
+        if (pinched.current) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       },
-      onPointerCancel(event: React.PointerEvent<HTMLElement>) {
+      onPointerCancelCapture(event: React.PointerEvent<HTMLElement>) {
         pointers.current.delete(event.pointerId);
+        if (pinched.current) event.stopPropagation();
       },
       onLostPointerCapture(event: React.PointerEvent<HTMLElement>) {
-        pointers.current.delete(event.pointerId);
+        if (event.target === event.currentTarget) pointers.current.delete(event.pointerId);
+      },
+      onClickCapture(event: React.MouseEvent<HTMLElement>) {
+        // Keep suppressing the gesture's synthetic click until the next pointer down.
+        // Keyboard activation has detail 0 and remains available.
+        if (pinched.current && event.detail > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       },
     },
   };

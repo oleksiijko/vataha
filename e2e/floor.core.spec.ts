@@ -1,12 +1,21 @@
-import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import {
+  type APIRequestContext,
+  expect,
+  type Locator,
+  type Page,
+  test,
+  type WebSocketRoute,
+} from "@playwright/test";
 import {
   type Agent,
   agentSchema,
   type Flow,
+  flowRunSchema,
   flowSchema,
   type Project,
   projectSchema,
   roomWithMembersSchema,
+  serverFrameSchema,
   taskSchema,
 } from "../src/shared/contracts";
 import { core, shoot } from "./crew";
@@ -199,6 +208,7 @@ test("quiet work stops pulsing after 60 seconds, and messages use real room ment
   await expect(page.locator('[data-slot="hover-card-content"]')).toContainText("quiet for 1m");
   await shoot(page, "quiet", undefined, () => dot(page, sender).hover());
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.clock.setSystemTime(new Date());
   const member = room.members.find((member) => member.taskId === b.id);
   await core(request).call("POST", `/api/rooms/${room.id}/messages`, {
     text: `@${member?.handle} another check`,
@@ -454,8 +464,11 @@ test("a stale drop and connection return 409, reload, and never overwrite a newe
     expectedRevision: newer.revision,
   });
   await dialog.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: /Changed twice/ })).toBeVisible();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("combobox", { name: "Room" })).toContainText("Review");
+  await expect(
+    page.getByRole("heading", { name: /Changed twice/, includeHidden: true }),
+  ).toBeVisible();
   expect((await currentFlow(request, flow)).graph.edges).toHaveLength(0);
 });
 
@@ -513,6 +526,8 @@ test("empty, loading and error states recover; Board remembers the Floor", async
   await page.getByRole("button", { name: "New task", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "New task" })).toBeVisible();
   await page.keyboard.press("Escape");
+  await page.getByRole("radio", { name: "Board", exact: true }).click();
+  await page.getByRole("radio", { name: "Floor", exact: true }).click();
   await page.goto("/board");
   await expect(page).toHaveURL(/\/floor$/);
   await page.getByRole("radio", { name: "Board", exact: true }).click();
@@ -677,4 +692,339 @@ test("50 agents in 10 rooms stay reachable at 390 px and do not regress frame ti
     await page.locator("[data-floor-dot] a").first().scrollIntoViewIfNeeded();
     await page.mouse.move(12, 400);
   });
+});
+
+test("review 1: a flow waiting for approval appears beside You and opens its run", async ({
+  page,
+  request,
+}) => {
+  const scope = await project(request);
+  const flow = flowSchema.parse(
+    await core(request).call("POST", "/api/flows", {
+      name: `Approval ${core(request).unique()}`,
+      graph: {
+        blocks: [
+          {
+            id: "approval",
+            name: "Approval",
+            type: "gate",
+            prompt: "Ship this?",
+            position: { x: 0, y: 0 },
+          },
+        ],
+        edges: [],
+        startBlockId: "approval",
+        maxSteps: 20,
+      },
+    }),
+  );
+  const run = flowRunSchema.parse(
+    await core(request).call("POST", `/api/flows/${flow.id}/run`, {
+      projectId: scope.id,
+      goal: "Wait for approval",
+    }),
+  );
+  await core(request).status(run.taskId, "needs_you");
+  await visit(page, scope);
+  await expect(page.getByText("Nobody is working", { exact: true })).toHaveCount(0);
+  await expect(page.locator("[data-floor-dot]")).toHaveCount(0);
+  const attention = page.getByRole("list", { name: "Flows needing you" });
+  await expect(attention).toContainText("Ship this?");
+  await expect(attention).toContainText("Waiting for approval");
+  const link = attention.getByRole("link");
+  await expect(link).toHaveAttribute("href", `/flow-runs/${run.id}`);
+  await shoot(page, "flow-attention");
+  await link.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`/flow-runs/${run.id}$`));
+  await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+});
+
+test("review 2: a 409 preserves the connection draft for an explicit retry", async ({
+  page,
+  request,
+}) => {
+  const { flow } = await flowFixture(request);
+  await visit(page, await project(request), `/floor?flow=${flow.id}`);
+  await page.getByRole("button", { name: "Connect from Build" }).focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Connect from Build" });
+  await dialog.getByRole("combobox", { name: "Room" }).click();
+  await page.getByRole("option", { name: "Review", exact: true }).click();
+  await dialog.getByLabel("Way on").fill("checks passed after security audit");
+  await core(request).call("PATCH", `/api/flows/${flow.id}`, {
+    expectedRevision: flow.revision,
+    name: "Renamed elsewhere",
+  });
+  const response = page.waitForResponse(
+    (r) => r.request().method() === "PATCH" && r.url().endsWith(`/api/flows/${flow.id}`),
+  );
+  await dialog.getByRole("button", { name: "Connect", exact: true }).click();
+  expect((await response).status()).toBe(409);
+  await expect(
+    page.getByRole("heading", { name: /Renamed elsewhere/, includeHidden: true }),
+  ).toBeVisible();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("combobox", { name: "Room" })).toContainText("Review");
+  await expect(dialog.getByLabel("Way on")).toHaveValue("checks passed after security audit");
+  expect((await currentFlow(request, flow)).graph.edges).toHaveLength(0);
+  await shoot(page, "connection-draft-conflict");
+  const retry = page.waitForRequest(
+    (r) => r.method() === "PATCH" && r.url().endsWith(`/api/flows/${flow.id}`),
+  );
+  await dialog.getByRole("button", { name: "Connect", exact: true }).click();
+  expect((await retry).postDataJSON()).toMatchObject({ expectedRevision: flow.revision + 1 });
+  await expect(dialog).toHaveCount(0);
+  const saved = await currentFlow(request, flow);
+  expect(saved.name).toBe("Renamed elsewhere");
+  expect(saved.graph.edges).toMatchObject([
+    { from: "build", to: "review", label: "checks passed after security audit" },
+  ]);
+});
+
+test("review 3: connections expose source, destination and label on hover and focus", async ({
+  page,
+  request,
+}) => {
+  const { flow } = await flowFixture(request);
+  await core(request).call("PATCH", `/api/flows/${flow.id}`, {
+    expectedRevision: flow.revision,
+    graph: {
+      ...flow.graph,
+      edges: [{ id: "build-review", from: "build", to: "review", label: "security approved" }],
+    },
+  });
+  await visit(page, await project(request), `/floor?flow=${flow.id}`);
+  const connections = page.getByRole("list", { name: "Connections", exact: true });
+  await expect(connections).toBeVisible();
+  expect(await connections.ariaSnapshot()).toContain("Build → Review: security approved");
+  const edge = connections.getByRole("link", { name: "Build → Review: security approved" });
+  await edge.hover();
+  await expect(page.getByRole("tooltip")).toContainText("Build → Review: security approved");
+  await page.mouse.move(0, 0);
+  await edge.focus();
+  await expect(page.getByRole("tooltip")).toContainText("security approved");
+  await shoot(page, "connection-focus", undefined, () => edge.focus());
+});
+
+test("review 4: pinch starting on desks zooms without opening a task", async ({
+  page,
+  request,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "Native two-contact input uses Chromium CDP");
+  const scope = await project(request);
+  const a = await agent(request, "Touch A");
+  const b = await agent(request, "Touch B");
+  await task(request, scope, a, "Touch A");
+  await task(request, scope, b, "Touch B");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await visit(page, scope);
+  const first = await dot(page, a).boundingBox();
+  const second = await dot(page, b).boundingBox();
+  if (!first || !second) throw new Error("Missing desk bounds");
+  const points = [first, second]
+    .sort((a, b) => a.x - b.x)
+    .map((box, id) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2, id: id + 1 }));
+  const zoom = page.getByRole("status", { name: "Zoom" });
+  const before = Number.parseFloat((await zoom.textContent()) ?? "");
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points });
+    for (let step = 1; step <= 4; step++)
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: points.map((point, index) => ({
+          ...point,
+          x: point.x + (index ? 1 : -1) * step * 6,
+        })),
+      });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect
+      .poll(async () => Number.parseFloat((await zoom.textContent()) ?? ""))
+      .toBeGreaterThan(before);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/floor$/);
+    // A new tap still works after the pinch's synthetic activation was suppressed.
+    const target = await dot(page, a).boundingBox();
+    if (!target) throw new Error("Missing desk after zoom");
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: target.x + target.width / 2, y: target.y + target.height / 2, id: 1 }],
+    });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(page.getByRole("dialog", { name: "Task chat" })).toBeVisible();
+  } finally {
+    await cdp.detach();
+  }
+});
+
+test("review 5: the run Floor keeps its snapshot and follows live block states", async ({
+  page,
+  request,
+}) => {
+  const scope = await project(request);
+  const { flow } = await flowFixture(request);
+  const frozen = flowSchema.parse(
+    await core(request).call("PATCH", `/api/flows/${flow.id}`, {
+      expectedRevision: flow.revision,
+      graph: {
+        ...flow.graph,
+        blocks: [
+          {
+            id: "build",
+            name: "Snapshot approval",
+            type: "gate",
+            prompt: "Release this snapshot?",
+            position: { x: 0, y: 0 },
+          },
+          { ...flow.graph.blocks[1], instructions: "delay: 120000\nreply: Ready" },
+        ],
+        edges: [{ id: "next", from: "build", to: "review", label: "approved" }],
+      },
+    }),
+  );
+  const run = flowRunSchema.parse(
+    await core(request).call("POST", `/api/flows/${flow.id}/run`, {
+      projectId: scope.id,
+      goal: "Frozen graph",
+    }),
+  );
+  await core(request).status(run.taskId, "needs_you");
+  await core(request).call("PATCH", `/api/flows/${flow.id}`, {
+    expectedRevision: frozen.revision,
+    graph: {
+      ...frozen.graph,
+      blocks: frozen.graph.blocks.map((b) => ({ ...b, name: `Edited ${b.name}` })),
+    },
+  });
+  await page.addInitScript((id) => localStorage.setItem("vataha.project", id), scope.id);
+  await openApp(page, `/flow-runs/${run.id}`, { sample: false });
+  const switchLink = page
+    .getByRole("group", { name: "Flow view" })
+    .getByRole("link", { name: "Floor", exact: true });
+  await expect(switchLink).toHaveAttribute("href", `/floor?run=${run.id}`);
+  await switchLink.click();
+  await expect(page.getByRole("heading", { name: "Snapshot approval", exact: true })).toBeVisible();
+  await expect(page.getByText("Edited Snapshot approval", { exact: true })).toHaveCount(0);
+  const approval = page.locator('[data-floor-room="build"]');
+  await expect(approval).toContainText("Waiting for approval");
+  await expect(page.getByRole("button", { name: /Connect from|Place |Arrange|^Run$/ })).toHaveCount(
+    0,
+  );
+  await shoot(page, "run-floor-waiting");
+  const view = await core(request).call<{ run: { revision: number } }>(
+    "GET",
+    `/api/flow-runs/${run.id}`,
+  );
+  await core(request).call("POST", `/api/flow-runs/${run.id}/approve`, {
+    expectedRevision: view.run.revision,
+  });
+  await core(request).status(run.taskId, "working");
+  await expect(page.locator('[data-floor-room="review"]')).toContainText("Working");
+  await expect(approval).toContainText("Done");
+  await expect(page.locator('[data-floor-room="review"] [data-task-card]')).toHaveCount(1);
+  await shoot(page, "run-floor-working");
+  const current = await core(request).call<{ run: { revision: number } }>(
+    "GET",
+    `/api/flow-runs/${run.id}`,
+  );
+  await core(request).call("POST", `/api/flow-runs/${run.id}/stop`, {
+    expectedRevision: current.run.revision,
+  });
+  await expect(page.locator('[data-floor-room="review"]')).toContainText("Stopped");
+  await expect(page.getByRole("link", { name: "Canvas", exact: true })).toHaveAttribute(
+    "href",
+    `/flow-runs/${run.id}`,
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("button", { name: "Fit the plan" })).toBeVisible();
+});
+
+test("review 6: only explicit view choices persist and project switches restore their preference", async ({
+  page,
+  request,
+}) => {
+  const a = await project(request);
+  const b = await core(request).project();
+  await page.addInitScript(
+    ({ a, b }) => {
+      localStorage.setItem(`vataha.board-view.${a}`, "board");
+      localStorage.setItem(`vataha.board-view.${b}`, "board");
+    },
+    { a: a.id, b: b.id },
+  );
+  await visit(page, a);
+  expect(await page.evaluate((id) => localStorage.getItem(`vataha.board-view.${id}`), a.id)).toBe(
+    "board",
+  );
+  await page.getByRole("button", { name: `Project: ${a.name}`, exact: true }).click();
+  await page.getByRole("menuitemradio", { name: b.name, exact: true }).click();
+  await expect(page).toHaveURL(/\/board$/);
+  await page.getByRole("radio", { name: "Floor", exact: true }).click();
+  await expect(page).toHaveURL(/\/floor$/);
+  expect(await page.evaluate((id) => localStorage.getItem(`vataha.board-view.${id}`), b.id)).toBe(
+    "floor",
+  );
+  await page.getByRole("button", { name: `Project: ${b.name}`, exact: true }).click();
+  await page.getByRole("menuitemradio", { name: a.name, exact: true }).click();
+  await expect(page).toHaveURL(/\/board$/);
+  await page.getByRole("button", { name: `Project: ${a.name}`, exact: true }).click();
+  await page.getByRole("menuitemradio", { name: b.name, exact: true }).click();
+  await expect(page).toHaveURL(/\/floor$/);
+});
+
+test("review 7: replayed and delayed room frames use the original message lifetime", async ({
+  page,
+  request,
+}) => {
+  const scope = await project(request);
+  const a = await agent(request, "Message sender");
+  const b = await agent(request, "Message target");
+  const first = await task(request, scope, a, "Sender");
+  const second = await task(request, scope, b, "Target");
+  const room = roomWithMembersSchema.parse(
+    await core(request).call("POST", "/api/rooms", {
+      name: "Message lifetime",
+      taskIds: [first.id, second.id],
+    }),
+  );
+  let socket: WebSocketRoute | undefined;
+  let saved: string | undefined;
+  let hold = false;
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    socket = ws;
+    const server = ws.connectToServer();
+    server.onMessage((data) => {
+      const frame = serverFrameSchema.parse(JSON.parse(String(data)));
+      if (frame.t === "room.message") {
+        saved = String(data);
+        if (hold) return;
+      }
+      ws.send(data);
+    });
+  });
+  await visit(page, scope);
+  const handle = room.members.find((member) => member.taskId === second.id)?.handle;
+  await core(request).call("POST", `/api/rooms/${room.id}/messages`, {
+    text: `@${handle} inspect this`,
+  });
+  await expect(page.getByTestId("floor-message")).toHaveCount(1);
+  await expect(page.getByTestId("floor-message")).toHaveCount(0, { timeout: 3000 });
+  if (!socket || !saved) throw new Error("No captured message");
+  socket.send(saved);
+  await page.waitForTimeout(100);
+  expect(await page.getByTestId("floor-message").count()).toBe(0);
+  hold = true;
+  saved = undefined;
+  await core(request).call("POST", `/api/rooms/${room.id}/messages`, {
+    text: `@${handle} delayed delivery`,
+  });
+  await expect.poll(() => saved !== undefined).toBe(true);
+  await page.waitForTimeout(1250);
+  if (!saved) throw new Error("No delayed message");
+  socket.send(saved);
+  await expect(page.getByTestId("floor-message")).toHaveCount(1);
+  await expect(page.getByTestId("floor-message")).toHaveCount(0, { timeout: 1000 });
 });

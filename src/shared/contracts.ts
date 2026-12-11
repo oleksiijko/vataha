@@ -1696,6 +1696,7 @@ export type FlowRunView = z.infer<typeof flowRunViewSchema>;
 /** Saved run history, newest first; before is the last run id of the preceding page. */
 export const flowRunListQuerySchema = z.object({
   flowId: idSchema.optional(),
+  taskId: idSchema.optional(),
   before: idSchema.optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });

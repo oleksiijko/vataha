@@ -1,8 +1,8 @@
 import type { Task } from "@shared/contracts";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { openNewTask } from "@/app/dialog-store";
-import { BoardFloorSwitch, rememberBoardView } from "@/features/board/BoardFloorSwitch";
+import { BoardFloorSwitch } from "@/features/board/BoardFloorSwitch";
 import { DeleteTaskDialog } from "@/features/board/task-actions";
 import { TaskChatSheet } from "@/features/flow-run/TaskChatSheet";
 import { useCurrentProject } from "@/lib/current-project";
@@ -19,6 +19,7 @@ import { ArrangeFloor } from "./ArrangeFloor";
 import { FloorPlan } from "./FloorPlan";
 import { useFloorMessages } from "./floor-messages";
 import { liveLayout } from "./floor-model";
+import { RunFloor } from "./RunFloor";
 
 export function FloorPage() {
   const state = useStateQuery();
@@ -26,6 +27,7 @@ export function FloorPage() {
   const advisor = useAdvisor(project?.id, 7);
   const [params] = useSearchParams();
   const flowId = params.get("flow");
+  const runId = params.get("run");
   const flow = state.data?.flows.find((entry) => entry.id === flowId);
   const messages = useFloorMessages();
   const now = useNow(1_000);
@@ -55,9 +57,6 @@ export function FloorPage() {
   );
   const openTask = (task: Task, from: HTMLElement | null) => setOpened({ id: task.id, from });
   const deleteTask = (task: Task, from: HTMLElement | null) => setDeleting({ task, from });
-  useEffect(() => {
-    if (project && !flowId) rememberBoardView(project.id, "floor");
-  }, [project, flowId]);
   const header = (
     <PageHeader
       className="px-3 sm:px-6"
@@ -94,6 +93,18 @@ export function FloorPage() {
         />
       </>
     );
+  } else if (runId && state.data) {
+    content = (
+      <RunFloor
+        runId={runId}
+        state={state.data}
+        messages={messages}
+        now={now}
+        onOpen={openTask}
+        onDelete={deleteTask}
+        tips={advisor.data?.tips ?? []}
+      />
+    );
   } else if (flowId && flow && state.data) {
     content = (
       <ArrangeFloor
@@ -124,7 +135,9 @@ export function FloorPage() {
     content = (
       <>
         {header}
-        {layout.rooms.length === 0 && layout.review.length === 0 ? (
+        {layout.rooms.length === 0 &&
+        layout.review.length === 0 &&
+        layout.attention.length === 0 ? (
           <EmptyState
             headline="Nobody is working"
             actions={[

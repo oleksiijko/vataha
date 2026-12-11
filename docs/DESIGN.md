@@ -294,10 +294,10 @@ As built (ui-board), and why it differs:
 - The filter for an agent that no longer has tasks here resets to All agents;
   the agent picker stays while a filter is set.
 - The hover card shows the branch row only when the task has a branch.
-- Board and Floor now share `TaskSurface`. Its hover card opens below its
-  trigger with viewport collision padding so it remains readable at 390 px;
-  it includes the live/quiet line, and opening a menu or task closes it. The
-  title switch remembers the selected view per project.
+- Board and Floor share `TaskSurface`. The Board hover retains its prompt and
+  facts, opening to the right. Floor opts into a live/quiet line, bottom placement
+  and viewport collision padding for 390 px. Opening a menu or task closes it.
+  The title switch remembers explicit selections per project.
 - While the state loads: five column placeholders, and the project switcher
   is a placeholder too (never "No project").
 - A card that moves (Mark done) keeps focus; one that leaves hands it to the
@@ -656,7 +656,9 @@ are in `.crew/shots/flows-ui/`.
 ### Floor
 
 - Reached from the board's title switch and from a flow. The sidebar collapses
-  to its rail, as on the canvas.
+  to its rail, as on the canvas. Only choosing Board or Floor in the title
+  switch writes the project preference; changing project applies its own
+  preference. Direct links never change it.
 - **Look.** A flat plan seen from above on `background`. No perspective, no
   illustration, no characters. A room is a `surface` rectangle (radius 12,
   1 px border) with its name in `label` type at the top left. A desk is a
@@ -672,7 +674,8 @@ are in `.crew/shots/flows-ui/`.
   nothing.
 - **Messages.** A room message draws a 1 px line from the sender to each
   mentioned agent for two seconds. With reduced motion the line appears and
-  disappears without animation.
+  disappears without animation. The lifetime starts at the message timestamp;
+  duplicate or replayed frames never restart it.
 - **Tips.** A room, desk or agent the advisor has a tip about carries a 16 px
   warning marker at its top right. Hover shows the tip's sentence; click
   opens the tip. No other text is drawn on the plan.
@@ -683,6 +686,7 @@ are in `.crew/shots/flows-ui/`.
   12 px handle on its edge, shown on hover) to another room to connect them.
   The primary action stays Run.
 - Pinch or `⌘+` / `⌘−` zooms, dragging the background pans, `F` fits.
+  Two contacts start a pinch even on desks; its release never activates a desk.
 - Empty state: "Nobody is working" with "New task".
 - No scores, levels or decoration. Every mark on the plan is a state the core
   reported.
@@ -697,13 +701,21 @@ As built (floor-ui), and integration details:
   most urgent task: Needs you, Working, Review, To do, then Done. Review tasks
   also appear beside You; the count above three opens the complete list. This
   keeps every review task reachable without expanding the plan indefinitely.
+  Flow parents needing approval, a pick or recovery have labelled chips beside
+  You linking to their run; they never create an agent desk.
+- A run opens `/floor?run=<id>`: its frozen graph, live block states and run
+  status are read-only. Canvas and Open run return to the run controls. The saved
+  flow remains editable at `/floor?flow=<id>`.
 - Arrange packs rooms without overlap, ordered by the blocks' saved positions.
   It preserves those positions when assigning an agent or adding a connection;
   it does not move the canvas's rooms. The tray and doors also open keyboard
   choosers. Debate assignment asks for Author or Critic, and a control block's
-  connection asks for its named way on.
-- A stale Arrange write closes its chooser, explains that the move was not
-  saved, and reloads the latest flow. There is no retained or optimistic edit.
+  connection asks for its named way on. Existing connections form an accessible
+  list naming source, destination and label; their direction markers expose the
+  full label on hover and keyboard focus.
+- A stale Arrange write keeps its chooser and destination, role and label,
+  explains that the edit was not saved, and reloads the latest flow. Retrying
+  requires an explicit submit against that revision; there is no optimistic edit.
   Failed writes remain visible and can be deliberately retried. Run stays the
   primary action and uses the real run route.
 - Agent and task tip targets are supported, including both tasks in a file

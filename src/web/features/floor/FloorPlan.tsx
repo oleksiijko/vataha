@@ -1,12 +1,18 @@
 import type { Agent, FlowGraph, Project, RoomMessage, Task, Tip } from "@shared/contracts";
-import { Flag, Layers2, Maximize, Minus, Plus, TriangleAlert } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowRight, Flag, Layers2, Maximize, Minus, Plus, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { TaskSurface } from "@/features/board/TaskCard";
+import { api } from "@/lib/api";
+import { describeFailure } from "@/lib/failure";
 import { cn } from "@/lib/utils";
+import { Button } from "@/ui/button";
+import { FailureMessage } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
 import { Truncated } from "@/ui/layout";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
+import { statusLabel } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import {
   DESK_CELL,
@@ -28,6 +34,7 @@ interface FloorPlanProps {
   onOpen: (task: Task, from: HTMLElement | null) => void;
   onDelete: (task: Task, from: HTMLElement | null) => void;
   graph?: FlowGraph;
+  roomStatus?: (room: FloorRoom) => ReactNode;
   roomDoor?: (room: FloorRoom) => ReactNode;
   onArrangeAgent?: (agent: Agent, room: FloorRoom) => void;
 }
@@ -42,6 +49,7 @@ export function FloorPlan({
   onDelete,
   graph,
   roomDoor,
+  roomStatus,
   onArrangeAgent,
 }: FloorPlanProps) {
   const { viewport, zoom, fit, zoomIn, zoomOut, pan } = useFloorViewport(
@@ -117,13 +125,20 @@ export function FloorPlan({
                     style={{ left: room.x, top: room.y, width: room.width, height: room.height }}
                   >
                     <h2
+                      id={`floor-room-${room.id}`}
+                      tabIndex={-1}
                       className={cn(
-                        "absolute top-[16px] right-[40px] left-[24px] text-label text-muted-foreground",
+                        "absolute top-[16px] right-[40px] left-[24px] text-label text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring",
                         room.open && "sr-only",
                       )}
                     >
                       <Truncated>{room.name}</Truncated>
                     </h2>
+                    {roomStatus && (
+                      <div className="absolute top-[36px] right-[24px] left-[24px] text-meta text-muted-foreground">
+                        {roomStatus(room)}
+                      </div>
+                    )}
                     {tip && <TipMarker tip={tip} />}
                     <ul aria-label={`${room.name} agents`}>
                       {room.desks.map((desk) => (
@@ -184,6 +199,45 @@ export function FloorPlan({
                 )),
               )}
             </svg>
+            {graph && graph.edges.length > 0 && (
+              <ul aria-label="Connections" className="pointer-events-none absolute inset-0">
+                {graph.edges.map((edge) => {
+                  const from = layout.rooms.find((room) => room.id === edge.from);
+                  const to = layout.rooms.find((room) => room.id === edge.to);
+                  if (!from || !to) return null;
+                  const x = from.x + from.width;
+                  const y = from.y + from.height / 2;
+                  const targetY = to.y + to.height / 2;
+                  const label = `${from.name} → ${to.name}${edge.label ? `: ${edge.label}` : ""}`;
+                  return (
+                    <li
+                      key={edge.id}
+                      className="absolute"
+                      style={{ left: (x + to.x) / 2 - 12, top: (y + targetY) / 2 - 12 }}
+                    >
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <a
+                            href={`#${encodeURIComponent(`floor-room-${to.id}`)}`}
+                            aria-label={label}
+                            className="pointer-events-auto flex size-[24px] items-center justify-center rounded-sm bg-background text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+                          >
+                            <ArrowRight
+                              aria-hidden
+                              className="size-[14px]"
+                              style={{
+                                transform: `rotate(${Math.atan2(targetY - y, to.x - x)}rad)`,
+                              }}
+                            />
+                          </a>
+                        </TooltipTrigger>
+                        <TooltipContent className="max-w-72 break-words">{label}</TooltipContent>
+                      </Tooltip>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
             <div
               className="absolute flex w-[64px] flex-col items-center gap-2 text-meta"
               style={{ left: layout.you.x - 32, top: layout.you.y - 8 }}
@@ -191,6 +245,19 @@ export function FloorPlan({
               <span className="size-[16px] rounded-full bg-brand" aria-hidden />
               <span>You</span>
             </div>
+            {layout.attention.length > 0 && (
+              <ul
+                aria-label="Flows needing you"
+                className="absolute grid max-h-[144px] w-[224px] gap-1 overflow-auto"
+                style={{ left: layout.you.x - 272, top: layout.you.y - 16 }}
+              >
+                {layout.attention.map((task) => (
+                  <li key={task.id}>
+                    <FlowAttention task={task} />
+                  </li>
+                ))}
+              </ul>
+            )}
             {layout.review.length > 0 && (
               <div
                 className="absolute w-[224px]"
@@ -236,6 +303,8 @@ export function FloorPlan({
                   {layout.review.slice(0, 3).map((task) => (
                     <li key={task.id} data-focus-row={`review-${task.id}`}>
                       <TaskSurface
+                        hoverSide="bottom"
+                        showActivity
                         task={task}
                         {...taskProps}
                         showActions={false}
@@ -361,6 +430,8 @@ function FloorAgent({
     >
       {state.task ? (
         <TaskSurface
+          hoverSide="bottom"
+          showActivity
           task={state.task}
           project={project}
           onOpen={onOpen}
@@ -405,5 +476,37 @@ function TipMarker({ tip }: { tip: Tip }) {
       </TooltipTrigger>
       <TooltipContent className="max-w-72">{tip.title}</TooltipContent>
     </Tooltip>
+  );
+}
+
+function FlowAttention({ task }: { task: Task }) {
+  const query = useQuery({
+    queryKey: ["flow-runs", "task", task.id],
+    queryFn: ({ signal }) => api.flowRuns.list({ taskId: task.id }, signal),
+    refetchOnMount: "always",
+  });
+  const run = query.data?.runs[0];
+  return (
+    <div className="rounded-sm border border-warning bg-surface px-2 py-1 text-meta">
+      <span className="flex items-center gap-1 text-warning-foreground">
+        <Flag className="size-3 shrink-0" />
+        {statusLabel(task.status, task.attention)}
+      </span>
+      {run ? (
+        <Link to={`/flow-runs/${run.id}`} className="block rounded-sm hover:bg-accent">
+          <Truncated>{task.title}</Truncated>
+          <Truncated className="text-muted-foreground">{task.attention?.detail}</Truncated>
+        </Link>
+      ) : query.error ? (
+        <>
+          <FailureMessage failure={describeFailure(query.error)} />
+          <Button variant="ghost" size="sm" onClick={() => void query.refetch()}>
+            Try again
+          </Button>
+        </>
+      ) : (
+        <span role="status">{query.isPending ? "Loading run…" : "Run not found"}</span>
+      )}
+    </div>
   );
 }
