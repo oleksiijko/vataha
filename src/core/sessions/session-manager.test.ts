@@ -121,6 +121,48 @@ async function promptTurn(h: Harness, sessionId: string, text: string): Promise<
 }
 
 describe("SessionManager", () => {
+  test("boot recovery does not question a dispatch already running in this core", async () => {
+    const h = setup();
+    const session = h.create();
+    await h.sessions.prompt(session.id, { text: "delay: 10000", origin: "user" });
+    await until(() => h.db.query("SELECT id FROM session_prompts WHERE state='sending'").get());
+    expect(h.sessions.recoverDispatches()).toEqual([]);
+    expect(ofKind(h.items(session.id), "question")).toEqual([]);
+    await h.sessions.cancel(session.id);
+  });
+
+  test("shutdown retains a prepared prompt that never reached the engine", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      preambleContext: async () => {
+        entered.resolve();
+        await gate.promise;
+        return null;
+      },
+    });
+    const session = h.create({ preamble: "Instructions" });
+    await h.sessions.prompt(session.id, {
+      text: "reply: retained input",
+      shown: null,
+      origin: "landing",
+    });
+    await entered.promise;
+    const stopped = h.sessions.stopAll();
+    gate.resolve();
+    await stopped;
+    expect(h.sessions.queuedTexts(session.id)).toEqual(["reply: retained input"]);
+    expect(ofKind(h.items(session.id), "agent_message")).toEqual([]);
+    const restarted = await h.restart();
+    expect(restarted.recoverDispatches()).toEqual([]);
+    expect(restarted.release(session.id)).toBe(true);
+    await until(() => !restarted.isBusy(session.id));
+    expect(ofKind(h.items(session.id), "agent_message").map((item) => item.text)).toEqual([
+      "retained input",
+    ]);
+    expect(h.db.query("SELECT id FROM session_prompts").all()).toEqual([]);
+  });
+
   for (const shown of ["Only the user's message", null]) {
     test(`a gated ${shown === null ? "hidden" : "displayed"} prompt keeps its input and display across restart`, async () => {
       const gate = Promise.withResolvers<void>();
@@ -633,6 +675,10 @@ describe("SessionManager", () => {
 
     expect((await promptTurn(h, session.id, "reply: before\ncrash")).status).toBe("failed");
     expect(ofKind(h.items(session.id), "notice").at(-1)?.text).toContain("exited with code 3");
+    const uncertain = ofKind(h.items(session.id), "question").at(-1);
+    if (!uncertain) throw new Error("The unacknowledged input needs a resend decision");
+    expect(h.sessions.queuedTexts(session.id)).toEqual(["reply: before\ncrash"]);
+    h.sessions.answerQuestion(uncertain.requestId, "Discard message");
     // The next prompt starts the engine again.
     expect((await promptTurn(h, session.id, "reply: back")).status).toBe("completed");
 

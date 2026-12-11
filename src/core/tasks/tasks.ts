@@ -782,6 +782,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return session.id;
     });
     if (sessionId === null || signal.aborted) return;
+    if (sessions.release(sessionId)) return;
     await sessions.prompt(sessionId, {
       text: task.prompt,
       origin: task.flowBlockId ? "flow" : "user",
@@ -790,6 +791,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   }
 
   async function continueSession(sessionId: string, signal: AbortSignal): Promise<void> {
+    if (sessions.release(sessionId)) return;
     await sessions.prompt(sessionId, { text: CONTINUE_PROMPT, origin: "user" });
     if (signal.aborted) await sessions.cancel(sessionId);
   }
@@ -1182,8 +1184,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const next = firstPending(live);
     if (next) write(taskId, { status: "needs_you", attention: next });
     else if (sessions.isBusy(item.sessionId)) write(taskId, { status: "working", attention: null });
-    // Nothing runs: Stop withdrew a question the agent had stopped waiting for.
-    else if (item.status === "cancelled") finalize(taskId);
+    // A withdrawn question or a discarded uncertain dispatch can leave no turn to finish.
+    else finalize(taskId);
   }
 
   function onRoom(room: Room & { members: { taskId: string }[] }) {

@@ -44,8 +44,10 @@
  * fake-small and fake-large and the modes default and plan. Environment:
  * VATAHA_FAKE_NO_HTTP_MCP=1 declares no HTTP MCP support (so the core uses the stdio shim);
  * VATAHA_FAKE_NO_LOAD=1 declares no session loading. Loading replays one history message.
+ * VATAHA_FAKE_PROMPT_LOG records received text blocks for process-crash tests.
  * Only protocol messages go to stdout; diagnostics go to stderr.
  */
+import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -54,6 +56,7 @@ import {
   StdioClientTransport,
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { z } from "zod";
 import { runGitScript } from "./git-script";
 
 const VERSION = "vataha-fake-engine 1.0.0";
@@ -553,6 +556,12 @@ function main(): void {
       return { configOptions: configOptions(session) };
     })
     .onRequest("session/prompt", async ({ params, client }) => {
+      const receipt = z.string().min(1).optional().parse(process.env.VATAHA_FAKE_PROMPT_LOG);
+      if (receipt)
+        appendFileSync(
+          receipt,
+          `${JSON.stringify(params.prompt.flatMap((block) => (block.type === "text" ? [block.text] : [])))}\n`,
+        );
       const session = requireSession(params.sessionId);
       if (session.abort)
         throw acp.RequestError.invalidRequest(undefined, "A prompt is already running");

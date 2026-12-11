@@ -1,0 +1,83 @@
+// Fault fixture run in its own process by dispatch-recovery.test.ts.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { z } from "zod";
+import { createBus } from "../bus";
+import { openDatabase } from "../db/db";
+import { createEngineRegistry, fakeEngine } from "../engines/registry";
+import { createSessionManager } from "./session-manager";
+
+const [dataDir, repo, point] = z
+  .tuple([
+    z.string().min(1),
+    z.string().min(1),
+    z.enum(["before-launch", "launch-extras", "after-spawn", "after-send", "after-ack"]),
+  ])
+  .parse(process.argv.slice(2));
+const db = openDatabase(dataDir);
+const bus = createBus();
+const engines = createEngineRegistry({ db, bus, builtins: [fakeEngine()] });
+const gate = Promise.withResolvers<void>();
+function crash(): never {
+  writeFileSync(
+    join(dataDir, "checkpoint.json"),
+    JSON.stringify({
+      point,
+      queue: db.query("SELECT input FROM session_prompts ORDER BY id").all(),
+      turns: db.query("SELECT status FROM turns").all(),
+    }),
+  );
+  // A process exit leaves SQLite to recover its actual transaction/WAL state.
+  process.exit(77);
+}
+const manager = createSessionManager({
+  db,
+  bus,
+  engines,
+  dataDir,
+  beforeTurn: async () => {
+    await gate.promise;
+    if (point === "before-launch") crash();
+    return null;
+  },
+  launchExtras: () => {
+    if (point === "launch-extras") crash();
+    return { args: [], env: { VATAHA_FAKE_PROMPT_LOG: join(dataDir, "received.jsonl") } };
+  },
+  preambleContext: async () => {
+    if (point === "after-spawn") crash();
+    return null;
+  },
+});
+bus.on("item.upsert", ({ item }) => {
+  if (point === "after-send" && item.kind === "agent_message") crash();
+});
+bus.on("turn.updated", ({ turn }) => {
+  if (point === "after-ack" && turn.status === "completed") crash();
+});
+const session = manager.create({
+  kind: "task",
+  taskId: null,
+  engineId: "fake",
+  cwd: repo,
+  model: null,
+  engineMode: null,
+  autonomy: "free",
+  role: "crew",
+  preamble: "PERSISTED_INSTRUCTIONS",
+});
+writeFileSync(join(dataDir, "session-id"), session.id);
+await manager.prompt(session.id, {
+  text: "echo-prompt\nFIRST_HELD_INPUT",
+  shown: null,
+  origin: "user",
+});
+await manager.prompt(session.id, {
+  text: "echo-prompt\nSECOND_HELD_INPUT",
+  shown: null,
+  origin: "user",
+});
+gate.resolve();
+setTimeout(() => {
+  throw new Error(`The ${point} checkpoint was not reached`);
+}, 15_000);

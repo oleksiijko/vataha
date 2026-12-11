@@ -167,6 +167,17 @@ describe("migrations", () => {
       { text: "First", origin: "user" },
       { text: "Second", origin: "landing" },
     ]);
+    const dispatches = db
+      .query<{ dispatch_id: string; state: string; held: number }, []>(
+        "SELECT dispatch_id,state,held FROM session_prompts ORDER BY id",
+      )
+      .all();
+    expect(new Set(dispatches.map((entry) => entry.dispatch_id)).size).toBe(2);
+    for (const entry of dispatches) {
+      expect(entry.dispatch_id).toMatch(/^[a-f0-9]{12}$/);
+      expect(entry.state).toBe("queued");
+      expect(entry.held).toBe(1);
+    }
     expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 

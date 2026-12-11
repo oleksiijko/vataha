@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Session } from "@shared/contracts";
 import type { Server } from "bun";
 import { type Advisor, createAdvisor } from "./advisor/advisor";
 import { advisorRoutes } from "./advisor/routes";
@@ -209,6 +210,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     });
     const notes = createNoteService({ db, bus });
     let sessions: SessionManager;
+    let recoverSessionDispatches: (() => Session[]) | null = null;
     let pageItems: ItemPager;
     if (services.sessions) {
       sessions = services.sessions(ctx);
@@ -241,6 +243,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         },
       });
       sessions = manager;
+      recoverSessionDispatches = manager.recoverDispatches;
       pageItems = manager.pageItems;
     }
     const taskRuntime = createTaskService({
@@ -374,6 +377,23 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     const url = `http://127.0.0.1:${port}`;
     coreUrl = url;
     await assemblyService.recover();
+    for (const session of recoverSessionDispatches?.() ?? []) {
+      try {
+        if (session.taskId !== null) {
+          const task = getTask(db, session.taskId);
+          const resumed =
+            task?.status === "todo"
+              ? taskRuntime.begin(session.taskId)
+              : taskRuntime.beginResume(session.taskId);
+          await resumed.done;
+        } else sessions.release(session.id);
+      } catch (error) {
+        sessions.addNotice(session.id, {
+          level: "error",
+          text: `The unsent message could not resume. Continue when the problem is fixed: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+    }
     // Tasks that waited for a slot when the core stopped start now, in their order.
     taskRuntime.releaseSlots();
     return {

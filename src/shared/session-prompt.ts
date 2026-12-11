@@ -16,3 +16,17 @@ export const sessionPromptSchema = z
   })
   .strict();
 export type PromptInput = z.infer<typeof sessionPromptSchema>;
+
+/** Internal dispatch journal; parsed after decoding the database's JSON columns. */
+export const sessionDispatchSchema = z.object({
+  id: z.number().int().positive(),
+  dispatchId: idSchema,
+  itemId: idSchema.nullable(),
+  input: sessionPromptSchema,
+  state: z.enum(["queued", "prepared", "sending"]),
+  held: z.boolean(),
+  turnId: idSchema.nullable(),
+  lead: z.string().nullable(),
+  texts: z.array(z.string()).min(1).nullable(),
+  questionId: idSchema.nullable(),
+});

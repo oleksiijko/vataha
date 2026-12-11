@@ -513,9 +513,13 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
   test("the preamble goes first until the CLI has a session to continue", async () => {
     const h = setup(adapter);
     const session = h.create({ preamble: "You are a test." });
-    // Refused before the CLI started a session: nothing of that turn was kept.
+    // The CLI exited without a terminal protocol response; retain the input for a decision.
     expect((await h.turn(session.id, "refuse: no account")).status).toBe("failed");
     expect(h.engineSessionId(session.id)).toBeNull();
+    const uncertain = ofKind(h.items(session.id), "question").at(-1);
+    if (!uncertain) throw new Error("The unacknowledged input needs a resend decision");
+    expect(h.sessions.queuedTexts(session.id)).toEqual(["refuse: no account"]);
+    h.sessions.answerQuestion(uncertain.requestId, "Discard message");
     await h.turn(session.id, "echo-prompt");
     expect(answers(h.items(session.id)).at(-1)).toBe("You are a test.\n\necho-prompt");
     expect(h.engineSessionId(session.id)).not.toBeNull();

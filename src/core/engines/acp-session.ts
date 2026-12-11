@@ -21,6 +21,7 @@ import {
 import type { McpServerSpec } from "../sessions/types";
 import { messageOf } from "./detect";
 import type { EngineSession } from "./engine-session";
+import { TurnFailedError } from "./turn-failure";
 
 /** Handshake requests (initialize, session/new, …) that take longer than this fail the turn. */
 export const HANDSHAKE_TIMEOUT_MS = 90_000;
@@ -603,6 +604,8 @@ export class AcpSession implements EngineSession {
         if (problem) throw new Error(problem);
       }
       if (error instanceof acp.RequestError) {
+        if (what === "the prompt")
+          throw new TurnFailedError(this.scrub(describeRequestError(error)), null, true);
         throw new Error(this.scrub(describeRequestError(error)));
       }
       throw error;
