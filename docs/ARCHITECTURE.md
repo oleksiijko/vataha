@@ -502,6 +502,13 @@ a driver change in Settings applies to sessions created after it.
 
 ### Fake engine
 
+`VATAHA_FAKE_ENGINE=1` registers only the bundled fake engines. It overrides
+injected built-in definitions and hides saved custom commands; adding a custom
+command is refused unless it is an exact alias of the bundled fake ACP script
+with no environment overrides. Real engine ids cannot be selected or resumed,
+even from tasks saved outside fake mode. Tests of real definitions inject
+detection/readiness functions; they never launch the real commands.
+
 `engines/exec/fake-cli.ts` plays each of the four command lines
 (`VATAHA_FAKE_CLI=codex|gemini|cursor|antigravity`; engines `fake-<adapter>`
 with `VATAHA_FAKE_ENGINE=1`), driven by the same kind of prompt markers.

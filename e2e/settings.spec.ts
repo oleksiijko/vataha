@@ -673,6 +673,10 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
   });
 
   test("an added engine shows its check even when the answer comes late", async ({ page }) => {
+    const fixture = (await coreGet<Engine[]>(page, "/api/engines")).find(
+      (engine) => engine.id === "fake",
+    );
+    if (!fixture) throw new Error("The core must register the fake engine.");
     await openApp(page, "/settings?section=engines", { sample: false });
     let release = () => {};
     const released = new Promise<void>((resolve) => {
@@ -686,13 +690,14 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
     await page.getByRole("button", { name: "Add engine" }).click();
     const dialog = page.getByRole("dialog", { name: "Add engine" });
     await dialog.getByLabel("Name", { exact: true }).fill("Late answer");
-    await dialog.getByLabel("Command", { exact: true }).fill("/nonexistent/late-answer-acp");
+    await dialog.getByLabel("Command", { exact: true }).fill(fixture.launch.command);
+    await dialog.getByLabel("Arguments").fill(fixture.launch.args.join("\n"));
     await dialog.getByRole("button", { name: "Add engine" }).click();
     const late = card(page, "Late answer");
-    await expect(late.getByTestId("engine-health")).toHaveText("Not installed");
+    await expect(late.getByTestId("engine-health")).toHaveText("Installed");
     release();
     await expect(dialog).toBeHidden();
-    await expect(late.getByTestId("engine-health")).toHaveText("Not installed");
+    await expect(late.getByTestId("engine-health")).toHaveText("Installed");
 
     await page.unroute("**/api/engines/custom");
     await late.getByRole("button", { name: "More for Late answer" }).click();

@@ -115,7 +115,7 @@ export interface ServiceContext {
 export interface CoreServices {
   /** Replaces the session manager; items are then paged straight from the database. */
   sessions?: (ctx: ServiceContext) => SessionManager;
-  /** The built-in engines; by default every supported engine (plus the fake one with VATAHA_FAKE_ENGINE=1). */
+  /** Built-in definitions. VATAHA_FAKE_ENGINE=1 overrides these with only the fake engines. */
   engines?: BuiltinEngine[];
   /**
    * Section 19: where export and import read and write flows. The flows service passes its
@@ -319,7 +319,7 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
         dataDir: config.dataDir,
         commandsLocked: projectConfig.commandsLocked,
       }),
-      ...agentRoutes({ db, bus }),
+      ...agentRoutes({ db, bus, engines }),
       ...settingsRoutes({ db }),
       ...taskRoutes({ db, tasks: taskRuntime, pageItems }),
       ...gitRoutes({ git }),

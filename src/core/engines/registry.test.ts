@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
-import type { BusEventFrame, EngineDefinition, EngineStatus } from "@shared/contracts";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  agentSchema,
+  type BusEventFrame,
+  type EngineDefinition,
+  type EngineStatus,
+  projectSchema,
+  taskSchema,
+} from "@shared/contracts";
 import { ENGINE_DETECT_CACHE_MS } from "@shared/limits";
 import { createBus } from "../bus";
 import { type Db, openDatabase } from "../db/db";
@@ -178,7 +186,14 @@ describe("engine registry", () => {
       "grok-build",
     ]);
     const ids = builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).map((e) => e.definition.id);
-    expect(ids).toContain("fake");
+    expect(ids).toEqual([
+      "fake",
+      "fake-codex",
+      "fake-gemini",
+      "fake-cursor",
+      "fake-antigravity",
+      "fake-two-drivers",
+    ]);
     // The fake engine with both drivers, so specs never switch a real engine's driver.
     const two = builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).find(
       (e) => e.definition.id === "fake-two-drivers",
@@ -318,6 +333,113 @@ describe("execReadiness", () => {
 
 describe("engine routes", () => {
   let core: TestCore;
+
+  test("fake mode refuses real engines, saved custom commands and stale task launches", async () => {
+    const previous = process.env.VATAHA_FAKE_ENGINE;
+    const dataDir = makeTempDir();
+    const projectDir = makeTempDir();
+    const marker = join(dataDir, "real-engine-launched");
+    const script = join(dataDir, "sentinel.ts");
+    writeFileSync(script, `await Bun.write(${JSON.stringify(marker)}, "launched");`);
+    const db = openDatabase(dataDir);
+    db.query("INSERT INTO settings (key, value) VALUES (?1, ?2)").run(
+      "engines.custom",
+      JSON.stringify([
+        { id: "saved-real", label: "Real", command: process.execPath, args: [script], env: {} },
+      ]),
+    );
+    db.close();
+    process.env.VATAHA_FAKE_ENGINE = "1";
+    let isolated: TestCore | undefined;
+    try {
+      isolated = await startTestCore({ dataDir }, { engines: builtinEngines({}) });
+      const response = await isolated.api("/api/engines/refresh", { method: "POST" });
+      const engines: { id: string }[] = await response.json();
+      expect(engines.map((engine) => engine.id)).toEqual(
+        builtinEngines({ VATAHA_FAKE_ENGINE: "1" }).map((entry) => entry.definition.id),
+      );
+      for (const engineId of ["claude-code", "codex", "saved-real"]) {
+        expect(
+          (await isolated.api(`/api/engines/refresh?engineId=${engineId}`, { method: "POST" }))
+            .status,
+        ).toBe(404);
+        expect(
+          (
+            await isolated.api("/api/agents", {
+              method: "POST",
+              body: JSON.stringify({ name: engineId, engineId }),
+            })
+          ).status,
+        ).toBe(400);
+      }
+      expect(
+        (
+          await isolated.api("/api/engines/custom", {
+            method: "POST",
+            body: JSON.stringify({
+              id: "new-real",
+              label: "Real",
+              command: process.execPath,
+              args: [script],
+            }),
+          })
+        ).status,
+      ).toBe(409);
+      const project = projectSchema.parse(
+        await (
+          await isolated.api("/api/projects", {
+            method: "POST",
+            body: JSON.stringify({ path: projectDir }),
+          })
+        ).json(),
+      );
+      const agent = agentSchema.parse(
+        await (
+          await isolated.api("/api/agents", {
+            method: "POST",
+            body: JSON.stringify({ name: "Old agent", engineId: "fake" }),
+          })
+        ).json(),
+      );
+      const task = taskSchema.parse(
+        await (
+          await isolated.api("/api/tasks", {
+            method: "POST",
+            body: JSON.stringify({
+              projectId: project.id,
+              agentId: agent.id,
+              prompt: "Reply",
+              isolation: "none",
+            }),
+          })
+        ).json(),
+      );
+      // Simulate a task retained from a previous launch outside fake mode.
+      isolated.db
+        .query("UPDATE agents SET engine_id = ?1 WHERE id = ?2")
+        .run("saved-real", agent.id);
+      const failure = Promise.withResolvers<void>();
+      const unlisten = isolated.bus.on("task.updated", ({ task: changed }) => {
+        if (changed.id === task.id && changed.status === "needs_you") failure.resolve();
+      });
+      try {
+        const started = await isolated.api(`/api/tasks/${task.id}/start`, { method: "POST" });
+        expect(started.ok).toBe(true);
+        await failure.promise;
+      } finally {
+        unlisten();
+      }
+      const items = await isolated.api(`/api/tasks/${task.id}/items`);
+      expect(await items.text()).toContain('The engine \\"saved-real\\" no longer exists');
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      if (isolated) await isolated.dispose();
+      else rmSync(dataDir, { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
+      if (previous === undefined) delete process.env.VATAHA_FAKE_ENGINE;
+      else process.env.VATAHA_FAKE_ENGINE = previous;
+    }
+  });
 
   test("a new engine's arguments are checked as commands; a saved one still loads", async () => {
     const zwsp = "--a\u200bcp";

@@ -100,6 +100,9 @@ function capabilitiesOf(definition: EngineDefinition, driver: EngineDriver): Dri
 export function builtinEngines(
   env: Record<string, string | undefined> = process.env,
 ): BuiltinEngine[] {
+  if (env.VATAHA_FAKE_ENGINE === "1") {
+    return [fakeEngine(), ...EXEC_ADAPTER_IDS.map(fakeExecEngine), fakeTwoDriverEngine()];
+  }
   const claude = resolveExecutable("claude", env);
   const engines: BuiltinEngine[] = [
     {
@@ -206,13 +209,6 @@ export function builtinEngines(
       experimental: true,
     },
   ];
-  if (env.VATAHA_FAKE_ENGINE === "1") {
-    engines.push(
-      fakeEngine(),
-      ...EXEC_ADAPTER_IDS.map((adapter) => fakeExecEngine(adapter)),
-      fakeTwoDriverEngine(),
-    );
-  }
   return engines;
 }
 
@@ -310,6 +306,16 @@ function customDefinition(input: CustomEngineInput): EngineDefinition {
   };
 }
 
+/** Fake mode accepts aliases of the known ACP fixture, never arbitrary commands or env. */
+function isFakeCustom(input: CustomEngineInput): boolean {
+  return (
+    input.command === process.execPath &&
+    input.args.length === 1 &&
+    input.args[0] === FAKE_AGENT_PATH &&
+    Object.keys(input.env).length === 0
+  );
+}
+
 const sameStatus = (a: EngineStatus | undefined, b: EngineStatus) =>
   a?.installed === b.installed &&
   a.version === b.version &&
@@ -342,7 +348,9 @@ export interface EngineRegistryDeps {
  */
 export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   const { db, bus } = deps;
-  const builtins = deps.builtins ?? builtinEngines();
+  const fakeOnly = process.env.VATAHA_FAKE_ENGINE === "1";
+  // Fake mode wins over injected definitions and saved configuration alike.
+  const builtins = fakeOnly ? builtinEngines() : (deps.builtins ?? builtinEngines());
   const detect = deps.detect ?? detectEngine;
   const readiness = deps.readiness ?? execReadiness;
   const now = deps.now ?? Date.now;
@@ -364,11 +372,13 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
 
   const entries = (): BuiltinEngine[] => [
     ...builtins,
-    ...customs.map((input) => ({
-      definition: customDefinition(input),
-      versionArgs: ["--version"],
-      experimental: false,
-    })),
+    ...customs
+      .filter((input) => !fakeOnly || isFakeCustom(input))
+      .map((input) => ({
+        definition: customDefinition(input),
+        versionArgs: ["--version"],
+        experimental: false,
+      })),
   ];
   const entryById = (id: string) => entries().find((e) => e.definition.id === id);
 
@@ -474,6 +484,9 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     },
 
     addCustom(input) {
+      if (fakeOnly && !isFakeCustom(input)) {
+        throw new HttpError(409, "Fake-engine mode only accepts the bundled fake engine command.");
+      }
       // FAKE_ENGINE_ID is reserved even when the fake engine is off.
       if (input.id === FAKE_ENGINE_ID || entryById(input.id)) {
         throw new HttpError(409, `An engine with the id "${input.id}" already exists`);

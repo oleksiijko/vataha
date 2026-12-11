@@ -13,6 +13,7 @@ import { newId } from "@shared/ids";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import { agentToRow, getAgent, getTask, insertRow, listAgents } from "../db/rows";
+import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 
 /** The colour fewest agents wear, in the design system's order. */
@@ -66,8 +67,13 @@ export function createAgent(deps: { db: Db; bus: Bus }, body: NewAgent): Agent {
   return agent;
 }
 
-export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
+export function agentRoutes(deps: { db: Db; bus: Bus; engines: EngineRegistry }): RouteModule {
   const { db, bus } = deps;
+  function checkEngine(engineId: string | undefined): void {
+    if (engineId && process.env.VATAHA_FAKE_ENGINE === "1" && !deps.engines.get(engineId)) {
+      throw new HttpError(400, "Choose a fake engine while fake-engine mode is enabled.");
+    }
+  }
   const mustAgent = (id: string | undefined): Agent => {
     const agent = id ? getAgent(db, id) : null;
     if (!agent) throw new HttpError(404, "No such agent.");
@@ -79,7 +85,11 @@ export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
     {
       method: "POST",
       path: "/api/agents",
-      handler: async ({ req }) => json(createAgent(deps, await readBody(req, newAgentSchema)), 201),
+      handler: async ({ req }) => {
+        const body = await readBody(req, newAgentSchema);
+        checkEngine(body.engineId);
+        return json(createAgent(deps, body), 201);
+      },
     },
     {
       method: "PATCH",
@@ -87,6 +97,7 @@ export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
       handler: async ({ req, params }) => {
         const agent = mustAgent(params.id);
         const patch = await readBody(req, agentPatchSchema);
+        checkEngine(patch.engineId);
         return json(updateAgent(deps, agent, patch));
       },
     },

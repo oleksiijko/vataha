@@ -63,8 +63,14 @@ const server = (
   env: {
     VATAHA_PORT: String(serverPort),
     VATAHA_DATA_DIR: dataDir,
-    // The scripted engines, so specs run real turns without any agent CLI installed.
+    // Only scripted engines are registered; saved real commands cannot be launched.
     VATAHA_FAKE_ENGINE: "1",
+    HOME: dataDir,
+    USERPROFILE: dataDir,
+    XDG_CONFIG_HOME: join(dataDir, ".config"),
+    CLAUDE_CONFIG_DIR: join(dataDir, ".claude"),
+    CODEX_HOME: join(dataDir, ".codex"),
+    GEMINI_CLI_HOME: dataDir,
     ...env,
   },
   gracefulShutdown: { signal: "SIGTERM" as const, timeout: 5_000 },
