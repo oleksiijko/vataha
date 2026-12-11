@@ -7,6 +7,7 @@ import { openAddProject, openNewTask } from "@/app/dialog-store";
 import { SHORTCUTS } from "@/app/nav";
 import { useCurrentProject } from "@/lib/current-project";
 import { useStateQuery } from "@/lib/data";
+import { useFindShortcut } from "@/lib/find-shortcut";
 import { useKeepFocus } from "@/lib/keep-focus";
 import { Button } from "@/ui/button";
 import {
@@ -64,6 +65,16 @@ export function BoardPage() {
   }, [project, navigate]);
   const page = useRef<HTMLDivElement>(null);
   const restoreFocus = useKeepFocus(page);
+  useFindShortcut(
+    page,
+    useCallback(() => {
+      const input = page.current?.querySelector<HTMLInputElement>(
+        'input[aria-label="Filter tasks"]',
+      );
+      input?.focus();
+      input?.select();
+    }, []),
+  );
   // One element around every state, so the place kept for the keyboard survives them.
   const frame = (children: React.ReactNode) => (
     <div ref={page} className="contents">
@@ -411,6 +422,9 @@ function ProjectMenu({ projectId }: { projectId: string }) {
         </IconButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        <DropdownMenuItem asChild>
+          <Link to="/board/archived">Archived tasks</Link>
+        </DropdownMenuItem>
         <DropdownMenuItem asChild>
           <Link to={`/projects/${projectId}`}>Project notes</Link>
         </DropdownMenuItem>

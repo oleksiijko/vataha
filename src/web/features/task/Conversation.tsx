@@ -40,6 +40,8 @@ type ConversationProps = {
   loadOlder?: () => Promise<void>;
   loadingOlder?: boolean;
   olderError?: unknown;
+  searchTarget?: string;
+  onLatest?: () => void;
   /** Above the messages: the empty state, a failed start. */
   header?: ReactNode;
 };
@@ -62,6 +64,8 @@ export function Conversation({
   loadingOlder,
   olderError,
   header,
+  searchTarget,
+  onLatest,
 }: ConversationProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -129,7 +133,7 @@ export function Conversation({
     const el = scrollRef.current;
     const before = previous.current;
     previous.current = { firstKey, lastKey };
-    if (!el) return;
+    if (!el || searchTarget) return;
     if (restore.current && firstKey !== before.firstKey) {
       // Relative to where the user is now: they may have scrolled while the page loaded.
       const { node, offset, height } = restore.current;
@@ -147,7 +151,21 @@ export function Conversation({
       return;
     }
     if (lastKey !== before.lastKey) dispatch({ type: "appended" });
-  }, [firstKey, lastKey, toBottom]);
+  }, [firstKey, lastKey, toBottom, searchTarget]);
+
+  useLayoutEffect(() => {
+    if (!searchTarget) return;
+    stuck.current = false;
+    const target =
+      contentRef.current?.querySelector<HTMLElement>('[data-search-match="true"]') ??
+      contentRef.current?.querySelector<HTMLElement>('[data-search-target="true"]');
+    const scroller = scrollRef.current;
+    if (target && scroller) {
+      // scrollIntoView also moves the outer shell and can hide the task header on phones.
+      const offset = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      scroller.scrollTop += offset - Math.max(0, (scroller.clientHeight - target.clientHeight) / 2);
+    }
+  }, [searchTarget]);
 
   // Content that grows after the render (a row opening, fonts, wrapping) keeps the bottom.
   useEffect(() => {
@@ -155,12 +173,12 @@ export function Conversation({
     const content = contentRef.current;
     if (!el || !content) return;
     const observer = new ResizeObserver(() => {
-      if (stuck.current) toBottom();
+      if (stuck.current && !searchTarget) toBottom();
     });
     observer.observe(el);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [toBottom]);
+  }, [toBottom, searchTarget]);
 
   // Nothing will be prepended after a failure: forget the saved position.
   useEffect(() => {
@@ -189,6 +207,7 @@ export function Conversation({
       <section
         ref={scrollRef}
         onScroll={(event) =>
+          !searchTarget &&
           dispatch({ type: "scrolled", distance: distanceFromBottom(event.currentTarget) })
         }
         // Agent text can hold words longer than the column; they break rather than scroll.
@@ -223,11 +242,11 @@ export function Conversation({
           <ReadOnlyChat value={readOnly}>
             <ChatOffers value={offers}>
               {[...pages].map(([key, page]) => (
-                <BlockPage key={key} blocks={page} />
+                <BlockPage key={key} blocks={page} searchTarget={searchTarget} />
               ))}
             </ChatOffers>
           </ReadOnlyChat>
-          {working && !readOnly && (
+          {working && !readOnly && !searchTarget && (
             <div className="flex h-6 items-center gap-2" data-testid="live-line">
               <span
                 aria-hidden
@@ -238,20 +257,24 @@ export function Conversation({
           )}
         </div>
       </section>
-      {!pin.stuck && (
+      {(!pin.stuck || searchTarget) && (
         <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
           <Button
             variant="outline"
             size="sm"
             className="pointer-events-auto rounded-full shadow-popover"
             onClick={() => {
+              if (onLatest) {
+                onLatest();
+                return;
+              }
               dispatch({ type: "jumped" });
               stuck.current = true;
               toBottom();
             }}
           >
             <ArrowDownIcon />
-            {pin.unseen ? "New messages" : "Jump to latest"}
+            {searchTarget ? "Back to latest" : pin.unseen ? "New messages" : "Jump to latest"}
           </Button>
         </div>
       )}

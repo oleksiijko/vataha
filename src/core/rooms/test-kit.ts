@@ -190,6 +190,8 @@ export function openKit(): Kit {
         createdAt: now,
         updatedAt: now,
         archivedAt: options.archived ? now : null,
+        readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+        revision: 0,
       };
       insertRow(db, "tasks", taskToRow(task));
       if (options.session !== false) sessions.set(task.id, addSession("task", task.id));

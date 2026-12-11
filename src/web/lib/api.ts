@@ -36,6 +36,7 @@ import {
   githubAuthSchema,
   gitRefreshSchema,
   healthSchema,
+  itemContextSchema,
   itemsPageSchema,
   type NewAgent,
   type NewConnection,
@@ -72,7 +73,9 @@ import {
   setupViewSchema,
   stateSchema,
   type TaskPatch,
+  taskReadStateSchema,
   taskSchema,
+  taskSearchPageSchema,
   type UnsavedWork,
   unsavedWorkSchema,
 } from "@shared/contracts";
@@ -303,6 +306,17 @@ export const api = {
   },
 
   tasks: {
+    search: (taskId: string, query: string, before: number | undefined, signal?: AbortSignal) => {
+      const params = new URLSearchParams({ query });
+      if (before !== undefined) params.set("before", String(before));
+      return request("GET", `/api/tasks/${id(taskId)}/search?${params}`, taskSearchPageSchema, {
+        signal,
+      });
+    },
+    context: (taskId: string, itemId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/items/${id(itemId)}/context`, itemContextSchema, {
+        signal,
+      }),
     list: (signal?: AbortSignal) => request("GET", "/api/tasks", z.array(taskSchema), { signal }),
     create: (body: NewTask) => request("POST", "/api/tasks", taskSchema, { body }),
     update: (taskId: string, body: TaskPatch) =>
@@ -322,6 +336,16 @@ export const api = {
     send: (taskId: string, body: SendMessage) => taskAction(taskId, "send", body),
     markDone: (taskId: string) => taskAction(taskId, "done"),
     archive: (taskId: string) => taskAction(taskId, "archive"),
+    restore: (taskId: string, expectedRevision: number) =>
+      taskAction(taskId, "restore", { expectedRevision }),
+    seen: (taskId: string, throughSeq: number, expectedRevision: number) =>
+      request("POST", `/api/tasks/${id(taskId)}/seen`, taskReadStateSchema, {
+        body: { throughSeq, expectedRevision },
+      }),
+    unread: (taskId: string, expectedRevision: number) =>
+      request("POST", `/api/tasks/${id(taskId)}/unread`, taskReadStateSchema, {
+        body: { expectedRevision },
+      }),
     resume: (taskId: string) => taskAction(taskId, "continue"),
     items: (taskId: string, page: { before?: number; limit?: number } = {}, signal?: AbortSignal) =>
       request("GET", `/api/tasks/${id(taskId)}/items${pageQuery(page)}`, itemsPageSchema, {

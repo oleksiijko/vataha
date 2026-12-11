@@ -6,6 +6,7 @@ import { setCurrentProjectId, useCurrentProject } from "@/lib/current-project";
 import { useProjects, useStateQuery, useTasks } from "@/lib/data";
 import { useInboxCount } from "@/lib/inbox";
 import { useLiveStatus } from "@/lib/live";
+import { hasUnread } from "@/lib/task-read";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -25,6 +26,7 @@ import { Skeleton } from "@/ui/skeleton";
 import { ListSkeleton } from "@/ui/states";
 import { needsYouEdge, StatusGlyph } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
+import { UnreadMarker } from "@/ui/unread";
 import { openAddProject } from "./dialog-store";
 import { FOOTER_NAV, MAIN_NAV, type NavEntry, navShortcut, SHORTCUTS } from "./nav";
 
@@ -280,6 +282,7 @@ function TaskRow({ task }: { task: Task }) {
     >
       <StatusGlyph status={task.status} attention={task.attention} />
       <Truncated className="min-w-0 flex-1">{task.title}</Truncated>
+      <UnreadMarker unread={hasUnread(task)} />
     </NavLink>
   );
 }

@@ -61,6 +61,8 @@ export interface TaskService {
    */
   create(input: CreateTaskInput): Promise<Task>;
   update(taskId: string, patch: TaskPatch): Task;
+  markSeen(taskId: string, throughSeq: number, expectedRevision: number): Task["readState"];
+  markUnread(taskId: string, expectedRevision: number): Task["readState"];
   /** Prepares the workspace, runs the setup command once, creates the session and sends the prompt. */
   start(taskId: string): Promise<void>;
   /** A follow-up from the user; queued while a turn runs. */
@@ -80,6 +82,8 @@ export interface TaskService {
   markDone(taskId: string): void;
   /** Stops the session and hides the task; the worktree stays until `remove`. */
   archive(taskId: string): Promise<void>;
+  /** Reattaches retained workspaces before making an archived task visible again. */
+  restore(taskId: string, expectedRevision: number): Promise<Task>;
   /** Stops the session, deletes the worktree and the branch Vataha created, then the task. */
   /**
    * Deletes the task, its block tasks, its worktree and its branch. Without `force` it

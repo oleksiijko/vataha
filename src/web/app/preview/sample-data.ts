@@ -120,6 +120,8 @@ function task(seed: TaskSeed, n: number, now: number): Task {
     createdAt: at - 3_600_000,
     updatedAt: at,
     archivedAt: null,
+    readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+    revision: 0,
   };
 }
 

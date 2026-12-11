@@ -32,6 +32,8 @@ function task(n: number, patch: Partial<Task> = {}): Task {
     createdAt: 1_000,
     updatedAt: 1_000 + n,
     archivedAt: null,
+    readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+    revision: 0,
     ...patch,
   };
 }

@@ -133,6 +133,8 @@ const task: Task = {
   createdAt: T,
   updatedAt: T,
   archivedAt: null,
+  readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+  revision: 0,
 };
 
 const session: Session = {

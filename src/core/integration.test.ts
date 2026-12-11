@@ -1107,10 +1107,12 @@ describe("wave 2: the advisor, configuration, project notes and flows together",
     });
     expect(view.session?.engineId).toBe("fake");
     const texts = await eventually(async () => {
-      const found = (await api.get<SetupView>("/api/setup")).items.flatMap((i) =>
+      // A permission result streams in chunks; its prefix is not a finished reply.
+      if (!view.session || listTurns(core.db, view.session.id).at(-1)?.status !== "completed")
+        return undefined;
+      return (await api.get<SetupView>("/api/setup")).items.flatMap((i) =>
         i.kind === "agent_message" ? [i.text] : [],
       );
-      return found.some((t) => t.startsWith("permission:")) ? found : undefined;
     });
     const echo =
       texts.find((t) => t.endsWith(" | echo-prompt\nmcp-permission: crew list_projects")) ?? "";

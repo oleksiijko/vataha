@@ -120,7 +120,9 @@ test.describe("inbox", () => {
     if (!failed || !interrupted) throw new Error("sample lacks failed or interrupted tasks");
     for (const task of [failed, interrupted]) {
       await page.route(`**/api/tasks/${task.id}/continue`, (route) =>
-        route.fulfill({ json: { ...task, status: "working", attention: null } }),
+        route.fulfill({
+          json: { ...task, revision: task.revision + 1, status: "working", attention: null },
+        }),
       );
     }
     // Only these two wait, so the second answer leaves nothing after it.

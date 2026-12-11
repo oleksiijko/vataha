@@ -87,3 +87,35 @@ are `/tmp/vataha-chat-scroll-only-{0..4}.json`; the per-run observer attachments
 summary are beside them. Wrapper/config copies are
 `/tmp/vataha-hardening-scroll-profile.{spec,config}.ts`. They were removed from the
 worktree before final checks. Native Ubuntu/Windows results remain unverified.
+
+## Wave 3 integration
+
+Home, Floor and History share the hardened conversation renderer. History's search
+outline wraps only a matched text/work block; ordinary rows retain their existing
+pagination anchors without another element. This avoids 2,000 extra wrappers in the
+long-chat fixture. Completed work/thought rows still have no clock timers. Search
+continues to expand and outline the matching content.
+
+Five runs on macOS/Chromium, production build, one worker, 4× CPU throttling and zero
+retries, with the original long-chat test and its 50 ms threshold unchanged:
+
+| Run | Max frame (ms) | Long-animation frames ≥50 ms |
+| --- | -------------: | ---------------------------: |
+| 1   |         46.649 |                            0 |
+| 2   |         38.414 |                            0 |
+| 3   |         40.894 |                            0 |
+| 4   |         43.043 |                            0 |
+| 5   |         40.982 |                            0 |
+
+All five passed in 1.0 min. Maxima use the same paired Chromium `AnimationFrame`
+begin/end spans overlapping the two marked scroll intervals as the preceding table.
+The temporary wrapper imported the unchanged spec and only collected traces;
+`/tmp/vataha-wave3-chat-{0..4}.json` and `/tmp/vataha-wave3-chat-summary.json` retain
+measurements. The wrapper and config were removed from the worktree. Other operating
+systems and browser engines remain unmeasured.
+
+The Floor loading/error test isolates the selected run's live frames while holding
+its HTTP response: a run frame otherwise fills the query cache and races the loading
+assertion. Five independent runs passed without retries. All added e2e servers use
+the parent-lifetime preload. The runner-death test derives its ports from the actual
+configuration so every new group is covered.

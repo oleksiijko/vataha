@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { Agent, Project, Room, Task } from "@shared/contracts";
+import type { Agent, Item, Project, Room, Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { CHECK_MAX_ROUNDS } from "@shared/limits";
 import { type Bus, createBus } from "../bus";
@@ -13,6 +13,7 @@ import {
   getRoomWithMembers,
   getTask,
   insertRow,
+  itemToRow,
   listTaskEvents,
   projectToRow,
   roomMemberToRow,
@@ -165,6 +166,67 @@ async function waitFor(check: () => boolean, label: string, ms = 5_000) {
     await Bun.sleep(10);
   }
 }
+
+describe("task read watermarks", () => {
+  test("only new agent messages advance output; seen acknowledgements cannot clear later output", async () => {
+    const h = await harness({ git: false });
+    const task = await h.create();
+    await h.start(task.id);
+    const sessionId = h.sessionOf(task.id);
+    const item: Item = {
+      id: newId(),
+      sessionId,
+      turnId: null,
+      seq: 5,
+      kind: "agent_message",
+      text: "A new answer",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const frames: unknown[] = [];
+    h.bus.on("task.read", (frame) => frames.push(frame));
+    // Floor reports the first activity heartbeat separately from read receipts.
+    // Once that heartbeat is sent, message/read updates must not add task frames.
+    h.bus.emit("item.delta", { itemId: item.id, sessionId, delta: "Opening chunk" });
+    expect(frames).toHaveLength(0);
+    const stamp = h.task(task.id).updatedAt;
+    const updates = h.updates.length;
+    h.bus.emit("item.upsert", { item });
+    expect(h.task(task.id).readState).toEqual({ outputSeq: 5, seenSeq: 0, revision: 1 });
+    h.bus.emit("item.upsert", { item });
+    h.bus.emit("item.delta", { itemId: item.id, sessionId, delta: " more" });
+    expect(frames).toHaveLength(1);
+    expect(h.updates).toHaveLength(updates);
+    expect(h.task(task.id).updatedAt).toBe(stamp);
+    h.tasks.update(task.id, { title: "Renamed" });
+    expect(h.task(task.id).readState.outputSeq).toBe(5);
+    h.bus.emit("item.upsert", { item: { ...item, id: newId(), seq: 8 } });
+    expect(h.tasks.markSeen(task.id, 5, h.task(task.id).readState.revision)).toEqual({
+      outputSeq: 8,
+      seenSeq: 5,
+      revision: 3,
+    });
+    expect(h.tasks.markSeen(task.id, 2, h.task(task.id).readState.revision).seenSeq).toBe(5);
+    h.tasks.markSeen(task.id, 8, h.task(task.id).readState.revision);
+    expect(() => h.tasks.markUnread(task.id, 1)).toThrow("changed since you opened");
+    const read = h.task(task.id).readState;
+    expect(h.tasks.markUnread(task.id, read.revision).seenSeq).toBe(7);
+    const unread = h.task(task.id).readState;
+    expect(h.tasks.markSeen(task.id, 8, read.revision)).toEqual(unread);
+    expect(h.task(task.id).readState.seenSeq).toBe(7);
+    await h.restart();
+    expect(h.task(task.id).readState).toEqual({ outputSeq: 8, seenSeq: 7, revision: 5 });
+    await h.tasks.archive(task.id);
+    expect(h.tasks.markSeen(task.id, 8, h.task(task.id).readState.revision).seenSeq).toBe(8);
+  });
+
+  test("a task without agent output cannot be marked unread", async () => {
+    const h = await harness({ git: false });
+    const task = await h.create();
+    expect(() => h.tasks.markUnread(task.id, 0)).toThrow("has not written a message");
+    expect(h.tasks.markSeen(task.id, 100, h.task(task.id).readState.revision).seenSeq).toBe(0);
+  });
+});
 
 /** Checks `check` until `ms` passed, failing as soon as it turns false. */
 async function stays(check: () => boolean, label: string, ms: number) {
@@ -621,6 +683,66 @@ describe("status", () => {
     );
   });
 
+  test("a completed message is unread when its opening chunk was seen before leaving", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const sessionId = h.sessionOf(task.id);
+    const item: Item = {
+      id: newId(),
+      sessionId,
+      turnId: null,
+      seq: 3,
+      kind: "agent_message",
+      text: "Starting",
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    h.bus.emit("item.upsert", { item });
+    h.tasks.markSeen(
+      task.id,
+      h.task(task.id).readState.outputSeq,
+      h.task(task.id).readState.revision,
+    );
+    const finished = { ...item, text: "Starting and now finished", updatedAt: 2 };
+    h.bus.emit("item.upsert", { item: finished });
+    const read = h.task(task.id).readState;
+    expect(read.outputSeq).toBeGreaterThan(read.seenSeq);
+    h.bus.emit("item.upsert", { item: finished });
+    expect(h.task(task.id).readState).toEqual(read);
+  });
+
+  test("a failed turn carries only a safe summary from that turn's error notice", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    const sessionId = h.sessionOf(task.id);
+    const turn = h.sessions.running(sessionId);
+    if (!turn) throw new Error("Missing turn");
+    insertRow(
+      h.db,
+      "items",
+      itemToRow({
+        id: newId(),
+        sessionId,
+        turnId: turn.id,
+        seq: 10,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        kind: "notice",
+        level: "error",
+        text: "HTTP 429\nrate limit, bearer=never-put-this-on-a-card\u0000",
+      }),
+    );
+    h.sessions.finish(sessionId, "failed");
+    expect(h.task(task.id).attention).toEqual({
+      kind: "failed",
+      detail: "The engine reached a rate limit. Wait a moment, then retry.",
+    });
+    await h.restart();
+    expect(h.task(task.id).attention?.detail).not.toContain("never-put-this-on-a-card");
+  });
+
   test("a prompt that fails to start leaves the task needing the user", async () => {
     const h = await harness();
     const task = await h.create();
@@ -628,7 +750,10 @@ describe("status", () => {
     await expect(h.start(task.id)).rejects.toThrow("no such engine");
     expect(h.task(task.id)).toMatchObject({
       status: "needs_you",
-      attention: { kind: "failed", detail: "no such engine" },
+      attention: {
+        kind: "failed",
+        detail: "The engine command is unavailable. Check Settings → Engines, then retry.",
+      },
     });
   });
 
@@ -867,7 +992,10 @@ describe("setup command", () => {
     await expect(h.start(task.id)).rejects.toThrow("exit code 4");
     expect(h.task(task.id)).toMatchObject({
       status: "needs_you",
-      attention: { kind: "failed", detail: "The setup command failed with exit code 4." },
+      attention: {
+        kind: "failed",
+        detail: "The setup command failed. Open the task to review its output, then retry.",
+      },
     });
     expect(h.sessions.prompts).toHaveLength(0);
     expect(h.sessions.notices.at(-1)).toMatchObject({ level: "error" });
@@ -1036,7 +1164,9 @@ describe("a check that could not run", () => {
     await waitFor(() => h.task(task.id).status !== "working", "check settled");
     expect(h.sessions.prompts.filter((p) => p.input.origin === "check")).toEqual([]);
     expect(h.task(task.id)).toMatchObject({ status: "needs_you", attention: { kind: "failed" } });
-    expect(h.task(task.id).attention?.detail).toStartWith("Checks could not run:");
+    expect(h.task(task.id).attention?.detail).toBe(
+      "Checks could not run: Open the task for details, fix the check command or folder, then retry.",
+    );
     expect(h.task(task.id).checks).toBeNull();
   });
 });
@@ -1111,7 +1241,9 @@ describe("one writer per workspace", () => {
       attention: { kind: "failed" },
       checks: { rounds: 0 },
     });
-    expect(h.task(checked.id).attention?.detail).toContain("Fix the login bug");
+    expect(h.task(checked.id).attention?.detail).toBe(
+      "Another task is using this workspace. Open the task for details, then retry.",
+    );
   });
 
   test("block tasks share their flow card's worktree, one writer at a time", async () => {
@@ -1314,6 +1446,220 @@ describe("changes, archive and remove", () => {
     expect(existsSync(worktreePath ?? "")).toBe(true);
     const branches = await gitOk(h.project.path, ["branch", "--format=%(refname:short)"]);
     expect(branches.split("\n")).toContain(branch ?? "");
+  });
+
+  test("restore preserves dirty work, rejects stale revisions, and excludes read receipts from its revision", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await h.tasks.archive(task.id);
+    const archived = h.task(task.id);
+    const folder = archived.worktreePath ?? "";
+    writeFiles(folder, { "draft.txt": "keep my work" });
+    await expectHttp(h.tasks.restore(task.id, archived.revision - 1), 409);
+    expect(h.task(task.id).archivedAt).not.toBeNull();
+    h.db
+      .query(
+        "UPDATE tasks SET last_output_seq = 5, read_revision = read_revision + 1 WHERE id = ?1",
+      )
+      .run(task.id);
+    h.tasks.markSeen(task.id, 5, h.task(task.id).readState.revision);
+    expect(h.task(task.id).revision).toBe(archived.revision);
+    const restored = await h.tasks.restore(task.id, archived.revision);
+    expect(restored.archivedAt).toBeNull();
+    expect(restored.revision).toBeGreaterThan(archived.revision);
+    expect(await Bun.file(join(folder, "draft.txt")).text()).toBe("keep my work");
+    await expectHttp(h.tasks.restore(task.id, restored.revision), 409);
+  });
+
+  test("restore reattaches a missing worktree but never recreates a deleted branch", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    const { worktreePath, branch } = h.task(task.id);
+    const folder = worktreePath ?? "";
+    writeFiles(folder, { "retained.txt": "committed work" });
+    await commitAll(folder, "Retained work");
+    await h.tasks.archive(task.id);
+    rmSync(folder, { recursive: true });
+    await h.tasks.restore(task.id, h.task(task.id).revision);
+    expect(await Bun.file(join(folder, "retained.txt")).text()).toBe("committed work");
+    expect(
+      h.db
+        .query<{ setup_done: number }, [string]>("SELECT setup_done FROM tasks WHERE id = ?1")
+        .get(task.id)?.setup_done,
+    ).toBe(0);
+    await h.tasks.archive(task.id);
+    await gitOk(h.project.path, ["worktree", "remove", folder]);
+    await gitOk(h.project.path, ["branch", "-D", branch ?? ""]);
+    expect(await expectHttp(h.tasks.restore(task.id, h.task(task.id).revision), 409)).toContain(
+      "branch is gone",
+    );
+    expect(h.task(task.id).archivedAt).not.toBeNull();
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  test("restore refuses a different checkout and blocks competing lifecycle actions", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await h.tasks.archive(task.id);
+    const folder = h.task(task.id).worktreePath ?? "";
+    await gitOk(folder, ["checkout", "--detach"]);
+    expect(await expectHttp(h.tasks.restore(task.id, h.task(task.id).revision), 409)).toContain(
+      "original folder and branch",
+    );
+    await gitOk(folder, ["checkout", h.task(task.id).branch ?? ""]);
+    const restoring = h.tasks.restore(task.id, h.task(task.id).revision);
+    await expectHttp(h.tasks.restore(task.id, h.task(task.id).revision), 409);
+    await expectHttp(h.tasks.remove(task.id), 409);
+    await expectHttp(h.tasks.archive(task.id), 409);
+    await restoring;
+    expect(h.task(task.id).archivedAt).toBeNull();
+  });
+
+  test("restore explains an occupied folder without changing its files", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await h.tasks.archive(task.id);
+    const saved = h.task(task.id);
+    const folder = saved.worktreePath ?? "";
+    rmSync(folder, { recursive: true });
+    writeFiles(folder, { "keep.txt": "Unrelated work" });
+    const refusal = await expectHttp(h.tasks.restore(task.id, saved.revision), 409);
+    expect(refusal).toContain("saved folder is occupied by other files");
+    expect(refusal).toContain("Move those files or recover the original folder");
+    expect(refusal).not.toContain("git rev-parse");
+    expect(await Bun.file(join(folder, "keep.txt")).text()).toBe("Unrelated work");
+    expect(h.task(task.id).archivedAt).not.toBeNull();
+  });
+
+  test.each([true, false])(
+    "restore refuses a deleted branch with retained folder %s",
+    async (retained) => {
+      const h = await harness();
+      const task = await h.create();
+      await h.start(task.id);
+      h.sessions.finish(h.sessionOf(task.id), "completed");
+      await h.tasks.archive(task.id);
+      const saved = h.task(task.id);
+      if (!retained) rmSync(saved.worktreePath ?? "", { recursive: true });
+      await gitOk(h.project.path, ["update-ref", "-d", `refs/heads/${saved.branch}`]);
+      expect(await expectHttp(h.tasks.restore(task.id, saved.revision), 409)).toContain(
+        "branch is gone",
+      );
+      expect(h.task(task.id).archivedAt).not.toBeNull();
+      expect(existsSync(saved.worktreePath ?? "")).toBe(retained);
+    },
+  );
+
+  test("restore refuses another task's Git pointer in the saved folder", async () => {
+    const h = await harness();
+    const first = await h.create();
+    const second = await h.create();
+    for (const task of [first, second]) {
+      await h.start(task.id);
+      h.sessions.finish(h.sessionOf(task.id), "completed");
+      await h.tasks.archive(task.id);
+    }
+    const folder = h.task(first.id).worktreePath ?? "";
+    const otherFolder = h.task(second.id).worktreePath ?? "";
+    rmSync(folder, { recursive: true });
+    writeFiles(folder, {
+      ".git": await Bun.file(join(otherFolder, ".git")).text(),
+      "other-work.txt": "Keep this unrelated work.",
+    });
+    expect((await gitOk(folder, ["branch", "--show-current"])).trim()).toBe(
+      h.task(second.id).branch ?? "",
+    );
+
+    expect(await expectHttp(h.tasks.restore(first.id, h.task(first.id).revision), 409)).toContain(
+      "original folder and branch",
+    );
+    expect(h.task(first.id).archivedAt).not.toBeNull();
+    expect(h.task(second.id).archivedAt).not.toBeNull();
+    expect(await Bun.file(join(folder, "other-work.txt")).text()).toBe("Keep this unrelated work.");
+    expect((await gitOk(otherFolder, ["branch", "--show-current"])).trim()).toBe(
+      h.task(second.id).branch ?? "",
+    );
+  });
+
+  test("a refused restore resets setup after recreating its folder before retry", async () => {
+    const h = await harness({ setupCommand: bunLine("process.exit(0)") });
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await h.tasks.archive(task.id);
+    const setupDone = () =>
+      h.db
+        .query<{ setup_done: number }, [string]>("SELECT setup_done FROM tasks WHERE id = ?1")
+        .get(task.id)?.setup_done;
+    expect(setupDone()).toBe(1);
+    const folder = h.task(task.id).worktreePath ?? "";
+    rmSync(folder, { recursive: true });
+    const restoring = h.tasks.restore(task.id, h.task(task.id).revision);
+    h.tasks.setGit(task.id, {
+      git: {
+        state: "committed",
+        uncommitted: 0,
+        unpushed: 1,
+        behind: 0,
+        pushed: false,
+        remote: null,
+      },
+    });
+    await expectHttp(restoring, 409);
+    expect(existsSync(folder)).toBe(true);
+    expect(h.task(task.id).archivedAt).not.toBeNull();
+    expect(setupDone()).toBe(0);
+    await h.tasks.restore(task.id, h.task(task.id).revision);
+    expect(setupDone()).toBe(0);
+    expect(h.task(task.id).archivedAt).toBeNull();
+  });
+
+  test("restore rechecks revisions after Git work and publishes only a committed family", async () => {
+    const h = await harness();
+    const task = await h.create();
+    await h.start(task.id);
+    h.sessions.finish(h.sessionOf(task.id), "completed");
+    await h.tasks.archive(task.id);
+    const restoring = h.tasks.restore(task.id, h.task(task.id).revision);
+    h.db.query("UPDATE tasks SET position = position + 1 WHERE id = ?1").run(task.id);
+    await expectHttp(restoring, 409);
+    expect(h.task(task.id).archivedAt).not.toBeNull();
+
+    const card = await h.create({ kind: "flow" });
+    const child = await h.create({ parentTaskId: card.id });
+    await h.tasks.archive(card.id);
+    const updates = h.updates.length;
+    h.db.run(`CREATE TEMP TRIGGER refuse_restore BEFORE UPDATE ON tasks
+      WHEN NEW.id = '${child.id}' AND NEW.archived_at IS NULL
+      BEGIN SELECT RAISE(ABORT, 'restore refused'); END`);
+    await expectHttp(h.tasks.restore(card.id, h.task(card.id).revision), 409);
+    expect(h.task(card.id).archivedAt).not.toBeNull();
+    expect(h.task(child.id).archivedAt).not.toBeNull();
+    expect(h.updates.length).toBe(updates);
+  });
+
+  test("restore includes a flow card's child conversations and validates missing project folders", async () => {
+    const h = await harness();
+    const card = await h.create({ kind: "flow" });
+    const child = await h.create({ parentTaskId: card.id });
+    await h.tasks.archive(card.id);
+    await expectHttp(h.tasks.restore(child.id, h.task(child.id).revision), 409);
+    await h.tasks.restore(card.id, h.task(card.id).revision);
+    expect(h.task(child.id).archivedAt).toBeNull();
+    await h.tasks.archive(card.id);
+    rmSync(h.project.path, { recursive: true, force: true });
+    expect(await expectHttp(h.tasks.restore(card.id, h.task(card.id).revision), 409)).toContain(
+      "project folder is missing",
+    );
+    expect(h.task(card.id).archivedAt).not.toBeNull();
   });
 
   test("remove right after start waits for the worktree and leaves nothing behind", async () => {

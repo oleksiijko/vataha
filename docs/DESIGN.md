@@ -319,8 +319,7 @@ As built (ui-board), and why it differs:
   tasks here). Search matches every word in the title or the prompt.
 - The card menu has Open; Start, Stop, Retry or Continue (whichever moves the
   task on); Mark done; Archive; Delete. Not built: Add to room, drag and drop,
-  and the archived view in a column menu — the core has no route that lists or
-  restores archived tasks.
+  while archived tasks now have a separate view (history note below).
 - Unlike "a card carries no buttons", each card has one: a "Task actions" ⋯
   icon button that opens the same menu, shown on hover and keyboard focus of
   the card and always on devices without hover. It is not a Tab stop (the
@@ -362,7 +361,7 @@ As built (ui-board), and why it differs:
   the switch says, ⌘Enter creates without starting, Shift+Enter is a new line.
   With no git repository the copy switch is off and says why. Closing it by
   any means keeps the draft (prompt, project, agent, switches) until the task
-  is created. A task created for a project other than the board's shows a
+  is created, including across reloads (history note below). A task created for a project other than the board's shows a
   "Task created" toast with Open.
 - Add project (opened from the project switcher, the palette and the empty
   states) asks for the folder's path — a browser cannot open a folder picker,
@@ -1038,3 +1037,47 @@ the raw message available under "Details".
   text.
 - The component preview (`/preview`, development builds only) is a parts
   shelf for contributors. It is not a screen of the product.
+
+## As built — history
+
+- **Board, sidebar and task hover.** A small ink dot means new agent messages,
+  independent of the amber attention edge or status glyph. Opening a visible
+  chat clears it; the card menu offers Mark as unread once there is output.
+  The shared task hover content contains the same marker and “New messages”
+  label; an actual Floor view is not implemented on this branch. The dot does
+  not pulse or show a count.
+- **Archived.** Project menu → Archived tasks opens `/board/archived`, scoped
+  to the current project. Search matches title and prompt; rows show title,
+  status and Restore, with 50 rows per page. Board is the return action. This
+  replaces the planned column-menu archive view because archive is independent
+  of current task status. Loading, empty, no-match, load failure and per-row
+  restore refusal have distinct states. A refused stale restore offers Reload
+  archived tasks; the action is never automatically retried. An occupied folder
+  refusal explains moving the files or recovering the original folder, with
+  the saved path rendered through `InlineCode`.
+- **Find.** Cmd/Ctrl+F focuses Board's filter or opens task history search.
+  Task More actions also offers Find in conversation. Nested dialogs and menus
+  keep the shortcut. Search returns one result per matching message, newest
+  first; next/previous (Enter/Shift+Enter in the input) load its surrounding
+  messages, open collapsed content and outline the matching block. The count
+  has a plus while more results remain. This adds retrieval beyond browser Find,
+  which only sees rendered messages. A separate bounded window prevents gaps
+  in the live transcript. Back to latest and Escape close search. Result jumps
+  scroll the conversation only, preserving the header at phone widths. Reopening
+  refetches results and context; live item changes refresh both without waiting
+  for the stream to stop.
+- **Failure triage.** Inbox and board cards show the core's safe one-line
+  summary, retaining Open and Retry. Recognized failures have actionable
+  explanations; an unknown error directs the user to the task. Raw error
+  excerpts are deliberately excluded from these surfaces because they can
+  contain credentials. Checks that cannot start retain a fixed safe recovery
+  summary so the Checks panel can open and show its recovery alert.
+- **New task draft.** One draft per tab survives reloads in sessionStorage.
+  Tabs never seed or overwrite each other's draft; old shared copies are
+  discarded. All fields and both switches are retained; clearing updates all
+  copies owned by that tab, and a successful create clears it. If storage is
+  unavailable, a single error toast tells the user to
+  keep the tab open or copy the prompt. The draft remains in memory.
+
+History views are exercised in both themes at 1440 × 900, 1024 × 700 and
+390 × 844. No additional primary action or new color token was introduced.

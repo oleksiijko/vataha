@@ -37,6 +37,33 @@ describe("applyFrame", () => {
       applyFrame(next, { t: "flow.updated", flow: { ...flow, updatedAt: newer.updatedAt + 5000 } }),
     ).toBe(next);
   });
+  test("read receipts reconcile independently from task edits and duplicate frames preserve identity", () => {
+    const state = base();
+    const task = firstTask(state);
+    const read = {
+      t: "task.read",
+      taskId: task.id,
+      readState: { outputSeq: 10, seenSeq: 10, revision: 2 },
+    } as const;
+    const seen = applyFrame(state, read);
+    expect(applyFrame(seen, read)).toBe(seen);
+    const renamed = applyFrame(seen, {
+      t: "task.updated",
+      task: { ...task, title: "Renamed", updatedAt: task.updatedAt + 1 },
+    });
+    expect(firstTask(renamed).title).toBe("Renamed");
+    expect(firstTask(renamed).readState).toEqual(read.readState);
+    expect(applyFrame(renamed, { t: "task.updated", task: firstTask(renamed) })).toBe(renamed);
+    const late = applyFrame(renamed, {
+      t: "task.updated",
+      task: { ...task, readState: { outputSeq: 11, seenSeq: 10, revision: 3 } },
+    });
+    expect(firstTask(late).title).toBe("Renamed");
+    expect(firstTask(late).readState.outputSeq).toBe(11);
+    expect(late.tasks[1]).toBe(state.tasks[1]);
+    const gone = applyFrame(late, { t: "task.removed", taskId: task.id });
+    expect(applyFrame(gone, read)).toBe(gone);
+  });
   test("task.updated replaces a task and adds a new one", () => {
     const state = base();
     const task = { ...firstTask(state), title: "Renamed", updatedAt: NOW + 1 };

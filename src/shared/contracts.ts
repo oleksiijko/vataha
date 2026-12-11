@@ -270,8 +270,20 @@ export const pullRequestSchema = z.object({
 });
 export type PullRequest = z.infer<typeof pullRequestSchema>;
 
+export const taskReadStateSchema = z.object({
+  /** Logical output watermark, independent of item seq and task revision. */
+  outputSeq: z.number().int().nonnegative(),
+  seenSeq: z.number().int().nonnegative(),
+  revision: revisionSchema,
+});
+export type TaskReadState = z.infer<typeof taskReadStateSchema>;
+export const taskSeenSchema = z
+  .object({ throughSeq: z.number().int().nonnegative(), expectedRevision: revisionSchema })
+  .strict();
+
 export const taskSchema = z.object({
   id: idSchema,
+  revision: revisionSchema.default(0),
   kind: taskKindSchema,
   parentTaskId: idSchema.nullable(),
   projectId: idSchema,
@@ -302,6 +314,7 @@ export const taskSchema = z.object({
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
   archivedAt: timestampSchema.nullable(),
+  readState: taskReadStateSchema.default({ outputSeq: 0, seenSeq: 0, revision: 0 }),
 });
 export type Task = z.infer<typeof taskSchema>;
 
@@ -1544,6 +1557,18 @@ export const newTaskSchema = z.object({
 });
 export type NewTask = z.infer<typeof newTaskSchema>;
 
+/** Browser-local draft; empty choices and whitespace are valid while it is being written. */
+export const newTaskDraftSchema = z
+  .object({
+    prompt: z.string().max(L.PROMPT_MAX),
+    projectId: idSchema.or(z.literal("")),
+    agentId: idSchema.or(z.literal("")),
+    isolate: z.boolean(),
+    startNow: z.boolean(),
+  })
+  .strict();
+export type NewTaskDraft = z.infer<typeof newTaskDraftSchema>;
+
 export const taskPatchSchema = z
   .object({
     title: titleInput.optional(),
@@ -1638,6 +1663,22 @@ export type ItemsQuery = z.infer<typeof itemsQuerySchema>;
 
 export const itemsPageSchema = z.object({ items: z.array(itemSchema), hasMore: z.boolean() });
 export type ItemsPage = z.infer<typeof itemsPageSchema>;
+
+export const taskSearchQuerySchema = z
+  .object({
+    query: z.string().trim().min(1).max(256),
+    before: z.coerce.number().int().nonnegative().optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
+export type TaskSearchQuery = z.infer<typeof taskSearchQuerySchema>;
+export const taskSearchPageSchema = z.object({
+  matches: z.array(z.object({ itemId: idSchema, seq: count, snippet: z.string().max(440) })),
+  nextBefore: count.nullable(),
+});
+export type TaskSearchPage = z.infer<typeof taskSearchPageSchema>;
+export const itemContextSchema = itemsPageSchema.extend({ hasLater: z.boolean() });
+export type ItemContext = z.infer<typeof itemContextSchema>;
 
 export const changedFileSchema = z.object({
   path: z.string(),
@@ -2293,6 +2334,7 @@ export type ClientFrame = z.infer<typeof clientFrameSchema>;
  */
 export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("task.updated"), task: taskSchema }),
+  z.object({ t: z.literal("task.read"), taskId: idSchema, readState: taskReadStateSchema }),
   z.object({ t: z.literal("task.removed"), taskId: idSchema }),
   z.object({ t: z.literal("item.upsert"), item: itemSchema }),
   z.object({
