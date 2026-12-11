@@ -1,6 +1,10 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
+import { lstatSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { EngineAccount, EngineDefinition } from "@shared/contracts";
+import { HttpError } from "../http/server";
+import { samePath } from "../platform/paths";
 import { resolveExecutable } from "../platform/process";
 import { engineEnvironment } from "./environment";
 import type { BuiltinEngine } from "./registry";
@@ -22,6 +26,26 @@ const ACCOUNT_CREDENTIALS = [
   "GOOGLE_GENAI_USE_VERTEXAI",
   "GOOGLE_GENAI_USE_GCA",
 ];
+
+/** Never reuse a missing, redirected or shared credential root. */
+export function validateAccountDirectory(account: EngineAccount, otherDirectories: string[]): void {
+  try {
+    const root = lstatSync(account.directory);
+    if (
+      root.isDirectory() &&
+      !root.isSymbolicLink() &&
+      !samePath(account.directory, homedir()) &&
+      !otherDirectories.some((directory) => samePath(account.directory, directory))
+    )
+      return;
+  } catch {
+    // Missing or unreadable roots are account failures, not a request to recreate them.
+  }
+  throw new HttpError(
+    409,
+    `Account "${account.name}" has an unavailable or shared configuration folder. Restore its private folder as a real directory, or choose another account in Settings → Engines.`,
+  );
+}
 
 /** Dedicated overrides preserve the CLI's intended credential-store behavior. */
 export function accountEnvironment(kind: string, directory: string): Record<string, string> {

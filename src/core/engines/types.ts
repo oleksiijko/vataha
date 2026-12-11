@@ -15,6 +15,8 @@ import type {
  */
 export interface EngineRegistry {
   list(): Engine[];
+  /** Refuses an account whose private root is missing, redirected or shared. */
+  validateAccount(engineId: string): void;
   /** The engine with its driver in use, or with `driver` when it has that one. */
   get(engineId: string, driver?: EngineDriver): Engine | null;
   /** Runs detection now for one engine, or for all. */

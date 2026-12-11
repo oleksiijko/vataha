@@ -687,3 +687,19 @@ describe("command-line engine details", () => {
     }, 30_000);
   });
 });
+
+test("exec checks an account root again before the next turn in an open session", async () => {
+  const h = setup("codex");
+  const account = h.engines.addAccount({ engineId: "fake-codex", name: "Work", command: null });
+  const session = h.create({ engineId: account.id });
+  expect((await h.turn(session.id, "reply: first")).status).toBe("completed");
+  rmSync(account.account?.directory ?? "", { recursive: true });
+  expect((await h.turn(session.id, "reply: must not launch")).status).toBe("failed");
+  expect(
+    h
+      .items(session.id)
+      .filter((item) => item.kind === "notice")
+      .map((item) => item.text)
+      .join(" "),
+  ).toContain("Restore its private folder");
+});

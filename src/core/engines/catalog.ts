@@ -390,24 +390,27 @@ export function parseAntigravityModels(text: string): CatalogModel[] {
   });
 }
 
-/** What the signed-in account can run, read from the CLI; empty when it cannot say. */
+/** Reported models; null on failure, empty only when this CLI has no discovery command. */
 export async function discoverModels(
   adapter: ExecAdapterId,
   binary: string,
   env: Record<string, string | undefined>,
   timeoutMs = DISCOVERY_TIMEOUT_MS,
-): Promise<CatalogModel[]> {
+): Promise<CatalogModel[] | null> {
   try {
     if (adapter === "codex") {
       const run = await runFor([binary, "app-server"], env, timeoutMs, codexAppServer);
-      return run ? parseCodexModels(run.out) : [];
+      const models = run ? parseCodexModels(run.out) : [];
+      return models.length ? models : null;
     }
     if (adapter === "antigravity") {
       const run = await runFor([binary, "models"], env, timeoutMs);
-      return run?.code === 0 ? parseAntigravityModels(run.out) : [];
+      const models = run?.code === 0 ? parseAntigravityModels(run.out) : [];
+      return models.length ? models : null;
     }
-  } catch (error) {
-    console.error(`[engines] discovering ${adapter} models failed:`, error);
+  } catch {
+    // The registry reports a retryable failure without exposing CLI output or credentials.
+    return null;
   }
   return [];
 }
@@ -432,16 +435,16 @@ export async function execReadiness(
     checkLogin,
     discoverModels,
   },
-): Promise<{ status: EngineStatus; discovered: CatalogModel[] }> {
+): Promise<{ status: EngineStatus; discovered: CatalogModel[] | null }> {
   const exec = definition.exec;
-  if (!exec || !status.installed) return { status, discovered: [] };
+  if (!exec || !status.installed) return { status, discovered: null };
   const catalog = EXEC_CATALOGS[exec.adapter];
   const env = engineEnvironment(exec);
   const binary = resolveExecutable(exec.command, env);
-  if (!binary) return { status, discovered: [] };
+  if (!binary) return { status, discovered: null };
   const [loggedIn, discovered] = await Promise.all([
     probe.checkLogin(catalog, binary, env),
-    probe.discoverModels(exec.adapter, binary, env),
+    probe.discoverModels(exec.adapter, binary, env).catch(() => null),
   ]);
   const notices: string[] = [];
   if (loggedIn === false)

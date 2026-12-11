@@ -841,10 +841,16 @@ Where the screen differs from the above, and why:
   action lock and configuration revisions. A stale account edit keeps its draft;
   Reload shows the latest saved name/executable before an explicit save. Removal
   preserves the folder and is refused while an Agent or Session uses the account.
+  As built (accounts review): the refusal names dependent Agents and Task/Setup
+  Sessions. Invalid or shared account folders show a restore-or-change-account
+  error. Renaming keeps the executable unless explicitly changed.
 - Engine model lists and the Agent editor share `ModelDiscovery`: unknown-model
   feedback, a short Hint explaining discovery/defaults, and Refresh models.
   Curated exec lists are labeled Suggested models. Errors remain visible with
   retry; a delayed request answer cannot overwrite a newer live engine check.
+  As built (accounts review): failed exec discovery keeps the last reported
+  models and shows the retryable problem beside them; it never relabels that
+  failure as a successful refresh of suggested models.
   The Agent engine picker lists each named account and uses its base engine glyph.
   These updates supersede the earlier first-task-only Agent model note above.
 - `ui/field.tsx` extends the existing CommandField with a read-only copy mode.

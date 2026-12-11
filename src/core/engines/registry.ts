@@ -29,7 +29,7 @@ import { getSetting } from "../db/rows";
 import { requireRevision } from "../http/revision";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
 import { resolveExecutable } from "../platform/process";
-import { accountEntry, engineSetup } from "./accounts";
+import { accountEntry, engineSetup, validateAccountDirectory } from "./accounts";
 import type { EngineChoices } from "./acp-session";
 import {
   type CatalogModel,
@@ -396,6 +396,16 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     ).run(id);
   }
 
+  function validateAccount(engineId: string): void {
+    const account = accounts.find((entry) => entry.id === engineId);
+    if (account) {
+      validateAccountDirectory(
+        account,
+        accounts.filter((entry) => entry.id !== engineId).map((entry) => entry.directory),
+      );
+    }
+  }
+
   /** The driver in use: the stored choice when the engine has it, else its default. */
   const driverOf = (definition: EngineDefinition): EngineDriver => {
     const chosen = drivers[definition.id];
@@ -514,24 +524,33 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     const driver = driverOf(entry.definition);
     const revision = revisionOf(id);
     const isCurrent = () => !disposed && entryById(id) !== undefined && revisionOf(id) === revision;
-    const run = detect(detectedDefinition(entry.definition, driver), entry.versionArgs, { now })
-      .then((status) =>
-        driver === "exec"
+    const run = Promise.resolve()
+      .then(() => {
+        validateAccount(id);
+        return detect(detectedDefinition(entry.definition, driver), entry.versionArgs, { now });
+      })
+      .then((status) => {
+        validateAccount(id);
+        return driver === "exec"
           ? readiness(entry.definition, status)
-          : { status: claudeCodeStatus(entry.definition, status), discovered: [] },
-      )
+          : { status: claudeCodeStatus(entry.definition, status), discovered: [] };
+      })
       .then(async ({ status, discovered: models }) => {
         if (!isCurrent()) return;
+        const previousProblem = discovery.get(id)?.problem;
         const statusChanged = !sameStatus(statuses.get(id), status);
         const changed =
           statusChanged || JSON.stringify(discovered.get(id) ?? []) !== JSON.stringify(models);
         statuses.set(id, status);
-        discovered.set(id, models);
+        if (models !== null) discovered.set(id, models);
         if (driver === "exec") {
           discovery.set(id, {
-            source: models.length ? "reported" : "curated",
+            source: discovered.get(id)?.length ? "reported" : "curated",
             checkedAt: now(),
-            problem: null,
+            problem:
+              models === null
+                ? "Models could not be refreshed. Check sign-in and try again."
+                : null,
           });
         } else if (
           (statusChanged || modelsRequested) &&
@@ -541,6 +560,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
           deps.discoverChoices
         ) {
           try {
+            validateAccount(id);
             const reported = await deps.discoverChoices(toEngine(entry));
             if (!isCurrent()) return;
             saveChoices(id, reported);
@@ -556,7 +576,8 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         }
         // A custom engine removed while detection ran must not reappear.
         const current = entryById(id);
-        if ((changed || modelsRequested) && current)
+        const discoveryChanged = previousProblem !== discovery.get(id)?.problem;
+        if ((changed || modelsRequested || discoveryChanged) && current)
           bus.emit("engine.updated", { engine: toEngine(current) });
       })
       .catch((error: unknown) => {
@@ -589,6 +610,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   }
 
   return {
+    validateAccount,
     async dispose() {
       disposed = true;
       await Promise.all(pending);
@@ -692,16 +714,23 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         throw new HttpError(404, "This account no longer exists.");
       transaction(db, () => {
         advanceRevision(engineId, expectedRevision);
-        const used = db
-          .query(
-            "SELECT id FROM agents WHERE engine_id = ?1 UNION ALL SELECT id FROM sessions WHERE engine_id = ?1 LIMIT 1",
+        const dependents = db
+          .query<{ label: string }, [string]>(
+            `SELECT 'Agent: ' || name AS label FROM agents WHERE engine_id = ?1
+             UNION ALL
+             SELECT CASE WHEN tasks.title IS NOT NULL THEN 'Task: ' || tasks.title
+               WHEN sessions.kind = 'setup' THEN 'Setup chat (' || sessions.id || ')'
+               ELSE 'Session ' || sessions.id END AS label
+             FROM sessions LEFT JOIN tasks ON tasks.id = sessions.task_id
+             WHERE sessions.engine_id = ?1`,
           )
-          .get(engineId);
-        if (used)
+          .all(engineId);
+        if (dependents.length) {
           throw new HttpError(
             409,
-            "This account is used by an Agent or a saved Session. Keep it to preserve their sign-in.",
+            `This account is used by an Agent or a saved Session: ${dependents.map(({ label }) => label).join("; ")}. Reassign the Agents; keep the account while saved Sessions need its sign-in.`,
           );
+        }
         db.query("DELETE FROM engine_accounts WHERE id = ?").run(engineId);
       });
       accounts = readAccounts();

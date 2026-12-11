@@ -205,3 +205,60 @@ test.describe("account setup states", () => {
     await shoot(page, "engine-install");
   });
 });
+
+test("account removal shows named dependents in both themes @core", async ({ page, request }) => {
+  const api = core(request);
+  const account = await api.call<Engine>("POST", "/api/engines/accounts", {
+    engineId: "fake",
+    name: `Billing ${api.unique()}`,
+  });
+  await api.call("POST", "/api/agents", {
+    name: `Billing Agent ${api.unique()}`,
+    engineId: account.id,
+  });
+  await openApp(page, "/settings?section=engines", { sample: false });
+  const details = await manage(page, account.label);
+  await details.getByRole("button", { name: "Edit account" }).click();
+  await page.getByRole("button", { name: "Remove account…" }).click();
+  const confirm = page.getByRole("alertdialog");
+  await confirm.getByRole("button", { name: "Remove account", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(confirm.getByRole("alert")).toContainText("Billing Agent");
+  await shoot(page, "review-account-dependents");
+  await page.keyboard.press("Escape");
+  await expect(confirm).toBeHidden();
+  await expect(page.getByRole("button", { name: "Remove account…" })).toBeFocused();
+});
+
+test("reported exec models remain visible after a failed refresh", async ({ page }) => {
+  const engine = sampleEngine("account-exec-preview", {
+    label: "Codex · Work",
+    driver: "exec",
+    drivers: ["exec"],
+    exec: { command: "fixture-cli", args: [], adapter: "codex" },
+    models: [{ id: "private-model", name: "Private model", description: null }],
+    modelDiscovery: { source: "reported", checkedAt: Date.now(), problem: null },
+  });
+  await openCrew(page, "/settings?section=engines", {
+    state: { ...crewState(), engines: [engine] },
+  });
+  await page.route(`**/api/engines/${engine.id}/models/refresh`, (route) =>
+    route.fulfill({
+      json: {
+        ...engine,
+        modelDiscovery: {
+          ...engine.modelDiscovery,
+          problem: "Models could not be refreshed. Check sign-in and try again.",
+        },
+      },
+    }),
+  );
+  const details = await manage(page, engine.label);
+  await details.getByRole("button", { name: "Refresh models" }).click();
+  await expect(details.getByRole("alert")).toContainText("Check sign-in and try again");
+  await expect(details.getByRole("list", { name: `${engine.label} models` })).toContainText(
+    "Private model",
+  );
+  await expect(details.getByText("Models from this account", { exact: true })).toBeVisible();
+  await shoot(page, "review-exec-discovery-failure");
+});

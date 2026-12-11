@@ -921,3 +921,25 @@ describe("request routes", () => {
     expect(await answer).toBe("Ada");
   }, 20_000);
 });
+
+test("a cached account status cannot launch or resume with a removed root", async () => {
+  for (const resume of [false, true]) {
+    const h = setup();
+    const account = h.engines.addAccount({ engineId: "fake", name: "Work", command: null });
+    await h.engines.refresh(account.id);
+    const session = h.create({ engineId: account.id });
+    if (resume) {
+      expect((await promptTurn(h, session.id, "reply: first")).status).toBe("completed");
+      await h.restart();
+    }
+    rmSync(account.account?.directory ?? "", { recursive: true });
+    expect((await promptTurn(h, session.id, "reply: must not launch")).status).toBe("failed");
+    expect(
+      h
+        .items(session.id)
+        .filter((item) => item.kind === "notice")
+        .map((item) => item.text)
+        .join(" "),
+    ).toContain("Restore its private folder");
+  }
+});

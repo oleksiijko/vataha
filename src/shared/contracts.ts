@@ -1274,10 +1274,10 @@ export const newEngineAccountSchema = z
   })
   .strict();
 export type NewEngineAccount = z.infer<typeof newEngineAccountSchema>;
-export const engineAccountPatchSchema = newEngineAccountSchema
-  .omit({ engineId: true })
-  .partial()
-  .extend({
+export const engineAccountPatchSchema = z
+  .object({
+    name: nameInput.optional(),
+    command: newEngineAccountSchema.shape.command.removeDefault().optional(),
     expectedRevision: revisionSchema,
   })
   .strict()

@@ -134,7 +134,7 @@ interface PendingRequest {
 export interface SessionManagerDeps {
   db: Db;
   bus: Bus;
-  engines: Pick<EngineRegistry, "get" | "rememberChoices">;
+  engines: Pick<EngineRegistry, "get" | "rememberChoices" | "validateAccount">;
   /** The data folder, which holds the empty config a Bun engine child reads (bun-child.ts). */
   dataDir: string;
   /** MCP servers handed to the engine when its session opens (section 8). */
@@ -558,6 +558,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
 
   async function openEngine(live: Live): Promise<EngineSession> {
     const { session } = live;
+    deps.engines.validateAccount(session.engineId);
     // One driver cannot continue the other's engine session: a session keeps its driver.
     const engine = deps.engines.get(session.engineId, live.launch.driver ?? undefined);
     if (!engine) throw new Error(`The engine "${session.engineId}" no longer exists`);
@@ -712,6 +713,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       if (!running.cancelRequested) {
         try {
           try {
+            deps.engines.validateAccount(live.session.engineId);
             result = await engine.prompt(preamble ? [preamble, text] : [text]);
           } catch (error) {
             if (!(error instanceof SessionLostError) || running.cancelRequested) throw error;
@@ -723,6 +725,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
               text: SESSION_LOST_NOTICE,
             });
             const again = live.launch.preamble;
+            deps.engines.validateAccount(live.session.engineId);
             result = await engine.prompt(again ? [again, text] : [text]);
           }
         } finally {

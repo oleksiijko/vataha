@@ -370,7 +370,13 @@ If no models are reported, the default remains usable and the picker explains
 that the models are not known. On exec, `engines/catalog.ts` holds a curated list per CLI (current
 models, the efforts each takes, the oldest CLI version each needs); detection
 replaces it with what the account can run when the CLI can say (Codex
-`app-server` `model/list`, `agy models`; 15 s timeout). An exec engine's
+`app-server` `model/list`, `agy models`; 15 s timeout). A failed, timed-out or
+unusable supported discovery keeps the last reported models and records a
+retryable `modelDiscovery.problem`, without exposing CLI output. A CLI with
+no model-discovery command still uses the labeled curated suggestions.
+`discoverModels` returns `null` for failure and an empty list for unsupported
+discovery; `execReadiness` preserves that distinction for the registry.
+An exec engine's
 **modes are reasoning efforts** (`ultra` … `none`); `modeSupport` says which a
 model takes, and an effort it does not take falls back to the default with a
 notice. Cursor's effort is part of the model id (`grok-4.7-high`); Antigravity's
@@ -392,6 +398,19 @@ version/auth checks, discovery, ACP launches and every exec turn. Account
 folders win over Agent launch environment overrides; inherited API keys,
 auth tokens and cloud-provider selection flags are removed. Overrides also
 replace inherited variables with different casing, as required on Windows.
+At the final environment merge, runtime code-loading variables (`BUN_OPTIONS`,
+`NODE_OPTIONS`, `NODE_PATH`, `LD_*`, `DYLD_*`, Python/Ruby/Perl/Java loading
+variables and shell startup hooks) are removed case-insensitively from both
+inherited values and saved overrides. None are supported overrides for real,
+custom or fake engines; the same rule applies to start, resume and discovery.
+
+`EngineRegistry.validateAccount` uses `validateAccountDirectory` and the shared
+platform path comparisons before detection, discovery, session opening and
+every turn (including an already-open exec session). Missing/non-directory or
+symlink roots, aliases of another account root and the user's home are refused
+with an actionable account error. Validation does not recreate credential roots.
+These checks prevent accidental root reuse; they do not sandbox a process or
+make filesystem checks atomic against another local process changing paths.
 
 | Engine kind             | Configuration isolation                                                                  | Limits                                                                                                                                                                                                                                    |
 | ----------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -422,7 +441,17 @@ return 409 with the shared conflict message. Status and discovery do not
 increment configuration revisions. Late checks and old Session model updates
 cannot overwrite a revised account. Removing an account is refused while an
 Agent or saved Session refers to it; removing an unused one leaves its
-configuration folder on disk. Custom engines cannot be removed while they
+configuration folder on disk. The 409 identifies dependent Agents by name,
+Task Sessions by task title, and Setup Sessions by their chat label and id.
+Account PATCH has no create defaults: omitted fields stay unchanged, explicit
+`command: null` resets the executable, and revision-only bodies are 400.
+Shared Agent create/update functions validate a new engine/account selection
+inside the synchronous write transaction for HTTP and setup/MCP callers.
+Non-engine edits merge into the current stored Agent, so a delayed rename cannot
+restore an account that another edit replaced and then deleted. Agent revision
+conflicts remain owned by `stream/home-ui`; the account picker must send
+`expectedRevision` once that contract lands on main.
+Custom engines cannot be removed while they
 have accounts. Core shutdown waits for outstanding registry work.
 
 APIs: `POST /api/engines/accounts {engineId, name, command?}`;

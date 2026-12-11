@@ -1,19 +1,31 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { type EngineStatus, engineSchema } from "@shared/contracts";
+import { existsSync, rmSync, symlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, sep } from "node:path";
+import {
+  agentSchema,
+  type EngineStatus,
+  engineAccountPatchSchema,
+  engineSchema,
+  newAgentSchema,
+  projectSchema,
+  taskSchema,
+} from "@shared/contracts";
 import { REVISION_CONFLICT } from "@shared/revision";
 import { createBus } from "../bus";
 import { openDatabase } from "../db/db";
+import { createAgent, updateAgent } from "../tasks/agents";
 import { makeTempDir, startTestCore } from "../testing";
 import { accountEntry, accountEnvironment, engineSetup } from "./accounts";
 import type { EngineChoices } from "./acp-session";
+import { discoverModels, execReadiness } from "./catalog";
 import { engineEnvironment } from "./environment";
 import {
   builtinEngines,
   createEngineRegistry,
   type EngineRegistryDeps,
   fakeEngine,
+  fakeExecEngine,
 } from "./registry";
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -280,4 +292,301 @@ test("account HTTP boundaries validate revisions, protect used accounts and pres
     if (previous === undefined) delete process.env.VATAHA_FAKE_ENGINE;
     else process.env.VATAHA_FAKE_ENGINE = previous;
   }
+});
+
+test("a name-only account PATCH preserves its executable and a revision-only PATCH is rejected", async () => {
+  const core = await startTestCore();
+  try {
+    const created = await core.api("/api/engines/accounts", {
+      method: "POST",
+      body: JSON.stringify({ engineId: "fake", name: "Before", command: process.execPath }),
+    });
+    const account = engineSchema.parse(await created.json());
+    const renamed = await core.api(`/api/engines/accounts/${account.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name: "After", expectedRevision: account.revision }),
+    });
+    expect(renamed.status).toBe(200);
+    const updated = engineSchema.parse(await renamed.json());
+    expect(updated.account?.command).toBe(process.execPath);
+    const empty = await core.api(`/api/engines/accounts/${account.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ expectedRevision: updated.revision }),
+    });
+    expect(empty.status).toBe(400);
+    const reset = await core.api(`/api/engines/accounts/${account.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ command: null, expectedRevision: updated.revision }),
+    });
+    expect(reset.status).toBe(200);
+    expect(engineSchema.parse(await reset.json()).account?.command).toBeNull();
+  } finally {
+    await core.dispose();
+  }
+});
+
+test("an account PATCH must name a real field", () => {
+  expect(engineAccountPatchSchema.safeParse({ expectedRevision: 1 }).success).toBe(false);
+});
+
+for (const damage of ["missing", "symlink", "alias", "home"] as const) {
+  test(`account detection refuses a ${damage} root before probing the engine`, async () => {
+    let probes = 0;
+    const { registry, db } = setup({
+      detect: async () => {
+        probes++;
+        return ready();
+      },
+    });
+    const first = registry.addAccount({ engineId: "fake", name: "First", command: null });
+    const second = registry.addAccount({ engineId: "fake", name: "Second", command: null });
+    await registry.refresh();
+    const directory = second.account?.directory;
+    if (!directory || !first.account) throw new Error("Missing account fixture");
+    rmSync(directory, { recursive: true });
+    if (damage === "symlink") symlinkSync(first.account.directory, directory, "junction");
+    if (damage === "alias" || damage === "home") {
+      db.query("UPDATE engine_accounts SET directory = ? WHERE id = ?").run(
+        damage === "home" ? homedir() : `${first.account.directory}${sep}.`,
+        second.id,
+      );
+    }
+    const reloaded = createEngineRegistry({
+      db,
+      bus: createBus(),
+      builtins: [fakeEngine()],
+      detect: async () => {
+        probes++;
+        return ready();
+      },
+    });
+    try {
+      const before = probes;
+      const [checked] = await reloaded.refresh(second.id);
+      expect(checked?.status?.installed).toBe(false);
+      expect(checked?.status?.problem).toContain('Account "Second"');
+      expect(checked?.status?.problem).toContain("Restore its private folder");
+      expect(probes).toBe(before);
+    } finally {
+      await reloaded.dispose();
+    }
+  });
+}
+
+test("shared Agent mutations reject unknown engines and deleted accounts without saving or emitting", () => {
+  const { registry: engines, db, bus } = setup();
+  const deps = { engines, db, bus };
+  const account = engines.addAccount({ engineId: "fake", name: "Deleted", command: null });
+  const agent = createAgent(deps, newAgentSchema.parse({ name: "Existing", engineId: "fake" }));
+  engines.removeAccount(account.id, account.revision);
+  const events: string[] = [];
+  bus.on("agent.updated", ({ agent }) => events.push(agent.id));
+  for (const engineId of [account.id, "unknown-engine"]) {
+    expect(() => createAgent(deps, newAgentSchema.parse({ name: "Stale", engineId }))).toThrow(
+      "Choose an available engine or account",
+    );
+    expect(() => updateAgent(deps, agent, { engineId })).toThrow(
+      "Choose an available engine or account",
+    );
+  }
+  expect(db.query("SELECT engine_id FROM agents WHERE id = ?").get(agent.id)).toEqual({
+    engine_id: "fake",
+  });
+  expect(db.query("SELECT COUNT(*) AS count FROM agents").get()).toEqual({ count: 1 });
+  expect(events).toEqual([]);
+});
+
+test("account deletion and Agent creation race without leaving a dangling reference", async () => {
+  const core = await startTestCore();
+  try {
+    for (const deleteFirst of [true, false]) {
+      const account = engineSchema.parse(
+        await (
+          await core.api("/api/engines/accounts", {
+            method: "POST",
+            body: JSON.stringify({ engineId: "fake", name: `Race ${deleteFirst}` }),
+          })
+        ).json(),
+      );
+      const remove = () =>
+        core.api(`/api/engines/accounts/${account.id}`, {
+          method: "DELETE",
+          body: JSON.stringify({ expectedRevision: account.revision }),
+        });
+      const create = () =>
+        core.api("/api/agents", {
+          method: "POST",
+          body: JSON.stringify({ name: `Race ${deleteFirst}`, engineId: account.id }),
+        });
+      const results = await Promise.all(deleteFirst ? [remove(), create()] : [create(), remove()]);
+      const removal = results[deleteFirst ? 0 : 1];
+      const creation = results[deleteFirst ? 1 : 0];
+      if (removal?.status === 204) {
+        expect(creation?.status).toBe(400);
+      } else {
+        expect(removal?.status).toBe(409);
+        expect(creation?.status).toBe(201);
+      }
+      const stale = await core.api("/api/agents", {
+        method: "POST",
+        body: JSON.stringify({ name: `Missing ${deleteFirst}`, engineId: "missing-account" }),
+      });
+      expect(stale.status).toBe(400);
+      const good = agentSchema.parse(
+        await (
+          await core.api("/api/agents", {
+            method: "POST",
+            body: JSON.stringify({ name: `Good ${deleteFirst}`, engineId: "fake" }),
+          })
+        ).json(),
+      );
+      expect(
+        (
+          await core.api(`/api/agents/${good.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ engineId: "missing-account" }),
+          })
+        ).status,
+      ).toBe(400);
+    }
+  } finally {
+    await core.dispose();
+  }
+});
+
+test("account removal names every dependent Agent and saved Task session", async () => {
+  const core = await startTestCore();
+  const projectDir = makeTempDir();
+  try {
+    const account = engineSchema.parse(
+      await (
+        await core.api("/api/engines/accounts", {
+          method: "POST",
+          body: JSON.stringify({ engineId: "fake", name: "Billing" }),
+        })
+      ).json(),
+    );
+    let agentId = "";
+    for (const name of ["Billing Agent", "Audit Agent"]) {
+      const response = await core.api("/api/agents", {
+        method: "POST",
+        body: JSON.stringify({ name, engineId: account.id }),
+      });
+      expect(response.status).toBe(201);
+      agentId = agentSchema.parse(await response.json()).id;
+    }
+    const project = projectSchema.parse(
+      await (
+        await core.api("/api/projects", {
+          method: "POST",
+          body: JSON.stringify({ path: projectDir }),
+        })
+      ).json(),
+    );
+    const task = taskSchema.parse(
+      await (
+        await core.api("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            projectId: project.id,
+            agentId,
+            title: "Reconcile invoices",
+            prompt: "Review invoices",
+            isolation: "none",
+          }),
+        })
+      ).json(),
+    );
+    for (const kind of ["task", "setup"] as const) {
+      core.services.sessions.create({
+        kind,
+        taskId: kind === "task" ? task.id : null,
+        engineId: account.id,
+        cwd: core.config.dataDir,
+        model: null,
+        engineMode: null,
+        autonomy: "ask",
+        role: kind === "task" ? "crew" : "setup",
+        preamble: null,
+      });
+    }
+    const removal = await core.api(`/api/engines/accounts/${account.id}`, {
+      method: "DELETE",
+      body: JSON.stringify({ expectedRevision: account.revision }),
+    });
+    expect(removal.status).toBe(409);
+    const message = await removal.text();
+    for (const label of ["Billing Agent", "Audit Agent", "Reconcile invoices", "Setup chat"])
+      expect(message).toContain(label);
+  } finally {
+    await core.dispose();
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test("failed exec discovery retains reported models and publishes a retryable problem", async () => {
+  let failure: "exit" | "throw" | null = null;
+  const { registry, dataDir } = setup({
+    builtins: [fakeExecEngine("codex")],
+    readiness: (definition, status) =>
+      execReadiness(definition, status, {
+        checkLogin: async () => true,
+        discoverModels: async () => {
+          if (failure === "throw") throw new Error("fixture secret from stderr");
+          if (failure === "exit") return discoverModels("codex", join(dataDir, "missing-cli"), {});
+          return [{ id: "private-model", name: "Private", description: null, efforts: ["high"] }];
+        },
+      }),
+  });
+  await registry.refresh("fake-codex");
+  for (const reason of ["exit", "throw"] as const) {
+    failure = reason;
+    const engine = await registry.refreshModels("fake-codex");
+    expect(engine.models.map(({ id }) => id)).toEqual(["private-model"]);
+    expect(engine.modelDiscovery?.source).toBe("reported");
+    expect(engine.modelDiscovery?.problem).toContain("Check sign-in and try again");
+    expect(JSON.stringify(engine)).not.toContain("fixture secret");
+  }
+  failure = null;
+  expect((await registry.refreshModels("fake-codex")).modelDiscovery?.problem).toBeNull();
+});
+
+test("exec model discovery distinguishes a failed command from an unsupported list", async () => {
+  const { dataDir } = setup();
+  for (const adapter of ["codex", "antigravity"] as const) {
+    expect(await discoverModels(adapter, join(dataDir, "missing-cli"), {})).toBeNull();
+  }
+  expect(await discoverModels("gemini", join(dataDir, "missing-cli"), {})).toEqual([]);
+});
+
+test("a delayed non-engine Agent edit cannot restore a deleted account from its old snapshot", () => {
+  const { registry: engines, db, bus } = setup();
+  const deps = { engines, db, bus };
+  const account = engines.addAccount({ engineId: "fake", name: "Old", command: null });
+  const before = createAgent(deps, newAgentSchema.parse({ name: "Before", engineId: account.id }));
+  updateAgent(deps, before, { engineId: "fake" });
+  engines.removeAccount(account.id, account.revision);
+  const renamed = updateAgent(deps, before, { name: "Renamed" });
+  expect(renamed.engineId).toBe("fake");
+});
+
+test("background exec recovery announces that the discovery problem cleared even with unchanged models", async () => {
+  let failure = false;
+  const { registry, bus } = setup({
+    builtins: [fakeExecEngine("codex")],
+    readiness: async (_definition, status) => ({
+      status,
+      discovered: failure
+        ? null
+        : [{ id: "private", name: "Private", description: null, efforts: [] }],
+    }),
+  });
+  await registry.refresh("fake-codex");
+  failure = true;
+  await registry.refresh("fake-codex");
+  const problems: (string | null | undefined)[] = [];
+  bus.on("engine.updated", ({ engine }) => problems.push(engine.modelDiscovery?.problem));
+  failure = false;
+  await registry.refresh("fake-codex");
+  expect(problems).toEqual([null]);
 });
