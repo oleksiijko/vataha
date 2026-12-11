@@ -34,6 +34,7 @@ export const queryClient = new QueryClient({
   },
 });
 
+export const SETUP_PROPOSALS_KEY = ["setup-proposals"] as const;
 export const STATE_KEY = ["state"] as const;
 /** Every frame and action answer goes through here: a deleted task never comes back. */
 const applyLive = applyFrameRemembering(new Set());
@@ -70,13 +71,22 @@ export function connectStore(client: QueryClient = queryClient): () => void {
     setupSessionId = next;
     unwatchSetup = next ? watch(next) : undefined;
     // Close the gap between the snapshot and subscribing to the new session.
-    if (next) void readAgain(client, { queryKey: SETUP_KEY });
+    if (next) {
+      void readAgain(client, { queryKey: SETUP_KEY });
+      void readAgain(client, { queryKey: SETUP_PROPOSALS_KEY });
+    }
   });
   const unsubscribe = subscribe((frame) => {
     client.setQueryData<SetupView>(SETUP_KEY, (view) =>
       view ? foldSetupFrame(view, frame) : view,
     );
     if (frame.t === "setup.changed") void readAgain(client, { queryKey: SETUP_KEY });
+    if (
+      frame.t === "setup.changed" ||
+      (frame.t === "item.upsert" && frame.item.kind === "proposal")
+    ) {
+      void readAgain(client, { queryKey: SETUP_PROPOSALS_KEY });
+    }
     const previous = client.getQueryData<State>(STATE_KEY);
     loader.record(frame);
     client.setQueryData<State>(STATE_KEY, (state) => (state ? applyLive(state, frame) : state));
@@ -218,6 +228,16 @@ export const useSetup = () =>
     },
     staleTime: 0,
   });
+
+/** Keep the session watch while fetching consent independently from chat pagination. */
+export function useActiveSetupProposals() {
+  useSetup();
+  return useQuery({
+    queryKey: SETUP_PROPOSALS_KEY,
+    queryFn: ({ signal }) => api.setup.proposals(signal),
+    staleTime: 0,
+  });
+}
 
 /** The core's name and version. */
 export const useHealth = () =>

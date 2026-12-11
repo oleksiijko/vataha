@@ -51,6 +51,7 @@ import {
   type ProjectPatch,
   type ProposalAnswer,
   projectSchema,
+  proposalItemSchema,
   proposalOutcomeSchema,
   publicConnectionSchema,
   pullRequestDraftSchema,
@@ -388,6 +389,8 @@ export const api = {
   },
 
   setup: {
+    proposals: (signal?: AbortSignal) =>
+      request("GET", "/api/setup/proposals", z.array(proposalItemSchema), { signal }),
     get: (signal?: AbortSignal, before?: number) =>
       request(
         "GET",

@@ -1095,7 +1095,8 @@ off and no MCP servers but those Vataha hands it. Today that is Claude Code:
 `{ claudeCode: { options: { tools: [], strictMcpConfig: true } } }`, which
 claude-agent-acp 0.117.0 passes to the Claude Agent SDK as `--tools=` and
 `--strict-mcp-config`, for the user's `claude` and for the adapter's own alike.
-No other built-in engine carries `toolsOff` (none has an option Vataha could
+`src/shared/setup-engine.ts` defines the installed/ACP/`toolsOff` availability
+rule used by both core selection and Home. No other built-in engine carries `toolsOff` (none has an option Vataha could
 check that turns its own tools off), so they cannot run it; nor can an exec
 engine.
 
@@ -1142,6 +1143,13 @@ Implementation notes (`src/core/assistant`):
   and returns `session`, `items`, `hasMore` and the latest `turn` (null before the
   first turn, including a notice-only session). Creating or resetting the setup
   session emits `setup.changed`, so other open pages discover its new identity.
+- `GET /api/setup/proposals` returns the current session's pending and applying
+  cards independently of transcript pagination. Home and Inbox use this query;
+  proposal frames, session replacement and reconnect refresh it.
+- Flow templates are expanded by the core before the proposal is stored. Its
+  immutable operations carry the complete graph that the UI reviews and apply
+  saves, including role bindings and access. Template changes cannot change an
+  already displayed plan.
 - A proposal id identifies an immutable proposed plan. Home sends that displayed
   id with exactly its checked operations, in their displayed order. The pending
   row is claimed atomically; a replaced or answered id is refused with 409.
@@ -1236,7 +1244,7 @@ core on a free port with a fresh data folder and only the fake engine;
 | Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                         |
 | Rooms       | `GET/POST /api/rooms`, `GET /api/rooms/:id/messages?before=&limit=`, `POST /api/rooms/:id/{messages,members,pause,resume}`                                                                           |
 | Flows       | `GET/POST /api/flows`, `PATCH/DELETE /api/flows/:id`, `POST /api/flows/:id/run`, `GET /api/flow-runs/:id`, `POST /api/flow-runs/:id/{approve,retry,skip,stop,pick}`, `GET /api/flow-runs/:id/replay` |
-| Setup       | `GET /api/setup` (session + paged items + latest turn), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                        |
+| Setup       | `GET /api/setup` (session + paged items + latest turn), `GET /api/setup/proposals` (active cards), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`             |
 | Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                     |
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                        |
 | Git         | `POST /api/tasks/:id/{commit,push,pull-request,git/refresh}`, `GET /api/tasks/:id/pull-request/draft`, `GET /api/github`, `PUT/DELETE /api/github/token`                                             |
@@ -1474,7 +1482,9 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
   the store owns the setup-session watch and refetches after attaching it.
 - `e2e/home-server.ts` exposes only the fake engine (or none), with isolated
   temporary data. Home's natural-language proposal scripts live in the fake
-  agent, which calls the real setup MCP tools. Its groups use base port +800
+  agent, which calls the real setup MCP tools. Streaming tests gate the fake
+  after its first chunk until the browser has inspected the partial response.
+  Its groups use base port +800
   and +900; no production code invents test plans.
 - `web/lib/guarded-action.ts` exports `useGuardedAction`: share its returned
   guard across competing writes to one object. `run(action, onError)` takes a

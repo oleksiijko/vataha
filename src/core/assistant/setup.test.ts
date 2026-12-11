@@ -211,6 +211,26 @@ describe("the setup chat", () => {
       )
     ).text;
 
+  test("active proposals are independent of transcript pagination", async () => {
+    await say(
+      propose({
+        summary: "Still pending",
+        items: [{ op: "create_room", ref: "room", name: "Still pending", tasks: [] }],
+      }),
+    );
+    const proposal = await pendingProposal();
+    await say("Show the setup history");
+    await eventually(async () => ((await view()).turn?.status === "completed" ? true : undefined));
+    expect((await view()).items.some((item) => item.id === proposal.id)).toBe(false);
+    expect(
+      (await call<ProposalItem[]>("GET", "/api/setup/proposals")).map((item) => item.proposalId),
+    ).toEqual([proposal.proposalId]);
+    await answer(proposal, { decision: "dismiss" });
+    expect(await call("GET", "/api/setup/proposals")).toEqual([]);
+    await call("POST", "/api/setup/reset");
+    expect(await call("GET", "/api/setup/proposals")).toEqual([]);
+  });
+
   test("a setup command proposal refuses a changed project revision before creating anything", async () => {
     await say(
       propose({

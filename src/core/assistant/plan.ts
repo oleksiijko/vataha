@@ -226,7 +226,7 @@ function connectionBody(item: Extract<SetupOperation, { op: "add_connection" }>)
       };
 }
 
-function flowGraph(
+export function flowGraph(
   item: Extract<SetupOperation, { op: "create_flow" }>,
   resolve: Resolve,
   flows: SetupFlows,

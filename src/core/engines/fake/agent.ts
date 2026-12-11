@@ -269,10 +269,19 @@ async function runPrompt(
     kind: "agent_message_chunk" | "agent_thought_chunk",
     text: string,
     pause = 0,
+    gate?: string,
   ) => {
     const messageId = nextId("msg");
-    for (const part of chunks(text)) {
+    for (const [index, part] of chunks(text).entries()) {
       await update({ sessionUpdate: kind, messageId, content: { type: "text", text: part } });
+      if (gate && index === 0) {
+        const deadline = Date.now() + 20_000;
+        while (!(await Bun.file(gate).exists())) {
+          if (Date.now() > deadline)
+            throw new Error("The browser did not release the setup stream");
+          await sleep(20, signal);
+        }
+      }
       if (pause) await sleep(pause, signal);
     }
   };
@@ -327,7 +336,8 @@ async function runPrompt(
         await stream(
           "agent_message_chunk",
           "First, choose a project. Then give an agent a small task with a clear check. Review the plan before creating anything.",
-          350,
+          0,
+          process.env.VATAHA_FAKE_HOME_GATE,
         );
         continue;
       }

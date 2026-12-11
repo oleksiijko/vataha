@@ -1,3 +1,5 @@
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ProposalItem, SetupView, State } from "../src/shared/contracts";
 import { core, shoot } from "./crew";
@@ -67,6 +69,15 @@ test("empty Home, suggestions, both entry links, and a draft across reload", asy
 });
 
 test("send streams real deltas, retains new typing, and groups tool work", async ({ page }) => {
+  const dataDir: unknown = test.info().project.metadata.dataDir;
+  if (typeof dataDir !== "string") throw new Error("Missing fixture data directory");
+  const gate = join(dataDir, "setup-stream-gate");
+  rmSync(gate, { force: true });
+  await page.route("**/api/setup/send", async (route) => {
+    const response = await route.fetch();
+    await page.waitForTimeout(1400);
+    await route.fulfill({ response });
+  });
   await openApp(page, "/", { sample: false });
   await send(page, "Walk me through the setup");
   const response = conversation(page).locator('[data-item-kind="agent_message"]').last();
@@ -75,6 +86,8 @@ test("send streams real deltas, retains new typing, and groups tool work", async
   expect(partial).not.toContain("before creating anything.");
   await expect(page.getByTestId("live-line")).toBeVisible();
   await input(page).fill("My next thought");
+  writeFileSync(gate, "released");
+  await page.unroute("**/api/setup/send");
   await expect(response).toContainText("before creating anything.");
   await expect(page.getByTestId("live-line")).toHaveCount(0);
   await expect(response).toHaveText(
@@ -446,4 +459,245 @@ test("a partial plan failure preserves created results and explains skipped rows
   expect(state.projects).toHaveLength(1);
   expect(state.tasks).toHaveLength(0);
   await shoot(page, "partial-failure");
+});
+
+test("review 1: commands are literal and connection arguments remain separate", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const project = await api.project();
+  const command = `echo "\`printf hidden\`" "$(printf shown)" 'quoted words' ${"long".repeat(80)}`;
+  await api.call("POST", "/api/setup/send", {
+    text: `mcp:propose_setup ${JSON.stringify({
+      summary: "Review executable values",
+      items: [
+        {
+          op: "add_project",
+          ref: "project",
+          path: tempDir("literal-command-"),
+          name: "Literal commands",
+          setupCommand: command,
+          checkCommand: command,
+        },
+        {
+          op: "set_project_commands",
+          ref: "update",
+          project: project.id,
+          setupCommand: command,
+          checkCommand: command,
+        },
+        {
+          op: "create_flow",
+          ref: "flow",
+          name: `Literal flow ${api.unique()}`,
+          graph: {
+            blocks: [
+              {
+                id: "command",
+                type: "command",
+                name: "Check",
+                position: { x: 0, y: 0 },
+                command,
+                timeoutMs: 1000,
+              },
+            ],
+            edges: [],
+            startBlockId: "command",
+            maxSteps: 2,
+          },
+        },
+        {
+          op: "add_connection",
+          ref: "connection",
+          name: `Literal connection ${api.unique()}`,
+          connection: {
+            transport: "stdio",
+            command,
+            args: ["two words", "", "`literal`", '"quoted"'],
+            envKeys: ["VALUE"],
+          },
+        },
+      ],
+    })}`,
+  });
+  await pending(api);
+  await openApp(page, "/", { sample: false });
+  for (const summary of await plan(page).locator("summary").all()) await summary.click();
+  const shown = await plan(page).locator("code").allTextContents();
+  expect(shown).toEqual([
+    command,
+    command,
+    command,
+    command,
+    command,
+    command,
+    "two words",
+    "",
+    "`literal`",
+    '"quoted"',
+  ]);
+  await shoot(page, "literal-commands");
+  await plan(page).getByRole("button", { name: "Create 4 items" }).click();
+  await expect(plan(page).getByRole("link", { name: /^Open / })).toHaveCount(4);
+  const state = await api.call<State>("GET", "/api/state");
+  expect(state.projects.find((entry) => entry.name === "Literal commands")?.setupCommand).toBe(
+    command,
+  );
+  expect(state.projects.find((entry) => entry.id === project.id)?.checkCommand).toBe(command);
+  const flow = state.flows.find((entry) => entry.name.startsWith("Literal flow "));
+  expect(flow?.graph.blocks[0]).toMatchObject({ command });
+  const connections = await api.call<import("../src/shared/contracts").PublicConnection[]>(
+    "GET",
+    "/api/connections",
+  );
+  expect(
+    connections.find((entry) => entry.name.startsWith("Literal connection "))?.config,
+  ).toMatchObject({ command, args: ["two words", "", "`literal`", '"quoted"'] });
+});
+
+for (const runInOrder of [true, false]) {
+  test(`review 2: break down discloses ${runInOrder ? "one flow" : "tasks"} and source archival`, async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const agent = await api.agent(`Breakdown ${api.unique()}`);
+    const source = await api.task(agent, "Original task", "Describe the work");
+    await api.call("POST", "/api/setup/send", {
+      text: `mcp:propose_setup ${JSON.stringify({
+        summary: "Split the original task",
+        breakDown: { taskId: source.id, runInOrder: true },
+        items: ["First", "Second", "Third"].map((title, index) => ({
+          op: "create_task",
+          ref: `part${index}`,
+          project: source.projectId,
+          agent: agent.id,
+          title,
+          prompt: `Describe ${title}`,
+          start: false,
+          isolation: "none",
+        })),
+      })}`,
+    });
+    const shown = await pending(api);
+    await openApp(page, "/", { sample: false });
+    await expect(plan(page)).toContainText("A flow with 3 steps, run in order");
+    await expect(plan(page)).toContainText("The original task will be archived");
+    await plan(page).getByRole("checkbox", { name: "Include Third" }).uncheck();
+    await plan(page).getByRole("switch", { name: "Run in order" }).setChecked(runInOrder);
+    await expect(plan(page)).toContainText(
+      runInOrder ? "A flow with 2 steps, run in order" : "2 tasks",
+    );
+    for (const summary of await plan(page).locator("summary").all()) await summary.click();
+    if (runInOrder) {
+      await expect(plan(page)).not.toContainText("Created in To do");
+      await expect(plan(page)).toContainText("Flow step · Write access");
+    }
+    await shoot(page, runInOrder ? "breakdown-flow" : "breakdown-tasks");
+    const answer = page.waitForRequest(/\/api\/setup\/proposals\/.*\/answer$/);
+    await plan(page)
+      .getByRole("button", { name: runInOrder ? "Create flow" : "Create 2 tasks", exact: true })
+      .click();
+    expect((await answer).postDataJSON()).toEqual({
+      decision: "apply",
+      items: shown.items.slice(0, 2),
+      runInOrder,
+    });
+    await expect(plan(page).getByRole("link", { name: /^Open / })).toHaveCount(runInOrder ? 1 : 2);
+    const state = await api.call<State>("GET", "/api/state");
+    expect(state.tasks.some((task) => task.id === source.id)).toBe(false);
+    const link = await api.call<import("../src/shared/contracts").BreakDownLink>(
+      "GET",
+      `/api/tasks/${source.id}/break-down`,
+    );
+    expect(link.taskIds).toHaveLength(runInOrder ? 0 : 2);
+    if (runInOrder)
+      expect(state.flows.find((flow) => flow.id === link.flowId)?.graph.blocks).toHaveLength(2);
+    await api.call("DELETE", `/api/tasks/${source.id}`);
+  });
+}
+
+test("review 3: flow consent shows template roles, access and edges", async ({ page, request }) => {
+  const api = core(request);
+  const agent = await api.agent(`Unshown template operator ${api.unique()}`);
+  await api.call("POST", "/api/setup/send", {
+    text: `mcp:propose_setup ${JSON.stringify({
+      summary: "Review the complete flow",
+      items: [
+        {
+          op: "create_flow",
+          ref: "flow",
+          name: `Routine review ${api.unique()}`,
+          template: "plan-build-review",
+          roles: { planner: agent.id, builder: agent.id, reviewer: agent.id },
+        },
+      ],
+    })}`,
+  });
+  const shown = await pending(api);
+  await openApp(page, "/", { sample: false });
+  await plan(page).getByText("Review flow", { exact: true }).click();
+  await expect(plan(page).getByText(`${agent.name} · Read access`, { exact: true })).toHaveCount(2);
+  await expect(plan(page).getByText(`${agent.name} · Write access`, { exact: true })).toHaveCount(
+    1,
+  );
+  await expect(plan(page)).toContainText("Plan → Build");
+  await expect(plan(page)).toContainText("Build → Review");
+  await expect(plan(page)).toContainText("Starts at Plan");
+  await expect(plan(page)).toContainText("At most 20 steps");
+  await shoot(page, "flow-consent");
+  await plan(page).getByRole("button", { name: "Create 1 item" }).click();
+  await expect(plan(page).getByRole("link", { name: /^Open / })).toHaveCount(1);
+  const op = shown.items[0];
+  expect(op?.op).toBe("create_flow");
+  if (op?.op !== "create_flow") throw new Error("Expected a flow proposal");
+  expect(op.graph).toBeDefined();
+  const state = await api.call<State>("GET", "/api/state");
+  expect(state.flows.find((flow) => flow.name === op.name)?.graph).toEqual(op.graph);
+});
+
+test("review 4: active plans survive transcript pagination in Inbox and Home", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  await api.call("POST", "/api/setup/send", { text: "Plan rooms: Still needs a decision" });
+  const shown = await pending(api);
+  await api.call("POST", "/api/setup/send", { text: "Show the setup history" });
+  await expect
+    .poll(async () => (await api.call<SetupView>("GET", "/api/setup")).turn?.status)
+    .toBe("completed");
+  const recent = await api.call<SetupView>("GET", "/api/setup");
+  expect(recent.hasMore).toBe(true);
+  expect(recent.items.some((item) => item.id === shown.id)).toBe(false);
+  const active = await api.call<ProposalItem[]>("GET", "/api/setup/proposals");
+  expect(active.map((item) => item.proposalId)).toEqual([shown.proposalId]);
+  await openApp(page, "/inbox", { sample: false });
+  await expect(page.getByText(shown.summary, { exact: true })).toBeVisible();
+  await page.goto("/");
+  await expect(plan(page)).toContainText("Still needs a decision");
+  await expect(page.getByText("A plan is ready for your review", { exact: true })).toHaveCount(1);
+  await plan(page).getByRole("button", { name: "Not now", exact: true }).click();
+  await expect.poll(() => api.call<ProposalItem[]>("GET", "/api/setup/proposals")).toEqual([]);
+});
+
+test("review 5: installed engines without setup capabilities leave the composer disabled", async ({
+  page,
+}) => {
+  await page.route("**/api/state", async (route) => {
+    const response = await route.fetch();
+    const state = (await response.json()) as State;
+    await route.fulfill({
+      response,
+      json: {
+        ...state,
+        engines: state.engines.map(({ toolsOff: _toolsOff, ...engine }) => engine),
+      },
+    });
+  });
+  await openApp(page, "/", { sample: false });
+  await expect(input(page)).toBeDisabled();
+  await expect(page.getByRole("link", { name: "Set up an engine", exact: true })).toBeVisible();
+  await shoot(page, "incapable-engine");
 });

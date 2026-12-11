@@ -220,6 +220,19 @@ As built (home-ui):
   show the core's refusal; a stale answer reloads the card without retrying it.
   The core stores only confirmed rows after apply, so unchecked rows leave the
   result card. Each created or updated result has an Open link.
+- Executable values use literal `InlineCode`, preserving backticks, quotes and
+  whitespace; connection arguments appear separately, including empty arguments.
+- Break-down cards offer Run in order and name the actual result: one flow with
+  N steps or N tasks. They disclose source-task archival before confirmation.
+  Flow steps share one Open flow result link.
+- Flow review shows the expanded saved graph: role/agent bindings, read/write
+  access, instructions, start block, step/round limits, predicates and labelled
+  edges. A legacy template without its expanded graph requires a fresh plan.
+- Pending plans come from a separate query, so transcript pagination cannot hide
+  consent in Home or Inbox. Home includes an active card missing from its page.
+- Chat availability requires an installed ACP engine that can turn off its own
+  tools, using the core's shared capability rule. An incompatible installed
+  engine still offers Set up an engine.
 - Get started uses installed-engine, project and task state. Its dismissal is
   saved in the `getStartedDismissed` user setting; completion is never cached as
   a guess. The project and task steps open the existing creation dialogs.

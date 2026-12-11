@@ -1,7 +1,7 @@
 import type { ConfigReview } from "@shared/config";
 import type { ItemOfKind, RoomWithMembers, State, Task } from "@shared/contracts";
 import { useMemo } from "react";
-import { useConfigReviews, useSetup, useStateQuery } from "./data";
+import { useActiveSetupProposals, useConfigReviews, useStateQuery } from "./data";
 
 /**
  * The Inbox: everything that waits for the user, in one list. The list and the sidebar
@@ -125,12 +125,9 @@ export function inboxEntries(
 // ─── Setup proposals ─────────────────────────────────────────────────────────────────────
 
 export function useSetupProposals() {
-  const query = useSetup();
+  const query = useActiveSetupProposals();
   const proposals = useMemo(
-    () =>
-      (query.data?.items ?? []).filter(
-        (item): item is Proposal => item.kind === "proposal" && item.status === "pending",
-      ),
+    () => (query.data ?? []).filter((item) => item.status === "pending"),
     [query.data],
   );
   return { proposals, error: query.error, refetch: query.refetch };

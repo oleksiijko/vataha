@@ -43,3 +43,52 @@ test("result links use the core's target and never link failures without an obje
   expect(proposalHref({ ...result, target: "connection" })).toBe("/settings?section=connections");
   expect(proposalHref({ ...result, status: "failed", id: null })).toBeNull();
 });
+
+test("flow consent describes fixed and explicit access, including judges", async () => {
+  const { flowAssignments, predicateDescription } = await import("./proposals");
+  const base = {
+    id: "block",
+    name: "Work",
+    position: { x: 0, y: 0 },
+    instructions: "Check the result",
+  };
+  expect(
+    flowAssignments({
+      ...base,
+      type: "race",
+      contenders: [{ agentId: "a" }, { agentId: "b" }],
+      judge: { agentId: "c" },
+    }),
+  ).toEqual([
+    { role: "Contender 1", agentId: "a", access: "write" },
+    { role: "Contender 2", agentId: "b", access: "write" },
+    { role: "Judge", agentId: "c", access: "read" },
+  ]);
+  expect(
+    flowAssignments({
+      ...base,
+      type: "debate",
+      authorAgentId: "a",
+      criticAgentId: "b",
+      maxRounds: 2,
+    }),
+  ).toEqual([
+    { role: "Author", agentId: "a", access: "write" },
+    { role: "Critic", agentId: "b", access: "read" },
+  ]);
+  const members = [{ role: "Research", agentId: "a", access: "read" as const }];
+  expect(flowAssignments({ ...base, type: "team", members })).toEqual(members);
+  expect(
+    predicateDescription({
+      all: [
+        { field: "outcome", op: "==", value: "approved" },
+        {
+          any: [
+            { field: "exitCode", op: "==", value: 0 },
+            { field: "data.ready", op: "==", value: true },
+          ],
+        },
+      ],
+    }),
+  ).toBe('(outcome == "approved" and (exitCode == 0 or data.ready == true))');
+});

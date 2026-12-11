@@ -58,3 +58,42 @@ export const PROPOSAL_STATUS: Record<Exclude<ProposalItem["status"], "pending">,
   cancelled: "This plan was replaced or the chat was reset.",
   interrupted: "Interrupted when Vataha stopped; the items marked Created exist.",
 };
+
+/** Effective access, including roles whose access is fixed by the runner. */
+export function flowAssignments(
+  block: import("@shared/contracts").Block,
+): { role: string; agentId: string; access: "read" | "write" }[] {
+  switch (block.type) {
+    case "agent":
+      return [{ role: "", agentId: block.agentId, access: block.access }];
+    case "team":
+      return block.members;
+    case "race":
+      return [
+        ...block.contenders.map((contender, index) => ({
+          role: `Contender ${index + 1}`,
+          agentId: contender.agentId,
+          access: "write" as const,
+        })),
+        ...(block.judge === "user"
+          ? []
+          : [{ role: "Judge", agentId: block.judge.agentId, access: "read" as const }]),
+      ];
+    case "debate":
+      return [
+        { role: "Author", agentId: block.authorAgentId, access: "write" },
+        { role: "Critic", agentId: block.criticAgentId, access: "read" },
+      ];
+    case "gate":
+    case "condition":
+    case "loop":
+    case "command":
+      return [];
+  }
+}
+
+export function predicateDescription(predicate: import("@shared/contracts").Predicate): string {
+  if ("all" in predicate) return `(${predicate.all.map(predicateDescription).join(" and ")})`;
+  if ("any" in predicate) return `(${predicate.any.map(predicateDescription).join(" or ")})`;
+  return `${predicate.field} ${predicate.op} ${JSON.stringify(predicate.value)}`;
+}

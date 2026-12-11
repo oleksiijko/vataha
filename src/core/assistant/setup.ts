@@ -27,6 +27,7 @@ import {
 import { newId } from "@shared/ids";
 import { NAME_MAX, PAGE_MAX } from "@shared/limits";
 import { REVISION_CONFLICT } from "@shared/revision";
+import { setupEngineAvailability } from "@shared/setup-engine";
 import { z } from "zod";
 import { transaction } from "../db/db";
 import {
@@ -51,6 +52,7 @@ import {
   applyPlan,
   checkPlan,
   failureText,
+  flowGraph,
   type PlanDeps,
   resolveAgents,
 } from "./plan";
@@ -73,6 +75,8 @@ export interface SetupDeps extends PlanDeps {
 export interface SetupService {
   /** `GET /api/setup`. */
   view(query?: ItemsQuery): SetupView;
+  /** Pending and applying plans, independent of transcript pages. */
+  activeProposals(): ProposalItem[];
   /** Creates the setup session on first use. */
   send(text: string): Promise<SetupView>;
   /** Ends the session (its MCP key stops working) and starts a new one when an engine is installed. */
@@ -113,11 +117,10 @@ const ANSWERED: Record<Exclude<ProposalStatus, "pending" | "interrupted">, strin
   cancelled: "This plan was replaced by a newer one, or the chat was reset.",
 };
 
-/** The setup chat acts only through its own tools, so it runs only where the others can be turned off. */
-const canRunSetup = (engine: Engine) => engine.driver === "acp" && engine.toolsOff !== undefined;
-
 const noEngine = (engines: Engine[]) => {
-  const names = engines.filter(canRunSetup).map((e) => e.label);
+  const names = engines
+    .filter((engine) => setupEngineAvailability(engine) !== "unsupported")
+    .map((e) => e.label);
   return new HttpError(
     409,
     names.length > 0
@@ -211,7 +214,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
   /** The default engine when it can run the chat, otherwise the first installed one that can. */
   async function pickEngine(): Promise<string> {
     const engines = await checkedEngines();
-    const usable = engines.filter((e) => canRunSetup(e) && e.status?.installed === true);
+    const usable = engines.filter((engine) => setupEngineAvailability(engine) === "ready");
     const preferred = getSetting(db, "defaultEngineId");
     const chosen = usable.find((e) => e.id === preferred) ?? usable[0];
     if (!chosen) throw noEngine(engines);
@@ -468,6 +471,19 @@ export function createSetupService(deps: SetupDeps): SetupService {
 
   return {
     view,
+    activeProposals() {
+      const session = getSetupSession(db);
+      if (!session) return [];
+      return db
+        .query<ProposalRow, [string]>(
+          "SELECT * FROM setup_proposals WHERE session_id = ?1 AND status IN ('pending', 'applying') ORDER BY created_at, id",
+        )
+        .all(session.id)
+        .flatMap((row) => {
+          const item = getItem(db, row.item_id);
+          return item?.kind === "proposal" ? [withoutUrlSecrets(item)] : [];
+        });
+    },
     send: say,
 
     reset() {
@@ -496,6 +512,16 @@ export function createSetupService(deps: SetupDeps): SetupService {
           ].join("\n"),
         );
       }
+      // Freeze template behavior in the consent itself; apply uses this exact graph.
+      plan.items = plan.items.map((operation) => {
+        if (operation.op !== "create_flow" || !operation.template || !deps.flows) return operation;
+        return {
+          op: operation.op,
+          ref: operation.ref,
+          name: operation.name,
+          graph: flowGraph(operation, (id) => id, deps.flows),
+        };
+      });
       // One open plan per chat: a newer one replaces it, once it is stored.
       const replaced = pendingRows(session.id);
       const proposalId = newId();

@@ -1,5 +1,4 @@
 import type { ProposalItem, SetupOperation, SetupView } from "@shared/contracts";
-import { FLOW_TEMPLATES } from "@shared/flow-templates";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   BotIcon,
@@ -15,7 +14,7 @@ import {
 import { useId, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ApiError, api } from "@/lib/api";
-import { readAgain, STATE_KEY, useStateQuery } from "@/lib/data";
+import { readAgain, SETUP_PROPOSALS_KEY, STATE_KEY, useStateQuery } from "@/lib/data";
 import { describeFailure, type Failure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
 import { foldItemFrame, type ItemsView } from "@/lib/items";
@@ -27,6 +26,8 @@ import { Checkbox } from "@/ui/checkbox";
 import { FailureMessage } from "@/ui/failure";
 import { InlineCode } from "@/ui/inline-code";
 import { Truncated } from "@/ui/layout";
+import { Switch } from "@/ui/switch";
+import { FlowProposalDetails } from "./FlowProposalDetails";
 import {
   OP_LABEL,
   PROPOSAL_STATUS,
@@ -66,9 +67,16 @@ export function ProposalCard({
   useKeepFocus(root);
   const id = useId();
   const [checked, setChecked] = useState(() => new Set(item.items.map((op) => op.ref)));
+  const [ordered, setOrdered] = useState(item.breakDown?.runInOrder ?? false);
   const [error, setError] = useState<Failure | null>(null);
   const chosen = selectedItems(item, checked);
   const pending = item.status === "pending" && !readOnly;
+  const runInOrder = pending ? ordered : (item.breakDown?.runInOrder ?? false);
+  const incomplete = chosen.some((operation) => operation.op === "create_flow" && !operation.graph);
+  const flowResult = runInOrder
+    ? item.results?.find((result) => result.target === "flow")
+    : undefined;
+  const flowHref = flowResult ? proposalHref(flowResult) : null;
   const results = new Map(item.results?.map((result) => [result.ref, result]));
   const answer = (decision: "apply" | "dismiss") =>
     guard.run(
@@ -76,7 +84,9 @@ export function ProposalCard({
         setError(null);
         const { proposal } = await api.requests.answerProposal(
           item.proposalId,
-          decision === "apply" ? { decision, items: chosen } : { decision },
+          decision === "apply"
+            ? { decision, items: chosen, ...(item.breakDown ? { runInOrder } : {}) }
+            : { decision },
         );
         const frame = { t: "item.upsert" as const, item: proposal };
         client.setQueryData<SetupView>(SETUP_KEY, (view) =>
@@ -86,12 +96,14 @@ export function ProposalCard({
           view?.items.some((entry) => entry.id === proposal.id) ? foldItemFrame(view, frame) : view,
         );
         await readAgain(client, { queryKey: SETUP_KEY });
+        await readAgain(client, { queryKey: SETUP_PROPOSALS_KEY });
         await readAgain(client, { queryKey: STATE_KEY });
       },
       async (failure) => {
         setError(describeFailure(failure));
         if (failure instanceof ApiError && failure.status === 409) {
           await readAgain(client, { queryKey: SETUP_KEY });
+          await readAgain(client, { queryKey: SETUP_PROPOSALS_KEY });
           await readAgain(client, { queryKey: ["items"] });
         }
       },
@@ -105,6 +117,29 @@ export function ProposalCard({
       data-focus-row={item.proposalId}
     >
       <h3 className="text-body font-medium whitespace-pre-wrap break-words">{item.summary}</h3>
+      {item.breakDown && (
+        <div className="space-y-2 text-ui">
+          {pending && (
+            <label htmlFor={`${id}-ordered`} className="flex items-center gap-2">
+              <Switch
+                id={`${id}-ordered`}
+                checked={runInOrder}
+                disabled={guard.busy}
+                onCheckedChange={setOrdered}
+              />
+              Run in order
+            </label>
+          )}
+          <p>
+            {runInOrder
+              ? `A flow with ${pending ? chosen.length : item.items.length} steps, run in order`
+              : `${pending ? chosen.length : item.items.length} tasks`}
+          </p>
+          {pending && item.breakDown.taskId && (
+            <p className="text-warning-foreground">The original task will be archived.</p>
+          )}
+        </div>
+      )}
       <section
         className="max-h-120 overflow-y-auto"
         aria-label="Plan items"
@@ -113,7 +148,7 @@ export function ProposalCard({
       >
         <ul className="divide-y divide-border">
           {item.items.map((op) => {
-            const Icon = GLYPH[op.op];
+            const Icon = runInOrder ? GitBranchIcon : GLYPH[op.op];
             const name = proposalItemName(op);
             const result = results.get(op.ref);
             const href = result ? proposalHref(result) : null;
@@ -150,9 +185,11 @@ export function ProposalCard({
                     >
                       <Truncated>{name}</Truncated>
                     </label>
-                    <span className="text-meta text-muted-foreground">{OP_LABEL[op.op]}</span>
+                    <span className="text-meta text-muted-foreground">
+                      {runInOrder ? "Flow step · Write access" : OP_LABEL[op.op]}
+                    </span>
                   </div>
-                  {href && (
+                  {href && !runInOrder && (
                     <Link
                       to={href}
                       aria-label={`Open ${name}`}
@@ -165,12 +202,13 @@ export function ProposalCard({
                 </div>
                 <details className="mt-1 pl-6 text-meta text-muted-foreground">
                   <summary className="w-fit cursor-pointer rounded-sm">
-                    Review {OP_LABEL[op.op].toLowerCase()}
+                    Review {runInOrder ? "step" : OP_LABEL[op.op].toLowerCase()}
                   </summary>
                   <div className="mt-2 space-y-2 text-ui text-foreground whitespace-pre-wrap break-words">
                     <p>{name}</p>
                     <OperationDetails
                       op={op}
+                      runInOrder={runInOrder}
                       item={item}
                       names={names}
                       engineName={
@@ -181,7 +219,7 @@ export function ProposalCard({
                     />
                   </div>
                 </details>
-                {op.op === "create_task" && op.start && (
+                {op.op === "create_task" && op.start && !runInOrder && (
                   <p className="mt-1 pl-6 text-meta text-warning-foreground">
                     Starts after confirmation
                   </p>
@@ -202,9 +240,11 @@ export function ProposalCard({
             disabledReason={
               guard.busy
                 ? "Answering this plan…"
-                : chosen.length === 0
-                  ? "Select an item first"
-                  : undefined
+                : incomplete
+                  ? "Ask the assistant for a new plan with flow details"
+                  : chosen.length === 0
+                    ? "Select an item first"
+                    : undefined
             }
             onClick={(event) => {
               event.currentTarget.focus();
@@ -213,7 +253,11 @@ export function ProposalCard({
           >
             {guard.busy
               ? "Answering…"
-              : `Create ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
+              : runInOrder
+                ? "Create flow"
+                : item.breakDown
+                  ? `Create ${chosen.length} ${chosen.length === 1 ? "task" : "tasks"}`
+                  : `Create ${chosen.length} ${chosen.length === 1 ? "item" : "items"}`}
           </Button>
           <Button
             variant="link"
@@ -231,6 +275,11 @@ export function ProposalCard({
           {item.status === "pending" ? "Not answered." : PROPOSAL_STATUS[item.status]}
         </p>
       )}
+      {flowHref && (
+        <Link to={flowHref} className="w-fit rounded-sm text-ui underline underline-offset-4">
+          Open flow
+        </Link>
+      )}
       {error && (
         <div role="alert" className="rounded-md bg-danger-tint p-2 text-ui text-danger-foreground">
           <FailureMessage failure={error} />
@@ -245,11 +294,13 @@ function OperationDetails({
   item,
   names,
   engineName,
+  runInOrder,
 }: {
   op: SetupOperation;
   item: ProposalItem;
   names: ReadonlyMap<string, string>;
   engineName: string | undefined;
+  runInOrder: boolean;
 }) {
   switch (op.op) {
     case "add_project":
@@ -258,12 +309,12 @@ function OperationDetails({
           <p className="font-mono text-mono">{op.path}</p>
           {op.setupCommand && (
             <p>
-              Setup: <InlineCode text={`\`${op.setupCommand}\``} />
+              Setup: <InlineCode literal copy text={op.setupCommand} />
             </p>
           )}
           {op.checkCommand && (
             <p>
-              Check: <InlineCode text={`\`${op.checkCommand}\``} />
+              Check: <InlineCode literal copy text={op.checkCommand} />
             </p>
           )}
         </>
@@ -274,12 +325,12 @@ function OperationDetails({
           <p>Project: {names.get(op.project) ?? "Unavailable project"}</p>
           {op.setupCommand !== undefined && (
             <p>
-              Setup: <InlineCode text={`\`${op.setupCommand ?? "none"}\``} />
+              Setup: <InlineCode literal copy text={op.setupCommand ?? "none"} />
             </p>
           )}
           {op.checkCommand !== undefined && (
             <p>
-              Check: <InlineCode text={`\`${op.checkCommand ?? "none"}\``} />
+              Check: <InlineCode literal copy text={op.checkCommand ?? "none"} />
             </p>
           )}
         </>
@@ -299,47 +350,39 @@ function OperationDetails({
       return (
         <>
           <p>{op.prompt}</p>
-          <p>Project: {names.get(op.project) ?? "Unavailable project"}</p>
-          <p>
-            {op.isolation === "worktree"
-              ? "Isolated worktree"
-              : op.isolation === "none"
-                ? "Project folder"
-                : "Automatic workspace"}
-            {op.baseRef ? ` · ${op.baseRef}` : ""}
-          </p>
+          {!runInOrder && (
+            <>
+              <p>Project: {names.get(op.project) ?? "Unavailable project"}</p>
+              <p>
+                {op.isolation === "worktree"
+                  ? "Isolated worktree"
+                  : op.isolation === "none"
+                    ? "Project folder"
+                    : "Automatic workspace"}
+                {op.baseRef ? ` · ${op.baseRef}` : ""}
+              </p>
+            </>
+          )}
           {item.agents?.[op.ref] && (
             <p>
               {item.agents[op.ref]?.name} ·{" "}
               {item.agents[op.ref]?.autonomy === "free" ? "Works freely" : "Asks first"}
             </p>
           )}
-          <p>{op.start ? "Starts after confirmation." : "Created in To do."}</p>
+          <p>
+            {runInOrder
+              ? "Runs as a step when you run the flow."
+              : op.start
+                ? "Starts after confirmation."
+                : "Created in To do."}
+          </p>
         </>
       );
     case "create_flow":
-      return (
-        <>
-          {op.graph ? (
-            <ol className="list-inside list-decimal">
-              {op.graph.blocks.map((block) => (
-                <li key={block.id} className="mb-2">
-                  <span className="font-medium">{block.name}</span>
-                  {"instructions" in block && <p>{block.instructions}</p>}
-                  {block.type === "gate" && <p>{block.prompt}</p>}
-                  {block.type === "command" && (
-                    <p className="font-mono text-mono">{block.command}</p>
-                  )}
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p>
-              Template:{" "}
-              {FLOW_TEMPLATES.find((template) => template.id === op.template)?.name ?? op.template}
-            </p>
-          )}
-        </>
+      return op.graph ? (
+        <FlowProposalDetails graph={op.graph} names={names} />
+      ) : (
+        <p>Ask the assistant for a new plan to review this template's steps.</p>
       );
     case "create_room":
       return op.tasks.length ? (
@@ -354,11 +397,24 @@ function OperationDetails({
     case "add_connection":
       return (
         <>
-          <p className="font-mono text-mono">
-            {op.connection.transport === "http"
-              ? op.connection.url
-              : [op.connection.command, ...op.connection.args].join(" ")}
-          </p>
+          {op.connection.transport === "http" ? (
+            <p className="font-mono text-mono">{op.connection.url}</p>
+          ) : (
+            <>
+              <p>
+                Command: <InlineCode literal copy text={op.connection.command} />
+              </p>
+              <ol aria-label="Arguments" className="list-inside list-decimal space-y-1">
+                {op.connection.args.map((argument, index) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: argv positions are meaningful, including repeated values
+                  <li key={index}>
+                    Argument {index + 1}: <InlineCode literal text={argument} />
+                    {argument === "" && " (empty)"}
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
           <p>Configure connection values in Settings.</p>
         </>
       );

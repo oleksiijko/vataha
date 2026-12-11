@@ -13,6 +13,7 @@ import type { SetupService } from "./setup";
 export function setupRoutes(deps: { setup: SetupService }): RouteModule {
   const { setup } = deps;
   return [
+    { method: "GET", path: "/api/setup/proposals", handler: () => json(setup.activeProposals()) },
     {
       method: "GET",
       path: "/api/setup",

@@ -1,4 +1,5 @@
 import { type SetupView, sendMessageSchema } from "@shared/contracts";
+import { setupEngineAvailability } from "@shared/setup-engine";
 import { useQueryClient } from "@tanstack/react-query";
 import { RotateCcwIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -8,7 +9,13 @@ import { browserStorage, loadDraft, saveDraft } from "@/features/task/draft";
 import { ConversationSkeleton } from "@/features/task/skeletons";
 import { buildBlocks, lastActivityAt, streamingItemId } from "@/features/task/transcript";
 import { api } from "@/lib/api";
-import { readAgain, useSetup, useStateQuery } from "@/lib/data";
+import {
+  readAgain,
+  SETUP_PROPOSALS_KEY,
+  useActiveSetupProposals,
+  useSetup,
+  useStateQuery,
+} from "@/lib/data";
 import { describeFailure, type Failure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
 import { mergeOlderPage } from "@/lib/items";
@@ -29,6 +36,7 @@ const SETUP_OFFERS = { continue: false, send: true };
 
 export function HomePage() {
   const setup = useSetup();
+  const active = useActiveSetupProposals();
   const state = useStateQuery();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -68,20 +76,25 @@ export function HomePage() {
 
   const view = setup.data;
   const hasEngine =
-    state.data?.engines.some((engine) => engine.status?.installed === true) ?? false;
+    state.data?.engines.some((engine) => setupEngineAvailability(engine) === "ready") ?? false;
   const working = view?.turn?.status === "running";
-  const hasPlan =
-    view?.items.some((item) => item.kind === "proposal" && item.status === "pending") ?? false;
-  const applying =
-    view?.items.some((item) => item.kind === "proposal" && item.status === "applying") ?? false;
+  const hasPlan = active.data?.some((item) => item.status === "pending") ?? false;
+  const applying = active.data?.some((item) => item.status === "applying") ?? false;
   const chatState = useMemo(
     () => ({ status: working ? ("working" as const) : ("review" as const), attention: null }),
     [working],
   );
   const blocks = useMemo(() => {
-    const items = view?.items ?? [];
+    const loaded = view?.items ?? [];
+    const ids = new Set(loaded.map((item) => item.id));
+    const items = [
+      ...loaded,
+      ...(active.data ?? []).filter(
+        (item) => item.sessionId === view?.session?.id && !ids.has(item.id),
+      ),
+    ].sort((a, b) => a.seq - b.seq);
     return buildBlocks(items, chatState, streamingItemId(items, chatState));
-  }, [view?.items, chatState]);
+  }, [view?.items, view?.session?.id, active.data, chatState]);
 
   const send = () => {
     if (guard.isRunning() || !hasEngine || !latestText.current.trim()) return;
@@ -120,8 +133,8 @@ export function HomePage() {
       );
     }, setOlderError);
 
-  const failed = setup.error ?? state.error;
-  const loading = setup.isPending || state.isPending;
+  const failed = setup.error ?? state.error ?? active.error;
+  const loading = setup.isPending || state.isPending || active.isPending;
   const empty = view?.items.length === 0;
   const choose = (prompt: string) => {
     update(prefillDraft(latestText.current, new URLSearchParams({ describe: prompt })));
@@ -271,6 +284,7 @@ export function HomePage() {
             current?.session?.id === reset.session?.id ? current : reset,
           );
           await readAgain(client, { queryKey: SETUP_KEY });
+          await readAgain(client, { queryKey: SETUP_PROPOSALS_KEY });
         }}
       >
         <p>

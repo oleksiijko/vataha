@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { fakeEngine } from "../src/core/engines/registry";
 import { configFromEnv, startCore } from "../src/core/main";
 import { onStopSignal } from "../src/core/platform/process";
@@ -10,8 +11,13 @@ try {
   ) {
     throw new Error("Home fixtures need a throwaway data folder and fake engines.");
   }
+  const fake = fakeEngine();
+  fake.definition.launch.env = {
+    ...fake.definition.launch.env,
+    VATAHA_FAKE_HOME_GATE: join(process.env.VATAHA_DATA_DIR, "setup-stream-gate"),
+  };
   const core = await startCore(configFromEnv(), {
-    engines: process.env.VATAHA_HOME_NO_ENGINE === "1" ? [] : [fakeEngine()],
+    engines: process.env.VATAHA_HOME_NO_ENGINE === "1" ? [] : [fake],
   });
   let stopping = false;
   onStopSignal(() => {
