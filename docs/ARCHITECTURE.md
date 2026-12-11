@@ -741,7 +741,9 @@ Rules that keep the system predictable:
   known output and never moves seen backwards. A stale read revision is a no-op:
   a delayed acknowledgement cannot undo a newer Mark as unread. Opening a
   visible, focused, loaded chat records that watermark; a history search does
-  not acknowledge new live output.
+  not acknowledge new live output. The current chat mount must successfully
+  fetch its HTTP tail first. Live cache writes neither certify that refresh
+  nor clear its failure; a failed refresh leaves the task unread until recovery.
   `POST /api/tasks/:id/unread` takes `{ expectedRevision }` for the **read**
   revision. It refuses empty output and stale intent, then moves seen behind
   the latest output. This local app has one user's read state, shared across tabs.
@@ -1752,6 +1754,9 @@ behaviour is covered by tests against the fake engine, and — for UI — it has
 been opened in a browser in both themes and exercised by hand or by Playwright.
 
 ### Shared chat and state entry points
+
+- `web/lib/items.ts` tracks the current mount's HTTP tail result separately
+  from Query's cache status, which live frames can update even after a failure.
 
 - `web/features/task/Conversation.tsx` renders Home, Task and the flow run's
   `TaskChatSheet` through one `BlockPage` / `BlockView` family. Callers supply

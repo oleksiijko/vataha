@@ -1046,6 +1046,9 @@ the raw message available under "Details".
   The shared task hover content contains the same marker and “New messages”
   label; an actual Floor view is not implemented on this branch. The dot does
   not pulse or show a count.
+  A cached conversation acknowledges output only after its current HTTP refresh
+  succeeds. Live frames keep rendering during a failed refresh, while the refresh
+  error and Try again remain visible and the unread marker remains set.
 - **Archived.** Project menu → Archived tasks opens `/board/archived`, scoped
   to the current project. Search matches title and prompt; rows show title,
   status and Restore, with 50 rows per page. Board is the return action. This

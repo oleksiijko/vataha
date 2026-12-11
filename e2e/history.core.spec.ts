@@ -1,7 +1,14 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import {
+  type APIRequestContext,
+  expect,
+  type Page,
+  test,
+  type WebSocketRoute,
+} from "@playwright/test";
+import {
+  itemsPageSchema,
   projectSchema,
   stateSchema,
   taskReadStateSchema,
@@ -214,10 +221,23 @@ test("restore locks repeated clicks, refuses missing branches, and refreshes sta
     await held;
     await route.continue();
   });
-  await row.getByRole("button", { name: "Restore task", exact: true }).dblclick();
-  expect(calls).toBe(1);
-  release?.();
+  const restore = row.getByRole("button", { name: "Restore task", exact: true });
+  try {
+    // Dispatch both clicks before React commits busy, then exercise the disabled control.
+    // Input dispatch and HTTP interception finish independently.
+    await restore.evaluate((button) => {
+      (button as HTMLButtonElement).click();
+      (button as HTMLButtonElement).click();
+    });
+    await expect(restore).toBeDisabled();
+    await expect.poll(() => calls).toBe(1);
+    await restore.dispatchEvent("click");
+    expect(calls).toBe(1);
+  } finally {
+    release?.();
+  }
   await expect(row).toHaveCount(0);
+  expect(calls).toBe(1);
   expect((await findTask(request, task.title)).archivedAt).toBeNull();
   const stale = await request.post(`/api/tasks/${task.id}/restore`, {
     headers: auth(),
@@ -229,6 +249,15 @@ test("restore locks repeated clicks, refuses missing branches, and refreshes sta
     data: {},
   });
   expect(noRevision.status()).toBe(400);
+  const restored = await findTask(request, task.title);
+  expect(
+    (
+      await request.post(`/api/tasks/${task.id}/archive`, {
+        headers: auth(),
+        data: { expectedRevision: restored.revision },
+      })
+    ).ok(),
+  ).toBe(true);
 });
 
 test("history errors recover, query boundaries reject bad input, and menu Find stays scoped", async ({
@@ -287,21 +316,40 @@ test("history errors recover, query boundaries reject bad input, and menu Find s
 });
 
 test("a cached conversation stays unread if its refresh fails", async ({ page, request }) => {
+  let socket: WebSocketRoute | undefined;
+  await page.routeWebSocket("**/ws", (ws) => {
+    socket = ws;
+    ws.connectToServer();
+  });
   const task = await findTask(request);
   await openApp(page, `/tasks/${task.id}`, { sample: false });
   await expect
     .poll(async () => (await findTask(request)).readState.seenSeq)
     .toBe(task.readState.outputSeq);
   await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.locator(`[data-task-card="${task.id}"]`)).toBeVisible();
   const seen = await findTask(request);
-  await request.post(`/api/tasks/${task.id}/unread`, {
+  const marked = await request.post(`/api/tasks/${task.id}/unread`, {
     headers: auth(),
     data: { expectedRevision: seen.readState.revision },
   });
+  expect(marked.ok()).toBe(true);
   await page.route(`**/api/tasks/${task.id}/items`, (route) =>
     route.fulfill({ status: 503, json: { error: "Unavailable" } }),
   );
   await page.locator(`[data-task-card="${task.id}"]`).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Could not refresh the chat" }),
+  ).toBeVisible();
+  const latest = itemsPageSchema
+    .parse(await (await request.get(`/api/tasks/${task.id}/items`, { headers: auth() })).json())
+    .items.at(-1);
+  if (!latest || !socket) throw new Error("Missing cached item or live socket");
+  // A live frame is not proof that the missing history was fetched successfully.
+  socket.send(
+    JSON.stringify({ t: "item.upsert", item: { ...latest, text: "Live after failure" } }),
+  );
+  await expect(page.getByText("Live after failure", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("alert").filter({ hasText: "Could not refresh the chat" }),
   ).toBeVisible();
