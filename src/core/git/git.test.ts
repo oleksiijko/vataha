@@ -269,15 +269,29 @@ describe("GitHub's API", () => {
   });
 });
 
-test("VATAHA_GITHUB_API_URL takes https, or plain http to this computer only", () => {
+test("VATAHA_GITHUB_API_URL is for tests: it points only at this computer", () => {
   const read = (url: string) =>
     // The data folder is only named, never created.
     configFromEnv({ VATAHA_DATA_DIR: join(tmpdir(), "vataha-unused"), VATAHA_GITHUB_API_URL: url })
       .githubApiUrl;
-  expect(read("https://ghe.example/api/v3")).toBe("https://ghe.example/api/v3");
-  expect(read("http://127.0.0.1:4831")).toBe("http://127.0.0.1:4831");
+  for (const url of [
+    "http://127.0.0.1:4831",
+    "https://127.0.0.1:4831/api/v3",
+    "http://localhost:4831",
+    "http://[::1]:4831",
+  ]) {
+    expect(read(url)).toBe(url);
+  }
   expect(read("")).toBeNull();
-  for (const bad of ["http://example.com", "https://user:pass@example.com", "not a url"]) {
+  for (const bad of [
+    "https://attacker.example",
+    "https://ghe.example/api/v3",
+    "http://example.com",
+    "http://127.0.0.1.attacker.example",
+    "https://user:pass@127.0.0.1",
+    "ftp://127.0.0.1",
+    "not a url",
+  ]) {
     expect(() => read(bad)).toThrow("VATAHA_GITHUB_API_URL");
   }
 });

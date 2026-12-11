@@ -36,6 +36,7 @@ import {
 import { registerCrewTools } from "./mcp/tools-crew";
 import { createNoteService } from "./notes/notes";
 import { noteRoutes, registerNoteTools } from "./notes/routes";
+import { envFileRefusal } from "./platform/env-files";
 import { onStopSignal } from "./platform/process";
 import { createPermissionPolicy } from "./policy/policy";
 import { createRoomService, type Rooms } from "./rooms/rooms";
@@ -66,8 +67,9 @@ export interface CoreConfig {
   /** The Vite dev server's origin (VATAHA_DEV_UI); allowed to call the core in development. */
   devUiOrigin: string | null;
   /**
-   * VATAHA_GITHUB_API_URL: where GitHub's REST API is called instead of api.github.com
-   * (tests point it at a fake). With it set, the GitHub CLI's token is never read.
+   * VATAHA_GITHUB_API_URL: a GitHub REST API on this computer called instead of
+   * api.github.com (tests point it at a fake). With it set, the GitHub CLI's token is never
+   * read.
    */
   githubApiUrl?: string | null;
 }
@@ -137,9 +139,9 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     );
   }
   const githubApiUrl = env.VATAHA_GITHUB_API_URL?.trim() || null;
-  if (githubApiUrl !== null && !isGithubApiUrl(githubApiUrl)) {
+  if (githubApiUrl !== null && !isLoopbackUrl(githubApiUrl)) {
     throw new Error(
-      `VATAHA_GITHUB_API_URL must be an https URL, or http on 127.0.0.1 or localhost, got "${githubApiUrl}"`,
+      `VATAHA_GITHUB_API_URL is for tests and must point at this computer (http or https on 127.0.0.1, localhost or [::1]), got "${githubApiUrl}"`,
     );
   }
   return {
@@ -152,14 +154,15 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
   };
 }
 
-/** A token travels to this URL: https, or plain http only to this computer. */
-function isGithubApiUrl(raw: string): boolean {
+/** The token travels to this URL: a test API on this computer, never another host. */
+function isLoopbackUrl(raw: string): boolean {
   if (!URL.canParse(raw)) return false;
   const url = new URL(raw);
-  if (url.username || url.password) return false;
   return (
-    url.protocol === "https:" ||
-    (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
+    !url.username &&
+    !url.password &&
+    ["http:", "https:"].includes(url.protocol) &&
+    ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
   );
 }
 
@@ -414,6 +417,8 @@ export async function serveUntilSignal(config: CoreConfig): Promise<Core> {
 
 if (import.meta.main) {
   try {
+    const refusal = envFileRefusal(process.cwd(), process.execArgv);
+    if (refusal) throw new Error(refusal);
     const core = await serveUntilSignal(configFromEnv());
     console.log(`Vataha core on ${core.url} (data in ${core.config.dataDir})`);
     console.log(`Open ${core.uiUrl}`);

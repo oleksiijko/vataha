@@ -1,9 +1,10 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 import { healthSchema } from "@shared/contracts";
 import pkg from "../../package.json" with { type: "json" };
 import { readToken } from "../core/http/auth";
 import { type CoreConfig, configFromEnv, serveUntilSignal } from "../core/main";
 import { headersFromEnv, runMcpShim } from "../core/mcp/shim";
+import { envFileRefusal } from "../core/platform/env-files";
 
 const HELP = `Vataha ${pkg.version} — run a crew of coding agents.
 
@@ -123,6 +124,12 @@ async function status(config: CoreConfig): Promise<number> {
 }
 
 async function main(args: string[]): Promise<number> {
+  // The core starts the shim in task folders, with nothing of its own in the environment.
+  const refusal = args[0] === "mcp-shim" ? null : envFileRefusal(process.cwd(), process.execArgv);
+  if (refusal) {
+    console.error(refusal);
+    return 1;
+  }
   const command = parseArgs(args);
   switch (command.name) {
     case "help":

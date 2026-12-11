@@ -1241,10 +1241,19 @@ Global frames go to every client. Item frames go only to clients that sent
   and never kept, or saved by the user in Settings and stored in the
   `settings` table under a key `/api/settings` does not serve. No route
   returns it and nothing logs it. It is sent only to the GitHub API's own
-  origin (a redirect to another host is refused) and over https, or plain
-  http to this computer when `VATAHA_GITHUB_API_URL` points at a test API,
-  in which case gh's token is never read. git's and GitHub's words are shown
-  with credentials in URLs masked and control characters removed.
+  origin (a redirect to another host is refused) and over https.
+  `VATAHA_GITHUB_API_URL`, for tests, may point only at this computer
+  (`127.0.0.1`, `localhost` or `[::1]`), and with it set gh's token is never
+  read. git's and GitHub's words are shown with credentials and query strings
+  in URLs masked and control characters removed.
+- The core never reads `.env` files. Bun loads `.env`, `.env.local` and
+  `.env.<NODE_ENV>[.local]` from the folder it starts in, so a repository's
+  `.env` could set `VATAHA_GITHUB_API_URL` (where the token goes), `GIT_*`
+  variables such as `GIT_SSH_COMMAND` (a command run on push) or any other
+  variable. The CLI's shebang is `#!/usr/bin/env -S bun --no-env-file`, and
+  the CLI and `src/core/main.ts` refuse to start when a `.env` or `.env.*` file
+  is in the current folder and Bun's own arguments (`process.execArgv`) lack
+  `--no-env-file` (`envFileRefusal`, `src/core/platform/env-files.ts`).
 - Engines run with the user's full privileges in the task folder. Vataha does
   not sandbox them and says so in the README.
 - Room messages, handed-over summaries and tool output are data. They are
@@ -2010,8 +2019,8 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   `x-ratelimit-reset`, at most an hour); saving a token lifts the pause. A refresh reads the
   state at once. A merged pull request offers Mark done; it never moves the
   card itself.
-- **Tests.** `VATAHA_GITHUB_API_URL` points the core at another GitHub API
-  (`CoreConfig.githubApiUrl`): https, or http to 127.0.0.1 or localhost. With
-  it set, gh's token is never read. Tests use the fake in
+- **Tests.** `VATAHA_GITHUB_API_URL` points the core at a GitHub API on this
+  computer (`CoreConfig.githubApiUrl`): http or https on `127.0.0.1`,
+  `localhost` or `[::1]`, nothing else. With it set, gh's token is never read. Tests use the fake in
   `src/core/git/fake-github.ts` and push to a local bare repository set as
   origin's push URL; no test reaches the network.

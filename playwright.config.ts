@@ -17,7 +17,7 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
     // Serves the built UI; `bun run e2e` builds it first.
-    command: "bun src/cli/index.ts --no-open",
+    command: "bun --no-env-file src/cli/index.ts --no-open",
     url: `http://127.0.0.1:${port}/api/health`,
     reuseExistingServer: false,
     env: { VATAHA_PORT: String(port), VATAHA_DATA_DIR: process.env.VATAHA_E2E_DATA_DIR },
