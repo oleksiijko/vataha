@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { describeFailure, type Failure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import {
@@ -22,6 +22,8 @@ type ConfirmDialogProps = {
   confirmLabel: string;
   /** Does the thing; the dialog closes when it resolves and shows the error when it throws. */
   onConfirm: () => Promise<void>;
+  /** A known refusal or preview refresh can disable confirmation while it stays visible. */
+  disabled?: boolean;
   /**
    * For a dialog whose action removed the row that opened it: `useKeepFocus`'s restore,
    * which puts focus back in the list. True when it moved focus.
@@ -37,18 +39,22 @@ export function ConfirmDialog({
   children,
   confirmLabel,
   onConfirm,
+  disabled = false,
   onFocusLost,
 }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<Failure | null>(null);
 
   const change = (next: boolean) => {
-    if (busy) return;
+    if (busyRef.current) return;
     if (!next) setError(null);
     onOpenChange(next);
   };
 
   const confirm = async () => {
+    if (busyRef.current || disabled) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -57,6 +63,7 @@ export function ConfirmDialog({
     } catch (failure) {
       setError(describeFailure(failure));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -79,7 +86,12 @@ export function ConfirmDialog({
           <Button variant="outline" size="lg" disabled={busy} onClick={() => change(false)}>
             Cancel
           </Button>
-          <Button variant="destructive" size="lg" disabled={busy} onClick={() => void confirm()}>
+          <Button
+            variant="destructive"
+            size="lg"
+            disabled={busy || disabled}
+            onClick={() => void confirm()}
+          >
             {busy ? "Working…" : confirmLabel}
           </Button>
         </DialogFooter>
