@@ -174,6 +174,8 @@ return 400; stale revisions return 409. Agent updates, deletes and launch-extra
 edits require `expectedRevision`; the shared revision helper checks and bumps
 inside the write transaction. Agent and Flow names share `shared/names.nameIdentity` (trim, lowercase, then NFC)
 across planning, creation, duplication and Agent-name lookups.
+`shared/names.unusedName` generates validated copy/import suffixes on whole
+grapheme boundaries using `Intl.Segmenter`.
 Live Agent frames use the shared revision-aware
 store ordering. Advisor actions and undo follow the same contract.
 

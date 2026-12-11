@@ -2,7 +2,14 @@
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { ExportDocument, ImportResult } from "@shared/config";
-import type { Agent, Block, Engine, Flow, FlowGraph } from "@shared/contracts";
+import {
+  type Agent,
+  type Block,
+  type Engine,
+  type Flow,
+  type FlowGraph,
+  nameInput,
+} from "@shared/contracts";
 import { listFlows } from "../db/rows";
 import { fakeEngine, fakeTwoDriverEngine } from "../engines/registry";
 import { startTestCore, type TestCore } from "../testing";
@@ -408,13 +415,15 @@ describe("bundle consent and engine mapping", () => {
     const isolated = await startTestCore();
     try {
       const api = apiOf(isolated);
-      const name = "🙂".repeat(40);
+      const name = `${"a".repeat(66)}👩‍💻${"b".repeat(9)}`;
       await api.post("/api/agents", { name, engineId: "fake" }, 201);
       const bundle = document(name);
       const plan = await api.post<ImportResult>("/api/import", { document: bundle, dryRun: true });
       const finalName = plan.plan.agents[0]?.finalName;
       expect(finalName?.length).toBeLessThanOrEqual(80);
       expect(finalName?.endsWith(" (imported)")).toBe(true);
+      expect(nameInput.safeParse(finalName).success).toBe(true);
+      expect(finalName).toBe(`${"a".repeat(66)} (imported)`);
       const result = await api.post<ImportResult>(
         "/api/import",
         { document: bundle, fingerprint: plan.fingerprint },

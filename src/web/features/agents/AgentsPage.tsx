@@ -1,6 +1,5 @@
 import type { Agent, Engine, State, Task } from "@shared/contracts";
-import { NAME_MAX } from "@shared/limits";
-import { nameIdentity } from "@shared/names";
+import { nameIdentity, unusedName } from "@shared/names";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bot, Copy, MoreHorizontal, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -26,6 +25,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
+import { toastFailure } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar, EngineGlyph, NameList } from "@/ui/identity";
 import { PageHeader, Truncated } from "@/ui/layout";
@@ -81,17 +81,14 @@ export function AgentsPage() {
   }, [state.isSuccess, editing, agent, setEditing]);
 
   const duplicate = (source: Agent) => {
-    const names = new Set(agents.map((item) => nameIdentity(item.name)));
-    let number = 1;
-    let name: string;
-    do {
-      const suffix = number === 1 ? " (copy)" : ` (copy ${number})`;
-      // The input limit counts UTF-16 units; do not leave half an emoji at the cut.
-      name = `${source.name.slice(0, NAME_MAX - suffix.length).replace(/[\uD800-\uDBFF]$/, "")}${suffix}`;
-      number += 1;
-    } while (names.has(nameIdentity(name)));
-    setCopying({ ...draftFrom(source), name });
-    setEditing("new");
+    try {
+      const names = new Set(agents.map((item) => nameIdentity(item.name)));
+      const name = unusedName(source.name, names, "copy");
+      setCopying({ ...draftFrom(source), name });
+      setEditing("new");
+    } catch (error) {
+      toastFailure("Could not duplicate the agent", error);
+    }
   };
   const sorted = [...agents].sort((a, b) => a.name.localeCompare(b.name));
   const newAgent = (

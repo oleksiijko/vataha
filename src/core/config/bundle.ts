@@ -28,7 +28,7 @@ import {
 import { blockAgentIds, graphProblems, mapAgentIds } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
-import { nameIdentity } from "@shared/names";
+import { nameIdentity, unusedName } from "@shared/names";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
@@ -158,17 +158,6 @@ interface Prepared {
   skippedFlowIds: string[];
 }
 
-function importedName(name: string, taken: Set<string>): string {
-  for (let n = 1; ; n++) {
-    const suffix = n === 1 ? " (imported)" : ` (imported ${n})`;
-    const candidate =
-      name
-        .slice(0, L.NAME_MAX - suffix.length)
-        .replace(/[\uD800-\uDBFF]$/, "")
-        .trimEnd() + suffix;
-    if (!taken.has(nameIdentity(candidate))) return candidate;
-  }
-}
 const firstIssue = (error: z.ZodError) => {
   const issue = error.issues[0];
   if (!issue) return "invalid.";
@@ -335,7 +324,7 @@ function prepare(
       continue;
     }
     const clash = agentNames.has(nameIdentity(agent.name));
-    const finalName = clash ? importedName(agent.name, agentNames) : agent.name;
+    const finalName = clash ? unusedName(agent.name, agentNames, "imported") : agent.name;
     agentNames.add(nameIdentity(finalName));
     prepared.agents.push({ input: agent, name: finalName });
     // File-local placeholders are never persisted; commit allocates actual ids.
@@ -382,7 +371,7 @@ function prepare(
       continue;
     }
     const clash = flowNames.has(nameIdentity(name));
-    const finalName = clash ? importedName(name, flowNames) : name;
+    const finalName = clash ? unusedName(name, flowNames, "imported") : name;
     flowNames.add(nameIdentity(finalName));
     prepared.flows.push({ name: finalName, graph });
     plan.flows.push({ name, graph, action: clash ? "rename" : "create", finalName });

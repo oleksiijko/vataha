@@ -391,7 +391,7 @@ test("deleting from a stale confirmation reloads the agent and requires another 
 
 test("duplicate keeps a maximum-length Unicode name valid", async ({ page, request }) => {
   const api = core(request);
-  const agent = await api.agent(`${"🙂".repeat(37)}${unique()}`);
+  const agent = await api.agent(`${"a".repeat(70)}👩‍💻${unique().slice(0, 5)}`);
   await openApp(page, "/agents", { sample: false });
   await page.getByRole("button", { name: `More for ${agent.name}`, exact: true }).click();
   await page.getByRole("menuitem", { name: "Duplicate", exact: true }).click();
