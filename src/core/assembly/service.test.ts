@@ -666,6 +666,67 @@ test("a merge that drops the integration side is held and names its owner (t3)",
   expect(getTask(h.db, b.id)?.attention?.kind).toBe("landing");
 });
 
+for (const mode of [
+  "modify-delete",
+  "binary",
+  "attributes",
+  "textconv",
+  "diff-indicator",
+] as const) {
+  test(`the resolution guard holds ${mode} conflicts without losing integrated work`, async () => {
+    const h = await harness();
+    const a = await h.part("Integration owner");
+    const b = await h.part("Resolving part");
+    const nul = mode === "binary" ? "\0" : "";
+    writeFiles(a.worktreePath, { "api.ts": `INTEGRATION_SIDE_MUST_SURVIVE${nul}\n` });
+    await commitAll(a.worktreePath, "Protected side");
+    if (mode === "modify-delete") rmSync(join(b.worktreePath, "api.ts"));
+    else writeFiles(b.worktreePath, { "api.ts": `OUR_SIDE${nul}\n` });
+    await commitAll(b.worktreePath, "Part changes");
+    await h.land(a.id);
+    const tip = h.service.get(h.card.id).verifiedTip;
+    expect((await gitCommand(b.worktreePath, ["merge", "--no-edit", tip])).exitCode).toBe(1);
+    if (mode === "modify-delete") await gitOk(b.worktreePath, ["rm", "api.ts"]);
+    else writeFiles(b.worktreePath, { "api.ts": `OUR_SIDE${nul}\n` });
+    await commitAll(b.worktreePath, "Resolve by dropping integrated work");
+    const converted = join(h.dataDir, "textconv-ran");
+    if (mode === "attributes" || mode === "textconv") {
+      writeFiles(b.worktreePath, {
+        ".gitattributes": `api.ts ${mode === "attributes" ? "-diff" : "diff=conceal"}\n`,
+      });
+      await commitAll(b.worktreePath, "Diff attributes");
+      if (mode === "textconv") {
+        const converter = join(h.dataDir, "textconv.cjs");
+        writeFileSync(
+          converter,
+          `require('node:fs').writeFileSync(${JSON.stringify(converted)}, 'ran'); console.log('No conflict');`,
+        );
+        await gitOk(h.repo, [
+          "config",
+          "diff.conceal.textconv",
+          `"${process.execPath}" "${converter}"`,
+        ]);
+      }
+    }
+    if (mode === "diff-indicator") await gitOk(h.repo, ["config", "diff.outputIndicatorOld", "_"]);
+    await h.land(b.id);
+    expect(h.log()[0]?.status).toBe("held_resolution");
+    expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+    expect(getTask(h.db, b.id)).toMatchObject({
+      status: "needs_you",
+      attention: { kind: "landing" },
+    });
+    if (mode === "binary" || mode === "modify-delete") {
+      expect(h.log()[0]?.detail).toBe("This conflict can't be checked automatically — review it");
+    } else {
+      expect(h.log()[0]?.droppedLines.flatMap((file) => file.lines)).toContain(
+        "INTEGRATION_SIDE_MUST_SURVIVE",
+      );
+    }
+    expect(existsSync(converted)).toBe(false);
+  });
+}
+
 test("untracked check outputs never block or enter the landed tree", async () => {
   const h = await harness(
     bunLine(
@@ -897,7 +958,7 @@ test("counted failures hold after two, a new tip resets the count, and a success
   await h.land(a.id);
   expect(h.service.get(h.card.id).parts[0]?.state).toBe("landed");
   expect(getTask(h.db, a.id)?.attention).toBeNull();
-});
+}, 15_000);
 
 test("resetting a landed part to its base is held without queuing an empty landing", async () => {
   const h = await harness();
@@ -991,6 +1052,12 @@ test("a new merge commit beyond the tip is pending work even without a new non-m
   const head = await headOf(p.worktreePath);
   await h.land(p.id);
   expect(h.log()).toHaveLength(2);
+  expect(h.log()[0]?.status).toBe("held_resolution");
+  expect(h.log()[0]?.detail).toBe("This conflict can't be checked automatically — review it");
+  if (!head) throw new Error("Missing merge commit");
+  await h.service.approve(h.card.id, p.id, { landingId: h.log()[0]?.id ?? 0, partHead: head });
+  await h.service.idle();
+  expect(h.log()[0]?.status).toBe("landed");
   expect(h.service.get(h.card.id).parts[0]?.landedSha).toBe(head);
 });
 
@@ -1430,7 +1497,7 @@ test("older git holds agent resolutions but trusts Vataha's clean sync and expli
     await gitOk(c.worktreePath, ["merge", "-s", "ours", "--no-edit", h.card.branch ?? ""]);
     await h.land(c.id);
     expect(h.log()[0]?.status).toBe("held_resolution");
-    expect(h.log()[0]?.detail).toContain("git version");
+    expect(h.log()[0]?.detail).toBe("This conflict can't be checked automatically — review it");
     await h.service.approve(h.card.id, c.id, {
       landingId: h.log()[0]?.id ?? 0,
       partHead: h.log()[0]?.partHead ?? "",

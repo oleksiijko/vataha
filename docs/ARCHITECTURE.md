@@ -2344,6 +2344,12 @@ otherwise an agent's resolution merge could disappear from this decision.
    attributes those lines to the original landing, rather than the last part
    that changed the file. Ambiguous equal text has no guessed owner, but is
    still held. Git older than 2.36 holds every unapproved agent resolution.
+   The reader distinguishes fully inspected conflicts with no drops from
+   unsupported output. Empty or incomplete parses, modify/delete, binary,
+   submodule and non-text resolutions are held with attention `landing` and
+   “This conflict can't be checked automatically — review it”. Text diffs are
+   forced and textconv/external diff programs disabled, including for blame;
+   `-diff` attributes cannot hide ordinary text. A read failure also holds.
    The user approves the exact held landing id and HEAD, or asks the agent to restore the
    lines. Approval is refused if HEAD changed meanwhile.
 5. **Check the combined tree.** Use one Vataha-owned detached landing folder at
@@ -2512,7 +2518,7 @@ owned commands, waits for workers and leaves interrupted work queued.
 | `assembly/service.ts`                     | Serial worker, lazy sync, dependencies, actions, startup/shutdown                                      |
 | `assembly/store.ts`, `db/rows.ts`         | Typed persistence, queue/progress, monotonic updates; JSON parsed with shared zod schemas              |
 | `assembly/git.ts`                         | Mechanical git operations, retries, remerge reader and line ownership                                  |
-| `assembly/landing-workspace.ts`           | Owned candidate checkout, setup reuse and raw blob verification                                       |
+| `assembly/landing-workspace.ts`           | Owned candidate checkout, setup reuse and raw blob verification                                        |
 | `assembly/text.ts`                        | Preamble, notices, failure context and user refusal sentences                                          |
 | `assembly/view.ts`                        | Derived part states and assembly read view, including `/api/state`                                     |
 | `assembly/routes.ts`                      | Authenticated HTTP actions; shared request schemas                                                     |

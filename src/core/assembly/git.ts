@@ -125,7 +125,14 @@ export function coveredBy(path: string, entries: readonly string[]): boolean {
  * (`git diff --check <tip>...HEAD`); other whitespace problems are not this step's business.
  */
 export async function leftoverMarkers(worktree: string, tip: string): Promise<string[]> {
-  const result = await git(worktree, ["diff", "--check", `${tip}...HEAD`, "--"]);
+  const result = await git(worktree, [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--check",
+    `${tip}...HEAD`,
+    "--",
+  ]);
   if (result.exitCode !== 0 && result.exitCode !== 2) {
     throw new Error(`git diff --check failed: ${lines(result.stderr).pop() ?? result.exitCode}`);
   }
@@ -336,6 +343,14 @@ export async function remergeDiff(worktree: string, commit: string): Promise<str
     "--format=",
     "--no-color",
     "--no-ext-diff",
+    "--no-textconv",
+    "--text",
+    "--no-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--output-indicator-old=-",
+    "--output-indicator-new=+",
+    "--output-indicator-context= ",
     commit,
   ]);
 }
@@ -359,6 +374,7 @@ export async function integrationLineOwners(
   const output = await gitOk(repo, [
     "--literal-pathspecs",
     "blame",
+    "--no-textconv",
     "--first-parent",
     "--line-porcelain",
     tip,
@@ -387,25 +403,59 @@ export interface DroppedInFile {
 /**
  * Reads `git show --remerge-diff` output of a merge whose second parent is the integration
  * side: the lines between `=======` and `>>>>>>>` of a conflict that the resolution removed.
- * Tolerates CRLF and the diff3 layout (`|||||||` section).
+ * Tolerates CRLF and the diff3 layout (`|||||||` section). Empty, incomplete or non-text
+ * output is not a successful inspection, even when it contains no recognizable drops.
  */
-export function droppedIntegrationLines(remerge: string): DroppedInFile[] {
+export function inspectResolution(remerge: string): {
+  inspected: boolean;
+  drops: DroppedInFile[];
+} {
   const files: DroppedInFile[] = [];
   let path: string | null = null;
   let dropped: string[] = [];
   let region: "none" | "ours" | "base" | "theirs" = "none";
   let markerSize = 0;
+  let conflicts = 0;
+  let completed = 0;
+  let declared = false;
+  let complete = true;
+  for (const char of remerge) {
+    const code = char.charCodeAt(0);
+    if (
+      (code < 32 && code !== 9 && code !== 10 && code !== 13) ||
+      code === 127 ||
+      code === 0xfffd
+    ) {
+      complete = false;
+      break;
+    }
+  }
   const flush = () => {
+    // Each file's reported content conflict must have complete, readable markers.
+    if (region !== "none" || (declared && completed === 0)) complete = false;
     if (path !== null && dropped.length > 0) files.push({ path, lines: dropped });
     dropped = [];
     region = "none";
     markerSize = 0;
+    declared = false;
+    completed = 0;
   };
   for (const raw of remerge.split("\n")) {
     const line = raw.replace(/\r$/, "");
     if (line.startsWith("diff --git ")) {
       flush();
       path = null;
+      continue;
+    }
+    if (line.startsWith("remerge ")) {
+      if (line.startsWith("remerge CONFLICT (content):")) declared = true;
+      else complete = false;
+      continue;
+    }
+    if (
+      /^(?:Binary files |(?:old|new|deleted file|new file) mode 160000|index .* 160000)/.test(line)
+    ) {
+      complete = false;
       continue;
     }
     if (line.startsWith("+++ ")) {
@@ -424,16 +474,21 @@ export function droppedIntegrationLines(remerge: string): DroppedInFile[] {
     const content = line.slice(1);
     const start = /^(<+)( |$)/.exec(content);
     if (start?.[1]) {
+      if (!path || region !== "none" || start[1].length < 7) complete = false;
       region = "ours";
       markerSize = start[1].length;
     } else if (region !== "none" && content.startsWith(`${"|".repeat(markerSize)} `))
       region = "base";
     else if (region !== "none" && content === "=".repeat(markerSize)) region = "theirs";
-    else if (region !== "none" && content.startsWith(`${">".repeat(markerSize)} `)) region = "none";
-    else if (region === "theirs" && sign === "-") dropped.push(content);
+    else if (region !== "none" && content.startsWith(`${">".repeat(markerSize)} `)) {
+      if (region !== "theirs") complete = false;
+      region = "none";
+      completed++;
+      conflicts++;
+    } else if (region === "theirs" && sign === "-") dropped.push(content);
   }
   flush();
-  return files;
+  return { inspected: complete && conflicts > 0, drops: files };
 }
 
 /** A path git quoted C-style ("a/f\303\251.txt"), or the text as it is. */

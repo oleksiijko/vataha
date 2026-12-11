@@ -6,7 +6,7 @@ import { commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
 import {
   compareAndSwap,
   detachAt,
-  droppedIntegrationLines,
+  inspectResolution,
   landingCommit,
   mergeInto,
   remergeDiff,
@@ -41,9 +41,10 @@ for (const markerSize of [7, 11])
       });
       const resolution = await commitAll(repo, "Resolve");
       const diff = await remergeDiff(repo, resolution);
-      expect(droppedIntegrationLines(diff.replaceAll("\n", "\r\n"))).toEqual(
-        keep ? [] : [{ path: "routes.txt", lines: ["theirs"] }],
-      );
+      expect(inspectResolution(diff.replaceAll("\n", "\r\n"))).toEqual({
+        inspected: true,
+        drops: keep ? [] : [{ path: "routes.txt", lines: ["theirs"] }],
+      });
     });
   }
 

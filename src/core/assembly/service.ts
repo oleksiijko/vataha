@@ -257,10 +257,10 @@ export function createAssemblyService(deps: AssemblyDeps) {
   async function check(task: Task, twice: boolean): Promise<ShellResult | null> {
     const assemblyId = task.kind === "assembly" ? task.id : task.parentTaskId;
     if (!assemblyId) throw new Error("A check needs an assembly");
-    const settings = settingsFor(projectOf(task));
+    const project = projectOf(task);
+    const settings = settingsFor(project);
     if (store.assembly(assemblyId).checksMode === "none" || settings.checkCommand === null)
       return null;
-    const project = projectOf(task);
     const repo = await repoOf(project.path);
     const candidate = task.worktreePath ? await headOf(task.worktreePath) : null;
     if (!repo || !candidate)
@@ -331,13 +331,14 @@ export function createAssemblyService(deps: AssemblyDeps) {
   async function resolution(
     task: Task,
     tip: string,
-  ): Promise<{ merges: string[]; drops: DroppedLines[]; omitted: number }> {
+  ): Promise<{ merges: string[]; drops: DroppedLines[]; omitted: number; uninspectable: boolean }> {
     const part = store.part(task.id);
     const root = task.worktreePath;
     if (!part || !root || !task.parentTaskId) throw new Error("Missing part workspace");
     const merges: string[] = [];
     const drops: DroppedLines[] = [];
     let totalDropped = 0;
+    let uninspectable = false;
     const owners = new Map(
       store.landedSince(task.parentTaskId, null).map((landing) => [landing.tipAfter, landing]),
     );
@@ -351,15 +352,39 @@ export function createAssemblyService(deps: AssemblyDeps) {
       if (!integration || !(await git.isAncestor(root, integration, tip))) continue;
       if (!supported) {
         merges.push(sha);
+        uninspectable = true;
         continue;
       }
-      const removed = git.droppedIntegrationLines(await git.remergeDiff(root, sha));
-      if (removed.length === 0) continue;
+      let inspection: ReturnType<typeof git.inspectResolution>;
+      try {
+        inspection = git.inspectResolution(await git.remergeDiff(root, sha));
+      } catch (error) {
+        console.error(`[assembly] the resolution ${sha} could not be inspected:`, error);
+        merges.push(sha);
+        uninspectable = true;
+        continue;
+      }
+      if (!inspection.inspected) {
+        merges.push(sha);
+        uninspectable = true;
+        continue;
+      }
+      if (inspection.drops.length === 0) continue;
       merges.push(sha);
-      for (const file of removed) {
+      for (const file of inspection.drops) {
         totalDropped += file.lines.length;
         if (drops.length >= 50) continue;
-        const blamed = await git.integrationLineOwners(root, integration, file.path);
+        let blamed: Map<string, string | null>;
+        try {
+          blamed = await git.integrationLineOwners(root, integration, file.path);
+        } catch (error) {
+          console.error(
+            `[assembly] ownership of ${sha}:${file.path} could not be inspected:`,
+            error,
+          );
+          uninspectable = true;
+          continue;
+        }
         const byOwner = new Map<number | null, DroppedLines>();
         for (const line of file.lines.slice(0, 100)) {
           // A shortened line is not enough evidence for consent. Count it as omitted instead.
@@ -385,6 +410,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
       merges,
       drops,
       omitted: totalDropped - drops.reduce((count, file) => count + file.lines.length, 0),
+      uninspectable,
     };
   }
 
@@ -650,12 +676,11 @@ export function createAssemblyService(deps: AssemblyDeps) {
     if (merged.outcome === "refused") throw refusal(merged.reason);
     const guard = await resolution(task, assembly.verifiedTip);
     if (guard.merges.length > 0) {
-      const detail =
-        guard.drops.length > 0 || guard.omitted > 0
-          ? text.droppedText(
-              guard.drops.map((d) => ({ path: d.path, landedBy: d.landedBy?.title ?? null })),
-            )
-          : "This git version cannot inspect the conflict resolution. Approve it before landing.";
+      const detail = guard.uninspectable
+        ? "This conflict can't be checked automatically — review it"
+        : text.droppedText(
+            guard.drops.map((d) => ({ path: d.path, landedBy: d.landedBy?.title ?? null })),
+          );
       log(landing.id, {
         status: "held_resolution",
         partHead: merged.head,

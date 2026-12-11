@@ -93,6 +93,14 @@ The setup cache conservatively treats any candidate-tree change as changed
 inputs, and reruns after a restart. Check outputs remain visible and cannot
 enter a later committed candidate.
 
+The independent modify/delete, binary and `-diff` resolution proofs failed
+before the guard distinguished uninspectable output from a complete parse
+with no drops. A textconv fixture also failed first; it verifies that neither
+the diff nor ownership lookup executes the converter. The diff-indicator
+control and existing real-git CRLF/diff3/custom-marker/keep-both tests remain.
+Unsupported output and older Git now use the binding review sentence and
+remain held until explicit approval.
+
 Regressions were observed before fixes for copied/committed artifacts,
 shutdown/requeue, attempt reset and attention, reset history, notice durability,
 line ownership, merge-only work, custom markers, local-branch validation,
