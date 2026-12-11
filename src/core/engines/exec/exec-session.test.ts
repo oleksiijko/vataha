@@ -324,8 +324,8 @@ describe("a Bun that Vataha starts in a task folder", () => {
           transport: "stdio",
           command: process.execPath,
           args: [...bunArgs, "-e", script],
-          // With no variables the launcher's arguments start with "--", which Bun drops.
-          env: { VATAHA_TEST_CONNECTION: "yes" },
+          // Exercise the empty mapping list that used to lose its separator in Bun.
+          env: {},
         },
       ],
       "free",
@@ -354,6 +354,32 @@ describe("a Bun that Vataha starts in a task folder", () => {
 });
 
 describe("launch-stdio", () => {
+  test("starts a connection with no variables and preserves its arguments", async () => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        LAUNCH_STDIO,
+        "--env",
+        "--",
+        process.execPath,
+        "-e",
+        "process.stdout.write(JSON.stringify(process.argv.slice(1)))",
+        "--",
+        "space here",
+        "--flag",
+      ],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+    );
+    const [out, error, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(error).toBe("");
+    expect(code).toBe(0);
+    expect(JSON.parse(out)).toEqual(["space here", "--flag"]);
+  });
+
   test("gives the server its variables under their real names and drops the hidden ones", async () => {
     const script =
       "process.stdout.write(JSON.stringify({ env: process.env, input: await Bun.stdin.text() }))";
@@ -361,6 +387,7 @@ describe("launch-stdio", () => {
       [
         process.execPath,
         LAUNCH_STDIO,
+        "--env",
         "PGPASSWORD=VATAHA_MCP_TOKEN_2_0",
         "EMPTY=VATAHA_MCP_TOKEN_2_9",
         "--",

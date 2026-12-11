@@ -96,6 +96,8 @@ export function codexMcp(
       set("args", [
         ...bunArgs,
         LAUNCH_STDIO,
+        // Bun consumes a bare `--` immediately after a script when there are no variables.
+        "--env",
         ...vars.map(([name, variable]) => `${name}=${variable}`),
         "--",
         spec.command,
