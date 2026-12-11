@@ -31,7 +31,7 @@
     "test": "bun test",
     "check": "bun run typecheck && bun run lint && bun run test",
     "e2e": "bun run build && playwright test",
-    "e2e:crew": "bun run build && playwright test --config playwright.crew.config.ts"
+    "e2e:crew": "bun run build && playwright test agents.spec.ts board.spec.ts board.core.spec.ts crew-setup.spec.ts flows.core.spec.ts task.core.spec.ts"
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.117.0",
