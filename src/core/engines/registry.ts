@@ -358,8 +358,11 @@ export interface EngineRegistryDeps {
 export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   const { db, bus } = deps;
   const fakeOnly = process.env.VATAHA_FAKE_ENGINE === "1";
-  // Fake mode wins over injected definitions and saved configuration alike.
-  const builtins = fakeOnly ? builtinEngines() : (deps.builtins ?? builtinEngines());
+  // Fake mode replaces injected commands; an explicitly empty registry stays empty.
+  const builtins =
+    fakeOnly && deps.builtins?.length !== 0
+      ? builtinEngines()
+      : (deps.builtins ?? builtinEngines());
   const detect = deps.detect ?? detectEngine;
   const readiness = deps.readiness ?? execReadiness;
   const now = deps.now ?? Date.now;

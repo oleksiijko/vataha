@@ -119,3 +119,9 @@ its HTTP response: a run frame otherwise fills the query cache and races the loa
 assertion. Five independent runs passed without retries. All added e2e servers use
 the parent-lifetime preload. The runner-death test derives its ports from the actual
 configuration so every new group is covered.
+
+Home's stream gate is inherited by the fake child because fake mode deliberately
+replaces injected launch definitions. An explicitly empty registry remains empty;
+the regression test checks both the empty engine list and refusal to send a setup
+message. Nonempty injected commands still cannot bypass fake mode. Home's break-down
+tests verify the archived source's timestamp in History's complete state snapshot.

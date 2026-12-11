@@ -471,6 +471,30 @@ describe("engine routes", () => {
     }
   });
 
+  test("fake mode preserves an explicitly empty engine registry", async () => {
+    const previous = process.env.VATAHA_FAKE_ENGINE;
+    process.env.VATAHA_FAKE_ENGINE = "1";
+    let isolated: TestCore | undefined;
+    try {
+      isolated = await startTestCore({}, { engines: [] });
+      const response = await isolated.api("/api/engines/refresh", { method: "POST" });
+      expect(response.ok).toBe(true);
+      expect(await response.json()).toEqual([]);
+      expect(
+        (
+          await isolated.api("/api/setup/send", {
+            method: "POST",
+            body: JSON.stringify({ text: "This cannot launch an engine" }),
+          })
+        ).status,
+      ).toBe(409);
+    } finally {
+      if (isolated) await isolated.dispose();
+      if (previous === undefined) delete process.env.VATAHA_FAKE_ENGINE;
+      else process.env.VATAHA_FAKE_ENGINE = previous;
+    }
+  });
+
   test("a new engine's arguments are checked as commands; a saved one still loads", async () => {
     const zwsp = "--a\u200bcp";
     const routes = await startTestCore();

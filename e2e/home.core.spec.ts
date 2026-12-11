@@ -606,7 +606,9 @@ for (const runInOrder of [true, false]) {
     });
     await expect(plan(page).getByRole("link", { name: /^Open / })).toHaveCount(runInOrder ? 1 : 2);
     const state = await api.call<State>("GET", "/api/state");
-    expect(state.tasks.some((task) => task.id === source.id)).toBe(false);
+    const archived = state.tasks.find((task) => task.id === source.id);
+    expect(archived).toBeDefined();
+    expect(archived?.archivedAt).toEqual(expect.any(Number));
     const link = await api.call<import("../src/shared/contracts").BreakDownLink>(
       "GET",
       `/api/tasks/${source.id}/break-down`,

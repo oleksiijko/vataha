@@ -18,6 +18,8 @@ test("killing the Playwright runner releases every core port and its fake engine
       "-c",
       "e2e/lifetime.config.ts",
       "--workers=1",
+      "--output",
+      join(root, "results"),
     ],
     {
       env: { ...process.env, VATAHA_E2E_DATA_DIR: root, VATAHA_E2E_PORT: String(port) },
