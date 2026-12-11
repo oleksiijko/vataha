@@ -70,6 +70,7 @@ function setup(overrides: Partial<SessionManagerDeps> = {}): Harness {
   const events: BusEventFrame[] = [];
   bus.onAny((frame) => events.push(frame));
   const engines = createEngineRegistry({ db, bus, builtins: [fakeEngine()] });
+  cleanups.push(() => engines.dispose());
   const make = () => {
     const manager = createSessionManager({ db, bus, engines, dataDir, ...overrides });
     cleanups.push(() => manager.stopAll());
@@ -121,6 +122,30 @@ async function promptTurn(h: Harness, sessionId: string, text: string): Promise<
 }
 
 describe("SessionManager", () => {
+  test("account launches keep private homes despite Agent overrides and never inherit API credentials", async () => {
+    const h = setup({
+      launchExtras: () => ({
+        args: [],
+        env: { HOME: "wrong-home", home: "wrong-case-home", OPENAI_API_KEY: "fixture-key" },
+      }),
+    });
+    const one = h.engines.addAccount({ engineId: "fake", name: "Work", command: null });
+    const two = h.engines.addAccount({ engineId: "fake", name: "Personal", command: null });
+    for (const account of [one, two]) {
+      const session = h.create({ engineId: account.id });
+      const turn = await promptTurn(
+        h,
+        session.id,
+        "echo-env: HOME\necho-env: home\necho-env: OPENAI_API_KEY",
+      );
+      expect(turn.status).toBe("completed");
+      expect(texts(h.items(session.id))).toContain(`env:HOME=${account.account?.directory}`);
+      expect(texts(h.items(session.id))).toContain("env:OPENAI_API_KEY unset");
+      if (process.platform !== "win32")
+        expect(texts(h.items(session.id))).toContain("env:home unset");
+    }
+  });
+
   test("streams every item kind and persists it in order", async () => {
     const h = setup();
     const session = h.create({ autonomy: "free" });
@@ -895,4 +920,26 @@ describe("request routes", () => {
     ).toBe(200);
     expect(await answer).toBe("Ada");
   }, 20_000);
+});
+
+test("a cached account status cannot launch or resume with a removed root", async () => {
+  for (const resume of [false, true]) {
+    const h = setup();
+    const account = h.engines.addAccount({ engineId: "fake", name: "Work", command: null });
+    await h.engines.refresh(account.id);
+    const session = h.create({ engineId: account.id });
+    if (resume) {
+      expect((await promptTurn(h, session.id, "reply: first")).status).toBe("completed");
+      await h.restart();
+    }
+    rmSync(account.account?.directory ?? "", { recursive: true });
+    expect((await promptTurn(h, session.id, "reply: must not launch")).status).toBe("failed");
+    expect(
+      h
+        .items(session.id)
+        .filter((item) => item.kind === "notice")
+        .map((item) => item.text)
+        .join(" "),
+    ).toContain("Restore its private folder");
+  }
 });

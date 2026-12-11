@@ -184,7 +184,7 @@ function AgentCard({
           <Truncated className="font-medium text-body">{agent.name}</Truncated>
         </span>
         <span className="flex min-w-0 items-center gap-2 text-ui text-muted-foreground">
-          <EngineGlyph engineId={agent.engineId} size="sm" />
+          <EngineGlyph engineId={engine?.account?.engineId ?? agent.engineId} size="sm" />
           <span className="truncate">
             <NameList parts={[engine?.label ?? agent.engineId, model]} />
           </span>

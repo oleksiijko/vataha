@@ -108,7 +108,7 @@ src/
     db/          migrations/*.sql  db.ts (typed queries)
     http/        server.ts (routes)  ws.ts (hub)  auth.ts  meta.ts (health, state)
     testing.ts   test helpers: temp data dir, a real core on a free port
-    engines/     registry.ts  detect.ts  acp-session.ts  fake/  types.ts
+    engines/     registry.ts  accounts.ts  environment.ts  model-discovery.ts  detect.ts  acp-session.ts  fake/  types.ts
     sessions/    session-manager.ts  items.ts  types.ts
     tasks/       tasks.ts  projects.ts  agents.ts  types.ts
     workspaces/  git.ts
@@ -265,13 +265,14 @@ An engine is an agent CLI Vataha drives through one of two **drivers**:
 interface EngineDefinition {
   id: string; // "claude-code" | "codex" | "gemini" | "cursor" | "antigravity" | "grok-build" | custom id
   label: string;
-  launch: { command: string; args: string[]; env?: Record<string, string> }; // ACP
+  launch: { command: string; args: string[]; env?: Record<string, string>; unsetEnv?: string[] }; // ACP
   exec: {
     command: string;
     args: string[];
     env?: Record<string, string>;
     adapter: ExecAdapterId;
   } | null;
+  account?: { engineId: string; name: string; directory: string; command: string | null };
   drivers: ("acp" | "exec")[]; // the default first
   requires: string; // binary that must be on PATH
   installHint: string; // one line shown when it is missing
@@ -292,7 +293,9 @@ sentences read these, never an adapter id) and
 command that fixes it). A command inside a core message (a hint, notice,
 problem or refusal) is written between backticks, and every screen renders it
 as code. Where an engine has both drivers the choice is a
-setting, `engines.drivers` (`PUT /api/engines/:id/driver {driver}`).
+setting, `engines.drivers` (`PUT /api/engines/:id/driver {driver, expectedRevision}`).
+The UI also receives a configuration `revision`, copyable `setup.loginCommand`
+and its shell, and `modelDiscovery` (`source`, `checkedAt`, `problem`).
 
 | Engine      | Drivers (default first) | `mcp` on exec | Notes                                                     |
 | ----------- | ----------------------- | ------------- | --------------------------------------------------------- |
@@ -336,27 +339,128 @@ passes its whole environment on, and the CLI bills `ANTHROPIC_API_KEY` or
 `ANTHROPIC_AUTH_TOKEN` at API rates instead of the plan without asking: when
 either is set (non-empty), the status `notice` says "ANTHROPIC_API_KEY is set,
 so Claude Code bills that key at API rates instead of your Claude plan." (naming
-the variable). The variables are never removed; a user may rely on the key.
+the variable). Default accounts keep these variables; a user may rely on the key. Named
+accounts remove inherited provider credentials and provider-selection flags,
+so their own login is used instead (below).
 Codex is launched as
 the platform binary itself: the package's JS launcher runs it with `spawnSync`,
 so stopping the launcher would leave the agent running.
 
 `detect.ts` reports `{ installed, version, problem }` per engine by checking
 `requires` and the launch command with `resolveExecutable` (section 18) and
-running its version command with a 5 s timeout. Detection
+running its version command with a 5 s timeout. Claude Code additionally uses
+`claude auth status` and validates only its non-secret `authMethod`; an older
+CLI or an unrecognized response leaves sign-in unknown. Codex uses its existing
+`login status` probe. Other engines without a supported probe honestly show
+unknown sign-in, independently for each account. Detection
 never blocks a request; results are cached for 60 s and refreshed on demand.
 
 On ACP, models and modes are **not** curated in Vataha. They come from what the
 engine reports for a session (ACP session modes and config options) and are
-cached per engine for the pickers. If an engine reports none, the pickers are
-hidden. On exec, `engines/catalog.ts` holds a curated list per CLI (current
+cached per engine account for the pickers. On first successful detection, on
+a status transition (installation, version, sign-in, problem or notice), and
+on `POST /api/engines/:id/models/refresh`, `model-discovery.ts` opens an ACP
+session in an empty temporary folder, with no prompt or MCP servers, then
+closes it and removes the temporary folder. The installed SDK owns the
+handshake and response parsing. Discovery has a 15 s deadline; it creates no
+Task or Turn. Engines may contact their provider or write their own session
+metadata during the handshake. A failed refresh retains the last reported
+choices and publishes a retryable problem; raw engine stderr is not exposed.
+If no models are reported, the default remains usable and the picker explains
+that the models are not known. On exec, `engines/catalog.ts` holds a curated list per CLI (current
 models, the efforts each takes, the oldest CLI version each needs); detection
 replaces it with what the account can run when the CLI can say (Codex
-`app-server` `model/list`, `agy models`; 15 s timeout). An exec engine's
+`app-server` `model/list`, `agy models`; 15 s timeout). A failed, timed-out or
+unusable supported discovery keeps the last reported models and records a
+retryable `modelDiscovery.problem`, without exposing CLI output. A CLI with
+no model-discovery command still uses the labeled curated suggestions.
+`discoverModels` returns `null` for failure and an empty list for unsupported
+discovery; `execReadiness` preserves that distinction for the registry.
+An exec engine's
 **modes are reasoning efforts** (`ultra` … `none`); `modeSupport` says which a
 model takes, and an effort it does not take falls back to the default with a
 notice. Cursor's effort is part of the model id (`grok-4.7-high`); Antigravity's
 ids already carry it; Gemini has none.
+
+### Named engine accounts
+
+An account is another engine instance, with an `account-<id>` engine id, a name,
+an optional executable path, and an immutable private directory under
+`<dataDir>/accounts/<id>`. Migration **090** adds `engine_accounts` and
+`engine_revisions`. Default engine ids and existing Agents/Sessions keep their
+meaning. An Agent selects an account through its existing `engineId`; a
+Session stores that id, so later Agent edits do not change its account.
+No existing credential folders are scanned, imported or copied.
+
+`engines/accounts.ts` adapts agetor's additional-account environment rules.
+`engineEnvironment` in `engines/environment.ts` applies the same overrides to
+version/auth checks, discovery, ACP launches and every exec turn. Account
+folders win over Agent launch environment overrides; inherited API keys,
+auth tokens and cloud-provider selection flags are removed. Overrides also
+replace inherited variables with different casing, as required on Windows.
+At the final environment merge, runtime code-loading variables (`BUN_OPTIONS`,
+`NODE_OPTIONS`, `NODE_PATH`, `LD_*`, `DYLD_*`, Python/Ruby/Perl/Java loading
+variables and shell startup hooks) are removed case-insensitively from both
+inherited values and saved overrides. None are supported overrides for real,
+custom or fake engines; the same rule applies to start, resume and discovery.
+
+`EngineRegistry.validateAccount` uses `validateAccountDirectory` and the shared
+platform path comparisons before detection, discovery, session opening and
+every turn (including an already-open exec session). Missing/non-directory or
+symlink roots, aliases of another account root and the user's home are refused
+with an actionable account error. Validation does not recreate credential roots.
+These checks prevent accidental root reuse; they do not sandbox a process or
+make filesystem checks atomic against another local process changing paths.
+
+| Engine kind             | Configuration isolation                                                                  | Limits                                                                                                                                                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code             | `CLAUDE_CONFIG_DIR=<account directory>`; retains `HOME`                                  | Keeps native-install and macOS keychain access. The CLI decides keychain credential names; this is not an OS-user or keychain sandbox. The normal minimum-version rule can select the adapter's bundled Claude instead of the chosen CLI. |
+| Codex                   | `HOME` and `USERPROFILE` point to the account directory; `CODEX_HOME=<directory>/.codex` | The command-line driver uses the account's chosen executable. The ACP driver uses Vataha's bundled adapter and its own runtime/version; it shares only this account's configuration.                                                      |
+| Gemini CLI              | `GEMINI_CLI_HOME=<account directory>`; retains `HOME`                                    | Gemini's own state is separate. Other programs and OS credential services can still use the normal home.                                                                                                                                  |
+| Cursor                  | Private `HOME`, `USERPROFILE`, XDG and Windows application-data directories              | No dedicated configuration override is documented. Real Cursor account behavior remains unverified.                                                                                                                                       |
+| Antigravity             | Same private home and application-data directories                                       | OS credential services and machine-managed settings are outside this isolation.                                                                                                                                                           |
+| Grok Build / custom ACP | Same private home and application-data directories                                       | Best-effort only: an arbitrary CLI can ignore these variables. Grok's launch remains experimental; no unverified login command is offered.                                                                                                |
+
+All home-based accounts also set `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
+`XDG_CACHE_HOME`, `APPDATA` and `LOCALAPPDATA` under their own directory.
+This separates CLI configuration, **not process privileges**. Project files,
+project configuration, managed settings and external credential helpers may
+still be shared. Installations are shared by default; an account may choose
+its own executable path. Installation and login remain explicit terminal
+steps, never an automatic shell invocation. The copyable login line quotes
+paths, removes ambient credentials and sets the same isolation variables;
+on Windows it starts a child PowerShell so it does not change the parent
+terminal's environment. See [Claude authentication](https://code.claude.com/docs/en/authentication)
+and [Gemini configuration](https://geminicli.com/docs/reference/configuration/).
+Real login/keychain behavior and Windows/Linux execution were not exercised
+by the accounts stream; all runtime tests use fake engines and temporary homes.
+
+Account edits/deletion and driver changes require `expectedRevision`. The
+shared `requireRevision` runs inside the write transaction; stale requests
+return 409 with the shared conflict message. Status and discovery do not
+increment configuration revisions. Late checks and old Session model updates
+cannot overwrite a revised account. Removing an account is refused while an
+Agent or saved Session refers to it; removing an unused one leaves its
+configuration folder on disk. The 409 identifies dependent Agents by name,
+Task Sessions by task title, and Setup Sessions by their chat label and id.
+Account PATCH has no create defaults: omitted fields stay unchanged, explicit
+`command: null` resets the executable, and revision-only bodies are 400.
+Shared Agent create/update functions validate a new engine/account selection
+inside the synchronous write transaction for HTTP and setup/MCP callers.
+Non-engine edits merge into the current stored Agent, so a delayed rename cannot
+restore an account that another edit replaced and then deleted. Agent revision
+conflicts remain owned by `stream/home-ui`; the account picker must send
+`expectedRevision` once that contract lands on main.
+Custom engines cannot be removed while they
+have accounts. Core shutdown waits for outstanding registry work.
+
+APIs: `POST /api/engines/accounts {engineId, name, command?}`;
+`PATCH /api/engines/accounts/:id {name?, command?, expectedRevision}`;
+`DELETE /api/engines/accounts/:id {expectedRevision}`;
+`POST /api/engines/:id/models/refresh`. Custom-engine deletion also requires
+`{expectedRevision}`. Creation/edits/model refresh answer an Engine; deletion
+answers 204. Fake mode allows accounts only for its registered fake engines,
+with no executable override; saved real accounts are hidden as well.
 
 ### EngineSession (`engines/engine-session.ts`)
 
@@ -501,6 +605,13 @@ created with, since one driver cannot continue the other's engine session, and
 a driver change in Settings applies to sessions created after it.
 
 ### Fake engine
+
+`VATAHA_FAKE_ENGINE=1` registers only the bundled fake engines. It overrides
+injected built-in definitions and hides saved custom commands; adding a custom
+command is refused unless it is an exact alias of the bundled fake ACP script
+with no environment overrides. Real engine ids cannot be selected or resumed,
+even from tasks saved outside fake mode. Tests of real definitions inject
+detection/readiness functions; they never launch the real commands.
 
 `engines/exec/fake-cli.ts` plays each of the four command lines
 (`VATAHA_FAKE_CLI=codex|gemini|cursor|antigravity`; engines `fake-<adapter>`
@@ -1286,7 +1397,7 @@ core on a free port with a fresh data folder and only the fake engine;
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, rooms, flows, engines in one call)                                                                                                                           |
 | Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                                                                      |
-| Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST/DELETE /api/engines/custom…`                                                                                                                                                               |
+| Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST /api/engines/:id/models/refresh`, `PUT /api/engines/:id/driver`, `POST/DELETE /api/engines/custom…`, `POST/PATCH/DELETE /api/engines/accounts…`                                            |
 | Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                                                                            |
 | Tasks       | `GET/POST /api/tasks`, `PATCH/DELETE /api/tasks/:id`, `POST /api/tasks/:id/{start,stop,send,done,archive,continue}`, `GET /api/tasks/:id/items?before=&limit=`, `GET /api/tasks/:id/changes`                                                      |
 | Requests    | `POST /api/permissions/:id/answer`, `POST /api/questions/:id/answer`, `POST /api/setup/proposals/:id/answer`                                                                                                                                      |

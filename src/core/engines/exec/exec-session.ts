@@ -22,6 +22,7 @@ import type {
   OpenedEngineSession,
   TurnResult,
 } from "../engine-session";
+import { engineEnvironment } from "../environment";
 import { SessionLostError, TurnFailedError } from "../turn-failure";
 import { EXEC_ADAPTERS } from "./adapters";
 import { commandLineProblem, isCmdShim } from "./common";
@@ -35,6 +36,7 @@ export interface ExecSessionOptions {
     command: string;
     args: string[];
     env?: Record<string, string> | undefined;
+    unsetEnv?: string[];
     adapter: ExecAdapterId;
   };
   /** The installed CLI's version, for model version floors; null when unknown. */
@@ -94,7 +96,7 @@ export class ExecSession implements EngineSession {
     if (options.signal?.aborted) throw new Error("The session was stopped while it opened");
     const adapter = EXEC_ADAPTERS[options.launch.adapter];
     const catalog = EXEC_CATALOGS[adapter.id];
-    const env = { ...process.env, ...options.launch.env };
+    const env = engineEnvironment(options.launch);
     const binary = resolveExecutable(options.launch.command, env);
     if (!binary) {
       throw new Error(
@@ -199,7 +201,10 @@ export class ExecSession implements EngineSession {
     try {
       proc = Bun.spawn(argv, {
         cwd: this.options.cwd,
-        env: { ...process.env, ...this.options.launch.env, ...this.mcp.env, ...turn.env },
+        env: engineEnvironment({
+          ...this.options.launch,
+          env: { ...this.options.launch.env, ...this.mcp.env, ...turn.env },
+        }),
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",

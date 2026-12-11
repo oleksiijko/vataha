@@ -10,6 +10,7 @@ export const ROOM_ID = "rom000000001";
 const now = Date.now();
 
 export const ENGINE: Engine = {
+  revision: 1,
   id: "claude-code",
   label: "Claude Code",
   launch: { command: "claude-code-acp", args: [] },

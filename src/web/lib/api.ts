@@ -21,6 +21,7 @@ import {
   type CustomEngineInput,
   changesSchema,
   dismissTipResultSchema,
+  type EngineAccountPatch,
   type EngineDriverInput,
   engineSchema,
   errorBodySchema,
@@ -38,6 +39,7 @@ import {
   itemsPageSchema,
   type NewAgent,
   type NewConnection,
+  type NewEngineAccount,
   type NewFlow,
   type NewProject,
   type NewPullRequest,
@@ -275,8 +277,20 @@ export const api = {
       ),
     addCustom: (body: CustomEngineInput) =>
       request("POST", "/api/engines/custom", engineSchema, { body }),
-    removeCustom: (engineId: string) =>
-      request("DELETE", `/api/engines/custom/${id(engineId)}`, noContentSchema),
+    removeCustom: (engineId: string, expectedRevision: number) =>
+      request("DELETE", `/api/engines/custom/${id(engineId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
+    refreshModels: (engineId: string) =>
+      request("POST", `/api/engines/${id(engineId)}/models/refresh`, engineSchema),
+    addAccount: (body: NewEngineAccount) =>
+      request("POST", "/api/engines/accounts", engineSchema, { body }),
+    updateAccount: (engineId: string, body: EngineAccountPatch) =>
+      request("PATCH", `/api/engines/accounts/${id(engineId)}`, engineSchema, { body }),
+    removeAccount: (engineId: string, expectedRevision: number) =>
+      request("DELETE", `/api/engines/accounts/${id(engineId)}`, noContentSchema, {
+        body: { expectedRevision },
+      }),
     /** Picks how Vataha runs the engine; only for one of `engine.drivers`. Answers the engine. */
     setDriver: (engineId: string, body: EngineDriverInput) =>
       request("PUT", `/api/engines/${id(engineId)}/driver`, engineSchema, { body }),

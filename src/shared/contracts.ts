@@ -1236,7 +1236,53 @@ const launchSchema = z.object({
   command: z.string(),
   args: z.array(z.string()),
   env: z.record(z.string(), z.string()).optional(),
+  /** Inherited credentials/config that an isolated account must not reuse. */
+  unsetEnv: z.array(z.string()).optional(),
 });
+
+export const engineAccountSchema = z.object({
+  engineId: engineIdSchema,
+  name: nameInput,
+  directory: z.string(),
+  command: z.string().nullable(),
+});
+/** Non-secret fields from `claude auth status`; unknown fields are discarded. */
+export const claudeAuthStatusSchema = z.object({
+  authMethod: z.enum([
+    "none",
+    "claude.ai",
+    "oauth_token",
+    "api_key",
+    "api_key_helper",
+    "third_party",
+  ]),
+});
+export type EngineAccount = z.infer<typeof engineAccountSchema>;
+
+export const newEngineAccountSchema = z
+  .object({
+    engineId: engineIdSchema,
+    name: nameInput,
+    command: z
+      .string()
+      .trim()
+      .min(1)
+      .max(4096)
+      .superRefine(visibleAs("command"))
+      .nullable()
+      .default(null),
+  })
+  .strict();
+export type NewEngineAccount = z.infer<typeof newEngineAccountSchema>;
+export const engineAccountPatchSchema = z
+  .object({
+    name: nameInput.optional(),
+    command: newEngineAccountSchema.shape.command.removeDefault().optional(),
+    expectedRevision: revisionSchema,
+  })
+  .strict()
+  .refine(({ expectedRevision: _revision, ...patch }) => hasAnyField(patch), NOTHING_TO_UPDATE);
+export type EngineAccountPatch = z.infer<typeof engineAccountPatchSchema>;
 
 export const engineDefinitionSchema = z.object({
   id: engineIdSchema,
@@ -1252,6 +1298,7 @@ export const engineDefinitionSchema = z.object({
   /** One line shown when the binary is missing. */
   installHint: z.string(),
   builtin: z.boolean(),
+  account: engineAccountSchema.optional(),
   /**
    * The ACP `_meta` that opens a session with the engine's own tools turned off and no MCP
    * servers but the ones it is handed. Absent when the engine has no such option; only an
@@ -1298,6 +1345,20 @@ export type DriverCapabilities = z.infer<typeof driverCapabilitiesSchema>;
 
 /** An engine as the UI sees it. */
 export const engineSchema = engineDefinitionSchema.extend({
+  revision: revisionSchema.default(1),
+  setup: z
+    .object({
+      loginCommand: z.string().nullable(),
+      shell: z.enum(["posix", "powershell"]),
+    })
+    .optional(),
+  modelDiscovery: z
+    .object({
+      source: z.enum(["unknown", "curated", "reported"]),
+      checkedAt: timestampSchema.nullable(),
+      problem: z.string().nullable(),
+    })
+    .optional(),
   /** True when the launch line could not be verified on this machine's build. */
   experimental: z.boolean(),
   /** null until detection has run. */
@@ -1322,7 +1383,10 @@ export const engineSchema = engineDefinitionSchema.extend({
 });
 export type Engine = z.infer<typeof engineSchema>;
 
-export const engineDriverInputSchema = z.object({ driver: engineDriverSchema });
+export const engineDriverInputSchema = z.object({
+  driver: engineDriverSchema,
+  expectedRevision: revisionSchema,
+});
 export type EngineDriverInput = z.infer<typeof engineDriverInputSchema>;
 
 // ─── Settings ────────────────────────────────────────────────────────────────────────────

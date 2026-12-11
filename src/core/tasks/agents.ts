@@ -11,8 +11,9 @@ import {
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import type { Bus } from "../bus";
-import type { Db } from "../db/db";
+import { type Db, transaction } from "../db/db";
 import { agentToRow, getAgent, getTask, insertRow, listAgents } from "../db/rows";
+import type { EngineRegistry } from "../engines/types";
 import { HttpError, json, type RouteModule, readBody } from "../http/server";
 
 /** The colour fewest agents wear, in the design system's order. */
@@ -33,26 +34,47 @@ function assertNameFree(db: Db, name: string, exceptId: string | null): void {
   }
 }
 
+function requireEngine(engines: Pick<EngineRegistry, "get"> | undefined, engineId: string): void {
+  if (!engines?.get(engineId)) {
+    throw new HttpError(
+      400,
+      "Choose an available engine or account in Settings → Engines, then try again.",
+    );
+  }
+}
+
 /** Saves a change to an agent and announces it: every edit goes through here (the Advisor's too). */
-export function updateAgent(deps: { db: Db; bus: Bus }, agent: Agent, patch: AgentPatch): Agent {
+export function updateAgent(
+  deps: { db: Db; bus: Bus; engines?: Pick<EngineRegistry, "get"> },
+  agent: Agent,
+  patch: AgentPatch,
+): Agent {
   const { db, bus } = deps;
-  if (patch.name !== undefined) assertNameFree(db, patch.name, agent.id);
-  const next: Agent = { ...agent, ...patch, updatedAt: Date.now() };
-  const row = agentToRow(next);
-  db.query<unknown, [Record<string, string | number | null>]>(
-    `UPDATE agents SET ${Object.keys(row)
-      .filter((c) => c !== "id")
-      .map((c) => `${c} = $${c}`)
-      .join(", ")} WHERE id = $id`,
-  ).run({ ...row });
+  const next = transaction(db, () => {
+    const current = getAgent(db, agent.id);
+    if (!current) throw new HttpError(404, "No such agent.");
+    const next: Agent = { ...current, ...patch, updatedAt: Date.now() };
+    const row = agentToRow(next);
+    if (patch.engineId !== undefined) requireEngine(deps.engines, patch.engineId);
+    if (patch.name !== undefined) assertNameFree(db, patch.name, agent.id);
+    db.query<unknown, [Record<string, string | number | null>]>(
+      `UPDATE agents SET ${Object.keys(row)
+        .filter((c) => c !== "id")
+        .map((c) => `${c} = $${c}`)
+        .join(", ")} WHERE id = $id`,
+    ).run({ ...row });
+    return next;
+  });
   bus.emit("agent.updated", { agent: next });
   return next;
 }
 
 /** `POST /api/agents`; the setup chat creates agents through it too. */
-export function createAgent(deps: { db: Db; bus: Bus }, body: NewAgent): Agent {
+export function createAgent(
+  deps: { db: Db; bus: Bus; engines: Pick<EngineRegistry, "get"> },
+  body: NewAgent,
+): Agent {
   const { db, bus } = deps;
-  assertNameFree(db, body.name, null);
   const now = Date.now();
   const agent: Agent = {
     ...body,
@@ -61,12 +83,17 @@ export function createAgent(deps: { db: Db; bus: Bus }, body: NewAgent): Agent {
     createdAt: now,
     updatedAt: now,
   };
-  insertRow(db, "agents", agentToRow(agent));
+  // No await between validation and the write: account deletion uses the same core/database.
+  transaction(db, () => {
+    requireEngine(deps.engines, body.engineId);
+    assertNameFree(db, body.name, null);
+    insertRow(db, "agents", agentToRow(agent));
+  });
   bus.emit("agent.updated", { agent });
   return agent;
 }
 
-export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
+export function agentRoutes(deps: { db: Db; bus: Bus; engines: EngineRegistry }): RouteModule {
   const { db, bus } = deps;
   const mustAgent = (id: string | undefined): Agent => {
     const agent = id ? getAgent(db, id) : null;
@@ -79,7 +106,10 @@ export function agentRoutes(deps: { db: Db; bus: Bus }): RouteModule {
     {
       method: "POST",
       path: "/api/agents",
-      handler: async ({ req }) => json(createAgent(deps, await readBody(req, newAgentSchema)), 201),
+      handler: async ({ req }) => {
+        const body = await readBody(req, newAgentSchema);
+        return json(createAgent(deps, body), 201);
+      },
     },
     {
       method: "PATCH",

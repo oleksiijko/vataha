@@ -834,21 +834,35 @@ Where the screen differs from the above, and why:
 - Notifications are off until turned on, and kept per browser like the theme,
   since the browser's permission is per browser too. A blocked or missing
   permission disables the switch and says how to fix it.
-- Engines are cards, not 56 px rows: one engine has several facts (status,
-  version, sign-in, models, notices, driver) and a row cannot hold them. A card
-  follows the engine's live updates; the answers of a driver change or an added
-  engine are not stored, since they can be older than the live check. The
-  driver choice shows one sentence per driver, built from the engine's flags,
-  and under the control that a change applies to sessions started after it;
-  it is locked while a change saves. Only a command line that refuses
-  connections under "Ask first" (Codex today) is said to; nothing is claimed
-  for a driver not in use. Every engine's `notice` is on its card; for Claude
-  Code a notice replaces the plan-usage line. An installed engine shows no
-  install step. A custom engine takes any name (its id is made from the Latin
-  letters and digits, or generated), a command and arguments; when it is
-  missing or doesn't answer, the card shows its command to check.
-  Environment variables are not offered because the engine list returns them
-  in the clear.
+- As built (accounts, P60/U14/U18): Engines use compact rows containing the
+  name, account, status and one Manage/Set up action. Details open in a dialog
+  so six default engines and additional accounts can be scanned at 390 px.
+  Installation commands and driver mechanics use disclosures; commands use
+  read-only `CommandField` with `CopyButton`, and prose uses inline code without
+  copy icons separating punctuation. Status problems and capability restrictions
+  remain beside the relevant choice inside details.
+- Add engine offers Another account and Custom engine. Named accounts have a
+  name, optional executable path, private configuration folder and account-specific
+  sign-in instructions. Account edit/delete and driver writes share the guarded
+  action lock and configuration revisions. A stale account edit keeps its draft;
+  Reload shows the latest saved name/executable before an explicit save. Removal
+  preserves the folder and is refused while an Agent or Session uses the account.
+  As built (accounts review): the refusal names dependent Agents and Task/Setup
+  Sessions. Invalid or shared account folders show a restore-or-change-account
+  error. Renaming keeps the executable unless explicitly changed.
+- Engine model lists and the Agent editor share `ModelDiscovery`: unknown-model
+  feedback, a short Hint explaining discovery/defaults, and Refresh models.
+  Curated exec lists are labeled Suggested models. Errors remain visible with
+  retry; a delayed request answer cannot overwrite a newer live engine check.
+  As built (accounts review): failed exec discovery keeps the last reported
+  models and shows the retryable problem beside them; it never relabels that
+  failure as a successful refresh of suggested models.
+  The Agent engine picker lists each named account and uses its base engine glyph.
+  These updates supersede the earlier first-task-only Agent model note above.
+- `ui/field.tsx` extends the existing CommandField with a read-only copy mode.
+  Editable setup/check fields keep their multiline-paste guard. Account command
+  paths and quoted login instructions fit the control and copy in full even
+  when the visible input scrolls horizontally.
 - Connections reach every agent whose engine can use them: the core has no
   per-agent list. The engines whose agents don't all get connections are
   named above the list, and the rows and the dialog say the same. The list is
