@@ -125,3 +125,55 @@ replaces injected launch definitions. An explicitly empty registry remains empty
 the regression test checks both the empty engine list and refusal to send a setup
 message. Nonempty injected commands still cannot bypass fake mode. Home's break-down
 tests verify the archived source's timestamp in History's complete state snapshot.
+
+## Wave 3 CI races
+
+- **History refresh:** after reopening a cached chat, fail its HTTP tail with 503,
+  then deliver an item upsert over the live socket. Before the fix this made
+  `seenSeq === outputSeq` (2000): Query treats manual cache writes as successful
+  data updates, clearing its error and advancing `isFetchedAfterMount`. The chat
+  now tracks the current mount's HTTP result independently, retaining the refresh
+  error and unread state through live frames until an HTTP response succeeds.
+  The regression also waits for Board before marking unread, so an outgoing
+  chat cannot acknowledge a mark intended for the closed conversation.
+- **Restore:** the serial history group used a persistent fixture that the test
+  permanently restored. Repeating that group looked for an archive row that no
+  longer existed. It now re-archives the fixture. Repeated clicks are dispatched
+  before React commits busy, the disabled state is checked, and the test waits
+  for request interception before counting requests. Held requests are released
+  in `finally`.
+- **Windows registry:** the supplied log has an unhandled `EPIPE` at
+  `stdin.write` immediately before the refresh connection resets (327 ms, not
+  an idle timeout). Bun's `FileSink.write` returns `number | Promise<number>`.
+  The adapter ignored the promise, allowing refresh teardown to race an
+  unhandled pipe rejection. A controlled pending write reproduced false success
+  before the fix. `acpStdin` now awaits both write and flush, so the SDK's normal
+  request error path handles it. The route still tests a command that answers
+  `--version` but exits during ACP discovery, and checks its reported failure.
+- **Flow judge:** inserting a 3.5 s pause between writing and committing a
+  contender reproduced the 20 s wait failure: the judge's 3 s delay expired,
+  it saw uncommitted work, and the run correctly waited for a user pick. The
+  fixture now holds the judge at a permission request until both commits exist
+  and a contender is busy on an unanswered question. No timer orders those
+  operations. The final guard immediately asserts that all scenarios reached
+  their expected stopped/completed/blocked/waiting state and includes leftover
+  run state on failure. Its former five-second polling grace is gone; the
+  earlier guard timeout itself did not recur locally.
+
+Validation on macOS, with no retries or increased timeouts:
+
+- `VATAHA_E2E_CPU_RATE=4` is now applied through Chromium's CDP in `openApp`.
+  Both history regressions passed ten consecutive repetitions: 20 tests.
+- Both engine test files passed ten repetitions under parallel test/browser
+  load: 270 tests, including the pending-write regression and registry route.
+- The judge and guard passed ten repetitions under parallel load: 20 tests.
+  Ten complete flow-suite runs also passed: 39 tests each (390 total), alongside
+  `check` and the full browser suite.
+- `bun run check`: 1,224 passed, one skipped. `bun run build` passed.
+  Full Playwright with four workers and `--retries=0`: 316 passed, 32 skipped
+  (the optional screenshot suites). History captures cover both themes at
+  1440, 1024 and 390 px; desktop and phone captures were visually inspected.
+
+Windows and Linux execution remains for CI. Review used the local simplifier,
+humanizer and ponytail passes; an external engine review was not run because
+this task permits fake engines only.
