@@ -334,10 +334,12 @@ As built (ui-board), and why it differs:
   copied from a terminal) is accepted and dropped.
 - Failures follow section 7 through one helper (`describeFailure`,
   `FailureMessage`, `toastFailure`): a 4xx the core explained shows its
-  message; a 5xx, an answer that is not JSON or no answer shows "Vataha hit an
+  message. A 502 carrying the core's sentence keeps it visible and offers HTTP
+  details. Other 5xx, an answer that is not JSON or no answer shows "Vataha hit an
   error. Try again; if it keeps happening, the terminal running Vataha shows
   why." with the raw text behind Details. A failed action's toast names the
-  button pressed ("Could not retry the task").
+  button pressed ("Could not retry the task"). Shared confirmations keep the
+  full failure, including Details and commands as copyable code.
 - At 390 px the shell keeps its 1024 px minimum (section 4), so the page
   scrolls sideways there; the dialogs fit the window.
 - A card whose branch is committed, pushed, in an open or merged pull

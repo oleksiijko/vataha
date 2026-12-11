@@ -40,6 +40,58 @@ async function noOverflow(page: Page) {
   );
 }
 
+for (const target of ["note", "rule"] as const) {
+  test(`${target} deletion keeps the core's 502 details and permits a retry`, async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const scope = projectSchema.parse(
+      await api.call("POST", "/api/projects", {
+        name: `Delete ${target}`,
+        path: tempDir("delete-failure-"),
+      }),
+    );
+    let path: string;
+    if (target === "note") {
+      const note = noteViewSchema.parse(
+        await api.call("POST", `/api/projects/${scope.id}/notes`, {
+          kind: "decision",
+          title: "Delete target",
+        }),
+      );
+      path = `**/api/notes/${note.id}`;
+      await openApp(page, `/projects/${scope.id}`, { sample: false });
+      await page.getByRole("button", { name: "Delete target", exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    } else {
+      path = `**/api/projects/${scope.id}/rules`;
+      await api.call("PUT", `/api/projects/${scope.id}/rules`, {
+        rules: [{ scope: {}, match: { kind: "edit", path: "secret.txt" }, decision: "deny" }],
+      });
+      await openApp(page, `/projects/${scope.id}?view=rules`, { sample: false });
+      await page.getByRole("button", { name: "More for rule 1" }).click();
+      await page.getByRole("menuitem", { name: "Delete rule" }).click();
+    }
+    const sentence = `Core could not delete the ${target}: retry after checking the project.`;
+    await page.route(path, (route) =>
+      route.request().method() === "GET"
+        ? route.continue()
+        : route.fulfill({ status: 502, json: { error: sentence } }),
+    );
+    const dialog = page.getByRole("alertdialog");
+    await dialog.getByRole("button", { name: `Delete ${target}`, exact: true }).click();
+    await expect(dialog.getByRole("alert")).toBeVisible();
+    await expect(dialog.getByText("Details", { exact: true })).toBeVisible();
+    await dialog.getByText("Details", { exact: true }).click();
+    await expect(dialog.getByRole("alert")).toContainText(sentence);
+    await shoot(page, `${target}-delete-error`);
+    await page.unroute(path);
+    await dialog.getByRole("button", { name: `Delete ${target}`, exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+  });
+}
+
 test("a busy rule menu ignores pointer, click and keyboard activation", async ({
   page,
   request,

@@ -1,6 +1,6 @@
 import type * as React from "react";
 import { useState } from "react";
-import { describeFailure } from "@/lib/failure";
+import { describeFailure, type Failure } from "@/lib/failure";
 import { type GuardedAction, useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import {
@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog";
+import { FailureMessage } from "@/ui/failure";
 
 type ConfirmDialogProps = {
   open: boolean;
@@ -45,7 +46,7 @@ export function ConfirmDialog({
   const localGuard = useGuardedAction();
   const guard = actionGuard ?? localGuard;
   const { busy } = guard;
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Failure | null>(null);
 
   const change = (next: boolean) => {
     if (guard.isRunning()) return;
@@ -61,7 +62,7 @@ export function ConfirmDialog({
         onOpenChange(false);
       },
       (failure) => {
-        setError(describeFailure(failure).message);
+        setError(describeFailure(failure));
       },
     );
 
@@ -89,12 +90,12 @@ export function ConfirmDialog({
         </DialogFooter>
         {/* The core's refusal, under the button that asked. */}
         {error && (
-          <p
+          <div
             role="alert"
             className="rounded-md bg-danger-tint px-3 py-2 text-ui text-danger-foreground"
           >
-            {error}
-          </p>
+            <FailureMessage failure={error} />
+          </div>
         )}
       </DialogContent>
     </Dialog>
