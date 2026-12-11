@@ -597,6 +597,11 @@ describe("status", () => {
     await h.start(task.id);
     h.sessions.failNextPrompt(new Error("engine gone"));
     expect(await expectHttp(h.tasks.send(task.id, "hello"), 502)).toContain("engine gone");
+    // The app shows a 502's sentence as it is: one clean line and what to do next.
+    h.sessions.failNextPrompt(new Error(`engine gone.\n${String.fromCharCode(27)}[31mstack line`));
+    expect(await expectHttp(h.tasks.send(task.id, "hello"), 502)).toBe(
+      "The message did not reach the agent: engine gone. stack line. Try again; if it keeps happening, the terminal running Vataha shows why.",
+    );
   });
 
   test("a prompt that fails to start leaves the task needing the user", async () => {

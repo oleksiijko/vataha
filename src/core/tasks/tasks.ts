@@ -45,6 +45,7 @@ import {
   taskToRow,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
+import { cleanLine } from "../git/clean";
 import { HttpError } from "../http/server";
 import { isInside, isSameOrInside, pathKey, realPath } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
@@ -140,6 +141,18 @@ const FAILED_DETAIL: Partial<Record<NonNullable<Turn["stopReason"]>, string>> = 
   max_tokens: "The engine hit its token limit.",
   max_turn_requests: "The engine hit its limit of requests for one turn.",
 };
+
+/**
+ * A 502 the app shows as it is (it passes 502s through): what failed, the engine's reason on
+ * one clean line, and what to do next.
+ */
+function agentFailed(what: string, error: unknown): HttpError {
+  const reason = cleanLine(messageOf(error), DETAIL_MAX).replace(/[.!]+$/, "");
+  return new HttpError(
+    502,
+    `${what}: ${reason}. Try again; if it keeps happening, the terminal running Vataha shows why.`,
+  );
+}
 
 export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const { db, bus, sessions } = deps;
@@ -1288,7 +1301,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         await sessions.prompt(session.id, input);
       }
     } catch (error) {
-      throw new HttpError(502, `The message did not reach the agent: ${messageOf(error)}`);
+      throw agentFailed("The message did not reach the agent", error);
     }
   }
 
@@ -1321,7 +1334,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     try {
       await sessions.stop(session.id);
     } catch (error) {
-      throw new HttpError(502, `The agent could not be stopped: ${messageOf(error)}`);
+      throw agentFailed("The agent could not be stopped", error);
     }
   }
 
@@ -1561,7 +1574,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           // writes again, instead of starting the next one.
           await sessions.stop(session.id);
         } catch (error) {
-          throw new HttpError(502, `The agent could not be stopped: ${messageOf(error)}`);
+          throw agentFailed("The agent could not be stopped", error);
         }
       }
     },
