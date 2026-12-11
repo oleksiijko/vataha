@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { graphProblems } from "@shared/flow-graph";
 import type { Server } from "bun";
 import { type Advisor, createAdvisor } from "./advisor/advisor";
 import { advisorRoutes } from "./advisor/routes";
@@ -17,7 +18,6 @@ import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
 import { getProject, getTask, listItems } from "./db/rows";
 import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
-import { graphProblems } from "./flows/graph";
 import { flowRoutes, registerFlowTools } from "./flows/routes";
 import { createFlowRunner, type FlowRunner } from "./flows/runner";
 import { createFlowStore, type FlowStore } from "./flows/store";

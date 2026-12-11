@@ -2,13 +2,13 @@
 // build. Running one freezes its graph in the run, so editing a flow never changes a run.
 
 import type { Flow, FlowGraph } from "@shared/contracts";
+import { graphProblems } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import { NAME_MAX } from "@shared/limits";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import { flowToRow, getFlow, insertRow, listFlows } from "../db/rows";
 import { HttpError } from "../http/server";
-import { graphProblems } from "./graph";
 
 export interface FlowStore {
   list(): Flow[];

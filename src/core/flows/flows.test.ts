@@ -19,6 +19,7 @@ import type {
   Project,
   Task,
 } from "@shared/contracts";
+import { graphProblems } from "@shared/flow-graph";
 import {
   buildCheckApprove,
   planBuildReview,
@@ -30,7 +31,6 @@ import { getFlowRun, getTask, getTaskSession, listTurns } from "../db/rows";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { git, gitOk } from "../workspaces/git";
 import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
-import { graphProblems } from "./graph";
 
 setDefaultTimeout(60_000);
 const WAIT_MS = 20_000;

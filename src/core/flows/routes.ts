@@ -3,6 +3,7 @@ import {
   finishInputSchema,
   flowPatchSchema,
   flowReplayQuerySchema,
+  flowRunListQuerySchema,
   idSchema,
   newFlowSchema,
   pickFlowSchema,
@@ -66,6 +67,11 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
         const id = flowId(ctx);
         return json(await runner.run(id, await readBody(ctx.req, runFlowSchema)), 201);
       },
+    },
+    {
+      method: "GET",
+      path: "/api/flow-runs",
+      handler: (ctx) => json(runner.list(readQuery(ctx.url, flowRunListQuerySchema))),
     },
     { method: "GET", path: "/api/flow-runs/:id", handler: (ctx) => json(runner.view(runId(ctx))) },
     {

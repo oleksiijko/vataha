@@ -34,6 +34,7 @@ import {
   taskSchema,
   unsavedWorkSchema,
 } from "@shared/contracts";
+import { blockAgentIds } from "@shared/flow-graph";
 import {
   CHECK_MAX_ROUNDS,
   EARNED_MIN_FINISHED,
@@ -45,7 +46,6 @@ import { periodOf, projectMetrics } from "./advisor/metrics";
 import { DAY, HOUR, MINUTE, seeder } from "./advisor/test-kit";
 import { getTaskSession, listTaskEvents, listTurns } from "./db/rows";
 import { fakeEngine, fakeExecEngine } from "./engines/registry";
-import { blockAgentIds } from "./flows/graph";
 import { createPermissionPolicy } from "./policy/policy";
 import { makeTempDir, startTestCore, type TestCore, untrustedFolder } from "./testing";
 import { gitOk } from "./workspaces/git";

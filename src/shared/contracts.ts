@@ -1081,7 +1081,11 @@ export const flowEventSchema = z.discriminatedUnion("kind", [
   }),
   flowEventBase.extend({
     kind: z.literal("blocked"),
-    data: z.object({ blockId: z.string(), reason: z.string() }),
+    data: z.object({
+      blockId: z.string(),
+      reason: z.string(),
+      kind: z.enum(["failed", "debate", "max_steps"]).optional(),
+    }),
   }),
   flowEventBase.extend({
     kind: z.literal("gate_waiting"),
@@ -1553,6 +1557,22 @@ export type ApproveGate = z.infer<typeof approveGateSchema>;
 
 export const flowRunViewSchema = z.object({ run: flowRunSchema, events: z.array(flowEventSchema) });
 export type FlowRunView = z.infer<typeof flowRunViewSchema>;
+
+/** Saved run history, newest first; before is the last run id of the preceding page. */
+export const flowRunListQuerySchema = z.object({
+  flowId: idSchema.optional(),
+  before: idSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+export type FlowRunListQuery = z.infer<typeof flowRunListQuerySchema>;
+export const flowRunListSchema = z.object({
+  runs: z.array(flowRunSchema),
+  before: idSchema.nullable(),
+});
+export type FlowRunList = z.infer<typeof flowRunListSchema>;
+
+/** Structural graph refusals returned by save and run. */
+export const flowProblemsSchema = z.object({ problems: z.array(z.string()) });
 
 /** A race's winner (a contender task id), or the way on (an edge label or block name). */
 export const pickFlowSchema = z

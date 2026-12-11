@@ -20,17 +20,32 @@ import type {
   FlowReplayPage,
   FlowReplayQuery,
   FlowRun,
+  FlowRunList,
+  FlowRunListQuery,
   FlowRunView,
   PickFlow,
   RunFlow,
   Task,
 } from "@shared/contracts";
+import {
+  agentIdsOf,
+  blockAgentIds,
+  blockOf,
+  choiceName,
+  edgeFor,
+  graphProblems,
+  labelKey,
+  outgoing,
+  PORTS,
+} from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import { CHECK_OUTPUT_TAIL_BYTES, STATUS_TEXT_MAX, TITLE_MAX } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import {
+  type FlowRunRow,
   flowEventToRow,
+  flowRunFromRow,
   flowRunToRow,
   getAgent,
   getFlowRun,
@@ -62,17 +77,6 @@ import {
   workspaceChanges,
 } from "../workspaces/git";
 import { parseFinishText, toResult } from "./finish";
-import {
-  agentIdsOf,
-  blockAgentIds,
-  blockOf,
-  choiceName,
-  edgeFor,
-  graphProblems,
-  labelKey,
-  outgoing,
-  PORTS,
-} from "./graph";
 import { evaluatePredicate, predicateText } from "./predicate";
 import {
   authorNextPrompt,
@@ -107,6 +111,7 @@ export interface FlowRunner {
   /** Validates the flow and the agents, creates the flow card, its room and its workspace, and starts the first block. */
   run(flowId: string, input: RunFlow): Promise<FlowRun>;
   view(runId: string): FlowRunView;
+  list(query: FlowRunListQuery): FlowRunList;
   approve(runId: string, note: string | undefined): Promise<FlowRun>;
   retry(runId: string): Promise<FlowRun>;
   skip(runId: string): Promise<FlowRun>;
@@ -184,7 +189,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
 
   function save(job: Job): void {
     const run = job.run;
-    run.updatedAt = Date.now();
+    run.updatedAt = Math.max(Date.now(), run.updatedAt + 1);
     const row = flowRunToRow(run);
     transaction(db, () => {
       db.query("UPDATE flow_runs SET state = ?2, status = ?3, updated_at = ?4 WHERE id = ?1").run(
@@ -474,7 +479,10 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     ctx.run.status = "blocked";
     ctx.run.state.blocked = { kind: "failed", ...b, since: Date.now() };
     ctx.run.state.waiting = null;
-    event(ctx, { kind: "blocked", data: { blockId: b.blockId, reason: b.reason } });
+    event(ctx, {
+      kind: "blocked",
+      data: { blockId: b.blockId, reason: b.reason, kind: b.kind ?? "failed" },
+    });
   }
 
   /** Stops what the active block still runs; its tasks and results stay as history. */
@@ -1610,6 +1618,27 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
         await enterBlock(ctx, ctx.run.snapshot.startBlockId);
       });
       return mustRun(run.id);
+    },
+
+    list(query) {
+      const before = query.before ? getFlowRun(db, query.before) : null;
+      if (query.before && (!before || (query.flowId && before.flowId !== query.flowId))) {
+        throw badRequest("That run is not a cursor for this history. Load the runs again.");
+      }
+      const rows = db
+        .query<FlowRunRow, [string | null, number, string, number]>(
+          `SELECT * FROM flow_runs WHERE (?1 IS NULL OR flow_id = ?1)
+         AND (created_at < ?2 OR (created_at = ?2 AND id < ?3))
+         ORDER BY created_at DESC, id DESC LIMIT ?4`,
+        )
+        .all(
+          query.flowId ?? null,
+          before?.createdAt ?? Number.MAX_SAFE_INTEGER,
+          before?.id ?? "",
+          query.limit + 1,
+        );
+      const runs = rows.slice(0, query.limit).map(flowRunFromRow);
+      return { runs, before: rows.length > query.limit ? (runs.at(-1)?.id ?? null) : null };
     },
 
     view(runId) {
