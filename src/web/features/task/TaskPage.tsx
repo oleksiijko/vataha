@@ -35,6 +35,7 @@ import { PageHeader } from "@/ui/layout";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { statusLabel } from "@/ui/status";
+import { AdapterDownload } from "../settings/AdapterDownload";
 import { useTaskActions } from "./actions";
 import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
@@ -561,18 +562,22 @@ function StartFailed({ task, engine }: { task: Task; engine: Engine | null }) {
     >
       <p className="text-title-sm text-danger-foreground">The task could not start</p>
       <pre className="font-mono text-mono whitespace-pre-wrap">{task.attention?.detail}</pre>
-      <p className="text-ui">
-        {problem && engine ? (
-          <InlineCode
-            text={`${engine.label}: ${problem} ${engine.installHint} Then press Continue.`}
-          />
-        ) : (
-          "Fix what the message names, then press Continue to try again."
-        )}{" "}
-        <Link to="/settings?section=engines" className="underline underline-offset-2">
-          Engine settings
-        </Link>
-      </p>
+      {engine?.adapter && engine.adapter.state !== "ready" ? (
+        <AdapterDownload engine={engine} />
+      ) : (
+        <p className="text-ui">
+          {problem && engine ? (
+            <InlineCode
+              text={`${engine.label}: ${problem} ${engine.installHint} Then press Continue.`}
+            />
+          ) : (
+            "Fix what the message names, then press Continue to try again."
+          )}{" "}
+          <Link to="/settings?section=engines" className="underline underline-offset-2">
+            Engine settings
+          </Link>
+        </p>
+      )}
     </div>
   );
 }
@@ -586,6 +591,12 @@ function engineProblem(engine: Engine | null): string | null {
 }
 
 function EngineProblem({ engine }: { engine: Engine }) {
+  if (engine.adapter && engine.adapter.state !== "ready")
+    return (
+      <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
+        <AdapterDownload engine={engine} />
+      </div>
+    );
   const notice = engine.status?.installed === true && !engine.status.problem;
   return (
     <div className="mx-auto w-full max-w-[720px] px-4 md:px-6" data-testid="engine-problem">

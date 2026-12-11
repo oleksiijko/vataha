@@ -277,6 +277,8 @@ export const api = {
   },
 
   engines: {
+    downloadAdapter: (engineId: string) =>
+      request("POST", `/api/engines/${id(engineId)}/adapter`, engineSchema),
     skills: (engineId: string, projectId?: string, signal?: AbortSignal) =>
       request(
         "GET",

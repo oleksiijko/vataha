@@ -929,6 +929,12 @@ Where the screen differs from the above, and why:
 - Notifications are off until turned on, and kept per browser like the theme,
   since the browser's permission is per browser too. A blocked or missing
   permission disables the switch and says how to fix it.
+- As built (install, lazy adapters): Engine details and blocked Tasks share an
+  adapter notice with estimated size, Download, per-file byte progress and Retry.
+  The engine row says Adapter needed / Downloading adapter / Download failed.
+  These states use existing buttons, borders and semantic text tokens; task
+  creation never starts the download. The notice replaces CLI install advice
+  while the adapter is missing, because it needs a different action.
 - As built (accounts, P60/U14/U18): Engines use compact rows containing the
   name, account, status and one Manage/Set up action. Details open in a dialog
   so six default engines and additional accounts can be scanned at 390 px.

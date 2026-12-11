@@ -33,6 +33,7 @@ import { codeSpans, InlineCode } from "@/ui/inline-code";
 import { Segmented } from "@/ui/segmented";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { AccountDialog } from "./AccountDialog";
+import { AdapterDownload } from "./AdapterDownload";
 import { AddEngineDialog } from "./AddEngineDialog";
 import { argsWarning } from "./engine-form";
 import {
@@ -231,7 +232,9 @@ function EngineDetails({
             <RefreshCwIcon /> Check again
           </Button>
         </div>
-        {status && !status.installed ? (
+        {engine.adapter && engine.adapter.state !== "ready" ? (
+          <AdapterDownload engine={engine} />
+        ) : status && !status.installed ? (
           <Callout tone="neutral">
             {status.problem && (
               <CommandText text={`${status.problem}.`} className="text-muted-foreground" />

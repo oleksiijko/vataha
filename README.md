@@ -106,14 +106,25 @@ clone, `--no-env-file` stops Bun loading `.env`; without it, Vataha refuses to
 start beside `.env` or `.env.*`. Packaged executables carry that flag in their
 runtime arguments too, so the same refusal guard recognizes a safe launch.
 
-To package the current machine's target, run `bun run package`. Or pass a target,
-for example `bun run package linux-arm64`, with that target's optional native
-dependencies installed. Output is `dist/release/vataha-<target>[.exe]` and its
-`.sha256`. The executable embeds the web UI, migrations, Claude ACP adapter and
-its native Claude CLI, and Codex ACP. Native resources are extracted under
-`<dataDir>/runtime/<content-hash>`; no runtime download is needed. MCP helpers use
-the same executable. A missing adapter prevents packaging instead of producing
-a release that silently cannot launch it.
+To package the current machine's target, run `bun run package`, or pass a target
+such as `bun run package linux-arm64`. Output is
+`dist/release/vataha-<target>[.exe]` and its `.sha256`. Compilation runs in a
+throwaway folder. The executable contains Vataha, its UI, migrations and notices.
+
+Packaged Claude Code and Codex ACP adapters are downloaded only after you choose
+**Download** in Settings → Engines or on a task that needs one. Status shows
+progress and offers **Retry** on failure. Each npm tarball comes from
+`registry.npmjs.org`, at the version and SHA-512 integrity pinned in `bun.lock`.
+The complete dependency tree is installed atomically under
+`<dataDir>/adapters/<name>@<version>/` and reused. Codex's command-line driver
+does not need the ACP download. Clones still use the adapters in `node_modules`.
+
+Claude ACP's JavaScript runs with Vataha's own Bun runtime using the supported
+[`BUN_BE_BUN=1`](https://bun.sh/docs/compiler/executables#act-as-the-bun-cli)
+mechanism; no separate Bun or Node installation is required. Its entry clears
+that flag before starting children. Fake engines, MCP shim and the stdio
+launcher dispatch inside the executable. Engine detection checks the actual
+launch: an ACP initialize handshake or the exec command's version response.
 
 The tag-only release workflow builds all five targets on matching runners and
 uploads the executables and `SHA256SUMS` to a **draft** release. Publishing that
@@ -135,14 +146,14 @@ draft remains a maintainer action.
 
 ## Engines
 
-| Engine                       | How Vataha runs it                                |
-| ---------------------------- | ------------------------------------------------- |
-| Claude Code                  | `@agentclientprotocol/claude-agent-acp` (bundled) |
-| Codex                        | `@zed-industries/codex-acp` (bundled)             |
-| Gemini CLI                   | `gemini --acp`                                    |
-| Antigravity                  | `agy acp`                                         |
-| Grok Build (formerly Cursor) | its ACP server (experimental until verified)      |
-| Custom                       | any command that speaks ACP over stdio            |
+| Engine                       | How Vataha runs it                                            |
+| ---------------------------- | ------------------------------------------------------------- |
+| Claude Code                  | `@agentclientprotocol/claude-agent-acp` (download on request) |
+| Codex                        | `@zed-industries/codex-acp` (download on request)             |
+| Gemini CLI                   | `gemini --acp`                                                |
+| Antigravity                  | `agy acp`                                                     |
+| Grok Build (formerly Cursor) | its ACP server (experimental until verified)                  |
+| Custom                       | any command that speaks ACP over stdio                        |
 
 Each engine uses your own login and subscription.
 
