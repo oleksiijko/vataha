@@ -444,7 +444,10 @@ test("account deletion and Agent creation race without leaving a dangling refere
         (
           await core.api(`/api/agents/${good.id}`, {
             method: "PATCH",
-            body: JSON.stringify({ engineId: "missing-account" }),
+            body: JSON.stringify({
+              engineId: "missing-account",
+              expectedRevision: good.revision,
+            }),
           })
         ).status,
       ).toBe(400);
@@ -564,9 +567,12 @@ test("a delayed non-engine Agent edit cannot restore a deleted account from its 
   const deps = { engines, db, bus };
   const account = engines.addAccount({ engineId: "fake", name: "Old", command: null });
   const before = createAgent(deps, newAgentSchema.parse({ name: "Before", engineId: account.id }));
-  updateAgent(deps, before, { engineId: "fake" });
+  const current = updateAgent(deps, before, { engineId: "fake" });
   engines.removeAccount(account.id, account.revision);
-  const renamed = updateAgent(deps, before, { name: "Renamed" });
+  expect(() => updateAgent(deps, before, { name: "Renamed" })).toThrow(
+    "This changed since you opened it. Reload to see the latest.",
+  );
+  const renamed = updateAgent(deps, current, { name: "Renamed" });
   expect(renamed.engineId).toBe("fake");
 });
 

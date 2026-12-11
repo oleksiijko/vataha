@@ -6,8 +6,17 @@ import { CreateRoomDialog } from "@/features/rooms/CreateRoomDialog";
 import { useNewRoomFlag } from "@/features/rooms/RoomsPage";
 import { CompactRoomRow, sortRooms } from "@/features/rooms/room-list";
 import { api } from "@/lib/api";
-import { applyLocally, useRoom, useRooms, useStateQuery } from "@/lib/data";
+import {
+  applyLocally,
+  queryClient,
+  reloadAfterConflict,
+  STATE_KEY,
+  useRoom,
+  useRooms,
+  useStateQuery,
+} from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { useRoomMessages } from "@/lib/room-messages";
 import { Button } from "@/ui/button";
 import { IconButton } from "@/ui/icon-button";
@@ -115,21 +124,25 @@ function RoomView({ room }: { room: RoomWithMembers }) {
   const directory = useDirectory(room);
   const feed = useRoomMessages(room.id);
   const [membersOpen, toggleMembers] = useMembersPanel();
-  const [busy, setBusy] = useState(false);
+  const guard = useGuardedAction();
+  const busy = guard.busy;
   const [failure, setFailure] = useState<string | null>(null);
   const [sentId, setSentId] = useState<number | null>(null);
 
   const setPaused = async (paused: boolean) => {
-    setBusy(true);
-    setFailure(null);
-    try {
-      const next = paused ? await api.rooms.pause(room.id) : await api.rooms.resume(room.id);
-      applyLocally({ t: "room.updated", room: next });
-    } catch (error) {
-      setFailure(describeFailure(error).message);
-    } finally {
-      setBusy(false);
-    }
+    await guard.run(
+      async () => {
+        setFailure(null);
+        const next = paused
+          ? await api.rooms.pause(room.id, { expectedRevision: room.revision })
+          : await api.rooms.resume(room.id, room.revision);
+        applyLocally({ t: "room.updated", room: next });
+      },
+      async (error) => {
+        setFailure(describeFailure(error).message);
+        await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+      },
+    );
   };
 
   return (

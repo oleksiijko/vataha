@@ -3,7 +3,7 @@ import { useNavigate } from "react-router";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/ui/dialog";
 import { Hint } from "@/ui/help";
 import { Kbd } from "@/ui/kbd";
-import { ALL_NAV, navShortcut, SHORTCUTS } from "./nav";
+import { ALL_NAV, MOD, navShortcut, SHORTCUTS } from "./nav";
 
 /** True while the user is typing, so single-key shortcuts stay out of the way. */
 export function isTyping(target: EventTarget | null): boolean {
@@ -85,6 +85,7 @@ const GENERAL: readonly [string, string][] = [
   ["New task", SHORTCUTS.newTask],
   ["Collapse or expand the sidebar", SHORTCUTS.sidebar],
   ["Keyboard shortcuts", SHORTCUTS.help],
+  ["Find in the board or task", `${MOD}F`],
   ["Close the topmost layer", "Esc"],
 ];
 

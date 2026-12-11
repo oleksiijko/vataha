@@ -15,6 +15,7 @@ import { newId } from "@shared/ids";
 import { HANDLE_MAX } from "@shared/limits";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
+import { requireRevision } from "../db/revision";
 import {
   getAgent,
   getRoomMessage,
@@ -63,19 +64,25 @@ export interface Rooms extends RoomService {
   /** Creates the room and adds the tasks with handles made from their agents' names. */
   createWithMembers(input: NewRoom): RoomWithMembers;
   /** Joins with the given handle, or one made from the agent's name. */
-  addMember(roomId: string, taskId: string, handle?: string): RoomWithMembers;
+  addMember(
+    roomId: string,
+    taskId: string,
+    handle?: string,
+    expectedRevision?: number,
+  ): RoomWithMembers;
   messages(roomId: string, page: RoomMessagesQuery): RoomMessagesPage;
   /** A post from the user; "@handle" names a member. */
-  postFromUser(roomId: string, text: string): RoomMessage;
+  postFromUser(roomId: string, text: string, expectedRevision?: number): RoomMessage;
   /** Like `post`, and says what naming each member did. */
   postAndWake(
     roomId: string,
     input: PostInput,
+    expectedRevision?: number,
   ): { message: RoomMessage; wakes: Map<string, WakeOutcome> };
   /** The room a task belongs to, or null. */
   roomOfTask(taskId: string): RoomWithMembers | null;
   /** Like `read`, within caps, oldest first; marks only what it returns as read. */
-  readWithin(roomId: string, taskId: string, caps: Caps): Fitted;
+  readWithin(roomId: string, taskId: string, caps: Caps, expectedRevision?: number): Fitted;
   dispose(): void;
 }
 
@@ -156,6 +163,7 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
 
   function create(name: string): Room {
     const room: Room = {
+      revision: 1,
       id: newId(),
       name,
       paused: false,
@@ -213,39 +221,47 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
     if (task) bus.emit("task.updated", { task });
   }
 
-  function join(roomId: string, taskId: string, handle: string): void {
-    transaction(db, () => insertMember(roomId, taskId, handle));
+  function join(roomId: string, taskId: string, handle: string, expectedRevision?: number): void {
+    transaction(db, () => {
+      if (expectedRevision !== undefined) requireRevision(get(roomId).revision, expectedRevision);
+      insertMember(roomId, taskId, handle);
+    });
     emitTask(taskId);
     emitRoom(roomId);
   }
 
-  function post(roomId: string, input: PostInput): RoomMessage {
-    return postAndWake(roomId, input).message;
+  function post(roomId: string, input: PostInput, expectedRevision?: number): RoomMessage {
+    return postAndWake(roomId, input, expectedRevision).message;
   }
 
   function postAndWake(
     roomId: string,
     input: PostInput,
+    expectedRevision?: number,
   ): { message: RoomMessage; wakes: Map<string, WakeOutcome> } {
-    const room = get(roomId);
-    const members = new Set(room.members.map((m) => m.taskId));
-    if (input.sender === "agent" && !(input.senderTaskId && members.has(input.senderTaskId))) {
-      throw new HttpError(403, "Only a member of the room can post to it.");
-    }
-    const mentions = [...new Set(input.mentions)].filter(
-      (id) => members.has(id) && id !== input.senderTaskId,
-    );
-    const draft: Omit<RoomMessage, "id"> = {
-      roomId,
-      sender: input.sender,
-      senderTaskId: input.sender === "agent" ? (input.senderTaskId ?? null) : null,
-      text: input.text,
-      mentions,
-      depth: input.sender === "user" ? 0 : input.depth,
-      createdAt: now(),
-    };
-    const message = getRoomMessage(db, insertRow(db, "room_messages", roomMessageToRow(draft)));
-    if (!message) throw new Error(`Room message for room ${roomId} was not stored`);
+    const { room, message, mentions } = transaction(db, () => {
+      const room = get(roomId);
+      if (expectedRevision !== undefined) requireRevision(room.revision, expectedRevision);
+      const members = new Set(room.members.map((m) => m.taskId));
+      if (input.sender === "agent" && !(input.senderTaskId && members.has(input.senderTaskId))) {
+        throw new HttpError(403, "Only a member of the room can post to it.");
+      }
+      const mentions = [...new Set(input.mentions)].filter(
+        (id) => members.has(id) && id !== input.senderTaskId,
+      );
+      const draft: Omit<RoomMessage, "id"> = {
+        roomId,
+        sender: input.sender,
+        senderTaskId: input.sender === "agent" ? (input.senderTaskId ?? null) : null,
+        text: input.text,
+        mentions,
+        depth: input.sender === "user" ? 0 : input.depth,
+        createdAt: now(),
+      };
+      const message = getRoomMessage(db, insertRow(db, "room_messages", roomMessageToRow(draft)));
+      if (!message) throw new Error(`Room message for room ${roomId} was not stored`);
+      return { room, message, mentions };
+    });
     bus.emit("room.message", { message });
     // A paused room still accepts posts; it just wakes nobody.
     const wakes = room.paused
@@ -259,36 +275,55 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
     return { message, wakes };
   }
 
-  function readWithin(roomId: string, taskId: string, caps: Caps): Fitted {
-    get(roomId);
-    if (!getMember(db, roomId, taskId)) throw new HttpError(403, "The task is not in this room.");
-    const fitted = fitMessages(
-      unreadMessages(db, roomId, taskId),
-      handlesOf(db, roomId),
-      caps,
-      "oldest",
-    );
-    // With nothing left out, the member's own newer posts are passed too.
-    const upTo =
-      fitted.omitted === 0 ? newestMessageId(db, roomId) : (fitted.messages.at(-1)?.id ?? 0);
-    if (markRead(db, roomId, taskId, upTo)) emitRoom(roomId);
+  function readWithin(
+    roomId: string,
+    taskId: string,
+    caps: Caps,
+    expectedRevision?: number,
+  ): Fitted {
+    let changed = false;
+    const fitted = transaction(db, () => {
+      const room = get(roomId);
+      if (expectedRevision !== undefined) requireRevision(room.revision, expectedRevision);
+      if (!getMember(db, roomId, taskId)) throw new HttpError(403, "The task is not in this room.");
+      const fitted = fitMessages(
+        unreadMessages(db, roomId, taskId),
+        handlesOf(db, roomId),
+        caps,
+        "oldest",
+      );
+      const upTo =
+        fitted.omitted === 0 ? newestMessageId(db, roomId) : (fitted.messages.at(-1)?.id ?? 0);
+      changed = markRead(db, roomId, taskId, upTo);
+      return fitted;
+    });
+    if (changed) emitRoom(roomId);
     return fitted;
   }
 
-  function pause(roomId: string, reason: string, kind: RoomPauseKind): void {
-    get(roomId);
-    db.query("UPDATE rooms SET paused = 1, pause_reason = ?2, pause_kind = ?3 WHERE id = ?1").run(
-      roomId,
-      reason,
-      kind,
-    );
+  function pause(
+    roomId: string,
+    reason: string,
+    kind: RoomPauseKind,
+    expectedRevision?: number,
+  ): void {
+    transaction(db, () => {
+      const room = get(roomId);
+      if (expectedRevision !== undefined) requireRevision(room.revision, expectedRevision);
+      db.query("UPDATE rooms SET paused = 1, pause_reason = ?2, pause_kind = ?3 WHERE id = ?1").run(
+        roomId,
+        reason,
+        kind,
+      );
+    });
     waker.forgetRoom(roomId);
     emitRoom(roomId);
   }
 
-  function resume(roomId: string): void {
-    get(roomId);
+  function resume(roomId: string, expectedRevision?: number): void {
     transaction(db, () => {
+      const room = get(roomId);
+      if (expectedRevision !== undefined) requireRevision(room.revision, expectedRevision);
       db.query(
         "UPDATE rooms SET paused = 0, pause_reason = NULL, pause_kind = NULL, resumed_after = ?2 WHERE id = ?1",
       ).run(roomId, newestMessageId(db, roomId));
@@ -330,18 +365,18 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
       emitRoom(room.id);
       return get(room.id);
     },
-    addMember(roomId, taskId, handle) {
+    addMember(roomId, taskId, handle, expectedRevision) {
       get(roomId);
-      join(roomId, taskId, handle ?? defaultHandle(roomId, taskId));
+      join(roomId, taskId, handle ?? defaultHandle(roomId, taskId), expectedRevision);
       return get(roomId);
     },
     messages(roomId, page) {
       get(roomId);
       return listRoomMessages(db, roomId, page);
     },
-    postFromUser(roomId, text) {
+    postFromUser(roomId, text, expectedRevision) {
       const mentions = parseMentions(text, handlesOf(db, get(roomId).id));
-      return post(roomId, { sender: "user", text, mentions, depth: 0 });
+      return post(roomId, { sender: "user", text, mentions, depth: 0 }, expectedRevision);
     },
     roomOfTask(taskId) {
       const membership = getMembershipOfTask(db, taskId);

@@ -210,6 +210,40 @@ place of its live line.
 - With no engine installed the composer is disabled and its place shows one
   action: "Set up an engine".
 
+As built (home-ui):
+
+- Home reuses the task conversation, work groups, notices, streaming cursor and
+  history scrolling directly. Plan cards are shared with task history too.
+- Each plan row has a collapsed Review disclosure for its full name, prompt,
+  commands and other creation details. This keeps consent reviewable without
+  making the conversation a form. Invalid subsets retain their checkboxes and
+  show the core's refusal; a stale answer reloads the card without retrying it.
+  Agent details remain the configuration captured with the proposal; a changed
+  agent requires a new plan. The core stores only confirmed rows after apply, so
+  unchecked rows leave the result card. Each created or updated result has an Open link.
+- Executable values use literal `InlineCode`, preserving backticks, quotes and
+  whitespace; connection arguments appear separately, including empty arguments.
+- Break-down cards offer Run in order and name the actual result: one flow with
+  N steps or N tasks. They disclose source-task archival before confirmation.
+  Flow steps share one Open flow result link.
+- Flow review shows the expanded saved graph: role/agent bindings, read/write
+  access, instructions, start block, step/round limits, predicates and labelled
+  edges. A legacy template without its expanded graph requires a fresh plan.
+- Pending plans come from a separate query, so transcript pagination cannot hide
+  consent in Home or Inbox. Home includes an active card missing from its page.
+- Chat availability requires an installed ACP engine that can turn off its own
+  tools, using the core's shared capability rule. An incompatible installed
+  engine still offers Set up an engine.
+- Get started uses installed-engine, project and task state. Its dismissal is
+  saved in the `getStartedDismissed` user setting; completion is never cached as
+  a guess. The project and task steps open the existing creation dialogs.
+- `/?describe=…` and Flows' `/?prompt=…` both prefill the composer, appending to
+  an existing draft to preserve unsent work. The consumed parameter is removed
+  so reload does not append it again. Drafts use the task composer's storage.
+- Start over is a secondary header action with a confirmation naming the
+  conversation, draft and unanswered plans that will be lost. Created objects
+  stay. The action is unavailable while a plan is being applied.
+
 ### Inbox
 
 - A list grouped by what is needed: Questions and permissions, Failed or
@@ -225,7 +259,10 @@ As built (ui-board), and why it differs:
   column, and the Inbox lists only what blocks work. Two groups were added in
   its place: "Checks failed" (a task in Review whose checks still fail, with
   Review and Mark done) and "Setup proposals" (the setup chat's open
-  proposals, with Create, Not now and a link to Home).
+  proposals, with a Review link to the exact consent card in Home).
+- Setup proposal summaries offer Review only; creation and dismissal happen on
+  the complete Home card. The destination focuses that card, even outside the
+  newest transcript page, without following later messages.
 - "Waiting for approval" rows offer Open only, not Approve / Stop: approving a
   gate needs the flow run's id, which the task does not carry; the run view
   approves.
@@ -282,8 +319,7 @@ As built (ui-board), and why it differs:
   tasks here). Search matches every word in the title or the prompt.
 - The card menu has Open; Start, Stop, Retry or Continue (whichever moves the
   task on); Mark done; Archive; Delete. Not built: Add to room, drag and drop,
-  and the archived view in a column menu — the core has no route that lists or
-  restores archived tasks.
+  while archived tasks now have a separate view (history note below).
 - Unlike "a card carries no buttons", each card has one: a "Task actions" ⋯
   icon button that opens the same menu, shown on hover and keyboard focus of
   the card and always on devices without hover. It is not a Tab stop (the
@@ -294,6 +330,10 @@ As built (ui-board), and why it differs:
 - The filter for an agent that no longer has tasks here resets to All agents;
   the agent picker stays while a filter is set.
 - The hover card shows the branch row only when the task has a branch.
+- Board and Floor share `TaskSurface`. The Board hover retains its prompt and
+  facts, opening to the right. Floor opts into a live/quiet line, bottom placement
+  and viewport collision padding for 390 px. Opening a menu or task closes it.
+  The title switch remembers explicit selections per project.
 - While the state loads: five column placeholders, and the project switcher
   is a placeholder too (never "No project").
 - A card that moves (Mark done) keeps focus; one that leaves hands it to the
@@ -321,7 +361,7 @@ As built (ui-board), and why it differs:
   the switch says, ⌘Enter creates without starting, Shift+Enter is a new line.
   With no git repository the copy switch is off and says why. Closing it by
   any means keeps the draft (prompt, project, agent, switches) until the task
-  is created. A task created for a project other than the board's shows a
+  is created, including across reloads (history note below). A task created for a project other than the board's shows a
   "Task created" toast with Open.
 - Add project (opened from the project switcher, the palette and the empty
   states) asks for the folder's path — a browser cannot open a folder picker,
@@ -591,6 +631,10 @@ workflow that checks combined file contents, conflict approval and local finish.
 
 ### Rooms
 
+As built: room writes send the displayed revision. A 409 reloads the room and
+keeps the message draft for an explicit retry. Older room frames cannot move
+a member out of its current room.
+
 - A room list (240 px) inside the page and the channel beside it.
 - **Channel.** Left-aligned rows: avatar tile, name, an "AI" badge for agents,
   time on hover, text. System events are centred muted lines. The user's rows
@@ -757,7 +801,9 @@ are in `.crew/shots/flows-ui/`.
 ### Floor
 
 - Reached from the board's title switch and from a flow. The sidebar collapses
-  to its rail, as on the canvas.
+  to its rail, as on the canvas. Only choosing Board or Floor in the title
+  switch writes the project preference; changing project applies its own
+  preference. Direct links never change it.
 - **Look.** A flat plan seen from above on `background`. No perspective, no
   illustration, no characters. A room is a `surface` rectangle (radius 12,
   1 px border) with its name in `label` type at the top left. A desk is a
@@ -766,14 +812,15 @@ are in `.crew/shots/flows-ui/`.
   "You" — the only brand colour on the screen, and the same picture as the
   mark: the crew fanned out above the lead.
 - **States** follow section 3. Working: a pulsing info ring around the dot;
-  after 60 s without an event the ring stops and the hover card says "quiet
+  after 60 s without core-reported activity (`activityAt`) the ring stops and the hover card says "quiet
   for 1m". Needs you: a warning flag above the dot with the label of what is
   needed. Review: task chips stack beside the You dot, newest on top, a count
   above three. To do: a small stack with a count beside the desk. Done:
   nothing.
 - **Messages.** A room message draws a 1 px line from the sender to each
   mentioned agent for two seconds. With reduced motion the line appears and
-  disappears without animation.
+  disappears without animation. The lifetime starts at the message timestamp;
+  duplicate or replayed frames never restart it.
 - **Tips.** A room, desk or agent the advisor has a tip about carries a 16 px
   warning marker at its top right. Hover shows the tip's sentence; click
   opens the tip. No other text is drawn on the plan.
@@ -784,9 +831,57 @@ are in `.crew/shots/flows-ui/`.
   12 px handle on its edge, shown on hover) to another room to connect them.
   The primary action stays Run.
 - Pinch or `⌘+` / `⌘−` zooms, dragging the background pans, `F` fits.
+  Two contacts start a pinch even on desks; its release never activates a desk.
 - Empty state: "Nobody is working" with "New task".
 - No scores, levels or decoration. Every mark on the plan is a state the core
   reported.
+
+As built (floor-ui), and integration details:
+
+- The plan uses HTML and SVG with native scrolling and pointer gestures. It
+  does not use the canvas library proposed in ARCHITECTURE §17: the 50-agent,
+  10-room browser test measures animation-frame intervals during panning.
+- Live rooms come from the core's Room members, which identify tasks. Tasks
+  outside a room share one desk per agent in the open area. A desk opens its
+  most urgent task: Needs you, Working, Review, To do, then Done. Review tasks
+  also appear beside You; the count above three opens the complete list. This
+  keeps every review task reachable without expanding the plan indefinitely.
+  Flow parents needing approval, a pick or recovery have labelled chips beside
+  You linking to their run; they never create an agent desk.
+- A run opens `/floor?run=<id>`: its frozen graph, live block states and run
+  status are read-only. Canvas and Open run return to the run controls. The saved
+  flow remains editable at `/floor?flow=<id>`.
+- Arrange packs rooms without overlap, ordered by the blocks' saved positions.
+  It preserves those positions when assigning an agent or adding a connection;
+  it does not move the canvas's rooms. The tray and doors also open keyboard
+  choosers. Debate assignment asks for Author or Critic, and a control block's
+  connection asks for its named way on. Existing connections form an accessible
+  list naming source, destination and label; their direction markers expose the
+  full label on hover and keyboard focus.
+- A stale Arrange write keeps its chooser and destination, role and label,
+  explains that the edit was not saved, and reloads the latest flow. Retrying
+  requires an explicit submit against that revision; there is no optimistic edit.
+  Failed writes remain visible and can be deliberately retried. Run stays the
+  primary action and uses the real run route.
+- Agent and task tip targets are supported, including both tasks in a file
+  overlap tip. A block target marks its Arrange room. The core currently emits
+  no room targets: a live room marker needs a `room` tip subject and an Advisor
+  rule that produces it. Room tip targets are explicitly deferred by the Floor
+  review; no marker is invented from room membership.
+- The shared task chat is used in the side sheet, including permission answers,
+  the composer and inspector. Reopening a chat refreshes its items because a
+  closed chat no longer watches the session. Deleting from the sheet closes it
+  onto the Floor; closing after its review chip disappears returns focus to a
+  remaining dot, or the title switch when no dot remains.
+- Flows is merged: Arrange reuses `RunFlowDialog`, including its race-count
+  notice and pending guards. Run opens the created run. Floor and Flows share
+  `TaskChatSheet`, preserving task selection and historical conversation views.
+  Graph validation, revisions and conflict reload have one implementation.
+
+As built (assembly/main integration): Floor gives assembly parts their agents' desks;
+the sessionless integration card appears in the review stack without an invented
+desk. Its review sheet reuses Integration, and Back closes the sheet and returns
+focus to the card.
 
 ### Project
 
@@ -890,7 +985,8 @@ As built (ui-rooms), and why it differs:
   shared `ConfirmDialog` in `ui/confirm-dialog.tsx`).
 - If the agent is changed in another window while the sheet is open, a bar
   says so with Reload, which keeps the fields you changed. Saving sends only
-  the fields you changed, so it never overwrites the other window's edits.
+  those fields with the opened revision. A stale save refreshes state, retains
+  the draft and offers Reload without retrying.
 - A name clash is the core's to judge (its 409 is shown on the field): the
   core folds case for ASCII only, so a client check would refuse names the
   core accepts.
@@ -1041,3 +1137,50 @@ the raw message available under "Details".
   text.
 - The component preview (`/preview`, development builds only) is a parts
   shelf for contributors. It is not a screen of the product.
+
+## As built — history
+
+- **Board, sidebar and task hover.** A small ink dot means new agent messages,
+  independent of the amber attention edge or status glyph. Opening a visible
+  chat clears it; the card menu offers Mark as unread once there is output.
+  The shared task hover content contains the same marker and “New messages”
+  label; an actual Floor view is not implemented on this branch. The dot does
+  not pulse or show a count.
+  A cached conversation acknowledges output only after its current HTTP refresh
+  succeeds. Live frames keep rendering during a failed refresh, while the refresh
+  error and Try again remain visible and the unread marker remains set.
+- **Archived.** Project menu → Archived tasks opens `/board/archived`, scoped
+  to the current project. Search matches title and prompt; rows show title,
+  status and Restore, with 50 rows per page. Board is the return action. This
+  replaces the planned column-menu archive view because archive is independent
+  of current task status. Loading, empty, no-match, load failure and per-row
+  restore refusal have distinct states. A refused stale restore offers Reload
+  archived tasks; the action is never automatically retried. An occupied folder
+  refusal explains moving the files or recovering the original folder, with
+  the saved path rendered through `InlineCode`.
+- **Find.** Cmd/Ctrl+F focuses Board's filter or opens task history search.
+  Task More actions also offers Find in conversation. Nested dialogs and menus
+  keep the shortcut. Search returns one result per matching message, newest
+  first; next/previous (Enter/Shift+Enter in the input) load its surrounding
+  messages, open collapsed content and outline the matching block. The count
+  has a plus while more results remain. This adds retrieval beyond browser Find,
+  which only sees rendered messages. A separate bounded window prevents gaps
+  in the live transcript. Back to latest and Escape close search. Result jumps
+  scroll the conversation only, preserving the header at phone widths. Reopening
+  refetches results and context; live item changes refresh both without waiting
+  for the stream to stop.
+- **Failure triage.** Inbox and board cards show the core's safe one-line
+  summary, retaining Open and Retry. Recognized failures have actionable
+  explanations; an unknown error directs the user to the task. Raw error
+  excerpts are deliberately excluded from these surfaces because they can
+  contain credentials. Checks that cannot start retain a fixed safe recovery
+  summary so the Checks panel can open and show its recovery alert.
+- **New task draft.** One draft per tab survives reloads in sessionStorage.
+  Tabs never seed or overwrite each other's draft; old shared copies are
+  discarded. All fields and both switches are retained; clearing updates all
+  copies owned by that tab, and a successful create clears it. If storage is
+  unavailable, a single error toast tells the user to
+  keep the tab open or copy the prompt. The draft remains in memory.
+
+History views are exercised in both themes at 1440 × 900, 1024 × 700 and
+390 × 844. No additional primary action or new color token was introduced.

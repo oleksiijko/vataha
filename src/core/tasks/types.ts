@@ -1,4 +1,12 @@
-import type { BlockAccess, Changes, NewTask, Task, TaskKind, TaskPatch } from "@shared/contracts";
+import type {
+  Agent,
+  BlockAccess,
+  Changes,
+  NewTask,
+  Task,
+  TaskKind,
+  TaskPatch,
+} from "@shared/contracts";
 
 /** What `TaskService.create` accepts: the API body plus fields only the core may set. */
 export interface CreateTaskInput extends NewTask {
@@ -81,6 +89,8 @@ export interface TaskService {
    */
   create(input: CreateTaskInput): Promise<Task>;
   update(taskId: string, patch: TaskPatch): Task;
+  markSeen(taskId: string, throughSeq: number, expectedRevision: number): Task["readState"];
+  markUnread(taskId: string, expectedRevision: number): Task["readState"];
   /** Prepares the workspace, runs the setup command once, creates the session and sends the prompt. */
   start(taskId: string): Promise<void>;
   /** A follow-up from the user; queued while a turn runs. */
@@ -100,6 +110,8 @@ export interface TaskService {
   markDone(taskId: string): void | Promise<void>;
   /** Stops the session and hides the task; the worktree stays until `remove`. */
   archive(taskId: string): Promise<void>;
+  /** Reattaches retained workspaces before making an archived task visible again. */
+  restore(taskId: string, expectedRevision: number): Promise<Task>;
   /** Stops the session, deletes the worktree and the branch Vataha created, then the task. */
   /**
    * Deletes the task, its block tasks, its worktree and its branch. Without `force` it
@@ -146,7 +158,7 @@ export interface TaskRuntime extends TaskService {
    * Past the project's limit of working tasks (section 19) the task stays `todo` with the
    * activity "Waiting for a free slot", and `done` resolves at once.
    */
-  begin(taskId: string): { task: Task; done: Promise<void> };
+  begin(taskId: string, approved?: { agent: Agent }): { task: Task; done: Promise<void> };
   /** The same for `resume`: a never-prompted task runs the start steps again. */
   beginResume(
     taskId: string,

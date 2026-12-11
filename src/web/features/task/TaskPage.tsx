@@ -25,8 +25,10 @@ import { AssemblyPage } from "@/features/assembly/AssemblyPage";
 import { api } from "@/lib/api";
 import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useFindShortcut } from "@/lib/find-shortcut";
 import { useSessionItems } from "@/lib/items";
 import { useMediaQuery } from "@/lib/media";
+import { useMarkTaskSeen } from "@/lib/task-read";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
 import { InlineCode } from "@/ui/inline-code";
@@ -38,6 +40,7 @@ import { useTaskActions } from "./actions";
 import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
 import { Conversation, type ConversationHandle } from "./Conversation";
+import { HistorySearch } from "./HistorySearch";
 import { Inspector, type InspectorTab } from "./Inspector";
 import { PullRequestDialog } from "./PullRequestDialog";
 import { ConversationSkeleton, TaskSkeleton } from "./skeletons";
@@ -48,6 +51,7 @@ import {
   forwardAction,
   lastActivityAt,
   latestPlan,
+  noticeOffers,
   pendingRequests,
   queueState,
   streamingItemId,
@@ -59,6 +63,17 @@ const WIDE = "(min-width: 1280px)";
 
 export function TaskPage() {
   const { taskId } = useParams();
+  return <TaskChat taskId={taskId} />;
+}
+
+/** Shared chat for the full page and task sheets. */
+export function TaskChat({
+  taskId,
+  onClose,
+}: {
+  taskId: string | undefined;
+  onClose?: () => void;
+}) {
   const query = useTask(taskId);
   const task = query.data;
 
@@ -84,26 +99,41 @@ export function TaskPage() {
           headline="Task not found"
           description="It may have been deleted, or the link is wrong."
           actions={[
-            <Button key="board" asChild>
-              <Link to="/board">Go to the board</Link>
-            </Button>,
+            onClose ? (
+              <Button key="back" onClick={onClose}>
+                Back
+              </Button>
+            ) : (
+              <Button key="board" asChild>
+                <Link to="/board">Go to the board</Link>
+              </Button>
+            ),
           ]}
         />
       </>
     );
   }
   // A new task is a new page: drafts, scroll and requests never carry over.
-  if (task.kind === "assembly") return <AssemblyPage key={task.id} task={task} />;
-  return <TaskView key={task.id} task={task} />;
+  if (task.kind === "assembly") return <AssemblyPage key={task.id} task={task} onClose={onClose} />;
+  return <TaskView key={task.id} task={task} onClose={onClose} />;
 }
 
-function TaskView({ task }: { task: Task }) {
+function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
   const [params] = useSearchParams();
+  const scope = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const openSearch = useCallback(() => {
+    setSearchOpen(true);
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  }, []);
+  useFindShortcut(scope, openSearch);
   const openChanges = params.get("view") === "changes";
   const agent = useAgent(task.agentId).data ?? null;
   const project = useProjects().data?.find((p) => p.id === task.projectId) ?? null;
   const engine = useEngines().data?.find((e) => e.id === agent?.engineId) ?? null;
-  const actions = useTaskActions(task);
+  const actions = useTaskActions(task, onClose);
 
   const fetchPage = useCallback(
     (before: number | undefined, signal: AbortSignal) =>
@@ -117,6 +147,10 @@ function TaskView({ task }: { task: Task }) {
     refetchWhileNoSession: task.updatedAt,
   });
   const items = session.items;
+  useMarkTaskSeen(
+    task,
+    !searchOpen && session.hasLoaded && !session.isPlaceholder && !session.error,
+  );
   // A turn may start in a session the chat does not watch yet (a new agent took over the
   // task): fetch the newest page again when the task starts working.
   const working = task.status === "working";
@@ -158,11 +192,12 @@ function TaskView({ task }: { task: Task }) {
         .length,
     [items, task],
   );
-  const lastEventAt = lastActivityAt(items.slice(-50), task.updatedAt);
+  const lastEventAt = lastActivityAt(items.slice(-50), task.activityAt);
   const forward = forwardAction(task);
 
   // ─── Inspector: beside the chat when wide, a sheet otherwise ────────────────────────────
-  const wide = useMediaQuery(WIDE);
+  const windowWide = useMediaQuery(WIDE);
+  const wide = windowWide && !onClose;
   const [inspectorOpen, setInspectorOpen] = useState(
     () => openChanges || (wide && task.status === "review"),
   );
@@ -350,7 +385,10 @@ function TaskView({ task }: { task: Task }) {
     body = (
       <Conversation
         handle={conversation}
-        task={task}
+        working={task.status === "working"}
+        activity={task.activity}
+        readOnly={task.archivedAt !== null}
+        offers={noticeOffers(task)}
         blocks={blocks}
         lastEventAt={lastEventAt}
         hasMore={session.hasMore}
@@ -372,8 +410,9 @@ function TaskView({ task }: { task: Task }) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={scope} className="flex min-h-0 flex-1 flex-col">
       <TaskHeader
+        onBack={onClose}
         task={task}
         agent={agent}
         project={project}
@@ -381,10 +420,28 @@ function TaskView({ task }: { task: Task }) {
         actions={actions}
         inspectorOpen={inspectorOpen}
         onToggleInspector={toggleInspector}
+        onSearch={openSearch}
       />
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          {body}
+          {searchOpen ? (
+            <HistorySearch
+              task={task}
+              inputRef={searchInput}
+              onClose={() => {
+                setSearchOpen(false);
+                if (task.archivedAt === null) composer.current?.focus();
+                else
+                  scope.current
+                    ?.querySelector<HTMLElement>('button[aria-label="More actions"]')
+                    ?.focus();
+              }}
+            >
+              {body}
+            </HistorySearch>
+          ) : (
+            body
+          )}
           {session.error && items.length > 0 && (
             <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
               <p role="alert" className="flex items-center gap-2 text-meta text-danger-foreground">

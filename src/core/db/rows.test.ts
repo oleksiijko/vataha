@@ -83,6 +83,7 @@ const project: Project = {
 };
 
 const agent: Agent = {
+  revision: 0,
   id: newId(),
   name: "Builder",
   engineId: "claude-code",
@@ -96,6 +97,7 @@ const agent: Agent = {
 };
 
 const room: Room = {
+  revision: 1,
   id: newId(),
   name: "Checkout",
   paused: true,
@@ -115,6 +117,7 @@ const task: Task = {
   status: "needs_you",
   attention: { kind: "permission", detail: "Run bun test" },
   activity: "Running tests",
+  activityAt: T,
   checks: { status: "failed", summary: "2 tests failed", rounds: 1 },
   position: 1.5,
   isolation: "worktree",
@@ -130,6 +133,8 @@ const task: Task = {
   createdAt: T,
   updatedAt: T,
   archivedAt: null,
+  readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+  revision: 0,
 };
 
 const session: Session = {
@@ -350,7 +355,11 @@ describe("rows round-trip", () => {
 
   test("room members and messages", () => {
     insertRow(db, "room_members", roomMemberToRow(member));
-    expect(getRoomWithMembers(db, room.id)).toEqual({ ...room, members: [member] });
+    expect(getRoomWithMembers(db, room.id)).toEqual({
+      ...room,
+      revision: room.revision + 1,
+      members: [member],
+    });
     const id = insertRow(db, "room_messages", roomMessageToRow(message));
     expect(getRoomMessage(db, id)).toEqual({ id, ...message });
     expect(listRoomMessages(db, room.id, { limit: 10 })).toEqual({

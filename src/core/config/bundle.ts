@@ -247,6 +247,7 @@ function prepare(
     const finalName = clash ? importedName(agent.name, agentNames) : agent.name;
     agentNames.add(fold(finalName));
     const created: Agent = {
+      revision: 0,
       id: newId(),
       name: finalName,
       engineId: agent.engineId,

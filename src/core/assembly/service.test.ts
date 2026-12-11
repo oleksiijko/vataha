@@ -1536,6 +1536,58 @@ test("setup reruns after a manifest landing and an archive waits for its complet
   expect(h.log()[0]?.status).toBe("landed");
 });
 
+test.each([false, true])(
+  "restore keeps the assembly detached and restores its parts (missing folder: %s)",
+  async (missingFolder) => {
+    const h = await harness();
+    const part = await h.part("Retained part");
+    writeFiles(part.worktreePath, { "draft.txt": "Keep this unsaved work\n" });
+    await h.tasks.archive(h.card.id);
+    const saved = getTask(h.db, h.card.id);
+    if (!saved?.worktreePath) throw new Error("Missing assembly folder");
+    if (missingFolder) rmSync(saved.worktreePath, { recursive: true, force: true });
+    const restored = await h.tasks.restore(saved.id, saved.revision);
+    expect(restored.archivedAt).toBeNull();
+    expect(getTask(h.db, part.id)?.archivedAt).toBeNull();
+    expect(readFileSync(join(part.worktreePath, "draft.txt"), "utf8")).toBe(
+      "Keep this unsaved work\n",
+    );
+    expect(await headOf(saved.worktreePath)).toBe(h.service.get(saved.id).verifiedTip);
+    expect(
+      (await gitCommand(saved.worktreePath, ["symbolic-ref", "--quiet", "HEAD"])).exitCode,
+    ).not.toBe(0);
+    expect((await gitOk(h.repo, ["rev-parse", saved.branch ?? ""])).trim()).toBe(
+      h.service.get(saved.id).verifiedTip,
+    );
+  },
+);
+
+test.each(["head", "branch", "pointer"])(
+  "restore refuses an assembly with a changed %s without restoring its parts",
+  async (changed) => {
+    const h = await harness();
+    const part = await h.part("Retained part");
+    await h.tasks.archive(h.card.id);
+    const saved = getTask(h.db, h.card.id);
+    if (!saved?.worktreePath || !saved.branch) throw new Error("Missing assembly workspace");
+    if (changed === "head") {
+      writeFiles(saved.worktreePath, { "foreign.txt": "Other work\n" });
+      await commitAll(saved.worktreePath, "Other work");
+    } else if (changed === "branch") {
+      await gitOk(h.repo, ["branch", "-D", saved.branch]);
+    } else {
+      writeFileSync(
+        join(saved.worktreePath, ".git"),
+        readFileSync(join(part.worktreePath, ".git")),
+      );
+    }
+    await expect(h.tasks.restore(saved.id, saved.revision)).rejects.toMatchObject({ status: 409 });
+    expect(getTask(h.db, saved.id)?.archivedAt).not.toBeNull();
+    expect(getTask(h.db, part.id)?.archivedAt).not.toBeNull();
+    expect(h.service.get(saved.id).verifiedTip).toBe(h.card.baseSha ?? "");
+  },
+);
+
 test("older git holds agent resolutions but trusts Vataha's clean sync and explicit approval", async () => {
   const h = await harness();
   const a = await h.part("API");

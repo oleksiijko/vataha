@@ -11,7 +11,9 @@ import {
   useState,
 } from "react";
 import { api } from "@/lib/api";
+import { reloadAfterConflict, STATE_KEY } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { rememberMessage } from "@/lib/room-messages";
 import { cn } from "@/lib/utils";
 import { Hint } from "@/ui/help";
@@ -52,7 +54,8 @@ export function Composer({
   const [active, setActive] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [focused, setFocused] = useState(false);
-  const [sending, setSending] = useState(false);
+  const guard = useGuardedAction();
+  const sending = guard.busy;
   const [failure, setFailure] = useState<string | null>(null);
   const pendingCaret = useRef<number | null>(null);
   // The text as typed, for a send that finishes after the user typed more.
@@ -104,26 +107,30 @@ export function Composer({
           : undefined;
 
   const send = async () => {
-    if (blocked) return;
+    if (blocked || guard.isRunning()) return;
     const sent = text;
-    setSending(true);
     setFailure(null);
-    try {
-      const message = await api.rooms.post(room.id, { text: sent.trim() });
-      rememberMessage(queryClient, message);
-      onSent(message.id);
-      // Remove only what was sent: anything typed meanwhile stays.
-      const rest = latest.current.startsWith(sent)
-        ? latest.current.slice(sent.length).trimStart()
-        : latest.current;
-      setText(rest);
-      setCaret(rest.length);
-      pendingCaret.current = rest.length;
-    } catch (error) {
-      setFailure(describeFailure(error).message);
-    } finally {
-      setSending(false);
-    }
+    await guard.run(
+      async () => {
+        const message = await api.rooms.post(room.id, {
+          text: sent.trim(),
+          expectedRevision: room.revision,
+        });
+        rememberMessage(queryClient, message);
+        onSent(message.id);
+        // Remove only what was sent: anything typed meanwhile stays.
+        const rest = latest.current.startsWith(sent)
+          ? latest.current.slice(sent.length).trimStart()
+          : latest.current;
+        setText(rest);
+        setCaret(rest.length);
+        pendingCaret.current = rest.length;
+      },
+      async (error) => {
+        setFailure(describeFailure(error).message);
+        await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+      },
+    );
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

@@ -4,6 +4,7 @@ import type {
   FlowRun,
   FlowRunView,
   LandingsPage,
+  SetupView,
   State,
   Task,
 } from "@shared/contracts";
@@ -18,7 +19,8 @@ import {
 } from "@tanstack/react-query";
 import { ApiError, api } from "./api";
 import { landingsKey, mergeLandings } from "./assembly-store";
-import { getLiveStatus, subscribe, subscribeLiveStatus } from "./live";
+import { getLiveStatus, subscribe, subscribeLiveStatus, watch } from "./live";
+import { foldSetupFrame, mergeSetupView, SETUP_KEY } from "./setup-store";
 import { applyFrameRemembering, mergeFlowRunView, StateLoader } from "./store";
 
 /**
@@ -37,6 +39,7 @@ export const queryClient = new QueryClient({
   },
 });
 
+export const SETUP_PROPOSALS_KEY = ["setup-proposals"] as const;
 export const STATE_KEY = ["state"] as const;
 /** Every frame and action answer goes through here: a deleted task never comes back. */
 const applyLive = applyFrameRemembering(new Set());
@@ -83,7 +86,31 @@ const LIVE_WAIT_MS = 2_000;
  * render; returns a function that undoes it.
  */
 export function connectStore(client: QueryClient = queryClient): () => void {
+  let setupSessionId: string | undefined;
+  let unwatchSetup: (() => void) | undefined;
+  const stopSetupWatch = client.getQueryCache().subscribe(() => {
+    const next = client.getQueryData<SetupView>(SETUP_KEY)?.session?.id;
+    if (next === setupSessionId) return;
+    unwatchSetup?.();
+    setupSessionId = next;
+    unwatchSetup = next ? watch(next) : undefined;
+    // Close the gap between the snapshot and subscribing to the new session.
+    if (next) {
+      void readAgain(client, { queryKey: SETUP_KEY });
+      void readAgain(client, { queryKey: SETUP_PROPOSALS_KEY });
+    }
+  });
   const unsubscribe = subscribe((frame) => {
+    client.setQueryData<SetupView>(SETUP_KEY, (view) =>
+      view ? foldSetupFrame(view, frame) : view,
+    );
+    if (frame.t === "setup.changed") void readAgain(client, { queryKey: SETUP_KEY });
+    if (
+      frame.t === "setup.changed" ||
+      (frame.t === "item.upsert" && frame.item.kind === "proposal")
+    ) {
+      void readAgain(client, { queryKey: SETUP_PROPOSALS_KEY });
+    }
     const previous = client.getQueryData<State>(STATE_KEY);
     applyLocally(frame, client);
     if (frame.t === "task.removed") {
@@ -155,6 +182,8 @@ export function connectStore(client: QueryClient = queryClient): () => void {
   });
 
   return () => {
+    stopSetupWatch();
+    unwatchSetup?.();
     unsubscribe();
     unsubscribeStatus();
     release();
@@ -235,6 +264,27 @@ export const useConnections = () =>
 export const SETTINGS_KEY = ["settings"] as const;
 export const useSettings = () =>
   useQuery({ queryKey: SETTINGS_KEY, queryFn: ({ signal }) => api.settings.get(signal) });
+
+/** Home and the Inbox share one snapshot and one live subscription. */
+export const useSetup = () =>
+  useQuery({
+    queryKey: SETUP_KEY,
+    queryFn: async ({ signal }) => {
+      const incoming = await api.setup.get(signal);
+      return mergeSetupView(queryClient.getQueryData<SetupView>(SETUP_KEY), incoming);
+    },
+    staleTime: 0,
+  });
+
+/** Keep the session watch while fetching consent independently from chat pagination. */
+export function useActiveSetupProposals() {
+  useSetup();
+  return useQuery({
+    queryKey: SETUP_PROPOSALS_KEY,
+    queryFn: ({ signal }) => api.setup.proposals(signal),
+    staleTime: 0,
+  });
+}
 
 /** The core's name and version. */
 export const useHealth = () =>

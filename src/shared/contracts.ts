@@ -120,6 +120,7 @@ export type AgentColor = z.infer<typeof agentColorSchema>;
 
 export const agentSchema = z.object({
   id: idSchema,
+  revision: revisionSchema,
   name: z.string(),
   engineId: z.string(),
   /** null when the engine reports no models; the picker is hidden then. */
@@ -275,8 +276,20 @@ export const pullRequestSchema = z.object({
 });
 export type PullRequest = z.infer<typeof pullRequestSchema>;
 
+export const taskReadStateSchema = z.object({
+  /** Logical output watermark, independent of item seq and task revision. */
+  outputSeq: z.number().int().nonnegative(),
+  seenSeq: z.number().int().nonnegative(),
+  revision: revisionSchema,
+});
+export type TaskReadState = z.infer<typeof taskReadStateSchema>;
+export const taskSeenSchema = z
+  .object({ throughSeq: z.number().int().nonnegative(), expectedRevision: revisionSchema })
+  .strict();
+
 export const taskSchema = z.object({
   id: idSchema,
+  revision: revisionSchema.default(0),
   kind: taskKindSchema,
   parentTaskId: idSchema.nullable(),
   projectId: idSchema,
@@ -287,6 +300,8 @@ export const taskSchema = z.object({
   status: taskStatusSchema,
   attention: attentionSchema.nullable(),
   activity: z.string().nullable(),
+  /** Latest core activity, persisted and published at most every five seconds. */
+  activityAt: timestampSchema,
   checks: checksSchema.nullable(),
   /** Order within a board column; fractional so a card can be dropped between two others. */
   position: z.number(),
@@ -305,6 +320,7 @@ export const taskSchema = z.object({
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
   archivedAt: timestampSchema.nullable(),
+  readState: taskReadStateSchema.default({ outputSeq: 0, seenSeq: 0, revision: 0 }),
 });
 export type Task = z.infer<typeof taskSchema>;
 
@@ -815,6 +831,10 @@ const itemBase = z.object({
 export const proposalItemSchema = itemBase.extend({
   kind: z.literal("proposal"),
   proposalId: idSchema,
+  /** Configuration revisions captured when project-command changes were proposed. */
+  projectRevisions: z.record(idSchema, revisionSchema).optional(),
+  /** Existing agent configurations shown by this consent, keyed by id. */
+  agentSnapshots: z.record(idSchema, agentSchema).optional(),
   summary: z.string(),
   /** As proposed; once applied, as the user edited them. */
   items: z.array(setupOperationSchema),
@@ -911,6 +931,7 @@ export const roomPauseKindSchema = z.enum(["user", "wake-limit", "other"]);
 export type RoomPauseKind = z.infer<typeof roomPauseKindSchema>;
 
 export const roomSchema = z.object({
+  revision: revisionSchema,
   id: idSchema,
   name: z.string(),
   paused: z.boolean(),
@@ -1728,7 +1749,8 @@ export type NewAgent = z.infer<typeof newAgentSchema>;
 export const agentPatchSchema = z
   .object(agentFields)
   .partial()
-  .refine(hasAnyField, NOTHING_TO_UPDATE);
+  .extend({ expectedRevision: revisionSchema.optional() })
+  .refine(({ expectedRevision: _revision, ...fields }) => hasAnyField(fields), NOTHING_TO_UPDATE);
 export type AgentPatch = z.infer<typeof agentPatchSchema>;
 
 // ─── API: tasks ──────────────────────────────────────────────────────────────────────────
@@ -1746,6 +1768,18 @@ export const newTaskSchema = z.object({
   baseRef: gitRefInput.optional(),
 });
 export type NewTask = z.infer<typeof newTaskSchema>;
+
+/** Browser-local draft; empty choices and whitespace are valid while it is being written. */
+export const newTaskDraftSchema = z
+  .object({
+    prompt: z.string().max(L.PROMPT_MAX),
+    projectId: idSchema.or(z.literal("")),
+    agentId: idSchema.or(z.literal("")),
+    isolate: z.boolean(),
+    startNow: z.boolean(),
+  })
+  .strict();
+export type NewTaskDraft = z.infer<typeof newTaskDraftSchema>;
 
 export const taskPatchSchema = z
   .object({
@@ -1842,6 +1876,22 @@ export type ItemsQuery = z.infer<typeof itemsQuerySchema>;
 export const itemsPageSchema = z.object({ items: z.array(itemSchema), hasMore: z.boolean() });
 export type ItemsPage = z.infer<typeof itemsPageSchema>;
 
+export const taskSearchQuerySchema = z
+  .object({
+    query: z.string().trim().min(1).max(256),
+    before: z.coerce.number().int().nonnegative().optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
+export type TaskSearchQuery = z.infer<typeof taskSearchQuerySchema>;
+export const taskSearchPageSchema = z.object({
+  matches: z.array(z.object({ itemId: idSchema, seq: count, snippet: z.string().max(440) })),
+  nextBefore: count.nullable(),
+});
+export type TaskSearchPage = z.infer<typeof taskSearchPageSchema>;
+export const itemContextSchema = itemsPageSchema.extend({ hasLater: z.boolean() });
+export type ItemContext = z.infer<typeof itemContextSchema>;
+
 export const changedFileSchema = z.object({
   path: z.string(),
   /** Set for renames. */
@@ -1925,19 +1975,21 @@ export const roomMessagesPageSchema = z.object({
 export type RoomMessagesPage = z.infer<typeof roomMessagesPageSchema>;
 
 /** A user post; "@handle" in the text names a member. */
-export const postRoomMessageSchema = z.object({
+export const postRoomMessageSchema = revisionInputSchema.extend({
   text: z.string().trim().min(1).max(L.ROOM_MESSAGE_MAX).superRefine(visibleAs("text")),
 });
 export type PostRoomMessage = z.infer<typeof postRoomMessageSchema>;
 
-export const addRoomMemberSchema = z.object({
+export const addRoomMemberSchema = revisionInputSchema.extend({
   taskId: idSchema,
   /** Defaults to the agent's name, made unique within the room. */
   handle: handleInput.optional(),
 });
 export type AddRoomMember = z.infer<typeof addRoomMemberSchema>;
 
-export const pauseRoomSchema = z.object({ reason: z.string().trim().max(200).optional() });
+export const pauseRoomSchema = revisionInputSchema.extend({
+  reason: z.string().trim().max(200).optional(),
+});
 export type PauseRoom = z.infer<typeof pauseRoomSchema>;
 
 // ─── API: flows ──────────────────────────────────────────────────────────────────────────
@@ -1972,6 +2024,7 @@ export type FlowRunView = z.infer<typeof flowRunViewSchema>;
 /** Saved run history, newest first; before is the last run id of the preceding page. */
 export const flowRunListQuerySchema = z.object({
   flowId: idSchema.optional(),
+  taskId: idSchema.optional(),
   before: idSchema.optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
@@ -2212,6 +2265,9 @@ export type FinishAssembly = z.infer<typeof finishAssemblySchema>;
 export const setupViewSchema = z.object({
   session: sessionSchema.nullable(),
   items: z.array(itemSchema),
+  hasMore: z.boolean().default(false),
+  /** Latest turn, including a completed one; a notice-only session has none. */
+  turn: turnSchema.nullable().default(null),
 });
 export type SetupView = z.infer<typeof setupViewSchema>;
 
@@ -2275,28 +2331,30 @@ export type ConnectionPatch = z.infer<typeof connectionPatchSchema>;
 // Input of the built-in MCP server's tools for task sessions (section 8). The descriptions
 // reach the engine as JSON Schema, so they are written for the agent.
 
-export const roomPostInputSchema = z.object({
-  text: z
-    .string()
-    .trim()
-    .min(1, "Write the message in text")
-    .max(L.ROOM_MESSAGE_MAX)
-    .superRefine(visibleAs("text"))
-    .describe("The message for the room."),
-  to: z
-    .array(
-      z
-        .string()
-        .trim()
-        .min(1)
-        .max(L.HANDLE_MAX + 1),
-    )
-    .max(L.ROOM_POST_RECIPIENTS_MAX)
-    .optional()
-    .describe(
-      "Handles of the teammates who must act on this message; each one is woken. Leave it out to post without waking anyone.",
-    ),
-});
+export const roomPostInputSchema = revisionInputSchema
+  .extend({
+    text: z
+      .string()
+      .trim()
+      .min(1, "Write the message in text")
+      .max(L.ROOM_MESSAGE_MAX)
+      .superRefine(visibleAs("text"))
+      .describe("The message for the room."),
+    to: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1)
+          .max(L.HANDLE_MAX + 1),
+      )
+      .max(L.ROOM_POST_RECIPIENTS_MAX)
+      .optional()
+      .describe(
+        "Handles of the teammates who must act on this message; each one is woken. Leave it out to post without waking anyone.",
+      ),
+  })
+  .strip();
 export type RoomPostInput = z.infer<typeof roomPostInputSchema>;
 
 export const askUserInputSchema = z.object({
@@ -2606,7 +2664,7 @@ export const applyTipResultSchema = z.object({
   undo: z.object({
     method: z.literal("PATCH"),
     path: z.string(),
-    body: z.object({ autonomy: autonomySchema }),
+    body: z.object({ autonomy: autonomySchema, expectedRevision: revisionSchema }),
   }),
 });
 export type ApplyTipResult = z.infer<typeof applyTipResultSchema>;
@@ -2635,6 +2693,7 @@ export type ClientFrame = z.infer<typeof clientFrameSchema>;
  */
 export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("task.updated"), task: taskSchema }),
+  z.object({ t: z.literal("task.read"), taskId: idSchema, readState: taskReadStateSchema }),
   z.object({ t: z.literal("task.removed"), taskId: idSchema }),
   z.object({ t: z.literal("item.upsert"), item: itemSchema }),
   z.object({
@@ -2645,6 +2704,8 @@ export const busEventFrameSchema = z.discriminatedUnion("t", [
     delta: z.string(),
   }),
   z.object({ t: z.literal("turn.updated"), turn: turnSchema }),
+  /** The setup session was created or reset; read its new identity and history. */
+  z.object({ t: z.literal("setup.changed") }),
   z.object({ t: z.literal("room.updated"), room: roomWithMembersSchema }),
   z.object({ t: z.literal("room.message"), message: roomMessageSchema }),
   z.object({ t: z.literal("room.removed"), roomId: idSchema }),

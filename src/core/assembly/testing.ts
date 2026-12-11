@@ -50,6 +50,7 @@ export async function harness(
   };
   const agent = {
     id: newId(),
+    revision: 0,
     name: "Builder",
     engineId: "fake",
     model: null,

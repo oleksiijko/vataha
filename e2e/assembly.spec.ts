@@ -928,3 +928,22 @@ test("an action answer refreshes Combined changes even before the live frame arr
   await expect(page.getByRole("button", { name: /Modified:.*paginate.ts/ })).toHaveCount(0);
   await expect(page.getByRole("tabpanel")).toContainText("No changes");
 });
+
+for (const theme of ["dark", "light"] as const) {
+  test(`Floor opens an integration review and Back closes its sheet in ${theme}`, async ({
+    page,
+  }) => {
+    const harness = await serveAssembly(page);
+    harness.fixture.card.status = "review";
+    await harness.open("/floor", theme);
+    const card = page.getByRole("link", { name: `Review ${harness.fixture.card.title}` });
+    await expect(card).toBeVisible();
+    await card.click();
+    const sheet = page.getByRole("dialog", { name: "Task chat" });
+    await expect(sheet.getByRole("heading", { name: "Verified tip" })).toBeVisible();
+    await sheet.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(sheet).toBeHidden();
+    await expect(card).toBeFocused();
+    await expect(page).toHaveURL(/\/floor$/);
+  });
+}

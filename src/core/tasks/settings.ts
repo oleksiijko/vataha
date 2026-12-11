@@ -13,6 +13,8 @@ export const SETTINGS = {
   defaultAgentId: idSchema.nullable(),
   /** Section 19: browser notifications when something needs the user; off until turned on. */
   notifications: z.boolean(),
+  /** Home's onboarding can be hidden without inventing completion state. */
+  getStartedDismissed: z.boolean(),
   /** The engine of the setup chat; the first installed engine when unset or not installed. */
   defaultEngineId: engineIdSchema.nullable(),
 } satisfies Record<string, z.ZodType>;

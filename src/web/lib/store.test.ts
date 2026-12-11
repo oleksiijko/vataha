@@ -21,6 +21,49 @@ const firstTask = (state: State) => {
 };
 
 describe("applyFrame", () => {
+  test("flow revisions beat timestamps, including when the clock moves backwards", () => {
+    const state = base();
+    const flow = state.flows[0];
+    if (!flow) throw new Error("sample has no flow");
+    const newer = {
+      ...flow,
+      revision: flow.revision + 1,
+      name: "New graph",
+      updatedAt: flow.updatedAt - 1000,
+    };
+    const next = applyFrame(state, { t: "flow.updated", flow: newer });
+    expect(next.flows[0]).toEqual(newer);
+    expect(
+      applyFrame(next, { t: "flow.updated", flow: { ...flow, updatedAt: newer.updatedAt + 5000 } }),
+    ).toBe(next);
+  });
+  test("read receipts reconcile independently from task edits and duplicate frames preserve identity", () => {
+    const state = base();
+    const task = firstTask(state);
+    const read = {
+      t: "task.read",
+      taskId: task.id,
+      readState: { outputSeq: 10, seenSeq: 10, revision: 2 },
+    } as const;
+    const seen = applyFrame(state, read);
+    expect(applyFrame(seen, read)).toBe(seen);
+    const renamed = applyFrame(seen, {
+      t: "task.updated",
+      task: { ...task, title: "Renamed", updatedAt: task.updatedAt + 1 },
+    });
+    expect(firstTask(renamed).title).toBe("Renamed");
+    expect(firstTask(renamed).readState).toEqual(read.readState);
+    expect(applyFrame(renamed, { t: "task.updated", task: firstTask(renamed) })).toBe(renamed);
+    const late = applyFrame(renamed, {
+      t: "task.updated",
+      task: { ...task, readState: { outputSeq: 11, seenSeq: 10, revision: 3 } },
+    });
+    expect(firstTask(late).title).toBe("Renamed");
+    expect(firstTask(late).readState.outputSeq).toBe(11);
+    expect(late.tasks[1]).toBe(state.tasks[1]);
+    const gone = applyFrame(late, { t: "task.removed", taskId: task.id });
+    expect(applyFrame(gone, read)).toBe(gone);
+  });
   test("task.updated replaces a task and adds a new one", () => {
     const state = base();
     const task = { ...firstTask(state), title: "Renamed", updatedAt: NOW + 1 };
@@ -76,7 +119,12 @@ describe("applyFrame", () => {
     const agent = { ...(state.agents[0] ?? never()), name: "Renamed", updatedAt: NOW + 5 };
     const project = { ...(state.projects[0] ?? never()), name: "Renamed project" };
     const room = { ...(state.rooms[0] ?? never()), paused: true };
-    const flow = { ...(state.flows[0] ?? never()), name: "Renamed flow", updatedAt: NOW + 5 };
+    const flow = {
+      ...(state.flows[0] ?? never()),
+      name: "Renamed flow",
+      revision: (state.flows[0]?.revision ?? 0) + 1,
+      updatedAt: NOW + 5,
+    };
     const engine: Engine = {
       revision: 1,
       id: "codex",
@@ -276,3 +324,48 @@ test("cn keeps the type scale next to a text colour", () => {
 function never(): never {
   throw new Error("sample data is missing an entity");
 }
+
+test("agent frames follow revisions even when timestamps tie or go backwards", () => {
+  const state = base();
+  const agent = state.agents[0];
+  if (!agent) throw new Error("Missing fixture agent");
+  const newest = {
+    ...agent,
+    revision: 2,
+    autonomy: "free" as const,
+    updatedAt: agent.updatedAt - 1,
+  };
+  const next = applyFrame(state, { t: "agent.updated", agent: newest });
+  expect(next.agents.find((entry) => entry.id === agent.id)).toEqual(newest);
+  expect(
+    applyFrame(next, { t: "agent.updated", agent: { ...agent, updatedAt: agent.updatedAt + 1 } }),
+  ).toBe(next);
+});
+
+test("review 10: older room membership frames cannot move an agent outside", () => {
+  const state = base();
+  const task = firstTask(state);
+  const older = {
+    id: "room",
+    revision: 1,
+    name: "Room",
+    createdAt: NOW,
+    paused: false,
+    pauseKind: null,
+    pauseReason: null,
+    members: [],
+  };
+  const newer = {
+    ...older,
+    revision: 2,
+    members: [
+      { roomId: older.id, taskId: task.id, handle: "Member", joinedAt: NOW, lastReadMessageId: 0 },
+    ],
+  };
+  state.rooms = [newer];
+  expect(applyFrame(state, { t: "room.updated", room: older })).toBe(state);
+  expect(
+    applyFrame(state, { t: "room.updated", room: { ...newer, revision: 3, paused: true } }).rooms[0]
+      ?.paused,
+  ).toBe(true);
+});

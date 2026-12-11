@@ -383,7 +383,7 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
     });
   });
 
-  test("saving without reloading changes only the fields this window changed", async ({
+  test("a stale save keeps the draft and requires Reload before saving", async ({
     page,
     request,
   }) => {
@@ -400,6 +400,30 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
     await api.call("PATCH", `/api/agents/${made.id}`, { name: `${name} Prime`, autonomy: "free" });
     await expect(mine.getByRole("status")).toContainText("changed in another window");
     await mine.getByLabel("Instructions").fill("only this");
+    const refused = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/agents/${made.id}`) &&
+        response.request().method() === "PATCH",
+    );
+    await mine.getByRole("button", { name: "Save changes" }).click();
+    expect((await refused).status()).toBe(409);
+    await expect(mine).toBeVisible();
+    await expect(
+      mine.getByText("This changed since you opened it. Reload to see the latest."),
+    ).toBeVisible();
+    await expect(mine.getByLabel("Instructions")).toHaveValue("only this");
+    const beforeReload = await api.call<{ id: string; revision: number; instructions: string }[]>(
+      "GET",
+      "/api/agents",
+    );
+    expect(beforeReload.find((agent) => agent.id === made.id)).toMatchObject({
+      revision: 1,
+      instructions: "",
+    });
+    await shoot(page, "agent-stale-save");
+    await mine.getByRole("button", { name: "Reload" }).click();
+    await expect(mine.getByLabel("Name", { exact: true })).toHaveValue(`${name} Prime`);
+    await expect(mine.getByLabel("Instructions")).toHaveValue("only this");
     await mine.getByRole("button", { name: "Save changes" }).click();
     await expect(mine).toBeHidden();
     const saved = (
@@ -412,6 +436,7 @@ test.describe("agents, the real core with the fake engine", { tag: "@core" }, ()
       name: `${name} Prime`,
       autonomy: "free",
       instructions: "only this",
+      revision: 2,
     });
   });
 

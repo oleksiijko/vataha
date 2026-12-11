@@ -20,11 +20,11 @@ export interface PostInput {
 export interface RoomService {
   create(name: string): Room;
   /** Adds a task with a handle unique within the room (case-insensitive); throws on a clash. */
-  join(roomId: string, taskId: string, handle: string): void;
+  join(roomId: string, taskId: string, handle: string, expectedRevision?: number): void;
   /** Stores the message, then wakes the named members unless the room is paused. */
-  post(roomId: string, message: PostInput): RoomMessage;
+  post(roomId: string, message: PostInput, expectedRevision?: number): RoomMessage;
   /** Unread messages for that member, oldest first; marks them read. */
   read(roomId: string, taskId: string): RoomMessage[];
-  pause(roomId: string, reason: string, kind: RoomPauseKind): void;
-  resume(roomId: string): void;
+  pause(roomId: string, reason: string, kind: RoomPauseKind, expectedRevision?: number): void;
+  resume(roomId: string, expectedRevision?: number): void;
 }

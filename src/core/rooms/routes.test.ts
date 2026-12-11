@@ -22,12 +22,19 @@ afterEach(async () => {
   kit.close();
 });
 
-const send = (path: string, body: unknown) =>
-  served.api(path, {
+const send = (path: string, body: Record<string, unknown>) => {
+  const target = /^\/api\/rooms\/([^/]+)\/(members|messages|pause|resume)$/.exec(path);
+  if (target && !("expectedRevision" in body))
+    body = {
+      ...body,
+      expectedRevision: rooms.list().find((room) => room.id === target[1])?.revision ?? 1,
+    };
+  return served.api(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+};
 
 test("the rooms routes create, add, post, page, pause and resume", async () => {
   const mira = kit.task("Mira");
@@ -91,4 +98,38 @@ test("the rooms routes answer clear errors", async () => {
     handle: "two words",
   });
   expect(badHandle.status).toBe(400);
+});
+
+test("review 10: stale and missing room revisions refuse every user write without effects", async () => {
+  const first = kit.task("First");
+  const second = kit.task("Second");
+  const room = rooms.createWithMembers({ name: "Consent", taskIds: [first.id] });
+  const revision = room.revision;
+  rooms.addMember(room.id, second.id);
+  const current = rooms.get(room.id);
+  const third = kit.task("Third");
+  for (const [action, fields] of [
+    ["pause", { reason: "Stale pause" }],
+    ["resume", {}],
+    ["members", { taskId: third.id }],
+    ["messages", { text: "Stale post" }],
+  ] as const) {
+    const refused = await send(`/api/rooms/${room.id}/${action}`, {
+      ...fields,
+      expectedRevision: revision,
+    });
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain(
+      "This changed since you opened it. Reload to see the latest.",
+    );
+    const missing = await served.api(`/api/rooms/${room.id}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fields),
+    });
+    expect(missing.status).toBe(400);
+  }
+  expect(rooms.get(room.id)).toEqual(current);
+  expect(rooms.messages(room.id, { limit: 100 }).messages).toHaveLength(0);
+  expect(tasks.wakes).toHaveLength(0);
 });

@@ -14,6 +14,7 @@ function task(n: number, patch: Partial<Task> = {}): Task {
     status: "todo",
     attention: null,
     activity: null,
+    activityAt: 1_000,
     checks: null,
     position: n,
     isolation: "worktree",
@@ -29,6 +30,8 @@ function task(n: number, patch: Partial<Task> = {}): Task {
     createdAt: 1_000,
     updatedAt: 1_000,
     archivedAt: null,
+    readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
+    revision: 0,
     ...patch,
   };
 }

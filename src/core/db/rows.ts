@@ -165,6 +165,7 @@ export function getProject(db: Db, id: string): Project | null {
 
 export interface AgentRow {
   id: string;
+  revision: number;
   name: string;
   engine_id: string;
   model: string | null;
@@ -181,6 +182,7 @@ export function agentFromRow(row: AgentRow): Agent {
     agentSchema,
     {
       id: row.id,
+      revision: row.revision,
       name: row.name,
       engineId: row.engine_id,
       model: row.model,
@@ -199,6 +201,7 @@ export function agentFromRow(row: AgentRow): Agent {
 export function agentToRow(a: Agent): AgentRow {
   return {
     id: a.id,
+    revision: a.revision,
     name: a.name,
     engine_id: a.engineId,
     model: a.model,
@@ -265,6 +268,7 @@ function taskUsage(db: Db, taskId?: string): Map<string, Usage | null> {
 
 export interface TaskRow {
   id: string;
+  revision: number;
   kind: string;
   parent_task_id: string | null;
   project_id: string;
@@ -274,6 +278,7 @@ export interface TaskRow {
   status: string;
   attention: string | null;
   activity: string | null;
+  activity_at: number;
   checks: string | null;
   position: number;
   isolation: string;
@@ -288,6 +293,9 @@ export interface TaskRow {
   created_at: number;
   updated_at: number;
   archived_at: number | null;
+  last_output_seq: number;
+  last_seen_seq: number;
+  read_revision: number;
 }
 
 /** `usage` is not a column: it is summed from the task's turns. */
@@ -296,6 +304,7 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
     taskSchema,
     {
       id: row.id,
+      revision: row.revision,
       kind: row.kind,
       parentTaskId: row.parent_task_id,
       projectId: row.project_id,
@@ -305,6 +314,7 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
       status: row.status,
       attention: json(row.attention, "tasks", row.id),
       activity: row.activity,
+      activityAt: row.activity_at,
       checks: json(row.checks, "tasks", row.id),
       position: row.position,
       isolation: row.isolation,
@@ -320,13 +330,20 @@ export function taskFromRow(row: TaskRow, usage: Usage | null): Task {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       archivedAt: row.archived_at,
+      readState: {
+        outputSeq: row.last_output_seq,
+        seenSeq: row.last_seen_seq,
+        revision: row.read_revision,
+      },
     },
     "tasks",
     row.id,
   );
 }
 
-export function taskToRow(t: Task): TaskRow {
+export function taskToRow(
+  t: Task,
+): Omit<TaskRow, "last_output_seq" | "last_seen_seq" | "read_revision" | "revision"> {
   return {
     id: t.id,
     kind: t.kind,
@@ -338,6 +355,7 @@ export function taskToRow(t: Task): TaskRow {
     status: t.status,
     attention: toJson(t.attention),
     activity: t.activity,
+    activity_at: t.activityAt,
     checks: toJson(t.checks),
     position: t.position,
     isolation: t.isolation,
@@ -437,6 +455,17 @@ export function listTaskSessionIds(db: Db, taskId: string): string[] {
     )
     .all(taskId)
     .map((row) => row.id);
+}
+
+/** Setup consent and ordinary project writes share the configuration's revision. */
+export function getProjectRevision(db: Db, projectId: string): number {
+  return (
+    db
+      .query<{ revision: number }, [string]>(
+        "SELECT revision FROM project_config WHERE project_id = ?1",
+      )
+      .get(projectId)?.revision ?? 0
+  );
 }
 
 /** The newest setup-chat session. */
@@ -621,6 +650,7 @@ export function listItems(
 // ─── Rooms ───────────────────────────────────────────────────────────────────────────────
 
 export interface RoomRow {
+  revision: number;
   id: string;
   name: string;
   paused: number;
@@ -633,6 +663,7 @@ export function roomFromRow(row: RoomRow): Room {
   return parse(
     roomSchema,
     {
+      revision: row.revision,
       id: row.id,
       name: row.name,
       paused: bool(row.paused),
@@ -647,6 +678,7 @@ export function roomFromRow(row: RoomRow): Room {
 
 export function roomToRow(r: Room): RoomRow {
   return {
+    revision: r.revision,
     id: r.id,
     name: r.name,
     paused: bit(r.paused),

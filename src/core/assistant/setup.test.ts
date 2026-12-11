@@ -211,6 +211,120 @@ describe("the setup chat", () => {
       )
     ).text;
 
+  test("active proposals are independent of transcript pagination", async () => {
+    await say(
+      propose({
+        summary: "Still pending",
+        items: [{ op: "create_room", ref: "room", name: "Still pending", tasks: [] }],
+      }),
+    );
+    const proposal = await pendingProposal();
+    await say("Show the setup history");
+    await eventually(async () => ((await view()).turn?.status === "completed" ? true : undefined));
+    expect((await view()).items.some((item) => item.id === proposal.id)).toBe(false);
+    expect(
+      (await call<ProposalItem[]>("GET", "/api/setup/proposals")).map((item) => item.proposalId),
+    ).toEqual([proposal.proposalId]);
+    await answer(proposal, { decision: "dismiss" });
+    expect(await call("GET", "/api/setup/proposals")).toEqual([]);
+    await call("POST", "/api/setup/reset");
+    expect(await call("GET", "/api/setup/proposals")).toEqual([]);
+  });
+
+  test("a setup command proposal refuses a changed project revision before creating anything", async () => {
+    await say(
+      propose({
+        summary: "Update checks after adding a room",
+        items: [
+          { op: "create_room", ref: "room", name: "Must not be created", tasks: [] },
+          {
+            op: "set_project_commands",
+            ref: "checks",
+            project: project.id,
+            checkCommand: "bun test",
+          },
+        ],
+      }),
+    );
+    const shown = await pendingProposal();
+    await call("PATCH", `/api/projects/${project.id}`, { checkCommand: "bun run new-check" });
+    const response = await core.api(`/api/setup/proposals/${shown.proposalId}/answer`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ decision: "apply", items: shown.items }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: "This changed since you opened it. Reload to see the latest.",
+    });
+    expect(
+      (await call<Project[]>("GET", "/api/projects")).find((entry) => entry.id === project.id)
+        ?.checkCommand,
+    ).toBe("bun run new-check");
+    expect(
+      (await call<RoomWithMembers[]>("GET", "/api/rooms")).some(
+        (room) => room.name === "Must not be created",
+      ),
+    ).toBe(false);
+    await call("PATCH", `/api/projects/${project.id}`, { checkCommand: null });
+  });
+
+  test("one consent can update both commands, including a no-op, at the captured revision", async () => {
+    await call("PATCH", `/api/projects/${project.id}`, { setupCommand: "bun install" });
+    await say(
+      propose({
+        summary: "Keep setup and change checks",
+        items: [
+          {
+            op: "set_project_commands",
+            ref: "keep",
+            project: project.id,
+            setupCommand: "bun install",
+          },
+          {
+            op: "set_project_commands",
+            ref: "checks",
+            project: project.id,
+            checkCommand: "bun test",
+          },
+          {
+            op: "set_project_commands",
+            ref: "setup",
+            project: project.id,
+            setupCommand: "bun install --frozen-lockfile",
+          },
+        ],
+      }),
+    );
+    const outcome = await answer(await pendingProposal(), { decision: "apply" });
+    expect(outcome.proposal.results?.map((result) => result.status)).toEqual([
+      "updated",
+      "updated",
+      "updated",
+    ]);
+    expect(
+      (await call<Project[]>("GET", "/api/projects")).find((entry) => entry.id === project.id),
+    ).toMatchObject({
+      setupCommand: "bun install --frozen-lockfile",
+      checkCommand: "bun test",
+    });
+    await call("PATCH", `/api/projects/${project.id}`, { setupCommand: null, checkCommand: null });
+  });
+
+  test("setup snapshots expose the running turn and page older history", async () => {
+    await say("reply: Begin", "delay: 200", "reply: End");
+    expect((await view()).turn?.status).toBe("running");
+    await agentSaid((text) => text === "End");
+    await eventually(async () => ((await view()).turn?.status === "completed" ? true : undefined));
+    const newest = await call<SetupView>("GET", "/api/setup?limit=1");
+    expect(newest.hasMore).toBe(true);
+    expect(newest.items).toHaveLength(1);
+    const before = newest.items[0]?.seq;
+    const older = await call<SetupView>("GET", `/api/setup?before=${before}&limit=1`);
+    expect(older.items[0]?.seq).toBeLessThan(before ?? 0);
+    expect(older.session?.id).toBe(newest.session?.id);
+  });
+
   /** Everything the chat could create, counted. */
   async function snapshot() {
     const [projects, agents, tasks, rooms, connections] = await Promise.all([
@@ -1352,8 +1466,18 @@ describe("without flows or engines", () => {
     expect(((await res.json()) as { error: string }).error).toBe(
       "Only Missing fake can run the setup chat (with its own tools turned off), and it is not installed.",
     );
-    expect(await call<SetupView>("GET", "/api/setup")).toEqual({ session: null, items: [] });
-    expect(await call<SetupView>("POST", "/api/setup/reset")).toEqual({ session: null, items: [] });
+    expect(await call<SetupView>("GET", "/api/setup")).toEqual({
+      session: null,
+      items: [],
+      hasMore: false,
+      turn: null,
+    });
+    expect(await call<SetupView>("POST", "/api/setup/reset")).toEqual({
+      session: null,
+      items: [],
+      hasMore: false,
+      turn: null,
+    });
   });
 
   test("list_engines says what state an engine is in, never its own error output", async () => {

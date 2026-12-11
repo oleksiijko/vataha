@@ -943,7 +943,10 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
       await page.keyboard.press("Escape");
 
       await page.request.delete(`/api/tasks/${task.id}`, auth);
-      await page.request.delete(`/api/agents/${agent.id}`, auth);
+      await page.request.delete(`/api/agents/${agent.id}`, {
+        ...auth,
+        data: { expectedRevision: agent.revision },
+      });
       await page.request.delete(`/api/projects/${project.id}`, auth);
     } finally {
       rmSync(folder, { recursive: true, force: true });

@@ -1651,13 +1651,19 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
 
     list(query) {
       const before = query.before ? getFlowRun(db, query.before) : null;
-      if (query.before && (!before || (query.flowId && before.flowId !== query.flowId))) {
+      if (
+        query.before &&
+        (!before ||
+          (query.flowId && before.flowId !== query.flowId) ||
+          (query.taskId && before.taskId !== query.taskId))
+      ) {
         throw badRequest("That run is not a cursor for this history. Load the runs again.");
       }
       const rows = db
-        .query<FlowRunRow, [string | null, number, string, number]>(
+        .query<FlowRunRow, [string | null, number, string, number, string | null]>(
           `SELECT * FROM flow_runs WHERE (?1 IS NULL OR flow_id = ?1)
          AND (created_at < ?2 OR (created_at = ?2 AND id < ?3))
+         AND (?5 IS NULL OR task_id = ?5)
          ORDER BY created_at DESC, id DESC LIMIT ?4`,
         )
         .all(
@@ -1665,6 +1671,7 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
           before?.createdAt ?? Number.MAX_SAFE_INTEGER,
           before?.id ?? "",
           query.limit + 1,
+          query.taskId ?? null,
         );
       const runs = rows.slice(0, query.limit).map(flowRunFromRow);
       return { runs, before: rows.length > query.limit ? (runs.at(-1)?.id ?? null) : null };

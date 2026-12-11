@@ -12,6 +12,7 @@ import {
 import { findHiddenChar, hiddenCharMessage } from "@shared/hidden-chars";
 import { randomHex } from "@shared/ids";
 import { ROOM_DIGEST_MAX_BYTES, ROOM_DIGEST_MAX_MESSAGES } from "@shared/limits";
+import { revisionInputSchema } from "@shared/revision";
 import { z } from "zod";
 import type { Db } from "../db/db";
 import { getAgent, getTask, listTurns } from "../db/rows";
@@ -108,7 +109,7 @@ export function crewTools(deps: CrewToolDeps): McpTool[] {
     defineTool({
       name: "room_post",
       description:
-        "Post a message to your room, where your teammates and the user read it. Put the handles of the teammates who must act on it in `to` — that wakes them. A message that names nobody wakes nobody. Use it to share a result, hand over work or ask a teammate something.",
+        "Post a message to your room, where your teammates and the user read it. Put the handles of the teammates who must act on it in `to` — that wakes them. A message that names nobody wakes nobody. Read room_members first and send its revision as expectedRevision. Use it to share a result, hand over work or ask a teammate something.",
       input: roomPostInputSchema,
       listed: inRoom,
       run(input, ctx) {
@@ -127,12 +128,17 @@ export function crewTools(deps: CrewToolDeps): McpTool[] {
           return member;
         });
         if (room.paused) {
-          rooms.post(room.id, postInput(task, input.text, named, ctx.session.id));
+          rooms.post(
+            room.id,
+            postInput(task, input.text, named, ctx.session.id),
+            input.expectedRevision,
+          );
           return `Posted. The room is paused (${room.pauseReason ?? "by the user"}), so nobody was woken. Carry on with your task.`;
         }
         const { wakes } = rooms.postAndWake(
           room.id,
           postInput(task, input.text, named, ctx.session.id),
+          input.expectedRevision,
         );
         if (named.length === 0) return "Posted. Nobody was named, so nobody was woken.";
         return wakeReply(named, wakes, rooms.get(room.id).paused);
@@ -141,16 +147,21 @@ export function crewTools(deps: CrewToolDeps): McpTool[] {
     defineTool({
       name: "room_read",
       description:
-        "Read the unread messages in your room, oldest first. Call it when you start, when you are blocked, and before you finish.",
-      input: noInput,
+        "Read the unread messages in your room, oldest first. Call it when you start, when you are blocked, and before you finish. Read room_members first and send its revision as expectedRevision.",
+      input: revisionInputSchema,
       listed: inRoom,
-      run(_input, ctx) {
+      run(input, ctx) {
         const task = requireTask(ctx.task);
         const room = requireRoom(task);
-        const fitted = rooms.readWithin(room.id, task.id, {
-          messages: ROOM_DIGEST_MAX_MESSAGES,
-          bytes: ROOM_DIGEST_MAX_BYTES,
-        });
+        const fitted = rooms.readWithin(
+          room.id,
+          task.id,
+          {
+            messages: ROOM_DIGEST_MAX_MESSAGES,
+            bytes: ROOM_DIGEST_MAX_BYTES,
+          },
+          input.expectedRevision,
+        );
         return composeReadResult({ roomName: room.name, fitted, nonce: randomHex(4) });
       },
     }),
@@ -176,7 +187,13 @@ export function crewTools(deps: CrewToolDeps): McpTool[] {
           };
         });
         return JSON.stringify(
-          { room: room.name, paused: room.paused, pauseReason: room.pauseReason, members },
+          {
+            room: room.name,
+            revision: room.revision,
+            paused: room.paused,
+            pauseReason: room.pauseReason,
+            members,
+          },
           null,
           2,
         );

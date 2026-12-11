@@ -18,6 +18,8 @@ test("killing the Playwright runner releases every core port and its fake engine
       "-c",
       "e2e/lifetime.config.ts",
       "--workers=1",
+      "--output",
+      join(root, "results"),
     ],
     {
       env: { ...process.env, VATAHA_E2E_DATA_DIR: root, VATAHA_E2E_PORT: String(port) },
@@ -42,7 +44,7 @@ test("killing the Playwright runner releases every core port and its fake engine
     const { enginePid, ports } = z
       .object({
         enginePid: z.number().int().min(2),
-        ports: z.array(z.number().int().min(1).max(65535)).min(1),
+        ports: z.array(z.number().int().min(1024).max(65535)).min(1),
       })
       .parse(JSON.parse(readFileSync(ready, "utf8")));
     expect(isProcessRunning(enginePid)).toBe(true);

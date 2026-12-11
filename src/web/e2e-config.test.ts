@@ -30,6 +30,10 @@ test("each real-core group has its own core and never waits on another project",
     ["core-advisor", "http://127.0.0.1:5600", join(root, "advisor")],
     ["core-git", "http://127.0.0.1:5700", join(root, "git")],
     ["core-assembly", "http://127.0.0.1:5800", join(root, "assembly")],
+    ["core-home", "http://127.0.0.1:5900", join(root, "home")],
+    ["core-home-no-engine", "http://127.0.0.1:6000", join(root, "home-no-engine")],
+    ["core-floor", "http://127.0.0.1:6100", join(root, "floor")],
+    ["core-history", "http://127.0.0.1:6200", join(root, "history")],
   ]);
   // The injected-state specs leave out every real-core test; each group takes only its own.
   const injected = projects[0];
@@ -37,26 +41,27 @@ test("each real-core group has its own core and never waits on another project",
   expect(projects.filter((project) => String(project.grep) === "/@core/").length).toBe(3);
 
   const servers = [config.webServer ?? []].flat();
+  expect(
+    servers.every((server) => server.command.includes("--preload ./e2e/parent-lifetime.ts")),
+  ).toBe(true);
   const cores = servers.filter((server) => server.url?.endsWith("/api/health"));
   expect(cores.map((server) => [server.url, server.env?.VATAHA_DATA_DIR])).toEqual(
     projects.map((project) => [`${project.use?.baseURL}/api/health`, project.metadata?.dataDir]),
   );
   // Every core stays off the user's GitHub CLI; only the git specs exercise the fake API.
-  const github = "http://127.0.0.1:5900";
+  const github = "http://127.0.0.1:6300";
   expect(servers.find((server) => !cores.includes(server))?.url).toBe(`${github}/__control/health`);
-  expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual([
-    github,
-    github,
-    github,
-    github,
-    github,
-    github,
-    github,
-    github,
-    github,
-    github,
-  ]);
+  expect(cores.map((server) => server.env?.VATAHA_GITHUB_API_URL ?? null)).toEqual(
+    cores.map(() => github),
+  );
   expect(projects.find((project) => project.name === "core-git")?.metadata?.githubUrl).toBe(github);
+  const homeServers = cores.filter((server) => server.command.includes("e2e/home-server.ts"));
+  expect(homeServers).toHaveLength(2);
+  expect(homeServers.map((server) => server.env?.VATAHA_HOME_NO_ENGINE ?? null)).toEqual([
+    null,
+    "1",
+  ]);
+  expect(cores.every((server) => server.env?.VATAHA_FAKE_ENGINE === "1")).toBe(true);
 });
 
 test("e2e group ports skip Chromium's refused SIP ports", () => {

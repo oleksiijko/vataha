@@ -86,6 +86,7 @@ beforeAll(() => {
     "agents",
     agentToRow({
       id: agentId,
+      revision: 0,
       name: "Builder",
       engineId: "fake",
       model: null,
@@ -106,6 +107,9 @@ afterAll(() => {
 function task(over: Partial<Task>): Task {
   return {
     id: newId(),
+    revision: 0,
+    activityAt: T,
+    readState: { outputSeq: 0, seenSeq: 0, revision: 0 },
     kind: "single",
     parentTaskId: null,
     projectId,

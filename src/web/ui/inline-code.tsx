@@ -49,7 +49,26 @@ function closingRun(text: string, from: number, length: number): number {
  * notices). With `copy`, each span is a command the user may run, so it gets a copy button
  * and, when cut off, its whole text on hover.
  */
-export function InlineCode({ text, copy = false }: { text: string; copy?: boolean }) {
+export function InlineCode({
+  text,
+  copy = false,
+  literal = false,
+}: {
+  text: string;
+  copy?: boolean;
+  /** Executable values are data, never Markdown. Keep every character visible. */
+  literal?: boolean;
+}) {
+  if (literal) {
+    return (
+      <span className="inline-flex max-w-full items-start align-middle">
+        <code className="min-w-0 rounded-sm bg-surface-2 px-1 font-mono text-mono whitespace-pre-wrap break-all">
+          {text}
+        </code>
+        {copy && <CopyButton text={text} label="Copy command" className="size-6 shrink-0" />}
+      </span>
+    );
+  }
   return codeSpans(text).map((part, index) => {
     if (index % 2 === 0) return part;
     if (!copy) {

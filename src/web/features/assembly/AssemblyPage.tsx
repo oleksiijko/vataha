@@ -35,7 +35,7 @@ import { LANDING_STATUS, readyToFinish } from "./model";
 import { PartsList } from "./PartsList";
 import { type PartActions, usePartActions } from "./part-actions";
 
-export function AssemblyPage({ task }: { task: Task }) {
+export function AssemblyPage({ task, onClose }: { task: Task; onClose?: () => void }) {
   const query = useAssembly(task.id);
   const assembly = query.data;
   const partActions = usePartActions(task.id);
@@ -82,6 +82,7 @@ export function AssemblyPage({ task }: { task: Task }) {
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <TaskHeader
         task={task}
+        onBack={onClose}
         agent={null}
         project={project}
         actions={actions}

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { newId } from "@shared/ids";
 import { sessionPromptSchema } from "@shared/session-prompt";
 import { makeTempDir } from "../testing";
 import {
@@ -12,6 +13,7 @@ import {
   resolveDataDir,
   transaction,
 } from "./db";
+import { getTask, insertRow, itemToRow } from "./rows";
 
 const dirs: string[] = [];
 const dbs: Db[] = [];
@@ -213,6 +215,69 @@ describe("migrations", () => {
     ]);
     expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
   });
+  test.each([false, true])(
+    "095–097 initialize old conversations and sanitize triage (later migrations applied: %s)",
+    (laterMigrationsApplied) => {
+      const before = join(tempDir(), "migrations");
+      mkdirSync(before);
+      for (const { name } of readMigrations(MIGRATIONS_DIR).filter(
+        (migration) => migration.id < 95 || (laterMigrationsApplied && migration.id > 97),
+      )) {
+        copyFileSync(join(MIGRATIONS_DIR, name), join(before, name));
+      }
+      const db = open(tempDir(), before);
+      // This fixture must use the old schema even as the current seeders gain columns.
+      const projectId = newId();
+      const taskId = newId();
+      const sessionId = newId();
+      insertRow(db, "projects", { id: projectId, name: "Legacy", path: tempDir(), created_at: 1 });
+      insertRow(db, "tasks", {
+        id: taskId,
+        project_id: projectId,
+        kind: "single",
+        title: "Legacy conversation",
+        prompt: "Review",
+        status: "needs_you",
+        attention: JSON.stringify({ kind: "failed", detail: "arbitrary-secret-in-an-old-error" }),
+        position: 1,
+        isolation: "none",
+        created_at: 1,
+        updated_at: 1,
+      });
+      insertRow(db, "sessions", {
+        id: sessionId,
+        task_id: taskId,
+        kind: "task",
+        engine_id: "fake",
+        cwd: tempDir(),
+        mcp_key: newId(),
+        created_at: 1,
+      });
+      insertRow(
+        db,
+        "items",
+        itemToRow({
+          id: newId(),
+          sessionId,
+          turnId: null,
+          kind: "agent_message",
+          seq: 42,
+          text: "Old output",
+          createdAt: 2,
+          updatedAt: 2,
+        }),
+      );
+      migrate(db, MIGRATIONS_DIR);
+      const saved = getTask(db, taskId);
+      expect(saved?.readState).toEqual({ outputSeq: 42, seenSeq: 42, revision: 0 });
+      expect(saved?.attention).toEqual({
+        kind: "failed",
+        detail: "The earlier turn failed. Open the task for details, then retry.",
+      });
+      expect(saved?.updatedAt).toBe(1);
+      expect(migrate(db)).toEqual([]);
+    },
+  );
 
   test("reopening applies nothing new", () => {
     const dir = tempDir();

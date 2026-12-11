@@ -18,7 +18,7 @@ bun test src/core/assembly src/core/sessions/session-manager.test.ts src/core/ad
 The real-core browser scenario is `e2e/assembly.core.spec.ts`. Run it after
 `bun run build` with `VATAHA_E2E_PORT=4841 bunx playwright test
 --project=core-assembly`. The full suite uses the same base port and separate
-cores per group; the assembly core uses 5641 and the fake GitHub uses 5741.
+cores per group; the assembly core uses 5741 and the fake GitHub uses 6241.
 The port allocator skips Chromium's refused 5060 and 5061 ports. Every test
 core uses the fake GitHub instead of the user's GitHub CLI, and Playwright
 also excludes global/system git configuration.
@@ -256,3 +256,11 @@ base consent, frozen Finish and delivery-only choices. Driver names `set`,
 ensures new contract/overlap context remains pending. Migration 083 preserves
 ordinary questions while marking dispatch-owned questions. Browser regressions
 cover Finish, Adopt and delivery reviews in both themes at 1440 and 390 px.
+
+## Main merge regressions
+
+History restore covers an archived assembly family with both a retained and a
+missing integration folder. The integration folder remains detached at the verified
+tip, parts retain unsaved files, and changed HEAD, missing branch and another part's
+Git pointer all refuse without restoring the family. The existing ownership helper
+serves ordinary and integration worktrees; migration numbers stay unchanged.

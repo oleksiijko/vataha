@@ -1,11 +1,19 @@
 import type { BusEventFrame, Item, ItemsPage } from "@shared/contracts";
-import { type QueryKey, replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type QueryKey,
+  replaceEqualDeep,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readAgain } from "./data";
 import { subscribe, watch } from "./live";
 
 /** A session's items as loaded so far: ascending by seq; `hasMore` means older pages exist. */
 export type ItemsView = { items: Item[]; hasMore: boolean };
+
+const SEARCH_REFRESH_MS = 200;
 
 const bySeq = (a: Item, b: Item) => a.seq - b.seq || a.createdAt - b.createdAt;
 
@@ -94,17 +102,31 @@ export function useSessionItems({
   enabled = true,
 }: SessionItemsOptions) {
   const queryClient = useQueryClient();
+  const key = hashKey(queryKey);
+  // Live cache writes clear Query's error and count as data updates. Only an HTTP
+  // response can establish that this mount has caught up with the conversation.
+  const [tailFetch, setTailFetch] = useState<{ key: string; loaded: boolean; error: unknown }>();
   const query = useQuery({
     queryKey,
     enabled,
     // Items already share by id. Query's positional sharing clones shifted rows on prepend.
     structuralSharing: false,
     queryFn: async ({ signal }) => {
-      const page = await fetchPage(undefined, signal);
-      // The cache as it is now: frames folded in while the page loaded must stay.
-      return mergeNewestPage(queryClient.getQueryData<ItemsView>(queryKey), page);
+      setTailFetch({ key, loaded: false, error: null });
+      try {
+        const page = await fetchPage(undefined, signal);
+        signal.throwIfAborted();
+        setTailFetch({ key, loaded: true, error: null });
+        // The cache as it is now: frames folded in while the page loaded must stay.
+        return mergeNewestPage(queryClient.getQueryData<ItemsView>(queryKey), page);
+      } catch (error) {
+        if (!signal.aborted) setTailFetch({ key, loaded: false, error });
+        throw error;
+      }
     },
     placeholderData: (previous) => previous,
+    // A closed chat watches no session; even a cached empty chat may now have requests.
+    refetchOnMount: "always",
   });
 
   const view = query.isPlaceholderData ? undefined : query.data;
@@ -124,6 +146,7 @@ export function useSessionItems({
     // Items written between the page fetch and the watch never arrive as frames: fetch the
     // newest page once more now that they flow.
     void readAgain(queryClient, { queryKey: keyRef.current, exact: true });
+    let searchRefresh: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = subscribe((frame) => {
       const sessionId =
         frame.t === "item.upsert"
@@ -132,12 +155,26 @@ export function useSessionItems({
             ? frame.sessionId
             : null;
       if (!sessionId || !ids.has(sessionId)) return;
+      const [kind, owner, taskId] = keyRef.current;
+      if (kind === "items" && owner === "task" && !searchRefresh) {
+        // Coalesce streamed deltas without postponing refresh until the stream stops.
+        searchRefresh = setTimeout(() => {
+          searchRefresh = undefined;
+          void readAgain(queryClient, {
+            predicate: (query) =>
+              (query.queryKey[0] === "task-search" ||
+                query.queryKey[0] === "task-search-context") &&
+              query.queryKey[1] === taskId,
+          });
+        }, SEARCH_REFRESH_MS);
+      }
       queryClient.setQueryData<ItemsView>(keyRef.current, (current) =>
         current ? foldItemFrame(current, frame) : current,
       );
     });
     return () => {
       unsubscribe();
+      clearTimeout(searchRefresh);
       for (const stop of unwatch) stop();
     };
   }, [enabled, watchedKey, queryClient]);
@@ -184,7 +221,9 @@ export function useSessionItems({
     isPlaceholder: query.isPlaceholderData,
     /** True only on a first load with nothing to show. */
     isLoading: query.isLoading,
-    error: query.error,
+    /** The current mount has successfully fetched its tail, including changes made away. */
+    hasLoaded: tailFetch?.key === key && tailFetch.loaded && !query.isFetching,
+    error: (tailFetch?.key === key ? tailFetch.error : null) ?? query.error,
     loadOlder,
     loadingOlder,
     olderError,

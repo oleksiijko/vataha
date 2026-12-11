@@ -137,7 +137,7 @@ export const needsYouEdge =
 type LiveLineProps = {
   /** The task's `activity`. */
   text: string | null;
-  /** When the core last reported anything for this task (e.g. `task.updatedAt`). */
+  /** When the core last reported anything for this task (e.g. `task.activityAt`). */
   lastEventAt: number;
   className?: string;
 };

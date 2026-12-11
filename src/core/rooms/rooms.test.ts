@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { transaction } from "../db/db";
 import { getTask } from "../db/rows";
 import { HttpError } from "../http/server";
 import {
@@ -234,4 +235,31 @@ describe("unread", () => {
     const room = rooms.create("Team");
     expect(status(() => rooms.read(room.id, a.id))).toBe(403);
   });
+});
+
+test("review 10: room revisions cover membership, read marks, fields and cascade deletion atomically", () => {
+  const member = kit.task("Revision member");
+  const room = rooms.create("Revision room");
+  expect(room.revision).toBe(1);
+  rooms.join(room.id, member.id, "Member");
+  expect(rooms.get(room.id).revision).toBe(2);
+  rooms.postFromUser(room.id, "Read this");
+  rooms.read(room.id, member.id);
+  expect(rooms.get(room.id).revision).toBe(3);
+  rooms.pause(room.id, "Review pause", "user");
+  expect(rooms.get(room.id).revision).toBe(4);
+  rooms.resume(room.id);
+  expect(rooms.get(room.id).revision).toBe(5);
+  expect(() =>
+    transaction(kit.db, () => {
+      kit.db.query("UPDATE rooms SET name = 'Rolled back' WHERE id = ?1").run(room.id);
+      expect(rooms.get(room.id).revision).toBe(6);
+      throw new Error("rollback proof");
+    }),
+  ).toThrow("rollback proof");
+  expect(rooms.get(room.id)).toMatchObject({ name: "Revision room", revision: 5 });
+  kit.db.query("UPDATE room_members SET handle = 'Renamed' WHERE task_id = ?1").run(member.id);
+  expect(rooms.get(room.id).revision).toBe(6);
+  kit.db.query("DELETE FROM tasks WHERE id = ?1").run(member.id);
+  expect(rooms.get(room.id)).toMatchObject({ revision: 7, members: [] });
 });

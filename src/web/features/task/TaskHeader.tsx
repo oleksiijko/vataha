@@ -7,6 +7,7 @@ import {
   GitBranchIcon,
   PanelRightIcon,
   PlayIcon,
+  SearchIcon,
   SquareIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -57,6 +58,8 @@ type TaskHeaderProps = {
   menuItems?: ReactNode;
   menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   showInspector?: boolean;
+  onBack?: () => void;
+  onSearch?: () => void;
 };
 
 /** Back, the title (click to rename), what state the task is in, its one action, a menu. */
@@ -72,8 +75,11 @@ export function TaskHeader({
   menuItems,
   menuTriggerRef,
   showInspector = true,
+  onBack,
+  onSearch,
 }: TaskHeaderProps) {
   const navigate = useNavigate();
+  const findAfterMenu = useRef(false);
   const archived = task.archivedAt !== null;
   const [splitting, setSplitting] = useState(false);
   const ownMenuTrigger = useRef<HTMLButtonElement>(null);
@@ -85,6 +91,10 @@ export function TaskHeader({
       <IconButton
         label="Back"
         onClick={() => {
+          if (onBack) {
+            onBack();
+            return;
+          }
           // Opened from a link or a fresh tab there is no page to go back to.
           const index: unknown = window.history.state?.idx;
           if (typeof index === "number" && index > 0) navigate(-1);
@@ -135,11 +145,30 @@ export function TaskHeader({
           </TooltipTrigger>
           <TooltipContent>More actions</TooltipContent>
         </Tooltip>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent
+          align="end"
+          onCloseAutoFocus={(event) => {
+            if (!findAfterMenu.current) return;
+            event.preventDefault();
+            findAfterMenu.current = false;
+            onSearch?.();
+          }}
+        >
           {menuItems}
           {!archived && task.kind === "single" && (
             <DropdownMenuItem onSelect={() => setSplitting(true)}>
               Split into parts…
+            </DropdownMenuItem>
+          )}
+          {onSearch && (
+            <DropdownMenuItem
+              onSelect={() => {
+                findAfterMenu.current = true;
+              }}
+            >
+              <SearchIcon />
+              Find in conversation{" "}
+              <span className="ml-auto text-meta text-muted-foreground">{MOD}F</span>
             </DropdownMenuItem>
           )}
           {canStop && (

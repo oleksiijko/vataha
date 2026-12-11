@@ -820,7 +820,16 @@ describe("the flow runner", () => {
   // ─── Review findings ──────────────────────────────────────────────────────────────────
 
   test("a judge's letter means the contender it was shown under, even when another is busy", async () => {
-    const judge = await f.newAgent();
+    const judge = await api.post<Agent>(
+      "/api/agents",
+      {
+        name: "Judge",
+        engineId: "fake",
+        autonomy: "ask",
+        instructions: "permission-run: judge-ready",
+      },
+      201,
+    );
     const repo = await makeRepo();
     const project = await f.newProject(repo);
     const run = await f.start(
@@ -830,14 +839,17 @@ describe("the flow runner", () => {
           name: "Race",
           position: at(),
           type: "race",
-          instructions: `delay: 3000\n${finish({ summary: "My version", next: "A" })}`,
+          instructions: finish({ summary: "My version", next: "A" }),
           contenders: [{ agentId: ann.id }, { agentId: bob.id }],
           judge: { agentId: judge.id },
         },
       ]),
       project,
     );
-    const judging = await f.until(run.id, (v) => !!v.run.state.active[0]?.race?.judgeTaskId);
+    const judging = await f.until(run.id, (v) => {
+      const id = v.run.state.active[0]?.race?.judgeTaskId;
+      return !!id && f.task(id).attention?.kind === "permission";
+    });
     const [one = "", two = ""] = judging.run.state.active[0]?.race?.contenders ?? [];
     expect(judging.run.state.active[0]?.race?.shown).toEqual([
       { letter: "A", taskId: one },
@@ -847,8 +859,17 @@ describe("the flow runner", () => {
     const sha1 = await commitAll(f.task(one).worktreePath ?? "", "contender one");
     writeFiles(f.task(two).worktreePath ?? "", { "two.txt": "2\n" });
     await commitAll(f.task(two).worktreePath ?? "", "contender two");
-    // Contender one works again while the judge decides: "A" still means contender one.
-    await api.post(`/api/tasks/${one}/send`, { text: "delay: 5000" });
+    // Hold the contender in a real turn until completion cancels it. The judge cannot
+    // decide before both commits and this busy state, regardless of machine speed.
+    await api.post(`/api/tasks/${one}/send`, {
+      text: 'mcp:ask_user {"question":"Keep the contender busy"}',
+    });
+    await f.until(run.id, () => f.task(one).attention?.kind === "question");
+    const judgeId = judging.run.state.active[0]?.race?.judgeTaskId ?? "";
+    const items = await api.get<ItemsPage>(`/api/tasks/${judgeId}/items`);
+    const permission = items.items.find((item) => item.kind === "permission");
+    if (permission?.kind !== "permission") throw new Error("The judge did not ask permission");
+    await api.post(`/api/permissions/${permission.requestId}/answer`, { optionId: "allow-once" });
     const card = f.task(run.taskId);
     await f.status(run.id, "completed");
     expect((await gitOk(repo, ["rev-parse", `refs/heads/${card.branch}`])).trim()).toBe(sha1);
@@ -1280,35 +1301,15 @@ describe("the flow runner", () => {
     });
   });
 
-  // Last: every run the tests above left behind either ended, waits for the user, or has
-  // something in progress. A run "running" with nothing working could never move again.
-  test("guard: no run is left running with nothing in progress", async () => {
-    const inProgress = (run: FlowRun) =>
-      run.state.active.some(
-        (a) =>
-          a.command !== undefined ||
-          a.preparing === true ||
-          a.taskIds.some((id) => {
-            const task = getTask(core.db, id);
-            return (
-              task?.status === "working" ||
-              task?.status === "todo" ||
-              (task?.status === "needs_you" &&
-                (task.attention?.kind === "permission" || task.attention?.kind === "question"))
-            );
-          }),
-      );
-    const stuck = () =>
-      core.db
-        .query<{ id: string }, []>("SELECT id FROM flow_runs WHERE status = 'running'")
-        .all()
-        .flatMap(({ id }) => {
-          const run = getFlowRun(core.db, id);
-          return run && !inProgress(run) ? [id] : [];
-        });
-    // A run whose block just ended may need a moment to save what comes next.
-    for (let i = 0; i < 100 && stuck().length > 0; i++) await Bun.sleep(50);
-    expect(stuck()).toEqual([]);
+  // Every scenario above awaits completion, a blocked run, a user decision or Stop.
+  // A leftover run is a failure of that scenario, not something a five-second grace
+  // period can validate. Include its state so this guard cannot mask it with a timeout.
+  test("guard: no run is left running with nothing in progress", () => {
+    const running = core.db
+      .query<{ id: string }, []>("SELECT id FROM flow_runs WHERE status = 'running'")
+      .all()
+      .map(({ id }) => getFlowRun(core.db, id));
+    expect(running).toEqual([]);
   });
 });
 

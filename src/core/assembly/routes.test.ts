@@ -520,7 +520,10 @@ test("a part refuses an agent changed to read-only after assembly creation", asy
     201,
   );
   const assembly = await h.create({ parts: [{ ref: "a", agentId: agent.id, prompt: "A" }] });
-  await h.call("PATCH", `/api/agents/${agent.id}`, { autonomy: "ask" });
+  await h.call("PATCH", `/api/agents/${agent.id}`, {
+    autonomy: "ask",
+    expectedRevision: agent.revision,
+  });
   const partId = assembly.parts[0]?.taskId ?? "";
   const result = await h.call<{ error: string }>("POST", `/api/tasks/${partId}/start`, {}, 409);
   expect(result.error).toContain("read-only");

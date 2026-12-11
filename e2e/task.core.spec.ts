@@ -290,7 +290,7 @@ test("a task whose agent was deleted chooses another one", async ({ page, reques
   });
   await api(request, "POST", `/api/tasks/${task.id}/start`);
   await waitForStatus(request, task.id, "review");
-  await api(request, "DELETE", `/api/agents/${gone.id}`);
+  await api(request, "DELETE", `/api/agents/${gone.id}`, { expectedRevision: gone.revision });
 
   await openApp(page, `/tasks/${task.id}`, { sample: false });
   await page.getByRole("combobox", { name: "Agent" }).click();
@@ -323,7 +323,7 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
   });
   await api(request, "POST", `/api/tasks/${task.id}/start`);
   await waitForStatus(request, task.id, "review");
-  await api(request, "DELETE", `/api/agents/${hal.id}`);
+  await api(request, "DELETE", `/api/agents/${hal.id}`, { expectedRevision: hal.revision });
 
   await openApp(page, `/tasks/${task.id}`, { sample: false });
   await expect(agentText(page, "Old agent answer.")).toHaveCount(1);
@@ -375,7 +375,7 @@ test("messages held by the old agent go to the new one with the next message", a
   await expect(chat(page).getByText("Held", { exact: true })).toBeVisible({ timeout: 20_000 });
   await waitForStatus(request, task.id, "review");
 
-  await api(request, "DELETE", `/api/agents/${ivy.id}`);
+  await api(request, "DELETE", `/api/agents/${ivy.id}`, { expectedRevision: ivy.revision });
   await page.getByRole("combobox", { name: "Agent" }).click();
   await page.getByRole("option", { name: agent.name }).click();
   await expect(page.getByRole("combobox", { name: "Agent" })).toHaveCount(0);
