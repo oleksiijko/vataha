@@ -4,13 +4,14 @@ import {
   serverFrameSchema,
   WS_UNAUTHORIZED,
 } from "@shared/contracts";
+import { newId } from "@shared/ids";
 import { useSyncExternalStore } from "react";
 import { getToken } from "./api";
 
 /** "unauthorized" is final: the token is missing or wrong, so reconnecting cannot help. */
 export type LiveStatus = "connecting" | "connected" | "reconnecting" | "unauthorized";
 
-type FrameListener = (frame: BusEventFrame) => void;
+type FrameListener = (frame: BusEventFrame, taskId?: string) => void;
 
 const RETRY_MIN_MS = 500;
 const RETRY_MAX_MS = 10_000;
@@ -19,6 +20,8 @@ const frameListeners = new Set<FrameListener>();
 const statusListeners = new Set<() => void>();
 /** Watched session ids with how many callers watch each. */
 const watched = new Map<string, number>();
+const watchedTasks = new Map<string, { watchId: string; listeners: Set<() => void> }>();
+const readyTasks = new Set<string>();
 
 let socket: WebSocket | null = null;
 let status: LiveStatus = "connecting";
@@ -66,6 +69,14 @@ function connect(): void {
       failures = 0;
       setStatus("connected");
       for (const sessionId of watched.keys()) send({ t: "watch", sessionId });
+      for (const [taskId, { watchId }] of watchedTasks) send({ t: "watch.task", taskId, watchId });
+      return;
+    }
+    if (frame.t === "task.watched") {
+      const watched = watchedTasks.get(frame.taskId);
+      if (watched?.watchId !== frame.watchId) return;
+      readyTasks.add(frame.taskId);
+      for (const ready of watched.listeners) ready();
       return;
     }
     if (frame.t === "error") {
@@ -74,7 +85,10 @@ function connect(): void {
     }
     for (const listener of frameListeners) {
       try {
-        listener(frame);
+        listener(
+          frame.t === "task.event" ? frame.event : frame,
+          frame.t === "task.event" ? frame.taskId : undefined,
+        );
       } catch (error) {
         console.error(`[live] a "${frame.t}" listener failed`, error);
       }
@@ -84,6 +98,7 @@ function connect(): void {
   ws.onclose = (event) => {
     if (socket !== ws) return;
     socket = null;
+    readyTasks.clear();
     if (event.code === WS_UNAUTHORIZED) {
       setStatus("unauthorized");
       return;
@@ -137,4 +152,22 @@ export function subscribeLiveStatus(listener: () => void): () => void {
 
 export function useLiveStatus(): LiveStatus {
   return useSyncExternalStore(subscribeLiveStatus, getLiveStatus);
+}
+
+/** Subscribe before reading the task's items; the acknowledgement closes the HTTP/watch gap. */
+export function watchTask(taskId: string, onReady: () => void): () => void {
+  let watched = watchedTasks.get(taskId);
+  if (!watched) {
+    watched = { watchId: newId(), listeners: new Set() };
+    watchedTasks.set(taskId, watched);
+    send({ t: "watch.task", taskId, watchId: watched.watchId });
+  }
+  watched.listeners.add(onReady);
+  if (readyTasks.has(taskId)) onReady();
+  return () => {
+    if (!watched.listeners.delete(onReady) || watched.listeners.size > 0) return;
+    watchedTasks.delete(taskId);
+    readyTasks.delete(taskId);
+    send({ t: "unwatch.task", taskId });
+  };
 }

@@ -21,6 +21,7 @@ import { api } from "@/lib/api";
 import { describeFailure } from "@/lib/failure";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
+import { Truncated } from "@/ui/layout";
 import { useAutoGrow } from "@/ui/textarea";
 
 const FIELD =
@@ -179,7 +180,7 @@ export function ReferenceField({
                 index === active && "bg-accent",
               )}
             >
-              {path}
+              <Truncated>{path}</Truncated>
             </button>
           ))}
         </div>

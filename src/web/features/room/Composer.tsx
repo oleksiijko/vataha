@@ -20,6 +20,7 @@ import { Hint } from "@/ui/help";
 import { IconButton } from "@/ui/icon-button";
 import { NameList } from "@/ui/identity";
 import { floatingSurface } from "@/ui/layer";
+import { Truncated } from "@/ui/layout";
 import { StatusGlyph } from "@/ui/status";
 import { MemberAvatar } from "./avatars";
 import type { Directory, MemberInfo } from "./members";
@@ -204,9 +205,9 @@ export function Composer({
                   >
                     <MemberAvatar member={option} size="sm" />
                     <span className="shrink-0 font-medium text-ui">@{option.handle}</span>
-                    <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">
+                    <Truncated className="min-w-0 flex-1 text-meta text-muted-foreground">
                       <NameList parts={[option.agent ? option.name : null, option.task?.title]} />
-                    </span>
+                    </Truncated>
                     {option.task && (
                       <span className="flex shrink-0 items-center gap-1 text-meta text-muted-foreground">
                         <StatusGlyph

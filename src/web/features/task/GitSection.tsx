@@ -68,6 +68,7 @@ export function GitSection({
   const [outcome, setOutcome] = useState("");
   // Whether a read came back: then no git state means no branch, not "not read yet".
   const [read, setRead] = useState(false);
+  const lastAutomaticRead = useRef<string | null>(null);
 
   const run = async (kind: "commit" | "push" | "refresh", call: () => Promise<Task>) => {
     if (busy) return;
@@ -109,11 +110,15 @@ export function GitSection({
     }
   };
 
-  // Read once on entry; task frames from this read must not trigger another read.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh reads the current task; only entry triggers this read
+  // Read on entry or changed files, deferring through an active write/read. Task frames
+  // from the refresh itself must not trigger another refresh.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh uses the current task; only a new fingerprint requests a read
   useEffect(() => {
+    const key = JSON.stringify([task.id, changesFingerprint]);
+    if (busy || lastAutomaticRead.current === key) return;
+    lastAutomaticRead.current = key;
     void refresh();
-  }, [task.id, changesFingerprint]);
+  }, [task.id, changesFingerprint, busy]);
 
   const line = gitStatusLine(task);
   const git = task.git;

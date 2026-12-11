@@ -56,7 +56,7 @@ export function Inspector({
 }: InspectorProps) {
   const [changesFingerprint, setChangesFingerprint] = useState("");
   const reviewed = useCallback((changes: Changes | null) => {
-    if (changes) setChangesFingerprint(changes.diff);
+    if (changes) setChangesFingerprint(JSON.stringify([changes.files, changes.diff]));
   }, []);
   return (
     <Tabs

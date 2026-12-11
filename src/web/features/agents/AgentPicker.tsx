@@ -9,6 +9,7 @@ import { FailureMessage } from "@/ui/failure";
 import { Field } from "@/ui/field";
 import { AgentAvatar } from "@/ui/identity";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { AgentEditor } from "./AgentEditor";
 import { AgentSummary } from "./AgentSummary";
@@ -80,9 +81,9 @@ export function AgentPicker({
             className="min-w-0 flex-1 justify-start"
           >
             {selected && <AgentAvatar name={selected.name} color={selected.color} size="sm" />}
-            <span className="truncate">
+            <Truncated>
               {selected?.name ?? (value ? "Agent unavailable" : "Choose an agent")}
-            </span>
+            </Truncated>
             <ChevronDown className="ml-auto" />
           </Button>
         </PopoverTrigger>
@@ -144,10 +145,10 @@ export function AgentPicker({
                   >
                     <AgentAvatar name={agent.name} color={agent.color} size="sm" />
                     <span className="grid min-w-0 gap-0.5">
-                      <span className="truncate font-medium text-ui">{agent.name}</span>
-                      <span className="truncate text-meta text-muted-foreground">
+                      <Truncated className="font-medium text-ui">{agent.name}</Truncated>
+                      <Truncated className="text-meta text-muted-foreground">
                         {engine?.label ?? agent.engineId} · {model}
-                      </span>
+                      </Truncated>
                       <span className="text-meta text-muted-foreground">
                         {agent.autonomy === "ask" ? "Asks first" : "Works freely"} ·{" "}
                         {READINESS[readiness.kind]}

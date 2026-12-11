@@ -223,6 +223,7 @@ export async function serveAssembly(page: Page, fixture = assemblyFixture()) {
     socket.onMessage((message) => {
       const frame = clientFrameSchema.parse(JSON.parse(String(message)));
       if (frame.t === "auth") socket.send(JSON.stringify({ t: "ready" }));
+      if (frame.t === "watch.task") socket.send(JSON.stringify({ ...frame, t: "task.watched" }));
     });
   });
   await page.route("**/api/state", (route) =>

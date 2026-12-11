@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { clientFrameSchema } from "../src/shared/contracts";
 import { shoot } from "./crew";
 import { openApp, SAMPLE } from "./support";
 import { baseTask, openTask } from "./task-fixtures";
@@ -43,7 +44,11 @@ test("Find refreshes cached results and context on reopen and item changes", asy
   let socket: import("@playwright/test").WebSocketRoute | undefined;
   await page.routeWebSocket("**/ws", (ws) => {
     socket = ws;
-    ws.onMessage(() => ws.send(JSON.stringify({ t: "ready" })));
+    ws.onMessage((message) => {
+      const frame = clientFrameSchema.parse(JSON.parse(String(message)));
+      if (frame.t === "auth") ws.send(JSON.stringify({ t: "ready" }));
+      if (frame.t === "watch.task") ws.send(JSON.stringify({ ...frame, t: "task.watched" }));
+    });
   });
   const item: import("../src/shared/contracts").Item = {
     id: "itm000000099",
@@ -84,7 +89,9 @@ test("Find refreshes cached results and context on reopen and item changes", asy
   item.text = "needle context updated live";
   item.updatedAt++;
   matches = [{ itemId: item.id, seq: 1, snippet: item.text }];
-  socket?.send(JSON.stringify({ t: "item.upsert", item }));
+  socket?.send(
+    JSON.stringify({ t: "task.event", taskId: task.id, event: { t: "item.upsert", item } }),
+  );
   await expect(page.locator('[data-search-target="true"]')).toContainText("updated live");
   await expect(page.getByTestId("search-snippet")).toContainText("updated live");
   await page.getByRole("button", { name: "Hide details" }).click();
@@ -92,7 +99,9 @@ test("Find refreshes cached results and context on reopen and item changes", asy
   item.text = "no longer matches";
   item.updatedAt++;
   matches = [];
-  socket?.send(JSON.stringify({ t: "item.upsert", item }));
+  socket?.send(
+    JSON.stringify({ t: "task.event", taskId: task.id, event: { t: "item.upsert", item } }),
+  );
   await expect(page.getByText("No matching messages", { exact: true })).toBeVisible();
 });
 

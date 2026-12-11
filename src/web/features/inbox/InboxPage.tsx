@@ -257,9 +257,8 @@ function pendingRequest(items: readonly Item[]) {
 /** A permission or question, answered here: the agent is blocked until then. */
 function RequestRow({ task }: { task: Task }) {
   const items = useSessionItems({
-    queryKey: ["items", "task", task.id],
+    taskId: task.id,
     fetchPage: (before, signal) => api.tasks.items(task.id, { before }, signal),
-    refetchWhileNoSession: task.status,
   });
   const found = pendingRequest(items.items);
   // The request and the task's status, as the core has them now.

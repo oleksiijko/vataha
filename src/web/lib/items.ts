@@ -1,19 +1,14 @@
 import type { BusEventFrame, Item, ItemsPage } from "@shared/contracts";
-import {
-  hashKey,
-  type QueryKey,
-  replaceEqualDeep,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { readAgain } from "./data";
-import { subscribe, watch } from "./live";
+import { subscribe, watchTask } from "./live";
 
 /** A session's items as loaded so far: ascending by seq; `hasMore` means older pages exist. */
 export type ItemsView = { items: Item[]; hasMore: boolean };
 
 const SEARCH_REFRESH_MS = 200;
+const TASK_WATCH_WAIT_MS = 2_000;
 
 const bySeq = (a: Item, b: Item) => a.seq - b.seq || a.createdAt - b.createdAt;
 
@@ -53,7 +48,9 @@ export function mergeNewestPage(current: ItemsView | undefined, page: ItemsPage)
   if (page.hasMore && oldestFetched > newestLoaded + 1) return page;
   return {
     items: upsertItems(current.items, keepStreamedText(current.items, page.items)),
-    hasMore: current.hasMore,
+    // A first page may arrive after live items. When it reaches their oldest boundary,
+    // its pagination flag is authoritative; otherwise retain the loaded history boundary.
+    hasMore: oldestFetched <= (current.items[0]?.seq ?? Infinity) ? page.hasMore : current.hasMore,
   };
 }
 
@@ -75,40 +72,44 @@ export function mergeOlderPage(current: ItemsView, page: ItemsPage): ItemsView {
 }
 
 type SessionItemsOptions = {
-  /** Cache key, e.g. `["items", "task", taskId]`. */
-  queryKey: QueryKey;
+  taskId: string;
   /** Loads the page before `before` (a seq), or the newest page. */
   fetchPage: (before: number | undefined, signal: AbortSignal) => Promise<ItemsPage>;
-  /** Sessions known up front (the setup chat). Sessions seen in loaded items are added. */
-  sessionIds?: readonly string[];
-  /**
-   * While no session is known yet (a task that has not started), a change of this value
-   * fetches the newest page again, e.g. the task's status.
-   */
-  refetchWhileNoSession?: unknown;
-  enabled?: boolean;
 };
 
-/**
- * Pages a session's items and keeps them current: watches each session over the live
- * socket and folds `item.upsert` / `item.delta` frames in. Switching to another key keeps
- * showing the previous items until the new ones arrive, so the screen never blanks.
- */
-export function useSessionItems({
-  queryKey,
-  fetchPage,
-  sessionIds = [],
-  refetchWhileNoSession,
-  enabled = true,
-}: SessionItemsOptions) {
+/** Pages task history while one task watch follows every current and future session. */
+export function useSessionItems({ taskId, fetchPage }: SessionItemsOptions) {
   const queryClient = useQueryClient();
-  const key = hashKey(queryKey);
+  const queryKey = ["items", "task", taskId] as const;
+  const key = taskId;
+  const keyRef = useRef(queryKey);
+  keyRef.current = queryKey;
+  const [watchedTask, setWatchedTask] = useState<string>();
+  useEffect(() => {
+    let released = false;
+    // HTTP remains usable when live is unavailable. A late acknowledgement then refreshes
+    // the snapshot once, closing the gap that the fallback could not cover.
+    const timer = setTimeout(() => {
+      released = true;
+      setWatchedTask(taskId);
+    }, TASK_WATCH_WAIT_MS);
+    const stop = watchTask(taskId, () => {
+      clearTimeout(timer);
+      if (released) void readAgain(queryClient, { queryKey: keyRef.current, exact: true });
+      released = true;
+      setWatchedTask(taskId);
+    });
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [taskId, queryClient]);
   // Live cache writes clear Query's error and count as data updates. Only an HTTP
   // response can establish that this mount has caught up with the conversation.
   const [tailFetch, setTailFetch] = useState<{ key: string; loaded: boolean; error: unknown }>();
   const query = useQuery({
     queryKey,
-    enabled,
+    enabled: watchedTask === taskId,
     // Items already share by id. Query's positional sharing clones shifted rows on prepend.
     structuralSharing: false,
     queryFn: async ({ signal }) => {
@@ -129,33 +130,17 @@ export function useSessionItems({
     refetchOnMount: "always",
   });
 
-  const view = query.isPlaceholderData ? undefined : query.data;
-  const watchedKey = useMemo(() => {
-    const ids = new Set(sessionIds);
-    for (const item of view?.items ?? []) ids.add(item.sessionId);
-    return [...ids].sort().join(",");
-  }, [sessionIds, view]);
-
-  // Watch every known session; fold its frames into this cache entry.
-  const keyRef = useRef(queryKey);
-  keyRef.current = queryKey;
   useEffect(() => {
-    if (!enabled || watchedKey === "") return;
-    const ids = new Set(watchedKey.split(","));
-    const unwatch = [...ids].map((sessionId) => watch(sessionId));
-    // Items written between the page fetch and the watch never arrive as frames: fetch the
-    // newest page once more now that they flow.
-    void readAgain(queryClient, { queryKey: keyRef.current, exact: true });
     let searchRefresh: ReturnType<typeof setTimeout> | undefined;
-    const unsubscribe = subscribe((frame) => {
+    const unsubscribe = subscribe((frame, ownerTaskId) => {
       const sessionId =
         frame.t === "item.upsert"
           ? frame.item.sessionId
           : frame.t === "item.delta"
             ? frame.sessionId
             : null;
-      if (!sessionId || !ids.has(sessionId)) return;
-      const [kind, owner, taskId] = keyRef.current;
+      if (!sessionId || ownerTaskId !== taskId) return;
+      const [kind, owner, searchTaskId] = keyRef.current;
       if (kind === "items" && owner === "task" && !searchRefresh) {
         // Coalesce streamed deltas without postponing refresh until the stream stops.
         searchRefresh = setTimeout(() => {
@@ -164,33 +149,19 @@ export function useSessionItems({
             predicate: (query) =>
               (query.queryKey[0] === "task-search" ||
                 query.queryKey[0] === "task-search-context") &&
-              query.queryKey[1] === taskId,
+              query.queryKey[1] === searchTaskId,
           });
         }, SEARCH_REFRESH_MS);
       }
       queryClient.setQueryData<ItemsView>(keyRef.current, (current) =>
-        current ? foldItemFrame(current, frame) : current,
+        foldItemFrame(current ?? { items: [], hasMore: false }, frame),
       );
     });
     return () => {
       unsubscribe();
       clearTimeout(searchRefresh);
-      for (const stop of unwatch) stop();
     };
-  }, [enabled, watchedKey, queryClient]);
-
-  // Before the first session exists there is nothing to watch; fetch again on change.
-  const noSession = watchedKey === "";
-  const firstRun = useRef(true);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refetchWhileNoSession is the trigger, read by no line inside
-  useEffect(() => {
-    if (firstRun.current) {
-      firstRun.current = false;
-      return;
-    }
-    if (noSession && enabled)
-      void readAgain(queryClient, { queryKey: keyRef.current, exact: true });
-  }, [refetchWhileNoSession, noSession, enabled, queryClient]);
+  }, [taskId, queryClient]);
 
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState<unknown>(null);
@@ -220,7 +191,7 @@ export function useSessionItems({
     /** True while the shown items are still the previous key's. */
     isPlaceholder: query.isPlaceholderData,
     /** True only on a first load with nothing to show. */
-    isLoading: query.isLoading,
+    isLoading: query.isLoading || watchedTask !== taskId,
     /** The current mount has successfully fetched its tail, including changes made away. */
     hasLoaded: tailFetch?.key === key && tailFetch.loaded && !query.isFetching,
     error: (tailFetch?.key === key ? tailFetch.error : null) ?? query.error,

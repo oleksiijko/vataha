@@ -44,7 +44,6 @@ export function TaskLaunchButton({ task, agent }: TaskLaunchProps) {
         variant="ghost"
         size="sm"
         aria-label="Launch settings"
-        title={description}
         className="h-7 min-w-0 max-w-full gap-1.5 px-1.5 text-meta text-muted-foreground"
         onClick={() => setOpen(true)}
       >

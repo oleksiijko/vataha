@@ -3163,3 +3163,22 @@ recovery preserves the journal rather than inventing fresh user consent.
   tracked count. `ahead` compares against origin's branch, or the pinned base when
   the branch has not been pushed. The Git service also refreshes on `turn.updated`
   completion, even when the task remains Working for a queued turn.
+
+## Integration polish entry points
+
+- `web/ui/inline-code.tsx` owns code-span parsing and rendering. Settings uses it
+  directly; the former `CommandText` wrapper is removed. `Truncated` also checks
+  vertical overflow for two-line titles. The Crew e2e command selects its files
+  through `playwright.config.ts`; its duplicate UI configuration is removed.
+- `watch.task` / `unwatch.task` subscribe to all sessions of a task, including
+  later replacement sessions. `task.watched` echoes the watch id only after the
+  subscription exists; `task.event` carries the task id and the original event.
+  `core/http/ws.ts` resolves session ownership through the core; `web/lib/live.ts`
+  shares watches and rejects stale acknowledgements. `useSessionItems` uses the
+  acknowledgement before its first read on Task, Inbox and the flow task sheet.
+  Live items arriving during that read survive the snapshot merge. After two
+  seconds without an acknowledgement HTTP remains available; a late acknowledgement
+  refreshes it. Reconnects continue to refresh through the store and renewed watch.
+- Codex's stdio launcher starts with `--env` before its variable mappings, so Bun
+  cannot consume the separator when the mapping list is empty. The same launcher
+  handles connections with or without variables.

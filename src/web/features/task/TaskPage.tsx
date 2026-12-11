@@ -33,7 +33,7 @@ import { useMarkTaskSeen } from "@/lib/task-read";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
 import { InlineCode } from "@/ui/inline-code";
-import { PageHeader } from "@/ui/layout";
+import { PageHeader, Truncated } from "@/ui/layout";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { statusLabel } from "@/ui/status";
@@ -142,25 +142,14 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
     [task.id],
   );
   const session = useSessionItems({
-    queryKey: ["items", "task", task.id],
+    taskId: task.id,
     fetchPage,
-    // Any write: the first turn starting is one (its activity clears).
-    refetchWhileNoSession: task.updatedAt,
   });
   const items = session.items;
   useMarkTaskSeen(
     task,
     !searchOpen && session.hasLoaded && !session.isPlaceholder && !session.error,
   );
-  // A turn may start in a session the chat does not watch yet (a new agent took over the
-  // task): fetch the newest page again when the task starts working.
-  const working = task.status === "working";
-  const wasWorking = useRef(working);
-  const refetchItems = session.refetch;
-  useEffect(() => {
-    if (working && !wasWorking.current) void refetchItems();
-    wasWorking.current = working;
-  }, [working, refetchItems]);
   // Rendering a page of older items can take a moment; it never blocks typing or scrolling.
   const shown = useDeferredValue(items);
   const attentionKind = task.attention?.kind ?? null;
@@ -453,9 +442,9 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
           {session.error && items.length > 0 && (
             <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
               <p role="alert" className="flex items-center gap-2 text-meta text-danger-foreground">
-                <span className="min-w-0 truncate">
+                <Truncated className="min-w-0">
                   Could not refresh the chat: {describeFailure(session.error).message}
-                </span>
+                </Truncated>
                 <Button variant="ghost" size="sm" onClick={() => void session.refetch()}>
                   Try again
                 </Button>

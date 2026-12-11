@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/ui/dialog";
 import { FailureMessage, toastFailure } from "@/ui/failure";
+import { Truncated } from "@/ui/layout";
 
 export type TaskCommand = "start" | "stop" | "resume" | "markDone" | "archive";
 
@@ -210,9 +211,9 @@ function LossList({
       <ul className="grid gap-0.5 rounded-md bg-surface-2 p-2">
         {shown.map((item) => (
           <li key={item.key} className="flex min-w-0 items-baseline gap-2">
-            <span className={mono ? "min-w-0 truncate font-mono text-mono" : "min-w-0 truncate"}>
+            <Truncated className={mono ? "min-w-0 font-mono text-mono" : "min-w-0"}>
               {item.label}
-            </span>
+            </Truncated>
             {item.note && (
               <span className="shrink-0 font-mono text-mono text-muted-foreground">
                 {item.note}

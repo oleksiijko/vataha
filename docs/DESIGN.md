@@ -1054,7 +1054,7 @@ Where the screen differs from the above, and why:
   when nothing was edited, and named with a Reload offer when something was.
   Remove is in the row menu as specified; the core decides whether the project
   can go, and its refusal shows under the button.
-- Core messages (hints, notices, problems) are rendered through `CommandText`,
+- Core messages (hints, notices, problems) are rendered through `InlineCode`,
   which shows each `` `command` `` as code with a copy button.
 - The off track of a switch has its own token, `--control-off`, at 3:1
   against every surface; `--border` was too faint for a control.
@@ -1261,3 +1261,16 @@ History views are exercised in both themes at 1440 × 900, 1024 × 700 and
   uncommitted/untracked counts in words. Without a remote branch, ahead is labelled
   "of base". Counts refresh on entry, when the displayed diff changes, and after
   every completed turn, including turns followed immediately by queued work.
+
+## As built — integration polish
+
+- Cut-off names, paths and titles use the shared `Truncated` tooltip, including
+  two-line mobile titles. Settings renders core command spans directly through
+  `InlineCode`, retaining copy controls and punctuation spacing.
+- Task chat subscribes before its initial history read, including before the first
+  Session exists. Reloading still preserves drafts and saved messages. Composer’s
+  Saved for later behavior supersedes the old “send when it starts” backlog item;
+  it does not reintroduce an automatic send.
+- Git refreshes when either the displayed file list or diff changes, including
+  binary-only changes. A refresh requested during another Git action runs after
+  that action settles. Entry refresh and explicit retry remain available.

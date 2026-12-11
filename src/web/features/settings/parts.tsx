@@ -1,6 +1,5 @@
 import type * as React from "react";
 import { cn } from "@/lib/utils";
-import { InlineCode } from "@/ui/inline-code";
 
 type SectionHeaderProps = {
   title: string;
@@ -66,15 +65,6 @@ export function SettingRow({ label, description, children, below, className }: S
 export function SettingGroup({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div className={cn("rounded-lg border border-border bg-surface px-4", className)} {...props} />
-  );
-}
-
-/** A core hint or notice: prose, with each `command` as code that can be copied. */
-export function CommandText({ text, className }: { text: string; className?: string }) {
-  return (
-    <p className={cn("min-w-0 break-words text-ui leading-6", className)}>
-      <InlineCode text={text} copy />
-    </p>
   );
 }
 

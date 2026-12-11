@@ -97,7 +97,9 @@ export const TaskCard = memo(function TaskCard({
     >
       <span className="flex min-w-0 items-start gap-2 pr-6">
         <StatusGlyph status={task.status} attention={task.attention} className="mt-0.5" />
-        <span className="line-clamp-2 min-w-0 font-medium text-ui break-words">{task.title}</span>
+        <Truncated className="line-clamp-2 min-w-0 whitespace-normal font-medium text-ui break-words">
+          {task.title}
+        </Truncated>
         <UnreadMarker unread={hasUnread(task)} />
       </span>
       {assembly ? (
@@ -367,7 +369,7 @@ function CardMeta({ task, agent }: { task: Task; agent: Agent | null }) {
           <Truncated className="min-w-0">{agent.name}</Truncated>
         </>
       ) : (
-        <span className="min-w-0 truncate">No agent</span>
+        <Truncated className="min-w-0">No agent</Truncated>
       )}
       {chip}
       <GitChip task={task} />

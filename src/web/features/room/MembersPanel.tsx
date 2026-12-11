@@ -188,8 +188,8 @@ function AddMember({ room }: { room: RoomWithMembers }) {
                   >
                     <StatusGlyph status={task.status} attention={task.attention} size={14} />
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate">{task.title}</span>
-                      <span className="truncate text-meta text-muted-foreground">
+                      <Truncated>{task.title}</Truncated>
+                      <Truncated className="text-meta text-muted-foreground">
                         {elsewhere ? (
                           <>
                             In <bdi>{roomName(task)}</bdi> · a task joins one room
@@ -197,7 +197,7 @@ function AddMember({ room }: { room: RoomWithMembers }) {
                         ) : (
                           agentName(task)
                         )}
-                      </span>
+                      </Truncated>
                     </span>
                   </CommandItem>
                 );

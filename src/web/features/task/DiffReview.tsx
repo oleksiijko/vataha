@@ -261,7 +261,9 @@ export function DiffReview({
           className="flex h-[calc(100dvh-2rem)] max-w-none flex-col gap-3 p-3 md:p-5"
           aria-describedby={undefined}
         >
-          <DialogTitle className="shrink-0 truncate pr-8">Changes · {task.title}</DialogTitle>
+          <DialogTitle className="shrink-0 min-w-0 pr-8">
+            <Truncated>Changes · {task.title}</Truncated>
+          </DialogTitle>
           <DialogDescription className="sr-only">
             Review changed files and select lines to compose a message.
           </DialogDescription>

@@ -350,9 +350,8 @@ function ArrangeDialog({
                       key={block.id}
                       value={block.id}
                       className="[&>span:first-child]:truncate"
-                      title={block.name}
                     >
-                      {block.name}
+                      <Truncated>{block.name}</Truncated>
                     </SelectItem>
                   ))}
               </SelectContent>

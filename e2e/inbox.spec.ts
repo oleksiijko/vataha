@@ -236,7 +236,8 @@ test.describe("inbox", () => {
       const server = ws.connectToServer();
       server.onMessage((message) => ws.send(message));
       ws.onMessage((message) => server.send(message));
-      toPage.send = (frame) => ws.send(JSON.stringify(frame));
+      toPage.send = (frame) =>
+        ws.send(JSON.stringify({ t: "task.event", taskId: task.id, event: frame }));
     });
     await openApp(page, "/inbox", { state });
     const row = page.locator("[data-focus-row]").filter({ hasText: task.title });

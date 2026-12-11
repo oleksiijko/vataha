@@ -2752,6 +2752,8 @@ export const clientFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("auth"), token: z.string() }),
   z.object({ t: z.literal("watch"), sessionId: idSchema }),
   z.object({ t: z.literal("unwatch"), sessionId: idSchema }),
+  z.object({ t: z.literal("watch.task"), taskId: idSchema, watchId: idSchema }),
+  z.object({ t: z.literal("unwatch.task"), taskId: idSchema }),
 ]);
 export type ClientFrame = z.infer<typeof clientFrameSchema>;
 
@@ -2801,6 +2803,9 @@ export type BusEventPayload<E extends BusEventName> = Omit<Extract<BusEventFrame
 
 export const serverFrameSchema = z.discriminatedUnion("t", [
   ...busEventFrameSchema.options,
+  /** A task watch covers every session, including sessions created after subscribing. */
+  z.object({ t: z.literal("task.watched"), taskId: idSchema, watchId: idSchema }),
+  z.object({ t: z.literal("task.event"), taskId: idSchema, event: busEventFrameSchema }),
   /** Sent once the auth frame is accepted. */
   z.object({ t: z.literal("ready") }),
   /** Sent before the server closes the socket, or for a frame it could not read. */

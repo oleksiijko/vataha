@@ -35,6 +35,7 @@ import {
 } from "@/ui/dropdown-menu";
 import { IconButton } from "@/ui/icon-button";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { StatusGlyph } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import type { TaskActions } from "./actions";
@@ -326,20 +327,22 @@ function Title({ task, actions }: { task: Task; actions: TaskActions }) {
   return (
     <h1 className="min-w-0 text-title-sm md:truncate">
       {archived ? (
-        <span className="line-clamp-2 [overflow-wrap:anywhere] md:block md:truncate">
+        <Truncated className="max-md:line-clamp-2 max-md:whitespace-normal [overflow-wrap:anywhere]">
           {task.title}
-        </span>
+        </Truncated>
       ) : (
         <button
           type="button"
-          title={`${task.title} — click to rename`}
-          className="max-w-full cursor-text rounded-sm text-left hover:bg-accent max-md:line-clamp-2 max-md:[overflow-wrap:anywhere] md:truncate"
+          aria-label={`${task.title} — click to rename`}
+          className="max-w-full cursor-text rounded-sm text-left hover:bg-accent"
           onClick={() => {
             setDraft(task.title);
             setEditing(true);
           }}
         >
-          {task.title}
+          <Truncated className="max-md:line-clamp-2 max-md:whitespace-normal max-md:[overflow-wrap:anywhere]">
+            {task.title}
+          </Truncated>
         </button>
       )}
     </h1>
@@ -374,14 +377,18 @@ function DeleteDialog({ task, actions }: { task: Task; actions: TaskActions }) {
             </DialogHeader>
             <ul className="max-h-48 overflow-y-auto rounded-md border border-border p-2 font-mono text-mono">
               {work.unmergedCommits.map((commit) => (
-                <li key={commit.sha} className="truncate">
-                  <span className="text-muted-foreground">{commit.sha.slice(0, 7)}</span>{" "}
-                  {commit.subject}
+                <li key={commit.sha}>
+                  <Truncated>
+                    <span className="text-muted-foreground">{commit.sha.slice(0, 7)}</span>{" "}
+                    {commit.subject}
+                  </Truncated>
                 </li>
               ))}
               {work.uncommittedFiles.map((file) => (
-                <li key={file} className="truncate">
-                  <span className="text-muted-foreground">changed</span> {file}
+                <li key={file}>
+                  <Truncated>
+                    <span className="text-muted-foreground">changed</span> {file}
+                  </Truncated>
                 </li>
               ))}
             </ul>

@@ -19,7 +19,7 @@ import { connectionAccessRoutes, createConnectionAccess } from "./config/connect
 import { configRoutes } from "./config/routes";
 import { connectionRoutes, createConnections } from "./connections/connections";
 import { type Db, openDatabase, resolveDataDir } from "./db/db";
-import { getProject, getTask, listItems } from "./db/rows";
+import { getProject, getSession, getTask, listItems } from "./db/rows";
 import { discoverAcpChoices } from "./engines/model-discovery";
 import { type BuiltinEngine, createEngineRegistry, engineRoutes } from "./engines/registry";
 import { skillRoutes } from "./engines/skills";
@@ -191,7 +191,11 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
     // launch writes it again if it went missing.
     bunChildArgs(config.dataDir);
     const bus = createBus();
-    const hub = createWsHub({ bus, token });
+    const hub = createWsHub({
+      bus,
+      token,
+      taskForSession: (id) => getSession(db, id)?.taskId ?? null,
+    });
     const ctx: ServiceContext = { db, bus, dataDir: config.dataDir };
 
     const engines = createEngineRegistry({
