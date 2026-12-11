@@ -8,11 +8,18 @@ import { copyMatchingFiles } from "../config/copy-files";
 import { HttpError } from "../http/server";
 import { runShellCommand } from "../platform/shell";
 import { gitOk, headOf, removeWorktree, withoutRepoVariables } from "../workspaces/git";
-import { ownCommitConfig, retryTransient, treeOf, updateSubmodules } from "./git";
+import { ownCommitConfig, retryTransient, updateSubmodules } from "./git";
 
 /** Hash raw bytes with git's blob header; filters, textconv and index flags cannot affect it. */
-async function blobId(path: string, algorithm: "sha1" | "sha256"): Promise<string> {
+async function blobId(path: string, mode: string, algorithm: "sha1" | "sha256"): Promise<string> {
   const stat = await lstat(path);
+  if (
+    (mode === "120000" && !stat.isSymbolicLink()) ||
+    (mode === "100644" && (!stat.isFile() || (stat.mode & 0o100) !== 0)) ||
+    (mode === "100755" && (!stat.isFile() || (stat.mode & 0o100) === 0)) ||
+    !["120000", "100644", "100755"].includes(mode)
+  )
+    throw new Error("The filesystem type does not match the candidate tree mode.");
   const hash = createHash(algorithm);
   if (stat.isSymbolicLink()) {
     const target = await readlink(path, { encoding: "buffer" });
@@ -46,17 +53,19 @@ export async function verifyCandidateBytes(root: string, candidate: string): Pro
         const [, mode, kind, oid, path] = match;
         if (!oid || !path) throw new Error("Git returned an incomplete tree entry.");
         const file = join(root, path);
-        if (kind === "commit" && mode === "160000") {
-          await verifyCandidateBytes(file, oid);
-          return;
-        }
         let actual: string;
         try {
-          actual = await blobId(file, format);
+          if (kind === "commit" && mode === "160000") {
+            if (!(await lstat(file)).isDirectory())
+              throw new Error("The gitlink is not a directory.");
+            await verifyCandidateBytes(file, oid);
+            return;
+          }
+          actual = await blobId(file, mode ?? "", format);
         } catch (error) {
           const failure = new HttpError(
             409,
-            `The landing folder's tracked file ${path} cannot be read. The check would not test what lands.`,
+            `The landing folder's tracked path ${path} has the wrong type or cannot be read. The check would not test what lands.`,
           );
           failure.cause = error;
           throw failure;
@@ -73,7 +82,6 @@ export async function verifyCandidateBytes(root: string, candidate: string): Pro
 
 /** One disposable, detached check workspace per assembly. Agents never work here. */
 export function landingWorkspaces(dataDir: string, noHooks: string) {
-  const prepared = new Map<string, { tree: string; command: string; dependencies: string[] }>();
   return {
     async prepare(options: {
       assemblyId: string;
@@ -97,54 +105,42 @@ export function landingWorkspaces(dataDir: string, noHooks: string) {
             signal,
           ),
         );
-        prepared.delete(assemblyId);
       }
       // Never reset a branch a command may have checked out in this owned folder.
       await retryTransient(() =>
         gitOk(root, [...own, "checkout", "--detach", "--force", candidate], {}, signal),
       );
       await retryTransient(() => gitOk(root, [...own, "reset", "--hard", candidate], {}, signal));
-      await retryTransient(() => gitOk(root, ["clean", "-fd"], {}, signal));
+      await retryTransient(() => gitOk(root, ["clean", "-ffdx"], {}, signal));
       await updateSubmodules(root);
+      // Submodule worktrees are tracked gitlinks, so the parent clean does not enter them.
+      await gitOk(
+        root,
+        ["submodule", "foreach", "--recursive", "git", "clean", "-ffdx"],
+        {},
+        signal,
+      );
       await verifyCandidateBytes(root, candidate);
       const cwd = join(root, prefix);
-      const { copied } = copyMatchingFiles(project, cwd, settings.copyFiles);
+      copyMatchingFiles(project, cwd, settings.copyFiles);
       if (settings.setupCommand !== null) {
-        const tree = await treeOf(root, candidate);
-        const previous = prepared.get(assemblyId);
-        if (
-          !previous ||
-          previous.tree !== tree ||
-          previous.command !== settings.setupCommand ||
-          copied.length > 0 ||
-          previous.dependencies.some((path) => !existsSync(join(root, path)))
-        ) {
-          prepared.delete(assemblyId);
-          const outcome = await runShellCommand(settings.setupCommand, {
-            cwd,
-            env: withoutRepoVariables(),
-            timeoutMs: SETUP_COMMAND_TIMEOUT_MS,
-            tailBytes: CHECK_OUTPUT_TAIL_BYTES,
-            signal,
-          });
-          if (outcome.exitCode !== 0 || outcome.aborted)
-            throw new HttpError(
-              409,
-              `Landing setup did not finish successfully. Fix the setup command and land again.\n${outcome.outputTail}`,
-            );
-          await verifyCandidateBytes(root, candidate);
-          // Record files, not just directories: a partially removed installation needs setup too.
-          const dependencies = (await gitOk(root, ["ls-files", "--others", "-z"]))
-            .split("\0")
-            .filter(Boolean);
-          prepared.set(assemblyId, { tree, command: settings.setupCommand, dependencies });
-        }
+        const outcome = await runShellCommand(settings.setupCommand, {
+          cwd,
+          env: withoutRepoVariables(),
+          timeoutMs: SETUP_COMMAND_TIMEOUT_MS,
+          tailBytes: CHECK_OUTPUT_TAIL_BYTES,
+          signal,
+        });
+        if (outcome.exitCode !== 0 || outcome.aborted)
+          throw new HttpError(
+            409,
+            `Landing setup did not finish successfully. Fix the setup command and land again.\n${outcome.outputTail}`,
+          );
       }
       await verifyCandidateBytes(root, candidate);
       return { root, cwd };
     },
     async remove(assemblyId: string, repo: string): Promise<void> {
-      prepared.delete(assemblyId);
       const root = join(dataDir, "assembly-landings", assemblyId);
       await retryTransient(() => removeWorktree(repo, root, join(dataDir, "assembly-landings")));
     },

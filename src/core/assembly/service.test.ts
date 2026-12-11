@@ -143,7 +143,7 @@ for (const scope of ["part", "repository"] as const) {
   });
 }
 
-test("landing setup reuses ignored dependencies, repairs missing ones and follows changed inputs", async () => {
+test("landing setup runs after every clean attempt and follows changed inputs", async () => {
   const h = await harness();
   const p = await h.part("Dependencies");
   const control = controlledCheck(h, "fail");
@@ -161,19 +161,19 @@ test("landing setup reuses ignored dependencies, repairs missing ones and follow
   await commitAll(p.worktreePath, "Dependency inputs");
   await h.land(p.id);
   const folder = join(h.dataDir, "assembly-landings", h.card.id);
-  expect(readFileSync(count, "utf8")).toBe("1");
+  expect(readFileSync(count, "utf8")).toBe("2");
   expect(existsSync(join(p.worktreePath, "node_modules"))).toBe(false);
   expect(readFileSync(join(folder, "node_modules/installed"), "utf8")).toBe("one\n");
   h.sessions.finish(p.sessionId, "cancelled");
   rmSync(join(folder, "node_modules"), { recursive: true });
   await h.land(p.id);
-  expect(readFileSync(count, "utf8")).toBe("2");
+  expect(readFileSync(count, "utf8")).toBe("4");
   writeFiles(p.worktreePath, { "dependencies.txt": "two\n" });
   await commitAll(p.worktreePath, "Changed inputs");
   control.set("pass");
   await h.land(p.id);
   expect(h.log()[0]?.status).toBe("landed");
-  expect(readFileSync(count, "utf8")).toBe("3");
+  expect(readFileSync(count, "utf8")).toBe("5");
   expect(readFileSync(join(folder, "node_modules/installed"), "utf8")).toBe("two\n");
   await h.tasks.remove(h.card.id, { force: true });
   await h.service.idle();
