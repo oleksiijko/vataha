@@ -121,6 +121,51 @@ async function promptTurn(h: Harness, sessionId: string, text: string): Promise<
 }
 
 describe("SessionManager", () => {
+  test("a landing holds prompts in the visible queue and dispatches them in order afterwards", async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      beforeTurn: async () => {
+        await gate.promise;
+        return "Integrated work is ready.";
+      },
+    });
+    const session = h.create();
+    expect(await h.sessions.prompt(session.id, { text: "first", origin: "user" })).toEqual({
+      queued: true,
+    });
+    expect(await h.sessions.prompt(session.id, { text: "second", origin: "wake" })).toEqual({
+      queued: true,
+    });
+    expect(listTurns(h.db, session.id)).toEqual([]);
+    expect(ofKind(h.items(session.id), "user_message").every((i) => i.queued)).toBe(true);
+    gate.resolve();
+    await until(
+      () => listTurns(h.db, session.id).filter((t) => t.status === "completed").length === 2,
+    );
+    expect(listTurns(h.db, session.id).map((t) => t.origin)).toEqual(["user", "wake"]);
+    expect(ofKind(h.items(session.id), "user_message").every((i) => !i.queued)).toBe(true);
+  });
+
+  test("Stop while a landing holds a prompt keeps that prompt held", async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      beforeTurn: async () => {
+        await gate.promise;
+        return null;
+      },
+    });
+    const session = h.create();
+    await h.sessions.prompt(session.id, { text: "first", origin: "user" });
+    await h.sessions.stop(session.id);
+    gate.resolve();
+    await Bun.sleep(20);
+    expect(listTurns(h.db, session.id)).toEqual([]);
+    expect(ofKind(h.items(session.id), "user_message")[0]?.queued).toBe(true);
+    await h.sessions.prompt(session.id, { text: "resume", origin: "user" });
+    await until(
+      () => listTurns(h.db, session.id).filter((t) => t.status === "completed").length === 2,
+    );
+  });
   test("streams every item kind and persists it in order", async () => {
     const h = setup();
     const session = h.create({ autonomy: "free" });

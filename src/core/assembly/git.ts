@@ -278,9 +278,20 @@ async function retryTransientResult(step: () => ReturnType<typeof git>): ReturnT
 }
 
 /** Puts Vataha's integration worktree on a detached HEAD at `commit`, whatever it held. */
-export async function detachAt(worktree: string, commit: string): Promise<void> {
+export async function detachAt(
+  worktree: string,
+  commit: string,
+  noHooksDir = join(worktree, ".git", "no-hooks"),
+): Promise<void> {
   await retryTransient(() =>
-    gitOk(worktree, ["checkout", "--quiet", "--force", "--detach", commit, "--"]),
+    gitOk(worktree, [
+      ...ownCommitConfig(noHooksDir),
+      "checkout",
+      "--quiet",
+      "--detach",
+      commit,
+      "--",
+    ]),
   );
 }
 

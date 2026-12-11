@@ -443,6 +443,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
    */
   function assertWriterFree(task: Task) {
     if (accessOf(task.id) !== "write") return;
+    assembly?.beforeWrite?.(task);
     const folder = writeFolder(task);
     const writers = db
       .query<{ id: string }, [string]>(
@@ -516,7 +517,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   /** A flow card's copyFiles report, on its chat, as a task's first prompt posts it. */
   function noticeCardCopies(task: Task, workspace: Workspace): void {
-    if (task.kind !== "flow") return;
+    if (task.kind !== "flow" && task.kind !== "assembly") return;
     const text = copiedNotice(workspace.copied);
     if (text) notice(cardSession(task.id, workspace.cwd).id, "info", text);
   }
@@ -1595,28 +1596,47 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     markDone(taskId) {
       const task = mustTask(taskId);
       if (task.archivedAt !== null) throw conflict("The task is archived.");
-      if (task.kind === "assembly" || isPart(task)) assembly?.beforeDone(task);
-      const live = liveOf(taskId);
-      if (task.status === "working" || live.run || live.check || turnBusy(taskId)) {
-        throw conflict("Stop the task before marking it done.");
+      const finish = () => {
+        refuseIfRemoving(taskId);
+        const current = mustTask(taskId);
+        const live = liveOf(taskId);
+        if (current.status === "working" || live.run || live.check || turnBusy(taskId))
+          throw conflict("Stop the task before marking it done.");
+        write(taskId, { status: "done", attention: null, activity: null });
+      };
+      if (task.kind === "assembly" || isPart(task)) {
+        const ready = assembly?.beforeDone(task);
+        if (ready) return ready.then(finish);
       }
-      write(taskId, { status: "done", attention: null, activity: null });
+      finish();
     },
 
     async archive(taskId) {
       const task = mustTask(taskId);
       if (task.archivedAt !== null) return;
       const family = [taskId, ...childIds(taskId)];
-      for (const id of family) await assembly?.settle(id);
-      for (const id of family) await halt(id);
-      // Archiving changes no status of its own: stopping the work above follows the stop
-      // rules (a cancelled turn ends in review, a start stopped early goes back to todo).
-      const now = Date.now();
-      for (const id of family) {
-        setSlotRequest(id, null);
-        write(id, { archivedAt: now, activity: null });
+      if (family.some((id) => removing.has(id)))
+        throw conflict("The task is already being deleted or archived.");
+      for (const id of family) removing.add(id);
+      const release: Array<() => void> = [];
+      try {
+        for (const id of family) {
+          const settled = await assembly?.settle(id);
+          if (settled) release.push(settled);
+        }
+        for (const id of family) await halt(id);
+        // Archiving changes no status of its own: stopping the work above follows the stop
+        // rules (a cancelled turn ends in review, a start stopped early goes back to todo).
+        const now = Date.now();
+        for (const id of family) {
+          setSlotRequest(id, null);
+          write(id, { archivedAt: now, activity: null });
+        }
+        scheduleRelease(task.projectId);
+      } finally {
+        for (const id of family) removing.delete(id);
+        for (const done of release) done();
       }
-      scheduleRelease(task.projectId);
     },
 
     async remove(taskId, options = {}) {
@@ -1627,7 +1647,14 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
       // Marked first, so no start, message or wake slips in while the delete runs.
       for (const id of family) removing.add(id);
+      const release: Array<() => void> = [];
       try {
+        // A landing can make a part's work safe to remove. Wait before weighing the family;
+        // no turn is stopped by this wait, so a safeguard refusal leaves the tasks running.
+        for (const id of family) {
+          const settled = await assembly?.settle(id);
+          if (settled) release.push(settled);
+        }
         // Checked before anything stops, so a refusal changes nothing. A flow card's total
         // includes the contenders that own their worktrees.
         if (!options.force) {
@@ -1655,7 +1682,6 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
             );
           }
         }
-        for (const id of family) await assembly?.settle(id);
         for (const id of family) await halt(id);
         // A block task works in its flow card's worktree; only the owner removes it. Read
         // again: a start that was in flight may have just created the worktree. Race
@@ -1672,11 +1698,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           task.kind === "flow"
             ? task.roomId
             : task.kind === "assembly"
-              ? (db
+              ? (task.roomId ??
+                db
                   .query<{ room_id: string | null }, [string]>(
                     "SELECT room_id FROM tasks WHERE parent_task_id = ?1 AND room_id IS NOT NULL LIMIT 1",
                   )
-                  .get(taskId)?.room_id ?? null)
+                  .get(taskId)?.room_id ??
+                null)
               : null;
         db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
         if (room !== null) db.query("DELETE FROM rooms WHERE id = ?1").run(room);
@@ -1688,6 +1716,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         if (room !== null) bus.emit("room.removed", { roomId: room });
       } finally {
         for (const id of family) removing.delete(id);
+        for (const done of release) done();
       }
     },
 
@@ -1733,10 +1762,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       };
     },
 
-    async setUpWorkspace(taskId, signal) {
-      refuseIfRemoving(taskId);
+    async setUpWorkspace(taskId, signal, options = {}) {
       const task = mustTask(taskId);
-      if (task.kind !== "flow") throw badRequest("Only a flow card's setup runs for its flow.");
+      // Assembly removal waits for its landing, including this final setup, to finish.
+      if (task.kind !== "assembly") refuseIfRemoving(taskId);
+      if (task.kind !== "flow" && task.kind !== "assembly")
+        throw badRequest("Only a flow or assembly card runs setup without an agent.");
       const project = mustProject(task);
       // The setup command in force: the approved project file's, else the project's.
       const settings = settingsFor(project);
@@ -1747,6 +1778,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const stop = AbortSignal.any([signal, own.signal]);
       // The same setup a task's first prompt runs, once per worktree, holding the same lock.
       const work = withWorkspaceLock(workspaceKey(task), async (): Promise<SetupRun> => {
+        if (options.force) setSetupDone(taskId, false);
         const workspace = await prepareWorkspace(task, project, settings);
         noticeCardCopies(task, workspace);
         if (!workspace.setupNeeded || setupCommand === null) return { status: "done" };

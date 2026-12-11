@@ -80,6 +80,7 @@ interface Queued {
   item: Item;
   /** See `PromptInput.shown`. */
   shown?: string | null;
+  lead?: string;
 }
 
 interface RunningTurn {
@@ -110,6 +111,7 @@ interface Live {
   turn: RunningTurn | null;
   stream: Stream;
   queue: Queued[];
+  preparing: Promise<void> | null;
   /** Set by `stop`: the queue waits for the next prompt instead of running on its own. */
   held: boolean;
   idleTimer: ReturnType<typeof setTimeout> | null;
@@ -153,7 +155,7 @@ export interface SessionManagerDeps {
    */
   preambleContext?: (session: Session, prompt: string) => Promise<string | null>;
   /**
-   * Section 22: runs after a turn started and before its prompt reaches the engine; it may
+   * Section 22: runs while the prompt is queued, before a turn starts; it may
    * wait (an assembly part's landing), change the workspace (a sync) and return lines that go
    * ahead of the prompt. `fresh` says the preamble goes with this prompt. When it throws, its
    * message becomes an error notice and the prompt goes as it is.
@@ -316,6 +318,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       turn: null,
       stream: emptyStream(null),
       queue,
+      preparing: null,
       held: queue.length > 0,
       idleTimer: null,
     };
@@ -679,7 +682,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     }
     const running: RunningTurn = { turn, cancelRequested: false, done: Promise.resolve() };
     live.turn = running;
-    running.done = runTurn(live, running, entry.text);
+    running.done = runTurn(
+      live,
+      running,
+      entry.lead ? `${entry.lead}\n\n${entry.text}` : entry.text,
+    );
     return turn;
   }
 
@@ -700,27 +707,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
     return parts.length > 0 ? parts.join("\n\n") : null;
   }
 
-  /** What `beforeTurn` puts ahead of the prompt; a failure is a notice, never a lost turn. */
-  async function leadOf(live: Live, running: RunningTurn): Promise<string | null> {
-    try {
-      return (await deps.beforeTurn?.(live.session, live.sendPreamble)) ?? null;
-    } catch (error) {
-      console.error(`[sessions] preparing the turn of ${live.session.id} failed:`, error);
-      addItem(live.session.id, running.turn.id, {
-        kind: "notice",
-        level: "error",
-        text: messageOf(error),
-      });
-      return null;
-    }
-  }
-
   async function runTurn(live: Live, running: RunningTurn, prompt: string): Promise<void> {
     let result: { stopReason: StopReason; usage: Usage | null } | null = null;
     let failure: unknown = null;
     try {
-      const lead = running.cancelRequested ? null : await leadOf(live, running);
-      const text = lead ? `${lead}\n\n${prompt}` : prompt;
+      const text = prompt;
       const engine = await ensureEngine(live);
       const preamble =
         live.sendPreamble && !running.cancelRequested
@@ -739,7 +730,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
               level: "warning",
               text: SESSION_LOST_NOTICE,
             });
-            const again = live.launch.preamble;
+            const again = await preambleOf(live, running, text);
             result = await engine.prompt(again ? [again, text] : [text]);
           }
         } finally {
@@ -805,6 +796,44 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
   }
 
   function runNext(live: Live): void {
+    if (live.held || live.turn || live.preparing) return;
+    const entry = live.queue[0];
+    if (entry && deps.beforeTurn) {
+      // Leave the item in the persisted queue until the landing and lazy sync finish.
+      // isBusy sees it throughout; Stop holds it without waiting on the landing.
+      live.preparing = Promise.resolve()
+        .then(async () => {
+          try {
+            const lead = await deps.beforeTurn?.(
+              live.session,
+              live.sendPreamble || live.session.engineSessionId === null,
+            );
+            if (lead) entry.lead = [entry.lead, lead].filter(Boolean).join("\n\n");
+          } catch (error) {
+            console.error(`[sessions] preparing the turn of ${live.session.id} failed:`, error);
+            addItem(live.session.id, null, {
+              kind: "notice",
+              level: "error",
+              text: messageOf(error),
+            });
+          }
+          live.preparing = null;
+          if (!live.held && !live.turn && live.queue[0] === entry) {
+            live.queue.shift();
+            startTurn(live, entry, entry.item);
+          }
+        })
+        .catch((error: unknown) => {
+          // A database failure must leave the queued prompt recoverable after restart.
+          live.preparing = null;
+          live.held = true;
+          console.error(
+            `[sessions] dispatching the prepared turn of ${live.session.id} failed:`,
+            error,
+          );
+        });
+      return;
+    }
     const next = !live.held && !live.turn ? live.queue.shift() : undefined;
     if (next) startTurn(live, next, next.item);
     else if (!live.turn) startIdleTimer(live);
@@ -845,7 +874,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       throw new HttpError(409, "This chat only holds notices; it has no agent to send to.");
     }
     live.held = false;
-    if (live.turn || live.queue.length > 0) {
+    if (deps.beforeTurn || live.turn || live.queue.length > 0) {
       enqueue(live, input);
       runNext(live);
       return { queued: true };

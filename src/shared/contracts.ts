@@ -1125,6 +1125,18 @@ export type FlowEvent = z.infer<typeof flowEventSchema>;
 export const checksModeSchema = z.enum(["combined", "none"]);
 export type ChecksMode = z.infer<typeof checksModeSchema>;
 
+/** Persisted worker checkpoints; not part of the public assembly payload. */
+export const assemblyWorkspaceSchema = z.object({
+  merging: z.string().nullable(),
+  checkOutputs: z.array(z.string()),
+  startRequested: z.boolean(),
+});
+export const landingProgressSchema = z.object({
+  checkStatus: z.enum(["passed", "none"]).nullable(),
+  finalizedAt: timestampSchema.nullable(),
+  baseSha: z.string().nullable(),
+});
+
 /**
  * The check of the verified tip. Every landing and base update advances only after its check
  * passed, so a "failed" tip was checked at creation (the base already fails) or re-checked.

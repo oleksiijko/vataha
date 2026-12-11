@@ -1,4 +1,5 @@
-import type { Landing } from "@shared/contracts";
+import { assemblyWorkspaceSchema, type Landing, landingProgressSchema } from "@shared/contracts";
+import type { z } from "zod";
 import type { Db } from "../db/db";
 import {
   type AssemblyRecord,
@@ -37,6 +38,52 @@ export function assemblyStore(db: Db) {
     assembly,
     part,
     landing,
+    workspace(id: string) {
+      const row = db
+        .query<
+          { merging: string | null; check_outputs: string; start_requested: number },
+          [string]
+        >("SELECT merging,check_outputs,start_requested FROM assemblies WHERE task_id=?1")
+        .get(id);
+      if (!row) throw new HttpError(404, "No such assembly.");
+      return assemblyWorkspaceSchema.parse({
+        merging: row.merging,
+        checkOutputs: JSON.parse(row.check_outputs),
+        startRequested: row.start_requested === 1,
+      });
+    },
+    saveWorkspace(id: string, value: z.infer<typeof assemblyWorkspaceSchema>) {
+      db.query(
+        "UPDATE assemblies SET merging=?2,check_outputs=?3,start_requested=?4 WHERE task_id=?1",
+      ).run(id, value.merging, JSON.stringify(value.checkOutputs), value.startRequested ? 1 : 0);
+    },
+    progress(id: number) {
+      const row = db
+        .query<
+          { checkStatus: string | null; finalizedAt: number | null; baseSha: string | null },
+          [number]
+        >(
+          "SELECT check_status AS checkStatus,finalized_at AS finalizedAt,base_sha AS baseSha FROM landings WHERE id=?1",
+        )
+        .get(id);
+      return landingProgressSchema.parse(row);
+    },
+    saveProgress(id: number, value: z.infer<typeof landingProgressSchema>) {
+      db.query("UPDATE landings SET check_status=?2,finalized_at=?3,base_sha=?4 WHERE id=?1").run(
+        id,
+        value.checkStatus,
+        value.finalizedAt,
+        value.baseSha,
+      );
+    },
+    unfinished(assemblyId: string): Landing[] {
+      return db
+        .query<LandingRow, [string]>(
+          "SELECT * FROM landings WHERE assembly_id=?1 AND status='landed' AND finalized_at IS NULL ORDER BY id",
+        )
+        .all(assemblyId)
+        .map(landingFromRow);
+    },
     saveAssembly(id: string, patch: Partial<AssemblyRecord>) {
       const next = { ...assembly(id), ...patch };
       const row = assemblyRecordToRow(next);

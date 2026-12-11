@@ -34,6 +34,8 @@ export type AssemblyTaskChange = Partial<
  */
 export interface AssemblyHooks {
   isPart(task: Task): boolean;
+  /** A local finish reserves the project checkout against tasks without isolation. */
+  beforeWrite?(task: Task): void;
   /**
    * A part is about to start for the first time: throws an HttpError to refuse (waiting for
    * dependencies, the base's check failing), otherwise returns the commit its branch is cut from.
@@ -44,9 +46,9 @@ export interface AssemblyHooks {
   /** A part's completed turn passed its checks, or the project has no check command. */
   partReady(taskId: string): void;
   /** Throws an HttpError when a part or card cannot be marked done. */
-  beforeDone(task: Task): void;
+  beforeDone(task: Task): void | Promise<void>;
   /** Resolves once no landing of the task runs (before delete or archive). */
-  settle(taskId: string): Promise<void>;
+  settle(taskId: string): Promise<() => void>;
 }
 
 /** How a setup command ended: `reason` is one line, `report` the notice with the output tail. */
@@ -92,7 +94,7 @@ export interface TaskService {
   setStatus(taskId: string, text: string): void;
   /** Cancels the running turn and any running setup or check command. */
   stop(taskId: string): Promise<void>;
-  markDone(taskId: string): void;
+  markDone(taskId: string): void | Promise<void>;
   /** Stops the session and hides the task; the worktree stays until `remove`. */
   archive(taskId: string): Promise<void>;
   /** Stops the session, deletes the worktree and the branch Vataha created, then the task. */
@@ -116,7 +118,11 @@ export interface TaskService {
    * the code a task's first prompt uses; its report is a notice on the card's chat. Stopped
    * by `signal`, and by deleting or archiving the card.
    */
-  setUpWorkspace(taskId: string, signal: AbortSignal): Promise<SetupRun>;
+  setUpWorkspace(
+    taskId: string,
+    signal: AbortSignal,
+    options?: { force?: boolean },
+  ): Promise<SetupRun>;
   /** Sets a flow card's status. */
   setFlowCard(taskId: string, change: FlowCardChange): Task;
   /**

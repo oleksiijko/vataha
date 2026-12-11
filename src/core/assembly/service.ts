@@ -1,7 +1,24 @@
 import { join } from "node:path";
+import { dependencyCycle } from "@shared/assembly";
 import type { ProjectSettings } from "@shared/config";
-import type { Assembly, DroppedLines, Landing, Project, Session, Task } from "@shared/contracts";
-import { CHECK_OUTPUT_TAIL_BYTES, LANDING_ATTEMPTS } from "@shared/limits";
+import type {
+  Assembly,
+  AssemblyPartPatch,
+  AssemblyPatch,
+  DroppedLines,
+  FinishAssembly,
+  FinishPreview,
+  Landing,
+  Project,
+  Session,
+  Task,
+} from "@shared/contracts";
+import {
+  ASSEMBLY_PULL_REQUEST_BODY_MAX,
+  CHECK_OUTPUT_TAIL_BYTES,
+  LANDING_ATTEMPTS,
+} from "@shared/limits";
+import { overlapMetric } from "../advisor/metrics";
 import type { Bus } from "../bus";
 import { planCopies } from "../config/copy-files";
 import { defaultSettings } from "../config/project-file";
@@ -13,16 +30,16 @@ import {
   getTask,
   listAssemblyRecords,
   listPartRecords,
+  listTasks,
 } from "../db/rows";
 import { HttpError } from "../http/server";
+import { isInside, isSameOrInside } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
 import type { Rooms } from "../rooms/rooms";
 import type { AssemblyHooks, TaskRuntime } from "../tasks/types";
 import {
-  changedNames,
   gitOk,
   headOf,
-  mergeBase,
   repoOf,
   resolveCommit,
   uncommittedFiles,
@@ -40,11 +57,8 @@ export interface AssemblyDeps {
   rooms: Rooms;
   dataDir: string;
   settingsFor?: (project: Project) => ProjectSettings;
-}
-
-interface RunningLanding {
-  done: Promise<void>;
-  release(): void;
+  /** The git stream supplies this when it is available; no token or CLI lookup here. */
+  openPullRequest?: (taskId: string, draft: { title: string; body: string }) => Promise<Task>;
 }
 
 const refusal = (message: string) => new HttpError(409, message);
@@ -56,7 +70,9 @@ export function createAssemblyService(deps: AssemblyDeps) {
   const settingsFor = deps.settingsFor ?? defaultSettings;
   const noHooks = join(deps.dataDir, "assembly-no-hooks");
   const workers = new Map<string, Promise<void>>();
-  const running = new Map<string, RunningLanding>();
+  const running = new Map<string, Promise<void>>();
+  const controls = new Map<string, Promise<void>>();
+  const finishing = new Set<string>();
   const pending = new Set<Promise<void>>();
   const stopping = new Set<string>();
   const commands = new Set<AbortController>();
@@ -93,7 +109,43 @@ export function createAssemblyService(deps: AssemblyDeps) {
     if (!getAssemblyRecord(db, id)) return;
     const current = store.assembly(id);
     store.saveAssembly(id, { updatedAt: Math.max(Date.now(), current.updatedAt + 1) });
-    bus.emit("assembly.updated", { assembly: get(id) });
+    const assembly = get(id);
+    const task = card(id);
+    if (task.archivedAt === null && task.status !== "done" && task.attention === null) {
+      const ready =
+        assembly.parts.length > 0 &&
+        assembly.parts.every(
+          (p) =>
+            p.excluded ||
+            (p.landedSha !== null &&
+              p.pendingCommits === 0 &&
+              !["landing", "queued", "working"].includes(p.state)),
+        );
+      const active = assembly.parts.some((p) => ["working", "landing", "queued"].includes(p.state));
+      tasks.setByAssembly(id, {
+        status: ready ? "review" : active ? "working" : "todo",
+        activity: null,
+      });
+    }
+    bus.emit("assembly.updated", { assembly });
+  }
+
+  async function exclusive<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    const before = controls.get(id) ?? Promise.resolve();
+    const held = Promise.withResolvers<void>();
+    const tail = before.then(() => held.promise);
+    controls.set(id, tail);
+    await before;
+    try {
+      await workers.get(id);
+      return await operation();
+    } finally {
+      held.resolve();
+      if (controls.get(id) === tail) {
+        controls.delete(id);
+        kick(id);
+      }
+    }
   }
 
   function log(id: number, patch: Partial<Landing>): Landing {
@@ -147,7 +199,10 @@ export function createAssemblyService(deps: AssemblyDeps) {
 
   async function dirtyFiles(task: Task): Promise<string[]> {
     if (!task.worktreePath) return [];
-    const outputs = store.part(task.id)?.checkOutputs ?? [];
+    const outputs =
+      task.kind === "assembly"
+        ? store.workspace(task.id).checkOutputs
+        : (store.part(task.id)?.checkOutputs ?? []);
     const excluded = [...outputs, ...(await copiedPaths(task))];
     const untracked = await git.untrackedEntries(task.worktreePath);
     return (await uncommittedFiles(task.worktreePath)).filter(
@@ -171,11 +226,17 @@ export function createAssemblyService(deps: AssemblyDeps) {
     try {
       return await run();
     } finally {
+      const added = (await git.untrackedEntries(root)).filter(
+        (path) => !git.coveredBy(path, before),
+      );
       const part = store.part(task.id);
-      if (part) {
-        const added = (await git.untrackedEntries(root)).filter(
-          (path) => !git.coveredBy(path, before),
-        );
+      if (task.kind === "assembly") {
+        const workspace = store.workspace(task.id);
+        store.saveWorkspace(task.id, {
+          ...workspace,
+          checkOutputs: [...new Set([...workspace.checkOutputs, ...added])],
+        });
+      } else if (part) {
         store.savePart(task.id, { checkOutputs: [...new Set([...part.checkOutputs, ...added])] });
         if (task.parentTaskId) announce(task.parentTaskId);
       }
@@ -200,7 +261,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
           tailBytes: CHECK_OUTPUT_TAIL_BYTES,
           signal: controller.signal,
         });
-      const once = () => (task.kind === "assembly" ? run() : aroundPartCheck(task, cwd, run));
+      const once = () => aroundPartCheck(task, cwd, run);
       let outcome = await once();
       if (twice && outcome.exitCode !== 0 && !outcome.aborted) outcome = await once();
       if (outcome.aborted) throw new Error("The integration check was interrupted.");
@@ -332,7 +393,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
       assembly.folder,
       await git.treeOf(assembly.folder, head),
       [assembly.verifiedTip, head],
-      `Land ${landing.partTitle}`,
+      landing.kind === "part" ? `Land ${landing.partTitle}` : `Update from ${assembly.baseBranch}`,
       noHooks,
     );
     // Persist the checked candidate before CAS, allowing recovery to distinguish our commit
@@ -347,15 +408,16 @@ export function createAssemblyService(deps: AssemblyDeps) {
       ))
     )
       throw refusal(text.CAS_TEXT);
+    recordAdvanced(landing, head, next);
+    await finalizeLanding(store.landing(landing.id));
+  }
+
+  function recordAdvanced(landing: Landing, head: string, next: string): void {
     transaction(db, () => {
-      store.saveAssembly(assembly.taskId, {
+      store.saveAssembly(landing.assemblyId, {
         verifiedTip: next,
         tipCheck: {
-          status:
-            assembly.checksMode === "combined" &&
-            settingsFor(projectOf(card(assembly.taskId))).checkCommand
-              ? "passed"
-              : "none",
+          status: store.progress(landing.id).checkStatus ?? "none",
           sha: next,
           summary: null,
           at: Date.now(),
@@ -368,13 +430,27 @@ export function createAssemblyService(deps: AssemblyDeps) {
           attempts: 0,
           commitAsked: false,
         });
+      const baseSha = store.progress(landing.id).baseSha;
+      if (baseSha) tasks.setByAssembly(landing.assemblyId, { baseSha });
       store.saveLanding(landing.id, { status: "landed", endedAt: Date.now() });
     });
-    await git.detachAt(assembly.folder, next);
+  }
+
+  async function finalizeLanding(landing: Landing): Promise<void> {
+    if (store.progress(landing.id).finalizedAt !== null) return;
+    const assembly = get(landing.assemblyId);
+    await git.detachAt(assembly.folder, assembly.verifiedTip, noHooks);
     await git.updateSubmodules(assembly.folder);
-    if (git.touchesManifest(files)) await setupIntegration(card(assembly.taskId));
+    if (landing.kind === "part" && git.touchesManifest(landing.files))
+      await setupIntegration(card(assembly.taskId));
+    transaction(db, () => {
+      post(
+        assembly.taskId,
+        text.landedPost(landing.kind === "base" ? "Base update" : landing.partTitle, landing.files),
+      );
+      store.saveProgress(landing.id, { ...store.progress(landing.id), finalizedAt: Date.now() });
+    });
     log(landing.id, {});
-    post(assembly.taskId, text.landedPost(landing.partTitle, files));
   }
 
   function post(assemblyId: string, message: string): void {
@@ -388,22 +464,13 @@ export function createAssemblyService(deps: AssemblyDeps) {
   }
 
   async function setupIntegration(task: Task): Promise<void> {
-    const settings = settingsFor(projectOf(task));
-    if (!settings.setupCommand) return;
     const controller = new AbortController();
     commands.add(controller);
     try {
-      const outcome = await runShellCommand(settings.setupCommand, {
-        cwd: await cwdOf(task),
-        env: withoutRepoVariables(),
-        timeoutMs: settings.limits.checkTimeoutMs,
-        tailBytes: CHECK_OUTPUT_TAIL_BYTES,
-        signal: controller.signal,
-      });
-      if (outcome.exitCode !== 0)
-        throw refusal(
-          `Integration setup failed. Fix the setup command and retry.\n${outcome.outputTail}`,
-        );
+      const outcome = await tasks.setUpWorkspace(task.id, controller.signal, { force: true });
+      if (outcome.status === "failed") throw refusal(outcome.report);
+      if (outcome.status === "stopped")
+        throw refusal("Integration setup was stopped. Retry after it has finished.");
     } finally {
       commands.delete(controller);
     }
@@ -479,6 +546,11 @@ export function createAssemblyService(deps: AssemblyDeps) {
       throw refusal(
         "The check changed the part's files or commit. Commit those changes and land again.",
       );
+    store.saveProgress(landing.id, {
+      checkStatus: result ? "passed" : "none",
+      finalizedAt: null,
+      baseSha: null,
+    });
     await advance(
       landing,
       merged.head,
@@ -487,16 +559,126 @@ export function createAssemblyService(deps: AssemblyDeps) {
     return null;
   }
 
+  async function runBase(queued: Landing): Promise<void> {
+    const task = card(queued.assemblyId);
+    const assembly = get(task.id);
+    const landing = log(queued.id, {
+      status: "running",
+      startedAt: Date.now(),
+      tipBefore: assembly.verifiedTip,
+    });
+    const root = assembly.folder;
+    const operation = await git.operationInProgress(root);
+    if (operation) throw refusal(`Finish ${operation} in the integration folder first.`);
+    if ((await dirtyFiles(task)).length > 0)
+      throw refusal(
+        "The integration folder has uncommitted changes. Save them before updating from base.",
+      );
+    if ((await git.currentBranch(root)) !== null)
+      throw refusal(
+        "The integration folder is no longer detached. Restore it before updating from base.",
+      );
+    if (
+      (await resolveCommit(root, `refs/heads/${assembly.integrationBranch}`)) !==
+      assembly.verifiedTip
+    )
+      throw refusal(text.CAS_TEXT);
+    const base = await resolveCommit(root, `refs/heads/${assembly.baseBranch}`);
+    if (!base) throw refusal("The local base branch no longer exists. Restore it first.");
+    await git.detachAt(root, assembly.verifiedTip, noHooks);
+    store.saveWorkspace(task.id, { ...store.workspace(task.id), merging: base });
+    try {
+      const merged = await git.mergeInto(root, base, `Update from ${assembly.baseBranch}`, noHooks);
+      store.saveWorkspace(task.id, { ...store.workspace(task.id), merging: null });
+      if (merged.outcome === "conflict") {
+        const detail = `Updating from ${assembly.baseBranch} conflicts in ${merged.files.join(", ")}. Resolve the base changes before trying again.`;
+        log(landing.id, {
+          status: "conflict",
+          conflictFiles: merged.files,
+          detail,
+          endedAt: Date.now(),
+        });
+        hold(task.id, detail);
+        return;
+      }
+      if (merged.outcome === "refused") throw refusal(merged.reason);
+      await git.updateSubmodules(root);
+      const files = await git.filesBetween(root, assembly.verifiedTip, merged.head);
+      if (git.touchesManifest(files)) await setupIntegration(task);
+      const outcome = await check(task, true);
+      if (outcome && outcome.exitCode !== 0) {
+        const detail = `The checks failed after updating from ${assembly.baseBranch}. The integration branch did not move. Fix the base and try again.`;
+        log(landing.id, {
+          status: "checks_failed",
+          checkTail: outcome.outputTail,
+          detail,
+          endedAt: Date.now(),
+        });
+        hold(task.id, detail);
+        return;
+      }
+      if ((await headOf(root)) !== merged.head || (await dirtyFiles(task)).length > 0)
+        throw refusal(
+          "The setup or check changed tracked files. Save those changes before updating from base.",
+        );
+      store.saveProgress(landing.id, {
+        checkStatus: outcome ? "passed" : "none",
+        finalizedAt: null,
+        baseSha: base,
+      });
+      if (merged.head === assembly.verifiedTip) {
+        store.saveAssembly(task.id, {
+          tipCheck: {
+            status: outcome ? "passed" : "none",
+            sha: assembly.verifiedTip,
+            summary: null,
+            at: Date.now(),
+          },
+        });
+        log(landing.id, {
+          status: "skipped",
+          detail: "The verified tip already includes the base.",
+          endedAt: Date.now(),
+        });
+      } else await advance(landing, merged.head, files);
+      tasks.setByAssembly(task.id, { attention: null });
+    } finally {
+      const ownMerge = store.workspace(task.id).merging;
+      if (ownMerge && (await git.mergingCommit(root)) === ownMerge) await git.abortMerge(root);
+      store.saveWorkspace(task.id, { ...store.workspace(task.id), merging: null });
+      await git.detachAt(root, store.assembly(task.id).verifiedTip, noHooks);
+      await git.updateSubmodules(root);
+      announce(task.id);
+    }
+  }
+
   function kick(assemblyId: string): void {
-    if (disposed || workers.has(assemblyId) || stopping.has(assemblyId)) return;
+    if (disposed || workers.has(assemblyId) || stopping.has(assemblyId) || controls.has(assemblyId))
+      return;
     // Reserve the assembly before yielding; there is exactly one consumer of its SQL queue.
     const work = Promise.resolve()
       .then(async () => {
         for (;;) {
-          if (disposed || stopping.has(assemblyId) || !getAssemblyRecord(db, assemblyId)) return;
+          if (
+            disposed ||
+            stopping.has(assemblyId) ||
+            controls.has(assemblyId) ||
+            !getAssemblyRecord(db, assemblyId)
+          )
+            return;
           if (get(assemblyId).paused || card(assemblyId).archivedAt !== null) return;
           const next = store.open(assemblyId).find((l) => l.status === "queued");
           if (!next) return;
+          if (next.kind === "base") {
+            try {
+              await runBase(next);
+            } catch (error) {
+              if (store.landing(next.id).status !== "landed")
+                log(next.id, { status: "refused", detail: messageOf(error), endedAt: Date.now() });
+              hold(assemblyId, `Base update failed: ${messageOf(error)}`);
+            }
+            continue;
+          }
           const task = next.partId ? getTask(db, next.partId) : null;
           if (
             !task ||
@@ -521,7 +703,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
           }
           // No await may separate isActive above from this reservation. beforeTurn waits on it.
           const held = Promise.withResolvers<void>();
-          running.set(task.id, { done: held.promise, release: held.resolve });
+          running.set(task.id, held.promise);
           let followup: string | null = null;
           try {
             followup = await runPart(next);
@@ -582,6 +764,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
   }
 
   async function startDependents(assemblyId: string): Promise<void> {
+    if (stopping.has(assemblyId) || disposed || card(assemblyId).archivedAt !== null) return;
     for (const part of get(assemblyId).parts) {
       const task = getTask(db, part.taskId);
       if (
@@ -602,6 +785,108 @@ export function createAssemblyService(deps: AssemblyDeps) {
     }
   }
 
+  async function doneProblem(assemblyId: string): Promise<string | null> {
+    if (store.open(assemblyId).length > 0 || store.unfinished(assemblyId).length > 0)
+      return "Wait for the queued landings before finishing.";
+    for (const part of get(assemblyId).parts) {
+      if (part.excluded) continue;
+      const task = partTask(assemblyId, part.taskId);
+      if (tasks.isActive(task.id)) return "Stop every part before finishing the assembly.";
+      if (!part.landedSha || (await refreshPart(task)) > 0 || (await dirtyFiles(task)).length > 0)
+        return "Land or exclude every part before finishing the assembly.";
+      if (task.worktreePath && !(await git.isAncestor(task.worktreePath, part.landedSha, "HEAD")))
+        return text.REWRITTEN_TEXT;
+    }
+    return null;
+  }
+
+  async function finishPreview(assemblyId: string): Promise<FinishPreview> {
+    const assembly = get(assemblyId);
+    const task = card(assemblyId);
+    const project = projectOf(task);
+    const repo = await repoOf(project.path);
+    if (!repo) throw refusal("The project is no longer a git repository.");
+    const base = await resolveCommit(repo.root, `refs/heads/${assembly.baseBranch}`);
+    const commits = base
+      ? Number(
+          (
+            await gitOk(repo.root, ["rev-list", "--count", `${base}..${assembly.verifiedTip}`])
+          ).trim(),
+        )
+      : 0;
+    let blocked =
+      task.archivedAt !== null ? "The assembly is archived." : await doneProblem(assemblyId);
+    const allPartsProblem = blocked;
+    if (
+      !blocked &&
+      (await resolveCommit(repo.root, `refs/heads/${assembly.integrationBranch}`)) !==
+        assembly.verifiedTip
+    )
+      blocked = text.CAS_TEXT;
+    if (!blocked && (!base || !(await git.isAncestor(repo.root, base, assembly.verifiedTip))))
+      blocked = "Update from base first.";
+    if (!blocked && (await git.currentBranch(repo.root)) !== assembly.baseBranch)
+      blocked = `The project checkout must be on the base branch \`${assembly.baseBranch}\`.`;
+    if (!blocked && (await uncommittedFiles(repo.root)).length > 0)
+      blocked = "The project checkout has uncommitted changes. Save them before merging.";
+    if (!blocked && (await git.operationInProgress(repo.root)))
+      blocked = "Finish the git operation in the project checkout before merging.";
+    if (!blocked)
+      for (const other of listTasks(db)) {
+        if (other.isolation !== "none" || !tasks.isActive(other.id)) continue;
+        const folder = projectOf(other).path;
+        if (isSameOrInside(folder, repo.root) || isInside(repo.root, folder)) {
+          blocked = `Stop "${other.title}", which is working without isolation in this checkout, before merging.`;
+          break;
+        }
+      }
+    const logLines = store
+      .landedSince(assemblyId, null)
+      .map((l) => `- ${l.kind === "base" ? "Base update" : l.partTitle}: ${l.files.join(", ")}`);
+    return {
+      commits,
+      merge: { blocked },
+      pullRequest: {
+        blocked:
+          allPartsProblem ??
+          (deps.openPullRequest ? null : "Pull requests come with the git stream"),
+        title: task.title,
+        body: [assembly.contract, "Landed work", ...logLines]
+          .join("\n\n")
+          .slice(0, ASSEMBLY_PULL_REQUEST_BODY_MAX),
+      },
+    };
+  }
+
+  function requireOpen(id: string): void {
+    if (disposed || stopping.has(id) || card(id).archivedAt !== null)
+      throw refusal("The assembly is archived or is being removed.");
+  }
+
+  async function updatePart(
+    assemblyId: string,
+    partId: string,
+    patch: AssemblyPartPatch,
+  ): Promise<Assembly> {
+    requireOpen(assemblyId);
+    partTask(assemblyId, partId);
+    const parts = listPartRecords(db, assemblyId);
+    const current = store.part(partId);
+    const allowed = new Set([...parts.map((p) => p.taskId), ...(current?.dependsOn ?? [])]);
+    if (patch.dependsOn.some((id) => id === partId || !allowed.has(id)))
+      throw new HttpError(400, "Dependencies must name other parts of this assembly.");
+    const cycle = dependencyCycle(
+      parts.map((p) => ({
+        id: p.taskId,
+        dependsOn: p.taskId === partId ? patch.dependsOn : p.dependsOn,
+      })),
+    );
+    if (cycle) throw new HttpError(400, `These parts wait for each other: ${cycle.join(" → ")}`);
+    store.savePart(partId, { dependsOn: [...new Set(patch.dependsOn)] });
+    announce(assemblyId);
+    return get(assemblyId);
+  }
+
   async function overlap(assemblyId: string, endedId: string): Promise<void> {
     const assembly = get(assemblyId);
     const candidates = assembly.parts.flatMap((p) => {
@@ -613,49 +898,64 @@ export function createAssemblyService(deps: AssemblyDeps) {
         ? [task]
         : [];
     });
-    const changes = await Promise.all(
-      candidates.map(async (task) => {
-        const root = task.worktreePath ?? "";
-        const base = await mergeBase(root, "HEAD", assembly.verifiedTip);
-        return { task, paths: await changedNames(root, base) };
-      }),
-    );
-    for (const [index, a] of changes.entries())
-      for (const b of changes.slice(index + 1)) {
-        const ids = [a.task.id, b.task.id].sort();
-        for (const path of a.paths.filter((file) => b.paths.includes(file))) {
-          const added = db
-            .query(
-              "INSERT OR IGNORE INTO assembly_overlaps (assembly_id,part_a,part_b,path,created_at) VALUES (?1,?2,?3,?4,?5)",
-            )
-            .run(assemblyId, ids[0] ?? "", ids[1] ?? "", path, Date.now());
-          if (added.changes === 0) continue;
-          for (const task of [a.task, b.task]) {
-            const part = store.part(task.id);
-            if (part)
-              store.savePart(task.id, {
-                nextPromptLines: [
-                  ...part.nextPromptLines,
-                  text.overlapText(a.task.title, b.task.title, path),
-                ],
-              });
-          }
+    const ids = new Set(candidates.map((task) => task.id));
+    const metric = await overlapMetric(db, card(assemblyId).projectId);
+    if (!getAssemblyRecord(db, assemblyId)) return;
+    for (const { a, b, files } of metric.pairs) {
+      if (
+        !ids.has(a.taskId) ||
+        !ids.has(b.taskId) ||
+        !store.part(a.taskId) ||
+        !store.part(b.taskId)
+      )
+        continue;
+      const [first, second] = [a.taskId, b.taskId].sort();
+      for (const path of files) {
+        const added = db
+          .query(
+            "INSERT OR IGNORE INTO assembly_overlaps (assembly_id,part_a,part_b,path,created_at) VALUES (?1,?2,?3,?4,?5)",
+          )
+          .run(assemblyId, first ?? "", second ?? "", path, Date.now());
+        if (added.changes === 0) continue;
+        for (const task of [a, b]) {
+          const part = store.part(task.taskId);
+          if (part)
+            store.savePart(task.taskId, {
+              nextPromptLines: [...part.nextPromptLines, text.overlapText(a.title, b.title, path)],
+            });
         }
       }
+    }
     announce(assemblyId);
   }
 
-  const off = bus.on("turn.updated", ({ turn }) => {
+  const offTurn = bus.on("turn.updated", ({ turn }) => {
     if (turn.status === "running") return;
     const session = getSession(db, turn.sessionId);
     const task = session?.taskId ? getTask(db, session.taskId) : null;
     if (task?.parentTaskId && store.part(task.id))
       background(overlap(task.parentTaskId, task.id), task.id);
   });
+  const offTask = bus.on("task.updated", ({ task }) => {
+    if (task.parentTaskId && store.part(task.id)) announce(task.parentTaskId);
+  });
+  const offRemoved = bus.on("task.removed", ({ taskId }) => {
+    for (const assembly of listAssemblyRecords(db)) {
+      if (assembly.removedParts[taskId] !== undefined) announce(assembly.taskId);
+    }
+  });
 
   const hooks: AssemblyHooks = {
     isPart: (task) => task.parentTaskId !== null && store.part(task.id) !== null,
+    beforeWrite(task) {
+      if (task.isolation !== "none") return;
+      const path = projectOf(task).path;
+      if ([...finishing].some((folder) => isSameOrInside(path, folder) || isInside(folder, path)))
+        throw refusal("The integration is being merged into this checkout. Wait for it to finish.");
+    },
     partStarting(task) {
+      if (stopping.has(task.id) || stopping.has(task.parentTaskId ?? ""))
+        throw refusal("The part is being removed or archived.");
       const assembly = get(task.parentTaskId ?? "");
       const part = assembly.parts.find((p) => p.taskId === task.id);
       if (!part) throw refusal("No such part.");
@@ -681,33 +981,203 @@ export function createAssemblyService(deps: AssemblyDeps) {
       if (task?.parentTaskId && store.part(taskId))
         background(queuePart(task.parentTaskId, taskId), taskId);
     },
-    beforeDone(task) {
+    async beforeDone(task) {
       const part = store.part(task.id);
       if (
         part &&
         !part.excluded &&
-        (part.pendingCommits > 0 ||
+        ((await refreshPart(task)) > 0 ||
+          (await dirtyFiles(task)).length > 0 ||
           store.open(task.parentTaskId ?? "").some((l) => l.partId === task.id))
       )
         throw refusal("This part has work that has not landed. Land now or exclude it.");
-      if (
-        task.kind === "assembly" &&
-        get(task.id).parts.some(
-          (p) => !p.excluded && (p.landedSha === null || p.pendingCommits > 0),
-        )
-      )
-        throw refusal("Land or exclude every part before finishing the assembly.");
+      if (task.kind === "assembly") {
+        const problem = await doneProblem(task.id);
+        if (problem) throw refusal(problem);
+      }
     },
     async settle(taskId) {
+      const task = getTask(db, taskId);
+      if (task?.parentTaskId && store.part(taskId)) {
+        const record = store.assembly(task.parentTaskId);
+        store.saveAssembly(task.parentTaskId, {
+          removedParts: { ...record.removedParts, [taskId]: task.title },
+        });
+      }
       stopping.add(taskId);
-      await running.get(taskId)?.done;
+      await running.get(taskId);
+      await controls.get(task?.parentTaskId ?? taskId);
       await workers.get(taskId);
+      return () => {
+        stopping.delete(taskId);
+        if (task?.parentTaskId) kick(task.parentTaskId);
+        else if (task?.kind === "assembly") kick(taskId);
+      };
     },
   };
 
   return {
     ...hooks,
     get,
+    finishPreview,
+    updatePart,
+    async update(assemblyId: string, patch: AssemblyPatch): Promise<Assembly> {
+      requireOpen(assemblyId);
+      const current = store.assembly(assemblyId);
+      if (patch.contract !== undefined)
+        store.saveAssembly(assemblyId, {
+          contract: patch.contract,
+          contractUpdatedAt: Math.max(Date.now(), current.contractUpdatedAt + 1),
+        });
+      if (patch.paused !== undefined) store.saveAssembly(assemblyId, { paused: patch.paused });
+      if (patch.checksMode !== undefined && patch.checksMode !== current.checksMode) {
+        await exclusive(assemblyId, async () => {
+          const saved = store.assembly(assemblyId);
+          store.saveAssembly(assemblyId, {
+            checksMode: patch.checksMode,
+            tipCheck: {
+              ...saved.tipCheck,
+              status: patch.checksMode === "none" ? "none" : "running",
+            },
+          });
+          if (patch.checksMode === "combined") store.enqueue(assemblyId, null);
+          else tasks.setByAssembly(assemblyId, { attention: null });
+        });
+      }
+      announce(assemblyId);
+      kick(assemblyId);
+      return get(assemblyId);
+    },
+    async exclude(assemblyId: string, partId: string): Promise<Assembly> {
+      requireOpen(assemblyId);
+      partTask(assemblyId, partId);
+      return exclusive(assemblyId, async () => {
+        store.savePart(partId, { excluded: true });
+        for (const landing of store.open(assemblyId).filter((l) => l.partId === partId))
+          log(landing.id, {
+            status: "skipped",
+            detail: "The part was excluded; its landed work stays.",
+            endedAt: Date.now(),
+          });
+        announce(assemblyId);
+        return get(assemblyId);
+      });
+    },
+    async startAnyway(assemblyId: string, partId: string): Promise<Assembly> {
+      const part = get(assemblyId).parts.find((p) => p.taskId === partId);
+      if (!part || part.removedDependencies.length === 0)
+        throw refusal("This part has no removed dependency.");
+      await updatePart(assemblyId, partId, {
+        dependsOn: part.dependsOn.filter(
+          (id) => !part.removedDependencies.some((d) => d.taskId === id),
+        ),
+      });
+      await tasks.begin(partId).done;
+      return get(assemblyId);
+    },
+    async approve(assemblyId: string, partId: string): Promise<Assembly> {
+      requireOpen(assemblyId);
+      await exclusive(assemblyId, async () => {
+        const task = partTask(assemblyId, partId);
+        if (tasks.isActive(partId))
+          throw refusal("Wait for the part's turn before approving its resolution.");
+        const last = get(assemblyId).parts.find((p) => p.taskId === partId)?.lastLanding;
+        if (
+          last?.status !== "held_resolution" ||
+          !task.worktreePath ||
+          (await headOf(task.worktreePath)) !== last.partHead
+        )
+          throw refusal("The held resolution changed. Land it again before approving.");
+        const guard = await resolution(task, store.assembly(assemblyId).verifiedTip);
+        const part = store.part(partId);
+        if (!part) throw new HttpError(404, "No such part.");
+        store.savePart(partId, {
+          approvedMerges: [...new Set([...part.approvedMerges, ...guard.merges])],
+        });
+        tasks.setByAssembly(partId, { status: "review", attention: null });
+      });
+      await queuePart(assemblyId, partId);
+      return get(assemblyId);
+    },
+    async reland(assemblyId: string, partId: string): Promise<Assembly> {
+      requireOpen(assemblyId);
+      await exclusive(assemblyId, async () => {
+        const task = partTask(assemblyId, partId);
+        if (tasks.isActive(partId)) throw refusal("Wait for the part's turn before re-landing.");
+        store.savePart(partId, { landedSha: null, attempts: 0, approvedMerges: [] });
+        tasks.setByAssembly(task.id, { status: "review", attention: null });
+      });
+      await queuePart(assemblyId, partId);
+      return get(assemblyId);
+    },
+    async adoptBranch(assemblyId: string, partId: string): Promise<Assembly> {
+      requireOpen(assemblyId);
+      return exclusive(assemblyId, async () => {
+        const task = partTask(assemblyId, partId);
+        if (!task.worktreePath || tasks.isActive(partId))
+          throw refusal("Wait for the part's turn before adopting its branch.");
+        const branch = await git.currentBranch(task.worktreePath);
+        if (!branch)
+          throw refusal("A detached HEAD cannot be adopted. Switch to a local branch first.");
+        if (
+          branch === get(assemblyId).baseBranch ||
+          listTasks(db, { includeArchived: true }).some(
+            (t) => t.id !== partId && t.branch === branch && t.projectId === task.projectId,
+          )
+        )
+          throw refusal("That branch belongs to the base or another task. Choose another branch.");
+        tasks.setByAssembly(partId, { branch, attention: null, status: "review" });
+        announce(assemblyId);
+        return get(assemblyId);
+      });
+    },
+    async updateBase(assemblyId: string): Promise<Assembly> {
+      requireOpen(assemblyId);
+      if (!store.open(assemblyId).some((l) => l.kind === "base")) {
+        const landing = store.enqueue(assemblyId, null);
+        bus.emit("landing.updated", { landing });
+      }
+      announce(assemblyId);
+      kick(assemblyId);
+      return get(assemblyId);
+    },
+    async finish(assemblyId: string, input: FinishAssembly): Promise<Assembly | Task> {
+      requireOpen(assemblyId);
+      return exclusive(assemblyId, async () => {
+        const project = projectOf(card(assemblyId));
+        const repo = await repoOf(project.path);
+        if (!repo) throw refusal("The project is no longer a git repository.");
+        if (finishing.has(repo.root))
+          throw refusal("An integration is already being merged into this checkout.");
+        finishing.add(repo.root);
+        try {
+          const preview = await finishPreview(assemblyId);
+          if (input.way === "pull_request") {
+            if (preview.pullRequest.blocked) throw refusal(preview.pullRequest.blocked);
+            if (!deps.openPullRequest) throw refusal("Pull requests come with the git stream");
+            return await deps.openPullRequest(assemblyId, {
+              title: input.title ?? preview.pullRequest.title,
+              body: input.body ?? preview.pullRequest.body,
+            });
+          }
+          if (preview.merge.blocked) throw refusal(preview.merge.blocked);
+          const assembly = get(assemblyId);
+          await gitOk(repo.root, [
+            ...git.ownCommitConfig(noHooks),
+            "merge",
+            "--ff-only",
+            "--no-verify",
+            "--no-gpg-sign",
+            assembly.verifiedTip,
+          ]);
+          tasks.setByAssembly(assemblyId, { status: "done", attention: null, activity: null });
+          announce(assemblyId);
+          return get(assemblyId);
+        } finally {
+          finishing.delete(repo.root);
+        }
+      });
+    },
     async land(assemblyId: string, partId: string): Promise<Assembly> {
       await queuePart(assemblyId, partId);
       return get(assemblyId);
@@ -715,44 +1185,52 @@ export function createAssemblyService(deps: AssemblyDeps) {
     async beforeTurn(session: Session, fresh: boolean): Promise<string | null> {
       const taskId = session.taskId;
       if (!taskId || !store.part(taskId)) return null;
-      await running.get(taskId)?.done;
-      const task = getTask(db, taskId);
-      if (!task?.parentTaskId) return null;
-      const assembly = store.assembly(task.parentTaskId);
-      const part = store.part(taskId);
-      if (!part) return null;
-      const lines = [...part.nextPromptLines];
-      store.savePart(taskId, { nextPromptLines: [] });
-      if (!fresh && part.contractSeenAt !== assembly.contractUpdatedAt) {
-        lines.push(text.contractChangedText(assembly.contract));
-        store.savePart(taskId, { contractSeenAt: assembly.contractUpdatedAt });
-      }
-      if (
-        !assembly.paused &&
-        !part.excluded &&
-        task.worktreePath &&
-        part.lastSyncedTip !== assembly.verifiedTip
-      ) {
-        const branch = await git.currentBranch(task.worktreePath);
-        const operation = await git.operationInProgress(task.worktreePath);
-        if (branch !== task.branch) lines.push(text.driftText(branch, task.branch ?? ""));
-        else if (operation)
-          lines.push(`Integrated work is waiting: finish ${operation} before syncing.`);
-        else if ((await dirtyFiles(task)).length > 0)
-          lines.push(text.waitingWorkText(get(task.parentTaskId).integrationBranch));
-        else {
-          const recent = landedSince(task.parentTaskId, part.lastSyncedTip);
-          const result = await sync(task, assembly.verifiedTip);
-          if (result.outcome === "clean") lines.push(text.syncedText(recent));
-          else if (result.outcome === "conflict")
-            lines.push(
-              text.conflictText(result.files, get(task.parentTaskId).integrationBranch, recent),
-            );
-          else lines.push(`Integrated work could not be synced: ${result.reason}`);
+      while (running.has(taskId)) await running.get(taskId);
+      if (disposed || stopping.has(taskId)) return null;
+      const held = Promise.withResolvers<void>();
+      running.set(taskId, held.promise);
+      try {
+        const task = getTask(db, taskId);
+        if (!task?.parentTaskId) return null;
+        const assembly = store.assembly(task.parentTaskId);
+        const part = store.part(taskId);
+        if (!part) return null;
+        const lines = [...part.nextPromptLines];
+        store.savePart(taskId, { nextPromptLines: [] });
+        if (!fresh && part.contractSeenAt !== assembly.contractUpdatedAt) {
+          lines.push(text.contractChangedText(assembly.contract));
+          store.savePart(taskId, { contractSeenAt: assembly.contractUpdatedAt });
         }
+        if (
+          !assembly.paused &&
+          !part.excluded &&
+          task.worktreePath &&
+          part.lastSyncedTip !== assembly.verifiedTip
+        ) {
+          const branch = await git.currentBranch(task.worktreePath);
+          const operation = await git.operationInProgress(task.worktreePath);
+          if (branch !== task.branch) lines.push(text.driftText(branch, task.branch ?? ""));
+          else if (operation)
+            lines.push(`Integrated work is waiting: finish ${operation} before syncing.`);
+          else if ((await dirtyFiles(task)).length > 0)
+            lines.push(text.waitingWorkText(get(task.parentTaskId).integrationBranch));
+          else {
+            const recent = landedSince(task.parentTaskId, part.lastSyncedTip);
+            const result = await sync(task, assembly.verifiedTip);
+            if (result.outcome === "clean") lines.push(text.syncedText(recent));
+            else if (result.outcome === "conflict")
+              lines.push(
+                text.conflictText(result.files, get(task.parentTaskId).integrationBranch, recent),
+              );
+            else lines.push(`Integrated work could not be synced: ${result.reason}`);
+          }
+        }
+        announce(task.parentTaskId);
+        return lines.length > 0 ? lines.join("\n\n") : null;
+      } finally {
+        running.delete(taskId);
+        held.resolve();
       }
-      announce(task.parentTaskId);
-      return lines.length > 0 ? lines.join("\n\n") : null;
     },
     preambleContext(taskId: string): string | null {
       const task = getTask(db, taskId);
@@ -775,35 +1253,25 @@ export function createAssemblyService(deps: AssemblyDeps) {
               await git.abortMerge(task.worktreePath);
             store.savePart(part.taskId, { merging: null });
           }
+          const workspace = store.workspace(assembly.taskId);
+          if (workspace.merging && (await git.mergingCommit(view.folder)) === workspace.merging)
+            await git.abortMerge(view.folder);
+          store.saveWorkspace(assembly.taskId, { ...workspace, merging: null });
           const branch = await resolveCommit(view.folder, `refs/heads/${view.integrationBranch}`);
           for (const landing of store.open(assembly.taskId)) {
             if (landing.status !== "running") continue;
+            const saved = store.assembly(assembly.taskId);
             const parent = branch ? await resolveCommit(view.folder, `${branch}^1`) : null;
+            const progress = store.progress(landing.id);
             if (
               branch &&
-              branch !== assembly.verifiedTip &&
-              parent === assembly.verifiedTip &&
+              branch !== saved.verifiedTip &&
+              parent === saved.verifiedTip &&
               branch === landing.tipAfter &&
-              landing.partHead
+              landing.partHead &&
+              progress.checkStatus !== null
             ) {
-              transaction(db, () => {
-                store.saveAssembly(assembly.taskId, {
-                  verifiedTip: branch,
-                  tipCheck: {
-                    status: assembly.checksMode === "none" ? "none" : "passed",
-                    sha: branch,
-                    summary: null,
-                    at: Date.now(),
-                  },
-                });
-                if (landing.partId)
-                  store.savePart(landing.partId, {
-                    landedSha: landing.partHead,
-                    pendingCommits: 0,
-                    attempts: 0,
-                  });
-                store.saveLanding(landing.id, { status: "landed", endedAt: Date.now() });
-              });
+              recordAdvanced(landing, landing.partHead, branch);
             } else {
               log(landing.id, {
                 status: "interrupted",
@@ -811,7 +1279,10 @@ export function createAssemblyService(deps: AssemblyDeps) {
                 endedAt: Date.now(),
               });
               const task = landing.partId ? getTask(db, landing.partId) : null;
-              if (task) store.enqueue(assembly.taskId, task);
+              if (landing.kind === "base" || task) {
+                const queued = store.enqueue(assembly.taskId, task);
+                bus.emit("landing.updated", { landing: queued });
+              }
             }
           }
           const saved = store.assembly(assembly.taskId);
@@ -819,8 +1290,15 @@ export function createAssemblyService(deps: AssemblyDeps) {
             hold(assembly.taskId, text.CAS_TEXT);
             continue;
           }
-          await git.detachAt(view.folder, saved.verifiedTip);
+          const operation = await git.operationInProgress(view.folder);
+          if (operation)
+            throw refusal(
+              `Finish ${operation} in the integration folder before recovery can continue.`,
+            );
+          await git.detachAt(view.folder, saved.verifiedTip, noHooks);
           await git.updateSubmodules(view.folder);
+          for (const landing of store.unfinished(assembly.taskId)) await finalizeLanding(landing);
+          await startDependents(assembly.taskId);
           announce(assembly.taskId);
           kick(assembly.taskId);
         } catch (error) {
@@ -829,14 +1307,26 @@ export function createAssemblyService(deps: AssemblyDeps) {
       }
     },
     async idle(): Promise<void> {
-      while (workers.size > 0 || pending.size > 0)
-        await Promise.all([...workers.values(), ...pending]);
+      while (workers.size > 0 || pending.size > 0 || running.size > 0 || controls.size > 0)
+        await Promise.all([
+          ...workers.values(),
+          ...pending,
+          ...running.values(),
+          ...controls.values(),
+        ]);
     },
     async dispose(): Promise<void> {
       disposed = true;
-      off();
+      offTurn();
+      offTask();
+      offRemoved();
       for (const controller of commands) controller.abort();
-      await Promise.all([...workers.values(), ...pending]);
+      await Promise.all([
+        ...workers.values(),
+        ...pending,
+        ...running.values(),
+        ...controls.values(),
+      ]);
     },
   };
 }
