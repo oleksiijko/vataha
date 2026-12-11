@@ -653,6 +653,9 @@ As built (advisor-ui):
 - Add note is create-only in the core, including agent writes. Editing and
   deleting send the revision the user opened; stale writes return the core's
   refusal and retain the draft.
+- Note sheets truncate their header title and repeat the full title wrapped in
+  the body. After a configuration review leaves, focus returns to the Project
+  file heading through `useKeepFocus`.
 
 ### Advisor
 

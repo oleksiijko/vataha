@@ -168,6 +168,7 @@ test("write routes require a revision instead of accepting an unguarded replacem
     ["PUT", `/api/projects/${p.id}/config`, { instructions: "unguarded" }],
     ["PUT", `/api/projects/${p.id}/rules`, { rules: [] }],
     ["POST", `/api/projects/${p.id}/config/save`, {}],
+    ["POST", `/api/projects/${p.id}/config/approve`, { hash: "0".repeat(64), decision: "approve" }],
     ["PATCH", `/api/projects/${p.id}`, { checkCommand: "bun test" }],
     ["PATCH", `/api/notes/${note.id}`, { body: "unguarded" }],
     ["DELETE", `/api/notes/${note.id}`, {}],

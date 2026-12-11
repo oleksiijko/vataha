@@ -1424,7 +1424,7 @@ merges them and reruns every check before the next wave starts.
 | 1    | Design system & shell                               | `src/web/app`, `src/web/ui`, `src/web/lib`                                                                              |
 | 2    | Flows (core): runner, all blocks, templates, replay | `src/core/flows`, `src/shared/flow-templates.ts`                                                                        |
 | 2    | Setup chat and break down (core)                    | `src/core/assistant`                                                                                                    |
-| 2    | Notes (core)                                        | `src/core/notes`, the two note tools                                                                                    |
+| 2    | Notes (core)                                        | `src/core/notes`, the three note tools                                                                                  |
 | 2    | Board, Home, Agents, Settings                       | `src/web/features/{board,home,agents,settings}`                                                                         |
 | 2    | Task chat & inspector                               | `src/web/features/chat`                                                                                                 |
 | 2    | Rooms UI                                            | `src/web/features/rooms`                                                                                                |

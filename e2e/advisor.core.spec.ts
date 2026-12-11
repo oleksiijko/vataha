@@ -40,6 +40,47 @@ async function noOverflow(page: Page) {
   );
 }
 
+test("Inbox shows the full reordered policy and its changed decision", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const scope = projectSchema.parse(
+    await api.call("POST", "/api/projects", {
+      name: "Review rule order",
+      path: tempDir("rule-order-review-"),
+    }),
+  );
+  const deny = { scope: {}, match: { kind: "edit", path: "secret.txt" }, decision: "deny" };
+  const allow = { scope: {}, match: { kind: "edit", path: "**" }, decision: "allow" };
+  const ask = {
+    scope: {},
+    match: { kind: "execute", command: ["git", "status"] },
+    decision: "ask",
+  };
+  await api.call("PUT", `/api/projects/${scope.id}/rules`, { rules: [deny, allow] });
+  mkdirSync(join(scope.path, ".vataha"));
+  writeFileSync(
+    join(scope.path, ".vataha/project.json"),
+    JSON.stringify({ rules: [allow, deny, ask] }),
+  );
+  await openApp(page, "/inbox", { sample: false });
+  const card = page.getByTestId("config-review").filter({ hasText: scope.name });
+  await expect(card).toContainText("Rules are checked top to bottom; the first match decides.");
+  await expect(card).toContainText("Editing secret.txt: was denied, now allowed.");
+  const lists = card.locator("dd > div");
+  await expect(lists.nth(0)).toContainText("1. Moved: Refuse edit requests on secret.txt");
+  await expect(lists.nth(0)).toContainText("2. Moved: Allow edit requests on **");
+  await expect(lists.nth(1)).toContainText("1. Moved: Allow edit requests on **");
+  await expect(lists.nth(1)).toContainText("2. Moved: Refuse edit requests on secret.txt");
+  await expect(lists.nth(1)).toContainText("3. Added: Ask about the command git status");
+  await shoot(page, "config-policy-review", card);
+  await card.getByRole("button", { name: "Reject", exact: true }).click();
+  expect(
+    rulesViewSchema.parse(await api.call("GET", `/api/projects/${scope.id}/rules`)).rules,
+  ).toEqual([deny, allow]);
+});
+
 test("a 200-character note title fits its sheet at 390 px in both themes", async ({
   page,
   request,
@@ -257,7 +298,13 @@ for (const decision of ["Approve", "Reject"] as const) {
   });
 }
 
-for (const target of ["note", "rule", "settings", "limits", "file"] as const) {
+for (const [target, view, label] of [
+  ["note", "notes", "Save note"],
+  ["rule", "rules", "Save rule"],
+  ["settings", "settings", "Save"],
+  ["limits", "rules", "Save limits"],
+  ["file", "settings", "Save to repository"],
+] as const) {
   test(`${target} saves once when submitted twice in the same turn`, async ({ page, request }) => {
     const api = core(request);
     const scope = projectSchema.parse(
@@ -266,16 +313,7 @@ for (const target of ["note", "rule", "settings", "limits", "file"] as const) {
         path: tempDir("save-once-"),
       }),
     );
-    const view =
-      target === "note" ? "notes" : target === "rule" || target === "limits" ? "rules" : "settings";
     await openApp(page, `/projects/${scope.id}?view=${view}`, { sample: false });
-    const label = {
-      note: "Save note",
-      rule: "Save rule",
-      settings: "Save",
-      limits: "Save limits",
-      file: "Save to repository",
-    }[target];
     if (target === "note") {
       await page.getByRole("button", { name: "Add note", exact: true }).click();
       await page.getByRole("dialog").getByLabel("Title", { exact: true }).fill("Saved once");

@@ -122,7 +122,7 @@ describe("project notes over HTTP", () => {
 
   test("agents read revisions and cannot overwrite a user edit with an older note", async () => {
     const project = await newProject({}, false);
-    const note = await call<NoteView & { revision: number }>(
+    const note = await call<NoteView>(
       "POST",
       `/api/projects/${project.id}/notes`,
       {
@@ -154,7 +154,8 @@ describe("project notes over HTTP", () => {
     );
     expect(said).toContain("A note with this title already exists.");
     expect((await notesOf(project))[0]?.body).toBe("User correction");
-    const current = (await notesOf(project))[0] as NoteView & { revision: number };
+    const current = (await notesOf(project))[0];
+    if (!current) throw new Error("The shared note disappeared");
     const updated = await runTask(
       project,
       mcp("note_update", {
@@ -173,6 +174,55 @@ describe("project notes over HTTP", () => {
       ),
     ).toBe("This changed since you opened it. Reload to see the latest.");
     expect((await notesOf(project))[0]?.body).toBe("Agent correction");
+  });
+
+  test("an agent update requires a revision and cannot reach another project's note", async () => {
+    const owner = await newProject({}, false);
+    const other = await newProject({}, false);
+    const note = await call<NoteView>(
+      "POST",
+      `/api/projects/${owner.id}/notes`,
+      {
+        kind: "decision",
+        title: "Private to this project",
+        body: "Kept",
+      },
+      201,
+    );
+    const missingRevision = await runTask(
+      owner,
+      mcp("note_update", { id: note.id, body: "Unguarded" }),
+    );
+    expect(missingRevision).toContain("expectedRevision");
+    const outside = await runTask(
+      other,
+      mcp("note_update", { id: note.id, expectedRevision: note.revision, body: "Wrong project" }),
+    );
+    expect(outside).toContain("No such note in this project.");
+    expect(await notesOf(owner)).toMatchObject([{ body: "Kept", revision: note.revision }]);
+  });
+
+  test("removing a note's source task advances its revision", async () => {
+    const project = await newProject({}, false);
+    const { taskId } = await runTaskItems(
+      project,
+      mcp("note_add", { kind: "decision", title: "Keep after task", body: "Kept" }),
+    );
+    const note = (await notesOf(project))[0];
+    if (!note) throw new Error("The agent did not create its note");
+    expect(note.sourceTaskId).toBe(taskId);
+    await call("DELETE", `/api/tasks/${taskId}`, undefined, 204);
+    const current = (await notesOf(project))[0];
+    expect(current?.sourceTaskId).toBeNull();
+    expect(current?.revision).toBeGreaterThan(note.revision);
+    expect(
+      await failure(
+        "PATCH",
+        `/api/notes/${note.id}`,
+        { expectedRevision: note.revision, body: "Stale" },
+        409,
+      ),
+    ).toBe("This changed since you opened it. Reload to see the latest.");
   });
   /** The notes section of the preamble an echo-prompt task received. */
   const section = (echoed: string) => {

@@ -1,5 +1,5 @@
 // Project notes over HTTP (/api/projects/:id/notes, /api/notes/:id) and as the crew tools
-// note_add and note_list (docs/ARCHITECTURE.md, section 20).
+// note_add, note_update and note_list (docs/ARCHITECTURE.md, section 20).
 
 import {
   idSchema,
@@ -81,7 +81,7 @@ function requireTask(task: Task | null): Task {
   return task;
 }
 
-/** Adds note_add and note_list to every task session. */
+/** Adds the project-scoped note tools to every task session. */
 export function registerNoteTools(registry: McpToolRegistry, deps: { notes: NoteService }): void {
   const { notes } = deps;
   registry.add(
