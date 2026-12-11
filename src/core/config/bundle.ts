@@ -130,7 +130,17 @@ export function exportDocument(deps: BundleDeps, selection?: ExportSelection): E
       graph: mapAgentIds(flow.graph, (id) => keys.get(id) ?? id),
     })),
   };
-  checkSize(document);
+  // Validate the expanded selection through the same parser used at import.
+  const { plan } = prepare(
+    document,
+    { agents: [], flows: [], engines: available, argsOf: () => [] },
+    Object.fromEntries(engines.map((engine) => [engine.id, engine.id])),
+  );
+  if (plan.problems.length)
+    throw new HttpError(
+      400,
+      `This selection cannot be imported: ${plan.problems.join(" ")} Repair it before exporting.`,
+    );
   return document;
 }
 

@@ -609,3 +609,58 @@ test("a failed flow insert rolls back every Agent in the bundle", async () => {
     await core.dispose();
   }
 });
+
+test("export enforces import counts after adding Flow dependencies", async () => {
+  const core = await startTestCore();
+  try {
+    const api = apiOf(core);
+    const agents: Agent[] = [];
+    for (let index = 0; index < 501; index++) {
+      agents.push(
+        await api.post<Agent>("/api/agents", { name: `Export ${index}`, engineId: "fake" }, 201),
+      );
+    }
+    const dependency = agents[500];
+    if (!dependency) throw new Error("Missing dependency fixture");
+    const flow = await api.post<Flow>(
+      "/api/flows",
+      {
+        name: "Dependency limit",
+        graph: graphFor(dependency.id, dependency.id),
+      },
+      201,
+    );
+    await api.refused(
+      "POST",
+      "/api/export",
+      {
+        agentIds: agents.slice(0, 500).map((agent) => agent.id),
+        flowIds: [flow.id],
+      },
+      400,
+    );
+    const document = await api.post<ExportDocument>("/api/export", {
+      agentIds: agents.slice(0, 499).map((agent) => agent.id),
+      flowIds: [flow.id],
+    });
+    expect(document.agents).toHaveLength(500);
+    const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    expect(preview.plan.problems).toEqual([]);
+  } finally {
+    await core.dispose();
+  }
+});
+
+test("export refuses legacy content that its importer would reject", async () => {
+  const core = await startTestCore();
+  try {
+    const api = apiOf(core);
+    const agent = await api.post<Agent>("/api/agents", { name: "Legacy", engineId: "fake" }, 201);
+    core.db.query("UPDATE agents SET name = ? WHERE id = ?").run("Hidden\u200bname", agent.id);
+    expect(
+      await api.refused("POST", "/api/export", { agentIds: [agent.id], flowIds: [] }, 400),
+    ).toContain("import");
+  } finally {
+    await core.dispose();
+  }
+});
