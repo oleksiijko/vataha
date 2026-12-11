@@ -52,7 +52,9 @@ describe("detectEngine", () => {
   });
 
   test("reads the first line of the version output", async () => {
-    const status = await detectEngine(definition("bun", process.execPath), ["--version"]);
+    const status = await detectEngine(definition("bun", process.execPath), ["--version"], {
+      driver: "exec",
+    });
     expect(status).toMatchObject({ installed: true, version: Bun.version, problem: null });
   });
 
@@ -61,7 +63,7 @@ describe("detectEngine", () => {
       "-e",
       "process.exit(1)",
     ]);
-    expect(status.installed).toBe(true);
+    expect(status.installed).toBe(false);
     expect(status.problem).toContain("exited with code 1");
   });
 
@@ -81,6 +83,7 @@ describe("detectEngine", () => {
       [null, null],
     ] as const) {
       const status = await detectEngine(account, ["--version"], {
+        driver: "exec",
         runAuthStatus: async (argv, env) => {
           expect(argv.slice(1)).toEqual(["auth", "status"]);
           expect(env.CLAUDE_CONFIG_DIR).toBe(dir);
@@ -558,10 +561,8 @@ describe("engine routes", () => {
     });
     expect(refreshed.status).toBe(200);
     const engines = engineSchema.array().parse(await refreshed.json());
-    expect(engines.find((e) => e.id === "custom-one")?.status?.installed).toBe(true);
-    expect(engines.find((e) => e.id === "custom-one")?.modelDiscovery?.problem).toBe(
-      "Models could not be refreshed. Check sign-in and try again.",
-    );
+    expect(engines.find((e) => e.id === "custom-one")?.status?.installed).toBe(false);
+    expect(engines.find((e) => e.id === "custom-one")?.status?.problem).toContain("launch command");
     expect((await core.api("/api/engines/refresh?engineId=nope", { method: "POST" })).status).toBe(
       404,
     );

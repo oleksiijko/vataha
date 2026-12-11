@@ -1,6 +1,7 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { AdapterProgress } from "@shared/adapter-install";
 import {
   type CustomEngineInput,
   customEngineInputSchema,
@@ -28,10 +29,11 @@ import { type Db, transaction } from "../db/db";
 import { requireRevision } from "../db/revision";
 import { getSetting } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
+import { embeddedScriptArgs } from "../platform/embedded-scripts";
 import { resolveExecutable } from "../platform/process";
-import { resourcePath } from "../platform/resources";
 import { accountEntry, engineSetup, validateAccountDirectory } from "./accounts";
 import type { EngineChoices } from "./acp-session";
+import { adapterLaunch, adapterPlan, adapterReady, installAdapter } from "./adapter-install";
 import {
   type CatalogModel,
   EFFORT_CHOICES,
@@ -122,10 +124,8 @@ export function builtinEngines(
         // required. It drives the user's own `claude` (their version and login) rather than
         // the CLI bundled in its SDK, when that one is new enough (claude-code.ts).
         launch: {
-          command:
-            resourcePath(`bin/claude-agent-acp${process.platform === "win32" ? ".exe" : ""}`) ??
-            process.execPath,
-          args: resourcePath("bin") ? [] : [packageBin("@agentclientprotocol/claude-agent-acp")],
+          command: process.execPath,
+          args: [packageBin("@agentclientprotocol/claude-agent-acp")],
           env: {
             CLAUDE_AGENT_SDK_CLIENT_APP: CLAUDE_CODE_CLIENT_APP,
             ...(claude ? { CLAUDE_CODE_EXECUTABLE: claude } : {}),
@@ -149,9 +149,7 @@ export function builtinEngines(
         // The platform binary itself: the package's JS launcher runs it with spawnSync, and
         // stopping that launcher would leave the real agent running.
         launch: {
-          command:
-            resourcePath(`bin/codex-acp${process.platform === "win32" ? ".exe" : ""}`) ??
-            packageBin(`@zed-industries/codex-acp-${process.platform}-${process.arch}`),
+          command: packageBin(`@zed-industries/codex-acp-${process.platform}-${process.arch}`),
           args: [],
         },
         exec: { command: "codex", args: [], adapter: "codex" },
@@ -233,7 +231,7 @@ export function fakeEngine(): BuiltinEngine {
     definition: {
       id: FAKE_ENGINE_ID,
       label: "Fake engine",
-      launch: { command: process.execPath, args: [FAKE_AGENT_PATH] },
+      launch: { command: process.execPath, args: embeddedScriptArgs("fake-engine") },
       exec: null,
       drivers: ["acp"],
       requires: process.execPath,
@@ -252,10 +250,10 @@ export function fakeExecEngine(adapter: ExecAdapterId): BuiltinEngine {
     definition: {
       id: `fake-${adapter}`,
       label: `Fake ${adapter}`,
-      launch: { command: process.execPath, args: [FAKE_CLI_PATH] },
+      launch: { command: process.execPath, args: embeddedScriptArgs("fake-cli") },
       exec: {
         command: process.execPath,
-        args: [FAKE_CLI_PATH],
+        args: embeddedScriptArgs("fake-cli"),
         env: { VATAHA_FAKE_CLI: adapter },
         adapter,
       },
@@ -278,7 +276,7 @@ export function fakeTwoDriverEngine(): BuiltinEngine {
       ...exec.definition,
       id: "fake-two-drivers",
       label: "Fake two drivers",
-      launch: { command: process.execPath, args: [FAKE_AGENT_PATH] },
+      launch: { command: process.execPath, args: embeddedScriptArgs("fake-engine") },
       drivers: ["exec", "acp"],
     },
   };
@@ -377,6 +375,47 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   const inFlight = new Map<string, Promise<void>>();
   const pending = new Set<Promise<void>>();
   let disposed = false;
+  const downloads = new Map<string, AdapterProgress>();
+  const installing = new Map<string, Promise<void>>();
+  const downloadAbort = new AbortController();
+  function planFor(definition: EngineDefinition, driver: EngineDriver) {
+    return driver === "acp" && deps.dataDir
+      ? adapterPlan(definition.account?.engineId ?? definition.id)
+      : undefined;
+  }
+  function withAdapter(definition: EngineDefinition, driver: EngineDriver): EngineDefinition {
+    const plan = planFor(definition, driver);
+    if (!plan || !deps.dataDir) return definition;
+    const launch = adapterLaunch(deps.dataDir, plan);
+    return {
+      ...definition,
+      launch: { ...definition.launch, ...launch, env: { ...definition.launch.env, ...launch.env } },
+    };
+  }
+  function adapterStatus(
+    definition: EngineDefinition,
+    driver: EngineDriver,
+  ): AdapterProgress | undefined {
+    const plan = planFor(definition, driver);
+    if (!plan || !deps.dataDir) return undefined;
+    if (adapterReady(deps.dataDir, plan))
+      return { state: "ready", message: "Adapter downloaded", receivedBytes: 0, totalBytes: null };
+    return (
+      downloads.get(plan.name) ?? {
+        state: "missing",
+        message: `${definition.label} adapter not downloaded yet (≈${plan.approximateMB} MB)`,
+        receivedBytes: 0,
+        totalBytes: null,
+      }
+    );
+  }
+  function publishAdapter(): void {
+    if (disposed) return;
+    for (const entry of entries()) {
+      if (planFor(entry.definition, driverOf(entry.definition)))
+        bus.emit("engine.updated", { engine: toEngine(entry) });
+    }
+  }
   const discovery = new Map<string, NonNullable<Engine["modelDiscovery"]>>();
   let customs = readSetting(db, CUSTOM_KEY, z.array(storedCustomEngineSchema), []);
   let choices: StoredChoices = readSetting(db, CHOICES_KEY, choicesSchema, {});
@@ -451,8 +490,10 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
       entry.definition.drivers.map((d) => [d, capabilitiesOf(entry.definition, d)]),
     );
     const id = entry.definition.id;
+    const adapter = adapterStatus(entry.definition, driver);
     const base = {
-      ...entry.definition,
+      ...withAdapter(entry.definition, driver),
+      ...(adapter ? { adapter } : {}),
       revision: revisionOf(id),
       setup: engineSetup(entry.definition),
       modelDiscovery: discovery.get(id) ?? {
@@ -466,7 +507,19 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         problem: null,
       },
       experimental: entry.experimental,
-      status: driver === driverOf(entry.definition) ? (statuses.get(id) ?? null) : null,
+      status:
+        adapter && adapter.state !== "ready"
+          ? {
+              installed: false,
+              version: null,
+              loggedIn: null,
+              notice: null,
+              checkedAt: now(),
+              problem: adapter.message,
+            }
+          : driver === driverOf(entry.definition)
+            ? (statuses.get(id) ?? null)
+            : null,
     };
     const exec = entry.definition.exec;
     if (driver === "exec" && exec) {
@@ -535,7 +588,21 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     const run = Promise.resolve()
       .then(() => {
         validateAccount(id);
-        return detect(detectedDefinition(entry.definition, driver), entry.versionArgs, { now });
+        const adapter = adapterStatus(entry.definition, driver);
+        if (adapter && adapter.state !== "ready")
+          return {
+            installed: false,
+            version: null,
+            loggedIn: null,
+            notice: null,
+            checkedAt: now(),
+            problem: adapter.message,
+          };
+        return detect(
+          detectedDefinition(withAdapter(entry.definition, driver), driver),
+          entry.versionArgs,
+          { now, driver },
+        );
       })
       .then((status) => {
         validateAccount(id);
@@ -619,9 +686,53 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
 
   return {
     validateAccount,
+    downloadAdapter(id) {
+      const entry = entryById(id);
+      if (!entry) throw new HttpError(404, "Engine not found");
+      const plan = planFor(entry.definition, driverOf(entry.definition));
+      const dataDir = deps.dataDir;
+      if (!plan || !dataDir)
+        throw new HttpError(400, "This engine does not need an adapter download.");
+      if (!installing.has(plan.name)) {
+        const run = installAdapter(
+          dataDir,
+          plan,
+          (progress) => {
+            downloads.set(plan.name, progress);
+            publishAdapter();
+          },
+          downloadAbort.signal,
+        )
+          .then(async () => {
+            downloads.delete(plan.name);
+            const affected = entries().filter(
+              (entry) => planFor(entry.definition, driverOf(entry.definition))?.name === plan.name,
+            );
+            // Keep model discovery timestamps: resetting them would make the UI reject
+            // these live frames as older than the status it already holds.
+            await Promise.all(affected.map((entry) => detectOne(entry)));
+            publishAdapter();
+          })
+          .catch((error: unknown) => {
+            downloads.set(plan.name, {
+              state: "error",
+              message: `Could not download the adapter. Check your connection and retry. ${messageOf(error)}`,
+              receivedBytes: 0,
+              totalBytes: null,
+            });
+            publishAdapter();
+          })
+          .finally(() => {
+            installing.delete(plan.name);
+          });
+        installing.set(plan.name, run);
+      }
+      return toEngine(entry);
+    },
     async dispose() {
       disposed = true;
-      await Promise.all(pending);
+      downloadAbort.abort();
+      await Promise.all([...pending, ...installing.values()]);
     },
     list() {
       const list = entries();
@@ -829,6 +940,11 @@ const refreshQuerySchema = z.object({ engineId: engineIdSchema.optional() });
 export function engineRoutes(deps: { engines: EngineRegistry }): RouteModule {
   return [
     { method: "GET", path: "/api/engines", handler: () => json(deps.engines.list()) },
+    {
+      method: "POST",
+      path: "/api/engines/:id/adapter",
+      handler: ({ params }) => json(deps.engines.downloadAdapter(params.id ?? ""), 202),
+    },
     {
       method: "POST",
       path: "/api/engines/:id/models/refresh",

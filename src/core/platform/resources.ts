@@ -21,6 +21,8 @@ export async function installResources(
   const destination = join(dataDir, "runtime", fingerprint);
   // Control commands and MCP helpers do not need the UI or native adapters on disk.
   const withoutAssets = [
+    "fake-engine",
+    "fake-cli",
     "mcp-shim",
     "launch-stdio",
     "status",

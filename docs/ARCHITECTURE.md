@@ -2732,21 +2732,44 @@ Performance measurements and the unmet 25 ms target are in `docs/HARDENING.md`.
 
 ## Installation and lifecycle (stream/install)
 
-- `scripts/package.ts` builds the UI, compiles Claude ACP, and generates an entry
-  embedding assets before `bun build --compile`. The five release names and
-  their validation live in `shared/install.ts`. Package builds require the
-  target's installed optional native dependencies; the release matrix uses
-  native runners. Linux assets target glibc, not musl.
-- `platform/resources.ts` extracts embedded UI, SQL migrations, licenses and
-  native adapters into a content-addressed runtime directory. Existing bytes
-  are checked before reuse. `db.ts`, `main.ts` and `engines/registry.ts` use these
-  paths when packaged, retaining their source-tree paths for development.
-  Claude ACP is a compiled executable with the SDK's native Claude beside it;
-  its supported `useBundledClaudeCli` entry selects that fallback. MCP shim and
-  Codex's stdio launcher dispatch inside the Vataha executable.
-- Both compiled executables disable dotenv, bunfig, tsconfig and package.json
-  autoloading. Embedded `--no-env-file` runtime arguments preserve the existing
-  `.env` refusal contract for safe binaries and unsafe source launches.
+- `scripts/package.ts` builds the UI and generates an entry embedding only Vataha
+  assets before `bun build --compile`. Compilation uses a temporary directory,
+  removed in `finally`; `.*.bun-build` is ignored. Release target validation is
+  in `shared/install.ts`. Linux release targets use glibc, not musl.
+- `platform/resources.ts` extracts embedded UI, SQL migrations and notices into
+  a content-addressed runtime directory. Existing bytes are checked before reuse.
+  The executable disables dotenv, bunfig, tsconfig and package.json autoloading;
+  embedded `--no-env-file` arguments preserve the existing refusal contract.
+- `engines/adapter-lock.ts:adapterPlans` parses Bun's JSON5 lockfile, resolves
+  nested dependency and required peer entries, and selects the target's native
+  package. No dependency version is resolved from the network. Package builds
+  do not require the target's native packages installed locally.
+- `engines/adapter-install.ts:installAdapter` fetches pinned npm tarballs only
+  from `registry.npmjs.org` without redirects, verifies SHA-512 before extraction,
+  checks package identity, and publishes the entire tree with a same-filesystem
+  rename into `<dataDir>/adapters/<name>@<version>/`. Failed staging is removed;
+  completed installs are reused. Registry downloads are deduplicated across
+  accounts and aborted/joined on shutdown. Source runs keep `node_modules`.
+- `POST /api/engines/:id/adapter` explicitly starts a download and returns 202.
+  `Engine.adapter` carries missing/downloading/ready/error, received/total bytes
+  and plain text through the existing `engine.updated` event. GET, detection and
+  task starts never download. Missing adapters block sessions and offer Download
+  in Settings and on the task; failures offer Retry. Codex exec needs no adapter.
+- The npm archive root is `package/`: Claude platform packages contain `claude`
+  (`claude.exe` on Windows); Codex packages contain `bin/codex-acp` (`.exe` on
+  Windows). Claude ACP contains `dist/index.js` and needs its pinned dependency
+  tree, including the SDK and platform package. The SDK resolves its native
+  Claude from that tree. Archive headers were checked for all five release targets.
+- Claude ACP runs as external JS using the executable with `BUN_BE_BUN=1`, Bun's
+  supported runtime mode. `adapter-entry.mjs` clears the flag before importing
+  the adapter, so native Claude and MCP children do not enter runtime mode.
+  `bunChildArgs(dataDir, true)` keeps dotenv and project bunfig loading disabled.
+  There is no second compiled Bun executable and no runtime npm install/scripts.
+- `platform/embedded-scripts.ts` routes fake-engine, fake-cli, launch-stdio and
+  mcp-shim before CLI argument parsing. Source launches retain script paths.
+  `detectEngine` checks the actual ACP initialize response (without opening a
+  session) or exec launch/version, not just whether the host runtime exists.
+  Exec login/model probes retain script arguments too.
 - `platform/runtime-state.ts` owns `<dataDir>/runtime.json`: PID, port, random
   instance ID. Complete validated JSON is published exclusively. A live owner
   prevents a second core for that data folder. Dead records can be reclaimed;
@@ -2769,5 +2792,6 @@ Performance measurements and the unmet 25 ms target are in `docs/HARDENING.md`.
 - Installer scripts download only published release assets and verify their
   per-asset SHA-256 before replacement. Release automation runs only for `v*`
   tags and creates drafts. Build-phase verification covers typecheck, lint and
-  relevant unit tests; packaged execution and native login behavior still need
-  integration verification on all five targets.
+  relevant unit tests. macOS ARM packaged fake ACP tasks and MCP shim calls were
+  verified outside the repo on port 4773. Real engine sessions and native login
+  behavior, and execution on the other four targets, remain unverified.

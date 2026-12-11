@@ -16,8 +16,8 @@ export const EMPTY_BUN_CONFIG = "empty-bunfig.toml";
  * Only the `=` form works (`--config <path>` runs the path as the script). A config missing
  * when Bun starts makes Bun exit with an error; it never falls back to the folder's own.
  */
-export function bunChildArgs(dataDir: string): string[] {
-  if (isPackaged()) return [];
+export function bunChildArgs(dataDir: string, externalScript = false): string[] {
+  if (isPackaged() && !externalScript) return [];
   const config = join(dataDir, EMPTY_BUN_CONFIG);
   if (!existsSync(config)) writeFileSync(config, "", { mode: 0o600 });
   return ["--no-env-file", `--config=${config}`];

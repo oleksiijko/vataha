@@ -5,6 +5,7 @@
 // stored data unreadable. Request schemas (write side) trim and enforce the caps in limits.ts.
 
 import { z } from "zod";
+import { adapterProgressSchema } from "./adapter-install";
 import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "./hidden-chars";
 import { ID_PATTERN } from "./ids";
 import * as L from "./limits";
@@ -1422,6 +1423,7 @@ export type DriverCapabilities = z.infer<typeof driverCapabilitiesSchema>;
 
 /** An engine as the UI sees it. */
 export const engineSchema = engineDefinitionSchema.extend({
+  adapter: adapterProgressSchema.optional(),
   revision: revisionSchema.default(1),
   setup: z
     .object({
