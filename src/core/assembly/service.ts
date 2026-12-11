@@ -317,7 +317,10 @@ export function createAssemblyService(deps: AssemblyDeps) {
     store.savePart(task.id, { merging: tip });
     const result = await git.mergeInto(root, tip, "Sync integrated work", noHooks);
     store.savePart(task.id, { merging: null });
-    if (result.outcome !== "clean") return result;
+    if (result.outcome !== "clean") {
+      if (result.outcome === "refused") hold(task.id, result.reason);
+      return result;
+    }
     await git.updateSubmodules(root);
     const part = store.part(task.id);
     if (!part) throw new Error("The part was removed while syncing");
@@ -333,7 +336,13 @@ export function createAssemblyService(deps: AssemblyDeps) {
   async function resolution(
     task: Task,
     tip: string,
-  ): Promise<{ merges: string[]; drops: DroppedLines[]; omitted: number; uninspectable: boolean }> {
+  ): Promise<{
+    merges: string[];
+    drops: DroppedLines[];
+    omitted: number;
+    uninspectable: boolean;
+    inspectionFailure: string | null;
+  }> {
     const part = store.part(task.id);
     const root = task.worktreePath;
     if (!part || !root || !task.parentTaskId) throw new Error("Missing part workspace");
@@ -341,6 +350,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
     const drops: DroppedLines[] = [];
     let totalDropped = 0;
     let uninspectable = false;
+    let inspectionFailure: string | null = null;
     const owners = new Map(
       store.landedSince(task.parentTaskId, null).map((landing) => [landing.tipAfter, landing]),
     );
@@ -382,6 +392,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
         );
       } catch (error) {
         console.error(`[assembly] the resolution ${sha} could not be inspected:`, error);
+        inspectionFailure = messageOf(error);
         merges.push(sha);
         uninspectable = true;
         continue;
@@ -433,6 +444,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
       drops,
       omitted: totalDropped - drops.reduce((count, file) => count + file.lines.length, 0),
       uninspectable,
+      inspectionFailure,
     };
   }
 
@@ -699,7 +711,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
     const guard = await resolution(task, assembly.verifiedTip);
     if (guard.merges.length > 0) {
       const detail = guard.uninspectable
-        ? "This conflict can't be checked automatically — review it"
+        ? (guard.inspectionFailure ?? "This conflict can't be checked automatically — review it")
         : text.droppedText(
             guard.drops.map((d) => ({ path: d.path, landedBy: d.landedBy?.title ?? null })),
           );

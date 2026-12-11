@@ -1620,3 +1620,62 @@ test("landing revisions order equal-time corrections in the log, part view and l
   expect(h.log()[0]?.partId).toBeNull();
   expect(h.log()[0]?.revision).toBeGreaterThan(beforeDelete);
 });
+
+test("SQL directives inside diff hunks cannot hide dropped integration lines", async () => {
+  const h = await harness();
+  const a = await h.part("Protected query");
+  const b = await h.part("Other query");
+  writeFiles(a.worktreePath, { "api.ts": "-- name: ProtectedQuery :one\nSELECT 1;\n" });
+  await commitAll(a.worktreePath, "Protected query");
+  writeFiles(b.worktreePath, { "api.ts": "-- name: OurQuery :one\nSELECT 1;\n" });
+  await commitAll(b.worktreePath, "Other query");
+  await h.land(a.id);
+  const tip = h.service.get(h.card.id).verifiedTip;
+  expect((await gitCommand(b.worktreePath, ["merge", "--no-edit", tip])).exitCode).toBe(1);
+  writeFiles(b.worktreePath, { "api.ts": "-- name: OurQuery :one\nSELECT 1;\n" });
+  const sha = await commitAll(b.worktreePath, "Drop protected directive");
+  expect(assemblyGit.inspectResolution(await assemblyGit.remergeDiff(b.worktreePath, sha))).toEqual(
+    {
+      inspected: true,
+      drops: [{ path: "api.ts", lines: ["-- name: ProtectedQuery :one"] }],
+    },
+  );
+  await h.land(b.id);
+  expect(h.log()[0]?.status).toBe("held_resolution");
+  expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+});
+
+for (const manual of [false, true]) {
+  test(`custom merge drivers are held before ${manual ? "remerge inspection" : "automatic sync"}`, async () => {
+    const h = await harness(null, [], { "audit.txt": "base\n" });
+    const a = await h.part("Protected integration");
+    const b = await h.part("Custom driver");
+    writeFiles(a.worktreePath, { "api.ts": "PROTECTED\n", "audit.txt": "PROTECTED_AUDIT\n" });
+    await commitAll(a.worktreePath, "Integrated work");
+    const driver = join(h.dataDir, "ours.cjs");
+    const marker = join(h.dataDir, "driver-ran");
+    writeFileSync(driver, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran');`);
+    await gitOk(h.repo, ["config", "merge.ours.driver", `"${process.execPath}" "${driver}"`]);
+    writeFiles(b.worktreePath, {
+      ".gitattributes": "api.ts merge=ours\n",
+      "api.ts": "OURS\n",
+      ...(manual ? { "audit.txt": "OUR_AUDIT\n" } : {}),
+    });
+    await commitAll(b.worktreePath, "Part with custom driver");
+    await h.land(a.id);
+    const tip = h.service.get(h.card.id).verifiedTip;
+    if (manual) {
+      expect((await gitCommand(b.worktreePath, ["merge", "--no-edit", tip])).exitCode).toBe(1);
+      writeFiles(b.worktreePath, { "audit.txt": "OUR_AUDIT\nPROTECTED_AUDIT\n" });
+      await commitAll(b.worktreePath, "Keep ordinary conflict sides");
+      rmSync(marker);
+    }
+    const head = await headOf(b.worktreePath);
+    await h.land(b.id);
+    expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+    expect(await headOf(b.worktreePath)).toBe(head);
+    expect(h.log()[0]?.detail).toContain("merge driver");
+    expect(getTask(h.db, b.id)?.attention?.kind).toBe("landing");
+    expect(existsSync(marker)).toBe(false);
+  });
+}

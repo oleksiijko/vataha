@@ -25,9 +25,16 @@ import { createAssemblyService } from "./service";
 
 export const cleanups: Array<() => Promise<void>> = [];
 
-export async function harness(checkCommand: string | null = null, copyFiles: string[] = []) {
+export async function harness(
+  checkCommand: string | null = null,
+  copyFiles: string[] = [],
+  initialFiles: Record<string, string> = {},
+) {
   const dataDir = makeTempDir();
-  const repo = await makeRepo({ "api.ts": "export const routes = ['/health'];\n" });
+  const repo = await makeRepo({
+    "api.ts": "export const routes = ['/health'];\n",
+    ...initialFiles,
+  });
   const db = openDatabase(dataDir);
   const bus = createBus();
   const sessions = createFakeSessions(db, bus);

@@ -2364,7 +2364,10 @@ otherwise an agent's resolution merge could disappear from this decision.
    submodule and non-text resolutions are held with attention `landing` and
    “This conflict can't be checked automatically — review it”. Text diffs are
    forced and textconv/external diff programs disabled, including for blame;
-   `-diff` attributes cannot hide ordinary text. A read failure also holds.
+   `-diff` attributes cannot hide ordinary text. Hunk lengths distinguish content
+   from file headers. Explicit merge drivers are held before mechanical sync
+   and remerge inspection, including attributes in the merge parents. Their
+   successful exit is never automatic approval. A read failure also holds.
    The user approves the exact held landing id and HEAD, or asks the agent to restore the
    lines. Approval is refused if HEAD changed meanwhile.
 5. **Check the combined tree.** Use one Vataha-owned detached landing folder at

@@ -227,3 +227,11 @@ verifies that existing queued messages retain their order and origin, while
 sent history stays sent. Removing that backfill made the test fail before
 the migration was restored. It is included in the fresh/stepwise schema and
 integrity checks above.
+
+## Correctness re-review regressions
+
+The SQL directive proof failed first with an inspected resolution and no drops.
+The reader now counts both sides of each hunk. Automatic and mixed manual
+`merge=ours` proofs also failed first; neither sync nor remerge inspection may
+execute the driver or advance the verified tip. Explicit user review remains
+necessary for these paths.

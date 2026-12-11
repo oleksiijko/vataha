@@ -141,6 +141,40 @@ export async function leftoverMarkers(worktree: string, tip: string): Promise<st
     .map((line) => line.replace(/: leftover conflict marker$/, ""));
 }
 
+/** Explicit merge drivers cannot be certified by the text conflict reader. */
+async function mergeDriverRefusal(worktree: string, revisions: string[]): Promise<string | null> {
+  const paths = new Set<string>();
+  for (const revision of revisions) {
+    for (const path of nulList(
+      await gitOk(worktree, ["ls-tree", "-r", "--name-only", "-z", revision]),
+    ))
+      paths.add(path);
+  }
+  const files = [...paths];
+  // Read both historical attributes and the effective worktree/info attributes. A later
+  // attributes edit must not hide the driver used by an earlier resolution.
+  for (const source of [null, ...revisions]) {
+    for (let offset = 0; offset < files.length; offset += 100) {
+      const attributes = nulList(
+        await gitOk(worktree, [
+          "check-attr",
+          "-z",
+          ...(source ? [`--source=${source}`] : []),
+          "merge",
+          "--",
+          ...files.slice(offset, offset + 100),
+        ]),
+      );
+      for (let index = 0; index < attributes.length; index += 3) {
+        const value = attributes[index + 2];
+        if (value && !["unspecified", "set", "unset"].includes(value))
+          return `The merge driver for ${attributes[index]} cannot be checked automatically. Merge manually and review the resolution before approving it.`;
+      }
+    }
+  }
+  return null;
+}
+
 export type MergeOutcome =
   | { outcome: "clean"; head: string }
   | { outcome: "conflict"; files: string[] }
@@ -156,6 +190,10 @@ export async function mergeInto(
   message: string,
   noHooksDir: string,
 ): Promise<MergeOutcome> {
+  if (!(await isAncestor(worktree, commit, "HEAD"))) {
+    const reason = await mergeDriverRefusal(worktree, ["HEAD", commit]);
+    if (reason) return { outcome: "refused", reason };
+  }
   const merge = () =>
     git(worktree, [
       ...ownCommitConfig(noHooksDir),
@@ -335,6 +373,11 @@ export async function hasRemergeDiff(dir: string): Promise<boolean> {
 
 /** How a merge commit's conflicts were resolved, as `git show --remerge-diff` prints it. */
 export async function remergeDiff(worktree: string, commit: string): Promise<string> {
+  const revisions = (await gitOk(worktree, ["rev-list", "--parents", "-n", "1", commit]))
+    .trim()
+    .split(/\s+/);
+  const reason = await mergeDriverRefusal(worktree, revisions);
+  if (reason) throw new Error(reason);
   return gitOk(worktree, [
     "-c",
     "core.quotePath=false",
@@ -423,6 +466,8 @@ export function inspectResolution(
   let completed = 0;
   let declared = false;
   let complete = true;
+  let oldRemaining = 0;
+  let newRemaining = 0;
   for (const char of remerge) {
     const code = char.charCodeAt(0);
     if (
@@ -446,32 +491,51 @@ export function inspectResolution(
   };
   for (const raw of remerge.split("\n")) {
     const line = raw.replace(/\r$/, "");
-    if (line.startsWith("diff --git ")) {
-      flush();
-      path = null;
-      continue;
-    }
-    if (line.startsWith("remerge ")) {
-      if (line.startsWith("remerge CONFLICT (content):")) declared = true;
-      else complete = false;
-      continue;
-    }
-    if (
-      /^(?:Binary files |(?:old|new|deleted file|new file) mode 160000|index .* 160000)/.test(line)
-    ) {
-      complete = false;
-      continue;
-    }
-    if (line.startsWith("+++ ")) {
-      const target = line.slice(4);
-      if (target !== "/dev/null") path = unquote(target).replace(/^b\//, "");
-      continue;
-    }
-    if (line.startsWith("--- ")) {
-      if (path === null && line.slice(4) !== "/dev/null") {
-        path = unquote(line.slice(4)).replace(/^a\//, "");
+    if (oldRemaining === 0 && newRemaining === 0) {
+      const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (hunk) {
+        oldRemaining = Number(hunk[1] ?? 1);
+        newRemaining = Number(hunk[2] ?? 1);
+        continue;
+      }
+      if (line.startsWith("diff --git ")) {
+        flush();
+        path = null;
+        continue;
+      }
+      if (line.startsWith("remerge ")) {
+        if (line.startsWith("remerge CONFLICT (content):")) declared = true;
+        else complete = false;
+        continue;
+      }
+      if (
+        /^(?:Binary files |(?:old|new|deleted file|new file) mode 160000|index .* 160000)/.test(
+          line,
+        )
+      ) {
+        complete = false;
+        continue;
+      }
+      if (line.startsWith("+++ ")) {
+        const target = line.slice(4);
+        if (target !== "/dev/null") path = unquote(target).replace(/^b\//, "");
+        continue;
+      }
+      if (line.startsWith("--- ")) {
+        if (path === null && line.slice(4) !== "/dev/null") {
+          path = unquote(line.slice(4)).replace(/^a\//, "");
+        }
+        continue;
       }
       continue;
+    }
+    if (line.startsWith("\\ No newline at end of file")) continue;
+    const indicator = line.charAt(0);
+    if (indicator === "-" || indicator === " ") oldRemaining--;
+    if (indicator === "+" || indicator === " ") newRemaining--;
+    if (oldRemaining < 0 || newRemaining < 0 || !["-", "+", " "].includes(indicator)) {
+      complete = false;
+      break;
     }
     const sign = line.charAt(0);
     if (sign !== "-" && sign !== " ") continue;
@@ -492,7 +556,10 @@ export function inspectResolution(
     } else if (region === protectedRegion && sign === "-") dropped.push(content);
   }
   flush();
-  return { inspected: complete && conflicts > 0, drops: files };
+  return {
+    inspected: complete && oldRemaining === 0 && newRemaining === 0 && conflicts > 0,
+    drops: files,
+  };
 }
 
 /** A path git quoted C-style ("a/f\303\251.txt"), or the text as it is. */
