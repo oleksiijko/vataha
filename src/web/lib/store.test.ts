@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { BusEventFrame, Engine, Item, State } from "@shared/contracts";
+import type { Assembly, BusEventFrame, Engine, Item, State } from "@shared/contracts";
 import { sampleState } from "@/app/preview/sample-data";
 import {
   foldItemFrame,
@@ -99,6 +99,32 @@ describe("applyFrame", () => {
     expect(state.projects.some((p) => p.id === project.id)).toBe(false);
     expect(state.flows).toHaveLength(0);
     expect(state.engines).toHaveLength(0);
+  });
+
+  test("assembly.updated keeps the newest copy and goes with its card's task.removed", () => {
+    const state = base();
+    const task = firstTask(state);
+    const assembly: Assembly = {
+      taskId: task.id,
+      integrationBranch: "vataha/abcd-checkout",
+      baseBranch: "main",
+      verifiedTip: "b".repeat(40),
+      folder: "/data/integration/x",
+      contract: "",
+      paused: false,
+      checksMode: "combined",
+      tipCheck: { status: "passed", sha: "b".repeat(40), summary: null, at: NOW },
+      parts: [],
+      overlaps: [],
+      updatedAt: NOW,
+    };
+    let next = applyFrame(state, { t: "assembly.updated", assembly });
+    expect(next.assemblies).toEqual([assembly]);
+    const paused = { ...assembly, paused: true, updatedAt: NOW + 1 };
+    next = applyFrame(next, { t: "assembly.updated", assembly: paused });
+    expect(next.assemblies).toEqual([paused]);
+    expect(applyFrame(next, { t: "assembly.updated", assembly })).toBe(next);
+    expect(applyFrame(next, { t: "task.removed", taskId: task.id }).assemblies).toEqual([]);
   });
 
   test("session and room-message frames leave the state alone", () => {

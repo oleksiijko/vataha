@@ -45,6 +45,8 @@ const REASON_WORDS: Record<AttentionKind, string> = {
   gate: "gate approvals",
   // Section 19: a task at its token budget needs the user to raise it or continue anyway.
   budget: "used-up token budgets",
+  // Section 22: an assembly part's landing that only the user can settle.
+  landing: "held landings",
 };
 const reasonWords = (kind: AttentionKind | null) =>
   kind === null ? "reasons that were not recorded" : REASON_WORDS[kind];

@@ -1,4 +1,4 @@
-import type { BusEventFrame, State } from "@shared/contracts";
+import type { Assembly, BusEventFrame, State } from "@shared/contracts";
 
 /**
  * Applies one live frame to the app state. Pure, so it is unit-tested and also used to
@@ -9,8 +9,11 @@ export function applyFrame(state: State, frame: BusEventFrame): State {
   switch (frame.t) {
     case "task.updated":
       return withList(state, "tasks", upsertNewer(state.tasks, frame.task));
-    case "task.removed":
-      return withList(state, "tasks", remove(state.tasks, frame.taskId));
+    case "task.removed": {
+      // An assembly goes with its card.
+      const next = withList(state, "tasks", remove(state.tasks, frame.taskId));
+      return withList(next, "assemblies", removeAssembly(state.assemblies, frame.taskId));
+    }
     case "agent.updated":
       return withList(state, "agents", upsertNewer(state.agents, frame.agent));
     case "agent.removed":
@@ -31,8 +34,11 @@ export function applyFrame(state: State, frame: BusEventFrame): State {
       return withList(state, "engines", upsert(state.engines, frame.engine));
     case "engine.removed":
       return withList(state, "engines", remove(state.engines, frame.engineId));
+    case "assembly.updated":
+      return withList(state, "assemblies", upsertAssembly(state.assemblies, frame.assembly));
     case "room.message":
     case "flow_run.updated":
+    case "landing.updated":
     case "notes.updated":
     case "item.upsert":
     case "item.delta":
@@ -60,6 +66,22 @@ function upsertNewer<T extends { id: string; updatedAt: number }>(list: T[], nex
   const current = list.find((entry) => entry.id === next.id);
   if (current && current.updatedAt > next.updatedAt) return list;
   return upsert(list, next);
+}
+
+/** Assemblies are keyed by their card's task id; an older copy never replaces a newer one. */
+function upsertAssembly(list: Assembly[], next: Assembly): Assembly[] {
+  const index = list.findIndex((entry) => entry.taskId === next.taskId);
+  if (index === -1) return [...list, next];
+  if ((list[index]?.updatedAt ?? 0) > next.updatedAt) return list;
+  const copy = list.slice();
+  copy[index] = next;
+  return copy;
+}
+
+function removeAssembly(list: Assembly[], taskId: string): Assembly[] {
+  return list.some((entry) => entry.taskId === taskId)
+    ? list.filter((entry) => entry.taskId !== taskId)
+    : list;
 }
 
 function remove<T extends { id: string }>(list: T[], id: string): T[] {

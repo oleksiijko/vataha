@@ -1,5 +1,6 @@
 import type { Engine, Health, State } from "@shared/contracts";
 import pkg from "../../../package.json" with { type: "json" };
+import { listAssemblies } from "../assembly/view";
 import type { Db } from "../db/db";
 import { listAgents, listFlows, listProjects, listRoomsWithMembers, listTasks } from "../db/rows";
 import { json, type RouteModule } from "./server";
@@ -31,6 +32,7 @@ export function metaRoutes(deps: {
           rooms: listRoomsWithMembers(deps.db),
           flows: listFlows(deps.db),
           engines: deps.engines(),
+          assemblies: listAssemblies(deps.db),
         } satisfies State),
     },
   ];
