@@ -34,6 +34,11 @@ type OpenOptions = {
 
 /** Opens `path` signed in. Live frames still come from the real core. */
 export async function openApp(page: Page, path = "/", options: OpenOptions = {}): Promise<void> {
+  const cpuRate = Number(process.env.VATAHA_E2E_CPU_RATE ?? 1);
+  if (cpuRate !== 1) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
+  }
   const { sample = true, state, theme } = options;
   if (theme) {
     await page.addInitScript((value) => {

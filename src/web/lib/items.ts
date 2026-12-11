@@ -1,5 +1,11 @@
 import type { BusEventFrame, Item, ItemsPage } from "@shared/contracts";
-import { type QueryKey, replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type QueryKey,
+  replaceEqualDeep,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readAgain } from "./data";
 import { subscribe, watch } from "./live";
@@ -96,15 +102,27 @@ export function useSessionItems({
   enabled = true,
 }: SessionItemsOptions) {
   const queryClient = useQueryClient();
+  const key = hashKey(queryKey);
+  // Live cache writes clear Query's error and count as data updates. Only an HTTP
+  // response can establish that this mount has caught up with the conversation.
+  const [tailFetch, setTailFetch] = useState<{ key: string; loaded: boolean; error: unknown }>();
   const query = useQuery({
     queryKey,
     enabled,
     // Items already share by id. Query's positional sharing clones shifted rows on prepend.
     structuralSharing: false,
     queryFn: async ({ signal }) => {
-      const page = await fetchPage(undefined, signal);
-      // The cache as it is now: frames folded in while the page loaded must stay.
-      return mergeNewestPage(queryClient.getQueryData<ItemsView>(queryKey), page);
+      setTailFetch({ key, loaded: false, error: null });
+      try {
+        const page = await fetchPage(undefined, signal);
+        signal.throwIfAborted();
+        setTailFetch({ key, loaded: true, error: null });
+        // The cache as it is now: frames folded in while the page loaded must stay.
+        return mergeNewestPage(queryClient.getQueryData<ItemsView>(queryKey), page);
+      } catch (error) {
+        if (!signal.aborted) setTailFetch({ key, loaded: false, error });
+        throw error;
+      }
     },
     placeholderData: (previous) => previous,
     // A closed chat watches no session; even a cached empty chat may now have requests.
@@ -204,8 +222,8 @@ export function useSessionItems({
     /** True only on a first load with nothing to show. */
     isLoading: query.isLoading,
     /** The current mount has successfully fetched its tail, including changes made away. */
-    hasLoaded: query.isFetchedAfterMount && !query.isFetching,
-    error: query.error,
+    hasLoaded: tailFetch?.key === key && tailFetch.loaded && !query.isFetching,
+    error: (tailFetch?.key === key ? tailFetch.error : null) ?? query.error,
     loadOlder,
     loadingOlder,
     olderError,

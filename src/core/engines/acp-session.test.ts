@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { builtinMcpSpec } from "../mcp/builtin";
 import { bunChildArgs } from "../platform/bun-child";
 import { makeTempDir, untrustedFolder } from "../testing";
-import { AcpSession, acpMcpServers, engineEvents } from "./acp-session";
+import { AcpSession, acpMcpServers, acpStdin, engineEvents } from "./acp-session";
 import { builtinEngines, fakeEngine } from "./registry";
 
 const dataDir = makeTempDir();
@@ -13,6 +13,36 @@ afterAll(() => {
   for (const dir of folders) rmSync(dir, { recursive: true, force: true });
 });
 const BUN_ARGS = bunChildArgs(dataDir);
+
+test("ACP waits for a pending stdin write and propagates its failure", async () => {
+  const pending = Promise.withResolvers<number>();
+  // Observe the fixture rejection too, so the broken adapter fails an assertion,
+  // rather than aborting unrelated HTTP requests through an unhandled rejection.
+  void pending.promise.catch(() => {});
+  let flushed = false;
+  const writer = acpStdin({
+    write: () => pending.promise,
+    flush: () => {
+      flushed = true;
+      return 0;
+    },
+    end: () => 0,
+  }).getWriter();
+  const written = writer.write(new Uint8Array([1]));
+  const result = written.then(
+    () => "written",
+    (error: unknown) => error,
+  );
+  await Promise.resolve();
+  const brokenPipe = new Error("EPIPE: child closed stdin before the write finished");
+  pending.reject(brokenPipe);
+  try {
+    expect(await result).toBe(brokenPipe);
+    expect(flushed).toBe(false);
+  } finally {
+    writer.releaseLock();
+  }
+});
 
 describe("acpMcpServers", () => {
   const specs = [
