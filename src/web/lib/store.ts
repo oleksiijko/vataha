@@ -1,4 +1,4 @@
-import type { BusEventFrame, State } from "@shared/contracts";
+import type { BusEventFrame, FlowRunView, State } from "@shared/contracts";
 
 /**
  * Applies one live frame to the app state. Pure, so it is unit-tested and also used to
@@ -73,7 +73,7 @@ function upsert<T extends { id: string }>(list: T[], next: T): T[] {
 }
 
 /** Like `upsert`, but an older copy (a replayed frame) never overwrites a newer one. */
-function upsertNewer<T extends { id: string; updatedAt: number; revision?: number }>(
+export function upsertNewer<T extends { id: string; updatedAt: number; revision?: number }>(
   list: T[],
   next: T,
 ): T[] {
@@ -116,4 +116,18 @@ export class StateLoader {
   record(frame: BusEventFrame): void {
     for (const buffer of this.pending) buffer.push(frame);
   }
+}
+
+/** A stale HTTP read can add events, but cannot rewind a run delivered by the socket. */
+export function mergeFlowRunView(
+  current: FlowRunView | undefined,
+  incoming: FlowRunView,
+): FlowRunView {
+  if (!current || current.run.id !== incoming.run.id) return incoming;
+  const events = new Map(current.events.map((event) => [event.id, event]));
+  for (const event of incoming.events) events.set(event.id, event);
+  return {
+    run: current.run.revision > incoming.run.revision ? current.run : incoming.run,
+    events: [...events.values()].sort((a, b) => a.id - b.id),
+  };
 }

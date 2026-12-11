@@ -159,6 +159,7 @@ export function sampleState(now = Date.now()): State {
     flows: [
       {
         id: id("flw", 1),
+        revision: 1,
         name: "Release notes",
         graph: { blocks: [], edges: [], startBlockId: "", maxSteps: 20 },
         createdAt: now - 86_400_000,

@@ -18,6 +18,7 @@ import {
   type SetupResult,
   type SetupTarget,
 } from "@shared/contracts";
+import { blockAgentIds, mapAgentIds } from "@shared/flow-graph";
 import {
   FLOW_TEMPLATES,
   planBuildReview,
@@ -39,7 +40,6 @@ import {
   listAgents,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
-import { blockAgentIds, mapAgentIds } from "../flows/graph";
 import { HttpError } from "../http/server";
 import type { Rooms } from "../rooms/rooms";
 import { createAgent } from "../tasks/agents";

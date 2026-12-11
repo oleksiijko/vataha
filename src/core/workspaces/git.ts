@@ -369,14 +369,27 @@ export function workspaceChanges(
   root: string,
   baseSha: string,
 ): Promise<Pick<Changes, "files" | "diff">> {
-  return withWorkspaceDiff(root, baseSha, async (diff) => {
-    const [nameStatus, numstat, unified] = await Promise.all([
-      diff("--name-status", "-z"),
-      diff("--numstat", "-z"),
-      diff("--src-prefix=a/", "--dst-prefix=b/"),
-    ]);
-    return { files: parseChanges(nameStatus, numstat), diff: unified };
-  });
+  return withWorkspaceDiff(root, baseSha, readChanges);
+}
+
+/** A race review is a diff between immutable commits, never a moving worktree. */
+export function committedChanges(
+  root: string,
+  baseSha: string,
+  headSha: string,
+): Promise<Pick<Changes, "files" | "diff">> {
+  return readChanges((...format) =>
+    gitOk(root, ["diff", "-M", "--no-color", "--no-ext-diff", ...format, baseSha, headSha, "--"]),
+  );
+}
+
+async function readChanges(diff: Diff): Promise<Pick<Changes, "files" | "diff">> {
+  const [nameStatus, numstat, unified] = await Promise.all([
+    diff("--name-status", "-z"),
+    diff("--numstat", "-z"),
+    diff("--src-prefix=a/", "--dst-prefix=b/"),
+  ]);
+  return { files: parseChanges(nameStatus, numstat), diff: unified };
 }
 
 /** Every path the worktree changed against `baseSha`, both sides of a rename, sorted. */

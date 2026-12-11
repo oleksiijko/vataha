@@ -13,8 +13,14 @@ import {
 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { Link } from "react-router";
-import { ApiError, api } from "@/lib/api";
-import { readAgain, SETUP_PROPOSALS_KEY, STATE_KEY, useStateQuery } from "@/lib/data";
+import { api } from "@/lib/api";
+import {
+  readAgain,
+  reloadAfterConflict,
+  SETUP_PROPOSALS_KEY,
+  STATE_KEY,
+  useStateQuery,
+} from "@/lib/data";
 import { describeFailure, type Failure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
 import { foldItemFrame, type ItemsView } from "@/lib/items";
@@ -102,11 +108,12 @@ export function ProposalCard({
       },
       async (failure) => {
         setError(describeFailure(failure));
-        if (failure instanceof ApiError && failure.status === 409) {
-          await readAgain(client, { queryKey: SETUP_KEY });
-          await readAgain(client, { queryKey: SETUP_PROPOSALS_KEY });
-          await readAgain(client, { queryKey: ["items"] });
-        }
+        await reloadAfterConflict(failure, client, {
+          predicate: ({ queryKey }) =>
+            queryKey[0] === SETUP_KEY[0] ||
+            queryKey[0] === SETUP_PROPOSALS_KEY[0] ||
+            queryKey[0] === "items",
+        });
       },
     );
 

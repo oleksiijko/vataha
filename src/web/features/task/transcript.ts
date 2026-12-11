@@ -1,6 +1,7 @@
 // Turns a session's items into what the chat shows. Pure, so every rule here is unit-tested.
 
 import type { Attention, Item, ItemOfKind, Task } from "@shared/contracts";
+import { PAGE_DEFAULT } from "@shared/limits";
 
 export type UserMessage = ItemOfKind<"user_message">;
 export type ToolCall = ItemOfKind<"tool_call">;
@@ -263,6 +264,14 @@ export function buildBlocks(
   }
   closeWork();
   return blocks;
+}
+
+/** Sequence numbers span the task's sessions, so loading either end never moves a block to another parent. */
+export function blockPages(blocks: readonly Block[]): Map<number, Block[]> {
+  return Map.groupBy(blocks, (block) => {
+    const seq = block.kind === "work" ? (block.entries[0]?.item.seq ?? 1) : block.item.seq;
+    return Math.floor((seq - 1) / PAGE_DEFAULT);
+  });
 }
 
 /**

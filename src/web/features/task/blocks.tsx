@@ -116,6 +116,27 @@ function sameBlock(previous: { block: Block }, next: { block: Block }): boolean 
   return true;
 }
 
+/** Keep old pages out of a prepend's render, layout and paint without unmounting their controls. */
+export const BlockPage = memo(
+  function BlockPage({ blocks }: { blocks: Block[] }) {
+    return (
+      <div className="-m-4 flex flex-col gap-5 p-4 [contain:content]">
+        {blocks.map((block) => (
+          <div key={block.key} data-block={block.kind}>
+            <BlockView block={block} />
+          </div>
+        ))}
+      </div>
+    );
+  },
+  (previous, next) =>
+    previous.blocks.length === next.blocks.length &&
+    previous.blocks.every((block, index) => {
+      const other = next.blocks[index];
+      return other !== undefined && sameBlock({ block }, { block: other });
+    }),
+);
+
 // ─── The user ────────────────────────────────────────────────────────────────────────────
 
 /** True for an archived task: its history shows, nothing in it can be acted on. */
