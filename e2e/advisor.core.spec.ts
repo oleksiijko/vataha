@@ -40,6 +40,49 @@ async function noOverflow(page: Page) {
   );
 }
 
+test("a 200-character note title fits its sheet at 390 px in both themes", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const scope = projectSchema.parse(
+    await api.call("POST", "/api/projects", { name: "Long note", path: tempDir("long-note-") }),
+  );
+  const title = "A".repeat(200);
+  const body = '<img src=x onerror="window.reviewInjected=true"> [click](javascript:alert(1))';
+  await api.call("POST", `/api/projects/${scope.id}/notes`, { kind: "decision", title, body });
+  await openApp(page, `/projects/${scope.id}`, { sample: false });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: title, exact: true }).click();
+    const sheet = page.getByRole("dialog");
+    await expect(sheet).toContainText(body);
+    await expect(sheet.locator("img")).toHaveCount(0);
+    expect(await sheet.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+      true,
+    );
+    const heading = sheet.getByRole("heading", { level: 2 });
+    await expect(heading).toHaveText(title);
+    expect(await heading.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+      true,
+    );
+    const fullTitle = sheet.getByRole("heading", { level: 3, name: title, exact: true });
+    await expect(fullTitle).toBeVisible();
+    expect(
+      await fullTitle.evaluate(
+        (element) =>
+          element.getBoundingClientRect().height >
+          Number.parseFloat(getComputedStyle(element).lineHeight),
+      ),
+    ).toBe(true);
+    await noOverflow(page);
+    await page.keyboard.press("Escape");
+  }
+  await page.getByRole("button", { name: title, exact: true }).click();
+  await shoot(page, "note-long-title");
+});
+
 for (const decision of ["Approve", "Reject"] as const) {
   test(`keyboard ${decision} returns focus to Project file`, async ({ page, request }) => {
     const api = core(request);

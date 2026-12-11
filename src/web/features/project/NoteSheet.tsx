@@ -15,6 +15,7 @@ import { FailureMessage } from "@/ui/failure";
 import { Field, fieldControlProps } from "@/ui/field";
 import { IconButton } from "@/ui/icon-button";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/ui/sheet";
 import { Textarea } from "@/ui/textarea";
@@ -86,8 +87,10 @@ export function NoteSheet({
             if (restoreFocus()) event.preventDefault();
           }}
         >
-          <SheetHeader>
-            <SheetTitle>{editing ? (note ? "Edit note" : "Add note") : note?.title}</SheetTitle>
+          <SheetHeader className="min-w-0">
+            <SheetTitle className="min-w-0">
+              <Truncated>{editing ? (note ? "Edit note" : "Add note") : note?.title}</Truncated>
+            </SheetTitle>
           </SheetHeader>
           {editing ? (
             <form
@@ -257,6 +260,7 @@ export function NoteSheet({
             note && (
               <>
                 <div className="grid min-h-0 gap-5 overflow-y-auto">
+                  <h3 className="text-title-sm [overflow-wrap:anywhere]">{note.title}</h3>
                   {note.freshness !== "fresh" && (
                     <p className="text-meta text-muted-foreground">
                       {note.freshness === "stale" ? "may be outdated" : "freshness not checked"}
