@@ -95,6 +95,20 @@ export const NOTES_PROMPT_MAX_BYTES = 6 * 1024;
 /** What one note_list call returns at most. */
 export const NOTE_LIST_MAX_BYTES = 16 * 1024;
 
+// Git and pull requests (section 21)
+/** How often an open pull request's state is read while a window of the app is open. */
+export const PULL_REQUEST_POLL_MS = MINUTE;
+/** After failed reads the wait doubles, up to this. */
+export const PULL_REQUEST_POLL_MAX_MS = 15 * MINUTE;
+export const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
+export const PULL_REQUEST_BODY_MAX = 20_000;
+/** The prompt, shortened to this many characters, is a new pull request's body. */
+export const PULL_REQUEST_DRAFT_BODY_MAX = 2_000;
+export const GITHUB_TOKEN_MAX = 1_000;
+/** What a refused push shows of git's own output: its last lines, at most this many characters. */
+export const PUSH_OUTPUT_MAX_LINES = 20;
+export const PUSH_OUTPUT_MAX_CHARS = 2_000;
+
 // Engines and sessions (section 5)
 export const SESSION_IDLE_STOP_MS = 15 * MINUTE;
 export const ENGINE_DETECT_CACHE_MS = MINUTE;

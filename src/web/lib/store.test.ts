@@ -8,7 +8,7 @@ import {
   mergeOlderPage,
   upsertItems,
 } from "./items";
-import { applyFrame, StateLoader } from "./store";
+import { applyFrame, applyFrameRemembering, StateLoader } from "./store";
 import { quietLabel } from "./time";
 import { cn } from "./utils";
 
@@ -47,6 +47,28 @@ describe("applyFrame", () => {
     const next = applyFrame(state, { t: "task.removed", taskId: task.id });
     expect(next.tasks.some((t) => t.id === task.id)).toBe(false);
     expect(applyFrame(next, { t: "task.removed", taskId: task.id })).toBe(next);
+  });
+
+  test("a deleted task never comes back from a late answer or frame", async () => {
+    const apply = applyFrameRemembering(new Set());
+    const state = base();
+    const task = firstTask(state);
+    const gone = apply(state, { t: "task.removed", taskId: task.id });
+    const late = { ...task, title: "Late", updatedAt: task.updatedAt + 1000 };
+    expect(apply(gone, { t: "task.updated", task: late })).toBe(gone);
+    // Without the memory, the late copy would bring it back.
+    expect(applyFrame(gone, { t: "task.updated", task: late }).tasks).toContainEqual(late);
+
+    // Frames that arrived while the state loaded replay with the same memory.
+    const loader = new StateLoader(apply);
+    const other = state.tasks[1] ?? never();
+    const loaded = await loader.load(async () => {
+      loader.record({ t: "task.updated", task: late });
+      loader.record({ t: "task.removed", taskId: other.id });
+      loader.record({ t: "task.updated", task: { ...other, updatedAt: other.updatedAt + 1 } });
+      return gone;
+    });
+    expect(loaded.tasks.some((t) => t.id === task.id || t.id === other.id)).toBe(false);
   });
 
   test("every global frame lands in its list", () => {

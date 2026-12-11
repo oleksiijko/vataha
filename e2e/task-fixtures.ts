@@ -60,6 +60,8 @@ export function baseTask(overrides: Partial<Task> = {}): Task {
     worktreePath: "/Users/sample/.vataha/worktrees/tsk000000099",
     roomId: ROOM_ID,
     flowBlockId: null,
+    git: null,
+    pullRequest: null,
     usage: { inputTokens: 48_200, outputTokens: 6_100, totalTokens: 54_300 },
     createdAt: now - 3_600_000,
     updatedAt: now - 30_000,

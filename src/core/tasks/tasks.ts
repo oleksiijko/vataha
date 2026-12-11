@@ -46,6 +46,7 @@ import {
   taskToRow,
 } from "../db/rows";
 import type { EngineRegistry } from "../engines/types";
+import { cleanLine } from "../git/clean";
 import { HttpError } from "../http/server";
 import { isInside, isSameOrInside, pathKey, realPath } from "../platform/paths";
 import { runShellCommand, type ShellResult } from "../platform/shell";
@@ -141,6 +142,18 @@ const FAILED_DETAIL: Partial<Record<NonNullable<Turn["stopReason"]>, string>> = 
   max_tokens: "The engine hit its token limit.",
   max_turn_requests: "The engine hit its limit of requests for one turn.",
 };
+
+/**
+ * A 502 the app shows as it is (it passes 502s through): what failed, the engine's reason on
+ * one clean line, and what to do next.
+ */
+function agentFailed(what: string, error: unknown): HttpError {
+  const reason = cleanLine(messageOf(error), DETAIL_MAX).replace(/[.!]+$/, "");
+  return new HttpError(
+    502,
+    `${what}: ${reason}. Try again; if it keeps happening, the terminal running Vataha shows why.`,
+  );
+}
 
 export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const { db, bus, sessions } = deps;
@@ -240,6 +253,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   const setSetupDone = (taskId: string, done: boolean) =>
     db.query("UPDATE tasks SET setup_done = ?2 WHERE id = ?1").run(taskId, done ? 1 : 0);
+
+  /** Section 21: what copyFiles placed, so it is never counted, committed or pushed. */
+  const addCopiedFiles = (taskId: string, paths: string[]) =>
+    db
+      .query(
+        `UPDATE tasks SET copied_files = (
+           SELECT json_group_array(value) FROM (
+             SELECT value FROM json_each(coalesce(copied_files, '[]'))
+             UNION SELECT value FROM json_each(?2)
+           )
+         ) WHERE id = ?1`,
+      )
+      .run(taskId, JSON.stringify(paths));
 
   // ─── Slots and budgets (section 19) ────────────────────────────────────────────────────
 
@@ -540,6 +566,10 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       settings.copyFiles.length > 0 && !setupDone(owner.id)
         ? copyMatchingFiles(project.path, cwd, settings.copyFiles)
         : null;
+    if (copy && copy.copied.length > 0) {
+      const paths = copy.copied.map((rel) => `${repo.prefix}${rel}`);
+      for (const id of new Set([owner.id, task.id])) addCopiedFiles(id, paths);
+    }
     // In a worktree made before, "already has it" is an earlier copy of ours: not news.
     const copied =
       copy && !created
@@ -1268,7 +1298,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         await sessions.prompt(session.id, input);
       }
     } catch (error) {
-      throw new HttpError(502, `The message did not reach the agent: ${messageOf(error)}`);
+      throw agentFailed("The message did not reach the agent", error);
     }
   }
 
@@ -1301,7 +1331,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     try {
       await sessions.stop(session.id);
     } catch (error) {
-      throw new HttpError(502, `The agent could not be stopped: ${messageOf(error)}`);
+      throw agentFailed("The agent could not be stopped", error);
     }
   }
 
@@ -1431,6 +1461,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         worktreePath: null,
         roomId: input.roomId ?? null,
         flowBlockId: input.flowBlockId ?? null,
+        git: null,
+        pullRequest: null,
         usage: null,
         createdAt: now,
         updatedAt: now,
@@ -1539,7 +1571,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
           // writes again, instead of starting the next one.
           await sessions.stop(session.id);
         } catch (error) {
-          throw new HttpError(502, `The agent could not be stopped: ${messageOf(error)}`);
+          throw agentFailed("The agent could not be stopped", error);
         }
       }
     },
@@ -1700,6 +1732,8 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return write(taskId, change);
     },
 
+    setGit: (taskId, change) => write(taskId, change),
+
     async releaseWorkspace(taskId) {
       const task = mustTask(taskId);
       if (task.parentTaskId === null || !ownsWorktree(taskId)) {
@@ -1707,7 +1741,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
       await halt(taskId);
       await removeWorkspace(mustTask(taskId), new Set([taskId]));
-      write(taskId, { worktreePath: null, branch: null, activity: null });
+      write(taskId, { worktreePath: null, branch: null, activity: null, git: null });
     },
 
     async dispose() {

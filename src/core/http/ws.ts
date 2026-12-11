@@ -24,6 +24,8 @@ export interface WsHub {
   upgrade(req: Request, server: Server<SocketData>): boolean;
   /** Gives the hub the server it publishes through; called once after Bun.serve. */
   attach(server: Server<SocketData>): void;
+  /** Signed-in clients: windows of the app that are open now. */
+  clients(): number;
   /** Stops forwarding bus events. */
   close(): void;
 }
@@ -109,6 +111,7 @@ export function createWsHub(options: { bus: Bus; token: string }): WsHub {
     attach(srv) {
       server = srv;
     },
+    clients: () => server?.subscriberCount(GLOBAL_TOPIC) ?? 0,
     close() {
       unsubscribe();
     },

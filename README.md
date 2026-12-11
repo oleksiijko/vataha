@@ -22,12 +22,14 @@ to a package registry yet, so run it from a clone:
 ```bash
 bun install
 bun run build
-bun src/cli/index.ts          # starts Vataha and opens it in your browser
+bun --no-env-file src/cli/index.ts   # starts Vataha and opens it in your browser
 ```
 
-`bun src/cli/index.ts status` says whether it is running; `--help` lists the
-options. Data lives in `~/.vataha` (set `VATAHA_DATA_DIR` to change it), and the
-core listens on `127.0.0.1:4747` (set `VATAHA_PORT`).
+Add `status` to say whether it is running; `--help` lists the options. Data
+lives in `~/.vataha` (set `VATAHA_DATA_DIR` to change it), and the core listens
+on `127.0.0.1:4747` (set `VATAHA_PORT`). Vataha never reads `.env` files:
+`--no-env-file` stops Bun from loading one from the current folder, and without
+it Vataha refuses to start beside one.
 
 ## How it works
 

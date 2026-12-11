@@ -6,10 +6,26 @@ import type { BusEventFrame, State } from "@shared/contracts";
  * belong to sessions and are handled by `useSessionItems`, not here.
  */
 export function applyFrame(state: State, frame: BusEventFrame): State {
+  return apply(state, frame, null);
+}
+
+/**
+ * `applyFrame` that remembers, in `removedTasks`, the tasks it saw deleted: a late action
+ * answer or frame for one is ignored (task ids are never reused).
+ */
+export function applyFrameRemembering(
+  removedTasks: Set<string>,
+): (state: State, frame: BusEventFrame) => State {
+  return (state, frame) => apply(state, frame, removedTasks);
+}
+
+function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | null): State {
   switch (frame.t) {
     case "task.updated":
+      if (removedTasks?.has(frame.task.id)) return state;
       return withList(state, "tasks", upsertNewer(state.tasks, frame.task));
     case "task.removed":
+      removedTasks?.add(frame.taskId);
       return withList(state, "tasks", remove(state.tasks, frame.taskId));
     case "agent.updated":
       return withList(state, "agents", upsertNewer(state.agents, frame.agent));
@@ -73,12 +89,14 @@ function remove<T extends { id: string }>(list: T[], id: string): T[] {
 export class StateLoader {
   private readonly pending = new Set<BusEventFrame[]>();
 
+  constructor(private readonly applyOne: typeof applyFrame = applyFrame) {}
+
   async load(fetchState: () => Promise<State>): Promise<State> {
     const buffer: BusEventFrame[] = [];
     this.pending.add(buffer);
     try {
       const state = await fetchState();
-      return buffer.reduce(applyFrame, state);
+      return buffer.reduce((next, frame) => this.applyOne(next, frame), state);
     } finally {
       this.pending.delete(buffer);
     }
