@@ -11,12 +11,17 @@ import { gitOk, headOf, removeWorktree, withoutRepoVariables } from "../workspac
 import { ownCommitConfig, retryTransient, updateSubmodules } from "./git";
 
 /** Hash raw bytes with git's blob header; filters, textconv and index flags cannot affect it. */
-async function blobId(path: string, mode: string, algorithm: "sha1" | "sha256"): Promise<string> {
+async function blobId(
+  path: string,
+  mode: string,
+  algorithm: "sha1" | "sha256",
+  fileMode: boolean,
+): Promise<string> {
   const stat = await lstat(path);
   if (
     (mode === "120000" && !stat.isSymbolicLink()) ||
-    (mode === "100644" && (!stat.isFile() || (stat.mode & 0o100) !== 0)) ||
-    (mode === "100755" && (!stat.isFile() || (stat.mode & 0o100) === 0)) ||
+    (mode === "100644" && (!stat.isFile() || (fileMode && (stat.mode & 0o100) !== 0))) ||
+    (mode === "100755" && (!stat.isFile() || (fileMode && (stat.mode & 0o100) === 0))) ||
     !["120000", "100644", "100755"].includes(mode)
   )
     throw new Error("The filesystem type does not match the candidate tree mode.");
@@ -44,6 +49,24 @@ export async function verifyCandidateBytes(root: string, candidate: string): Pro
   const entries = (await gitOk(root, ["ls-tree", "-r", "-z", candidate]))
     .split("\0")
     .filter(Boolean);
+  const fileMode =
+    (
+      await gitOk(root, ["config", "--type=bool", "--default=true", "--get", "core.fileMode"])
+    ).trim() === "true";
+  const indexModes = new Map<string, string>();
+  if (!fileMode) {
+    // On filesystems without executable bits, Git preserves the mode in the index.
+    for (const entry of (await gitOk(root, ["ls-files", "--stage", "-z"])).split("\0")) {
+      if (!entry) continue;
+      const match = /^(\d+) [a-f0-9]+ 0\t([\s\S]+)$/.exec(entry);
+      if (!match?.[1] || !match[2])
+        throw new HttpError(
+          409,
+          "The landing folder's index is unmerged or unreadable. Land again.",
+        );
+      indexModes.set(match[2], match[1]);
+    }
+  }
   // Bound open files and memory while still hashing large repositories concurrently.
   for (let offset = 0; offset < entries.length; offset += 8) {
     await Promise.all(
@@ -55,13 +78,15 @@ export async function verifyCandidateBytes(root: string, candidate: string): Pro
         const file = join(root, path);
         let actual: string;
         try {
+          if (!fileMode && indexModes.get(path) !== mode)
+            throw new Error("The index mode does not match the candidate tree mode.");
           if (kind === "commit" && mode === "160000") {
             if (!(await lstat(file)).isDirectory())
               throw new Error("The gitlink is not a directory.");
             await verifyCandidateBytes(file, oid);
             return;
           }
-          actual = await blobId(file, mode ?? "", format);
+          actual = await blobId(file, mode ?? "", format, fileMode);
         } catch (error) {
           const failure = new HttpError(
             409,

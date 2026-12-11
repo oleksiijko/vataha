@@ -19,6 +19,44 @@ afterEach(() => {
   for (const repo of repos.splice(0)) rmSync(repo, { recursive: true, force: true });
 });
 
+test("mechanical merges accept built-in merge attributes with CRLF rules and nested paths", async () => {
+  const rules = [
+    "merge=text",
+    "merge=binary",
+    "merge=union",
+    "merge",
+    "-merge",
+    "!merge",
+    "merge=unspecified",
+    "merge=set",
+    "merge=unset",
+  ];
+  const files = Object.fromEntries(
+    rules.map((_, index) => [`nested dir/file ${index}.ts`, "base\n"]),
+  );
+  const repo = await makeRepo({
+    ...files,
+    ".gitattributes": rules
+      .map((rule, index) => `"nested dir/file ${index}.ts" ${rule}\r\n`)
+      .join(""),
+  });
+  repos.push(repo);
+  // Effective info attributes also model rules inherited from Git for Windows' installation.
+  writeFiles(repo, { ".git/info/attributes": "part.ts merge=text\r\n" });
+  await gitOk(repo, ["switch", "-c", "part"]);
+  writeFiles(repo, { "part.ts": "part\n" });
+  await commitAll(repo, "Part");
+  await gitOk(repo, ["switch", "main"]);
+  writeFiles(repo, { "main.ts": "main\n" });
+  const tip = await commitAll(repo, "Integration");
+  await gitOk(repo, ["switch", "part"]);
+  const outcome = await mergeInto(repo, tip, "Sync", join(repo, ".git/no-hooks"));
+  expect(outcome.outcome).toBe("clean");
+  const head = await headOf(repo);
+  if (!head) throw new Error("Missing merge commit");
+  await expect(remergeDiff(repo, head)).resolves.toBeString();
+});
+
 for (const integratedParent of [1, 2] as const)
   for (const markerSize of [7, 11])
     for (const keep of [true, false]) {

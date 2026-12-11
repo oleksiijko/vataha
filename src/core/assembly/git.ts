@@ -166,9 +166,14 @@ async function mergeDriverRefusal(worktree: string, revisions: string[]): Promis
         ])
       ).split("\0");
       for (let index = 0; index < attributes.length; index += 3) {
-        // --all distinguishes an absent rule from a driver literally named "unspecified".
-        // Hold boolean merge rules too: Git prints them like drivers named "set"/"unset".
-        if (attributes[index + 1] === "merge")
+        // Git for Windows can supply built-in merge rules through system attributes.
+        // NUL fields preserve paths and avoid line-ending-dependent value parsing.
+        if (
+          attributes[index + 1] === "merge" &&
+          !["text", "binary", "union", "set", "unset", "unspecified"].includes(
+            attributes[index + 2] ?? "",
+          )
+        )
           return `The merge driver for ${attributes[index]} cannot be checked automatically. Merge manually and review the resolution before approving it.`;
       }
     }

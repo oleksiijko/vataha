@@ -36,9 +36,34 @@ test("candidate verification rejects changed executable modes", async () => {
   const h = await harness();
   const candidate = await headOf(h.repo);
   if (!candidate) throw new Error("Missing candidate");
-  chmodSync(join(h.repo, "api.ts"), 0o755);
+  // A staged mode change is meaningful even when chmod has no effect (Windows).
+  await gitOk(h.repo, ["config", "core.fileMode", "false"]);
+  await gitOk(h.repo, ["update-index", "--chmod=+x", "api.ts"]);
   await expect(verifyCandidateBytes(h.repo, candidate)).rejects.toThrow("api.ts");
 });
+
+test("candidate verification uses index modes when the filesystem has no executable bit", async () => {
+  const h = await harness();
+  await gitOk(h.repo, ["config", "core.fileMode", "false"]);
+  await gitOk(h.repo, ["update-index", "--chmod=+x", "api.ts"]);
+  const candidate = await commitAll(h.repo, "Executable in the index");
+  chmodSync(join(h.repo, "api.ts"), 0o644);
+  await expect(verifyCandidateBytes(h.repo, candidate)).resolves.toBeUndefined();
+  await gitOk(h.repo, ["update-index", "--chmod=-x", "api.ts"]);
+  await expect(verifyCandidateBytes(h.repo, candidate)).rejects.toThrow("api.ts");
+});
+
+test.skipIf(process.platform === "win32")(
+  "candidate verification still checks executable bits on capable filesystems",
+  async () => {
+    const h = await harness();
+    await gitOk(h.repo, ["config", "core.fileMode", "true"]);
+    const candidate = await headOf(h.repo);
+    if (!candidate) throw new Error("Missing candidate");
+    chmodSync(join(h.repo, "api.ts"), 0o755);
+    await expect(verifyCandidateBytes(h.repo, candidate)).rejects.toThrow("api.ts");
+  },
+);
 
 test("every preparation removes ignored outputs and nested repositories before approved setup", async () => {
   const h = await harness();
@@ -69,21 +94,26 @@ test("every preparation removes ignored outputs and nested repositories before a
   expect(existsSync(join(root, "node_modules/ready"))).toBe(true);
 });
 
-test("ignored JavaScript from an earlier check cannot mask broken tracked JSON", async () => {
-  const h = await harness(
-    bunLine(
-      "const fs=require('fs'); const value=require(process.cwd()+'/payload'); if(value !== 'SAFE') process.exit(1); fs.writeFileSync('payload.js', 'module.exports = '+JSON.stringify(value))",
-    ),
-  );
-  const p = await h.part("Output shadow");
-  writeFiles(p.worktreePath, { ".gitignore": "payload.js\n", "payload.json": '"SAFE"\n' });
-  await commitAll(p.worktreePath, "Safe input");
-  await h.land(p.id);
-  expect(h.log()[0]?.status).toBe("landed");
-  const before = h.service.get(h.card.id).verifiedTip;
-  writeFiles(p.worktreePath, { "payload.json": '"BROKEN"\n' });
-  await commitAll(p.worktreePath, "Broken input");
-  await h.land(p.id);
-  expect(h.service.get(h.card.id).verifiedTip).toBe(before);
-  expect(h.log()[0]?.status).toBe("checks_failed");
-});
+// Multiple real-git landings/check retries exceed five seconds on Windows CI.
+test(
+  "ignored JavaScript from an earlier check cannot mask broken tracked JSON",
+  async () => {
+    const h = await harness(
+      bunLine(
+        "const fs=require('fs'); const value=require(process.cwd()+'/payload'); if(value !== 'SAFE') process.exit(1); fs.writeFileSync('payload.js', 'module.exports = '+JSON.stringify(value))",
+      ),
+    );
+    const p = await h.part("Output shadow");
+    writeFiles(p.worktreePath, { ".gitignore": "payload.js\n", "payload.json": '"SAFE"\n' });
+    await commitAll(p.worktreePath, "Safe input");
+    await h.land(p.id);
+    expect(h.log()[0]?.status).toBe("landed");
+    const before = h.service.get(h.card.id).verifiedTip;
+    writeFiles(p.worktreePath, { "payload.json": '"BROKEN"\n' });
+    await commitAll(p.worktreePath, "Broken input");
+    await h.land(p.id);
+    expect(h.service.get(h.card.id).verifiedTip).toBe(before);
+    expect(h.log()[0]?.status).toBe("checks_failed");
+  },
+  process.platform === "win32" ? 30_000 : 5_000,
+);

@@ -2805,9 +2805,11 @@ otherwise an agent's resolution merge could disappear from this decision.
    “This conflict can't be checked automatically — review it”. Text diffs are
    forced and textconv/external diff programs disabled, including for blame;
    `-diff` attributes cannot hide ordinary text. Hunk lengths distinguish content
-   from file headers. Explicit merge drivers are held before mechanical sync
-   and remerge inspection, including attributes in the merge parents. Their
-   successful exit is never automatic approval. A read failure also holds.
+   from file headers. Custom merge drivers are held before mechanical sync
+   and remerge inspection, including attributes in the merge parents. NUL-delimited
+   attribute values distinguish custom names from Git's built-in `text`, `binary`,
+   `union`, `set`, `unset` and `unspecified` values. A custom driver's successful
+   exit is never automatic approval. A read failure also holds.
    The user approves the exact held landing id and HEAD, or asks the agent to restore the
    lines. Approval is refused if HEAD changed meanwhile.
 5. **Check the combined tree.** Use one Vataha-owned detached landing folder at
@@ -2815,8 +2817,10 @@ otherwise an agent's resolution merge could disappear from this decision.
    retry, reset it to the candidate and remove all untracked files, including ignored
    output and nested repositories, also inside submodules. Copy approved files
    and rerun approved setup on every attempt. Check filesystem types against
-   tree modes (regular, executable, symlink, gitlink) before hashing. Hash every
-   tracked file's raw bytes with git's blob header, including symlink targets
+   tree modes (regular, executable, symlink, gitlink) before hashing. When
+   `core.fileMode=false`, compare index modes with the candidate tree instead of
+   using filesystem executable bits; file types and raw bytes are still checked.
+   Hash every tracked file's raw bytes with git's blob header, including symlink targets
    and submodule contents. This bypasses filters and index flags, uses bounded
    concurrent file reads, and compares with the candidate's blob ids before
    setup, after setup and after the check. A mismatch is an `other` refusal

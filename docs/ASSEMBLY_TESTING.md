@@ -251,8 +251,8 @@ runs again, without a dependency cache.
 The ten-item correctness re-review adds failing-first proofs for hunk header
 lookalikes, driver sync/resolution, filesystem types, ignored output, shutdown
 with uncertain delivery, exact replay blocks, stale part-action consent, queued
-base consent, frozen Finish and delivery-only choices. Driver names `set`,
-`unset`, `unspecified` and `union` are also held. The replay gate regression
+base consent, frozen Finish and delivery-only choices. Custom driver names are
+held; Git's built-in merge values are accepted. The replay gate regression
 ensures new contract/overlap context remains pending. Migration 083 preserves
 ordinary questions while marking dispatch-owned questions. Browser regressions
 cover Finish, Adopt and delivery reviews in both themes at 1440 and 390 px.
@@ -264,3 +264,29 @@ missing integration folder. The integration folder remains detached at the verif
 tip, parts retain unsaved files, and changed HEAD, missing branch and another part's
 Git pointer all refuse without restoring the family. The existing ownership helper
 serves ordinary and integration worktrees; migration numbers stay unchanged.
+
+## Windows assembly regressions
+
+The merge guard already used `check-attr --all -z`, but treated every explicit
+`merge` attribute as a custom driver. Built-in `text`, `binary`, `union`, `set`,
+`unset` and `unspecified` values now pass. A real-git test covers CRLF attribute
+rules, nested paths with spaces, historical attributes and effective info rules
+like those supplied by Git for Windows. Custom drivers remain held.
+
+Candidate verification honors `core.fileMode=false`: the index mode must match
+the candidate tree, while raw bytes and filesystem types are still verified.
+Portable tests accept an indexed executable on a non-executable filesystem and
+reject staged mode changes in both directions. A separate POSIX check retains
+coverage of an unstaged chmod when file modes are enabled.
+
+The logged `git diff` usage tail came from the passing Advisor test that supplies
+a non-repository folder. `changedNames` puts its options before the revision and
+`--`; no rejected Windows option or assembly failure was found at that call.
+
+The five 5-second timeouts reached later landings, check retries, setup or local
+finish, without merge-driver failures. Windows single-landing tests in the log
+take roughly 2–3 seconds, and the existing multi-retry test takes 14 seconds.
+Only t1b, t2, t8, repeated landing setup and ignored JavaScript now allow 30 seconds
+on Windows; other platforms retain 5 seconds. Submodule cleanup, setup and raw
+verification still run on every attempt. Windows execution awaits CI; these
+inputs and the ordinary assembly path are exercised locally.
