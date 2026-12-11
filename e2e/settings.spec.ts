@@ -467,6 +467,30 @@ test.describe("settings, from injected state", () => {
     await expect(list.locator(":focus")).toHaveCount(1);
   });
 
+  test("removing a section's last row puts focus on the section's heading", async ({ page }) => {
+    await page.route("**/api/connections/*", (route) =>
+      route.request().method() === "DELETE" ? route.fulfill({ status: 204 }) : route.fallback(),
+    );
+    await openWithSample(page, "/settings?section=connections", { connections: true });
+    const rows = page.getByRole("list", { name: "Connections" }).getByRole("listitem");
+    await expect(rows.first()).toBeVisible();
+    for (let left = await rows.count(); left > 0; left--) {
+      const row = rows.first();
+      const name = (await row.locator("label").textContent()) ?? "";
+      await row.getByRole("button", { name: `More for ${name}` }).press("Enter");
+      await page.getByRole("menuitem", { name: "Remove connection…" }).press("Enter");
+      await page
+        .getByRole("alertdialog", { name: `Remove ${name}?` })
+        .getByRole("button", { name: "Remove connection" })
+        .press("Enter");
+      await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    }
+    await expect(page.getByText("No connections yet")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Connections", exact: true }),
+    ).toBeFocused();
+  });
+
   test("a pasted command with a line break is refused in the project editor", async ({
     page,
     context,
