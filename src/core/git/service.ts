@@ -14,7 +14,7 @@ import type {
   TaskStatus,
 } from "@shared/contracts";
 import * as L from "@shared/limits";
-import { pullRequestDraft } from "@shared/pull-request";
+import { forcePushCommand, pullRequestDraft } from "@shared/pull-request";
 import type { Bus } from "../bus";
 import type { Db } from "../db/db";
 import { getAgent, getProject, getSetting, getTask, listTasks } from "../db/rows";
@@ -469,7 +469,7 @@ export function createGitService(deps: GitServiceDeps): GitService {
     if (status.behind > 0) {
       const where =
         (await describeRemote(url, resolveAlias)).provider === "github" ? "GitHub" : "origin";
-      const command = `git push --force-with-lease origin ${branch}`;
+      const command = forcePushCommand(branch);
       throw new HttpError(
         409,
         `The branch on ${where} has commits this branch no longer has (its history was rewritten after a push). Vataha never force-pushes. Ask the agent to bring them back, or replace them yourself: \`${command}\`.`,

@@ -1,5 +1,6 @@
 // What a new pull request is prefilled with (docs/ARCHITECTURE.md, section 21). The core
-// uses it for fields a request leaves out; the dialog shows the same text to edit.
+// uses it for fields a request leaves out; the dialog shows the same text to edit. Also the
+// one command the core and the Git section both name for a diverged branch.
 
 import type { Task } from "./contracts";
 import { PULL_REQUEST_DRAFT_BODY_MAX } from "./limits";
@@ -19,4 +20,13 @@ export function pullRequestDraft(task: Pick<Task, "title" | "prompt">): {
           .join("")
           .trimEnd()}…`;
   return { title: task.title.trim(), body };
+}
+
+/**
+ * The command that replaces origin's copy of a diverged branch. Vataha never runs it; the
+ * refusal and the Git section show it to copy. A branch name with shell characters is quoted.
+ */
+export function forcePushCommand(branch: string): string {
+  const word = /^[\w./-]+$/.test(branch) ? branch : `'${branch.replaceAll("'", `'\\''`)}'`;
+  return `git push --force-with-lease origin ${word}`;
 }
