@@ -1,5 +1,37 @@
 # Hardening measurements
 
+## Release CI run 2 — 2026-12-11
+
+- The assembly Land test read consent before the assembly card's background Git
+  refresh had finished. Waiting for the part and the assembly worker does not
+  wait for Git's separate queue. The card's newly visible Git metadata correctly
+  advances the assembly revision. The test now gates that read, proves old
+  consent gets 409, and reads new consent after the refresh. Contract editing
+  waits for the landing check's entry marker, after preparation has settled.
+- The restart fixture called `stopProcessTree` a clean stop, but Windows uses
+  `taskkill /T /F`. An engine can die first and the core can commit a failed turn
+  before it is killed. Assembly's dispatch journal retains that unacknowledged
+  input and its delivery-review question; restart only changes running turns to
+  interrupted. Composer's reference expansion does not change that distinction.
+  The clean-stop test now uses the authenticated runtime stop API on every OS.
+  A separate forced engine-first exit verifies the failed turn and delivery
+  review survive restart, Discard works, and a new prompt completes.
+- Five concurrent runs of both affected files' selected cases passed: 4 tests
+  per run, 20 passed total, zero failures (6.08–6.60 seconds per run). Logs:
+  `/tmp/vataha-release-ci2-load-{1,2,3,4,5}.log`.
+- Changes reuse the existing runtime identity schema, shutdown route, fake-engine
+  crash instruction, Git reader and polling helpers. Local simplifier,
+  humanizer and ponytail review found no remaining issue. Independent engine
+  review was not run: this task permits only fake engines.
+- `bun run check` ran once and passed: 1487 passed, 1 skipped, 0 failed,
+  8273 assertions across 113 files (397.03 seconds), including all 140 landing
+  crash checkpoints. Typecheck and lint passed. `bun run build` passed in
+  267 ms, with existing chunk-size and `use no memo` warnings. Logs:
+  `/tmp/vataha-release-ci2-check.log` and `/tmp/vataha-release-ci2-build.log`.
+- Native Windows execution awaits CI. Ubuntu and e2e were reported green in
+  the supplied CI result; e2e was not rerun. No UI changed and no screenshots
+  were needed.
+
 ## Release CI repairs — 2026-12-11
 
 - Reference expansion used JSON string encoding for whitespace paths, doubling

@@ -7,6 +7,7 @@ import { newId } from "@shared/ids";
 import { openDatabase } from "../db/db";
 import { getTask, getTaskSession, listItems, listTasks } from "../db/rows";
 import { fakeEngine, fakeExecEngine } from "../engines/registry";
+import * as gitBranch from "../git/branch";
 import type { ServiceContext } from "../main";
 import { createFakeSessions } from "../tasks/fake-sessions";
 import { startTestCore } from "../testing";
@@ -535,6 +536,21 @@ test("a part refuses an agent changed to read-only after assembly creation", asy
 
 test("the real prompt queue holds during landing and carries contract changes without room wakes", async () => {
   const h = await harness(true);
+  // A part can be idle before the card's background Git read finishes.
+  const releaseCard = Promise.withResolvers<void>();
+  let readingCard = false;
+  const readBranch = gitBranch.readBranch;
+  const delayedCard = spyOn(gitBranch, "readBranch").mockImplementation(async (...args) => {
+    if (args[1].endsWith("-a-feature")) {
+      readingCard = true;
+      await releaseCard.promise;
+    }
+    return readBranch(...args);
+  });
+  cleanups.push(async () => {
+    releaseCard.resolve();
+    delayedCard.mockRestore();
+  });
   const assembly = await h.create({
     start: true,
     parts: [{ ref: "a", title: "API", prompt: "echo-prompt" }],
@@ -571,11 +587,30 @@ test("the real prompt queue holds during landing and carries contract changes wi
   writeFiles(part.worktreePath, { "api.ts": "export const value = 1;\n" });
   const head = await commitAll(part.worktreePath, "API work");
   await h.core.services.git.refresh(partId);
+  await until(() => readingCard);
+  const beforeRefresh = h.core.services.assemblies.get(assembly.taskId);
+  expect(getTask(h.core.db, assembly.taskId)?.git).toBeNull();
+  releaseCard.resolve();
+  await h.core.services.git.refresh(assembly.taskId);
+  expect(getTask(h.core.db, assembly.taskId)?.git).not.toBeNull();
+  expect(h.core.services.assemblies.get(assembly.taskId).revision).toBeGreaterThan(
+    beforeRefresh.revision,
+  );
+  await h.call(
+    "POST",
+    `/api/assemblies/${assembly.taskId}/parts/${partId}/land`,
+    {
+      expectedRevision: beforeRefresh.revision,
+      expectedTip: beforeRefresh.verifiedTip,
+    },
+    409,
+  );
+  const reviewed = h.core.services.assemblies.get(assembly.taskId);
   await h.call("POST", `/api/assemblies/${assembly.taskId}/parts/${partId}/land`, {
-    expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
-    expectedTip: h.core.services.assemblies.get(assembly.taskId).verifiedTip,
+    expectedRevision: reviewed.revision,
+    expectedTip: reviewed.verifiedTip,
   });
-  await until(() => h.core.services.assemblies.get(assembly.taskId).parts[0]?.state === "landing");
+  await until(() => existsSync(entered));
   const before = answers().length;
   await h.call("PATCH", `/api/assemblies/${assembly.taskId}`, {
     expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
