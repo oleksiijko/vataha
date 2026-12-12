@@ -92,6 +92,7 @@ for (const { point, answer } of [
     let manager = create();
     cleanups.push(async () => {
       await manager.stopAll();
+      await engines.dispose();
       db.close();
     });
     markInterruptedTurns(db, bus);

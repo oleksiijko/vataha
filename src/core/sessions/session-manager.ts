@@ -626,6 +626,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManagerSe
       db.query("UPDATE sessions SET driver = ?1 WHERE id = ?2").run(engine.driver, session.id);
       live.launch = { ...live.launch, driver: engine.driver };
     }
+    if (engine.adapter && engine.adapter.state !== "ready") {
+      throw new Error(
+        `${engine.adapter.message}. Download the adapter in Engine settings, then press Continue.`,
+      );
+    }
     if (engine.status && !engine.status.installed) {
       throw new Error(
         `${engine.label} is not available: ${engine.status.problem}. ${engine.installHint}`,

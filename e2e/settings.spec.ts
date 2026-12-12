@@ -653,7 +653,7 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
     await openApp(page, "/settings?section=engines", { sample: false });
     const fake = await details(page, "Fake two drivers");
     // On the command line the fake reports its sign-in; on the agent protocol it says nothing.
-    await expect(fake.getByTestId("engine-health")).toHaveText("Not signed in");
+    await expect(fake.getByTestId("engine-health")).toHaveText("Signed in");
     let release = () => {};
     const released = new Promise<void>((resolve) => {
       release = resolve;

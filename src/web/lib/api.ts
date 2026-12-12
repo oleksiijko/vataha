@@ -103,6 +103,7 @@ import {
   type UpdateAssemblyBase,
   unsavedWorkSchema,
 } from "@shared/contracts";
+import { autostartStatusSchema } from "@shared/install";
 import { FLOW_REPLAY_PAGE_MAX } from "@shared/limits";
 import { z } from "zod";
 
@@ -371,6 +372,8 @@ export const api = {
   },
 
   engines: {
+    downloadAdapter: (engineId: string) =>
+      request("POST", `/api/engines/${id(engineId)}/adapter`, engineSchema),
     skills: (engineId: string, projectId?: string, signal?: AbortSignal) =>
       request(
         "GET",
@@ -609,6 +612,12 @@ export const api = {
       request("DELETE", `/api/connections/${id(connectionId)}`, noContentSchema),
   },
 
+  autostart: {
+    get: (signal?: AbortSignal) =>
+      request("GET", "/api/autostart", autostartStatusSchema, { signal }),
+    set: (enabled: boolean) =>
+      request("PUT", "/api/autostart", autostartStatusSchema, { body: { enabled } }),
+  },
   settings: {
     get: (signal?: AbortSignal) => request("GET", "/api/settings", settingsSchema, { signal }),
     set: (key: string, body: SettingValue) =>

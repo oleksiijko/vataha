@@ -52,7 +52,9 @@ describe("detectEngine", () => {
   });
 
   test("reads the first line of the version output", async () => {
-    const status = await detectEngine(definition("bun", process.execPath), ["--version"]);
+    const status = await detectEngine(definition("bun", process.execPath), ["--version"], {
+      driver: "exec",
+    });
     expect(status).toMatchObject({ installed: true, version: Bun.version, problem: null });
   });
 
@@ -61,7 +63,7 @@ describe("detectEngine", () => {
       "-e",
       "process.exit(1)",
     ]);
-    expect(status.installed).toBe(true);
+    expect(status.installed).toBe(false);
     expect(status.problem).toContain("exited with code 1");
   });
 
@@ -81,6 +83,7 @@ describe("detectEngine", () => {
       [null, null],
     ] as const) {
       const status = await detectEngine(account, ["--version"], {
+        driver: "exec",
         runAuthStatus: async (argv, env) => {
           expect(argv.slice(1)).toEqual(["auth", "status"]);
           expect(env.CLAUDE_CONFIG_DIR).toBe(dir);
@@ -144,6 +147,7 @@ describe("engine registry", () => {
       detect,
       now: () => clock,
     });
+    cleanups.push(() => registry.dispose());
 
     expect(registry.list()[0]?.status).toBeNull();
     registry.list(); // the first detection is still running: no second one
@@ -176,6 +180,7 @@ describe("engine registry", () => {
     const removed: string[] = [];
     bus.on("engine.removed", ({ engineId }) => removed.push(engineId));
     const registry = createEngineRegistry({ db, bus, builtins: [builtin("one")], detect });
+    cleanups.push(() => registry.dispose());
 
     const custom = registry.addCustom({
       id: "mine",
@@ -198,6 +203,7 @@ describe("engine registry", () => {
     });
     // A new registry over the same database sees both.
     const again = createEngineRegistry({ db, bus, builtins: [builtin("one")], detect });
+    cleanups.push(() => again.dispose());
     expect(again.get("mine")?.models).toEqual([{ id: "m", name: "M", description: null }]);
 
     expect(() => again.removeCustom("one", 1)).toThrow("built-in");
@@ -242,6 +248,7 @@ describe("engine registry", () => {
       bus: createBus(),
       builtins: [fakeEngine()],
     });
+    cleanups.push(() => registry.dispose());
     const [engine] = await registry.refresh("fake");
     expect(engine?.status).toMatchObject({ installed: true, problem: null });
   });
@@ -254,6 +261,7 @@ describe("engine registry", () => {
       detect: counting().detect,
       readiness: async (_def, status) => ({ status, discovered: [] }),
     });
+    cleanups.push(() => registry.dispose());
     const drivers = Object.fromEntries(registry.list().map((e) => [e.id, e.driver]));
     expect(drivers).toEqual({
       "claude-code": "acp",
@@ -300,8 +308,8 @@ describe("engine registry", () => {
         checkedAt: 0,
       };
     };
-    const make = () =>
-      createEngineRegistry({
+    const make = () => {
+      const registry = createEngineRegistry({
         db,
         bus: createBus(),
         builtins: builtinEngines({}).filter((e) => e.definition.id === "codex"),
@@ -311,6 +319,9 @@ describe("engine registry", () => {
           discovered: [{ id: "gpt-7", name: "GPT-7", description: null, efforts: ["high"] }],
         }),
       });
+      cleanups.push(() => registry.dispose());
+      return registry;
+    };
     const registry = make();
     const [exec] = await registry.refresh("codex");
     expect(launched).toEqual(["codex"]);
@@ -331,6 +342,7 @@ describe("engine registry", () => {
       bus: createBus(),
       builtins: [fakeEngine()],
     });
+    cleanups.push(() => registry.dispose());
     expect(() => registry.setDriver("fake", "exec", 1)).toThrow("has no exec driver");
   });
 });
@@ -526,6 +538,7 @@ describe("engine routes", () => {
         checkedAt: 0,
       }),
     });
+    cleanups.push(() => registry.dispose());
     expect(registry.get("old")?.launch.args).toEqual([zwsp]);
   });
 
@@ -558,10 +571,8 @@ describe("engine routes", () => {
     });
     expect(refreshed.status).toBe(200);
     const engines = engineSchema.array().parse(await refreshed.json());
-    expect(engines.find((e) => e.id === "custom-one")?.status?.installed).toBe(true);
-    expect(engines.find((e) => e.id === "custom-one")?.modelDiscovery?.problem).toBe(
-      "Models could not be refreshed. Check sign-in and try again.",
-    );
+    expect(engines.find((e) => e.id === "custom-one")?.status?.installed).toBe(false);
+    expect(engines.find((e) => e.id === "custom-one")?.status?.problem).toContain("launch command");
     expect((await core.api("/api/engines/refresh?engineId=nope", { method: "POST" })).status).toBe(
       404,
     );

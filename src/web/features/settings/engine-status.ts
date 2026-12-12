@@ -27,6 +27,17 @@ export type EngineHealth = {
  * "Checking", and "Signed in" appears only when the engine itself said so.
  */
 export function engineHealth(engine: Engine): EngineHealth {
+  if (engine.adapter && engine.adapter.state !== "ready") {
+    const labels = {
+      missing: "Adapter needed",
+      downloading: "Downloading adapter…",
+      error: "Download failed",
+    };
+    return {
+      badge: engine.adapter.state === "error" ? "warning" : "outline",
+      label: labels[engine.adapter.state],
+    };
+  }
   const status = engine.status;
   if (!status) return { badge: "outline", label: "Checking…" };
   if (!status.installed) return { badge: "outline", label: "Not installed" };

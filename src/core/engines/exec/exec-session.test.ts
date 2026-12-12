@@ -724,7 +724,11 @@ test("exec checks an account root again before the next turn in an open session"
   const account = h.engines.addAccount({ engineId: "fake-codex", name: "Work", command: null });
   const session = h.create({ engineId: account.id });
   expect((await h.turn(session.id, "reply: first")).status).toBe("completed");
+  // Finish background probes before deleting HOME; Bun's module cache can recreate it.
+  await h.engines.refresh(account.id);
   rmSync(account.account?.directory ?? "", { recursive: true });
+  expect(existsSync(account.account?.directory ?? "")).toBe(false);
+  expect(() => h.engines.validateAccount(account.id)).toThrow("Restore its private folder");
   expect((await h.turn(session.id, "reply: must not launch")).status).toBe("failed");
   expect(
     h

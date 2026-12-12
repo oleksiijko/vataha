@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Session } from "@shared/contracts";
 import { graphProblems } from "@shared/flow-graph";
+import { stopRuntimeSchema } from "@shared/install";
 import type { Server } from "bun";
 import { type Advisor, createAdvisor } from "./advisor/advisor";
 import { advisorRoutes } from "./advisor/routes";
@@ -31,7 +33,7 @@ import { gitRoutes } from "./git/routes";
 import { createGitService, type GitService } from "./git/service";
 import { loadOrCreateToken } from "./http/auth";
 import { metaRoutes } from "./http/meta";
-import { startServer } from "./http/server";
+import { HttpError, json, readBody, startServer } from "./http/server";
 import { createWsHub, type SocketData } from "./http/ws";
 import {
   createMcpServersFor,
@@ -42,9 +44,12 @@ import {
 import { registerCrewTools } from "./mcp/tools-crew";
 import { createNoteService } from "./notes/notes";
 import { noteRoutes, registerNoteTools } from "./notes/routes";
+import { autostartRoutes } from "./platform/autostart";
 import { bunChildArgs } from "./platform/bun-child";
 import { envFileRefusal } from "./platform/env-files";
 import { onStopSignal } from "./platform/process";
+import { resourcePath } from "./platform/resources";
+import { claimRuntimeState, removeRuntimeState } from "./platform/runtime-state";
 import { createPermissionPolicy } from "./policy/policy";
 import { createRoomService, type Rooms } from "./rooms/rooms";
 import { roomRoutes } from "./rooms/routes";
@@ -63,7 +68,7 @@ import { projectInstructions } from "./tasks/text";
 import type { TaskRuntime } from "./tasks/types";
 
 export const DEFAULT_PORT = 4747;
-const BUILT_UI_DIR = join(import.meta.dir, "../../dist/web");
+const BUILT_UI_DIR = resourcePath("web") ?? join(import.meta.dir, "../../dist/web");
 
 export interface CoreConfig {
   dataDir: string;
@@ -120,6 +125,7 @@ export interface ServiceContext {
 
 /** Implementations a caller supplies instead of the built-in ones (tests pass fakes). */
 export interface CoreServices {
+  runtime?: { instanceId: string; shutdown: (reason: string) => void };
   /** Replaces the session manager; items are then paged straight from the database. */
   sessions?: (ctx: ServiceContext) => SessionManager;
   /** Fake mode replaces nonempty definitions with fake engines; an empty list stays empty. */
@@ -355,6 +361,30 @@ export async function startCore(config: CoreConfig, services: CoreServices = {})
       }),
       ...agentRoutes({ db, bus, engines }),
       ...settingsRoutes({ db }),
+      ...autostartRoutes(config.dataDir, config.port),
+      ...(services.runtime
+        ? [
+            {
+              method: "GET" as const,
+              path: "/api/runtime",
+              handler: () => json({ pid: process.pid, instanceId: services.runtime?.instanceId }),
+            },
+            {
+              method: "POST" as const,
+              path: "/api/runtime/stop",
+              handler: async ({ req }: { req: Request }) => {
+                const body = await readBody(req, stopRuntimeSchema);
+                if (body.instanceId !== services.runtime?.instanceId)
+                  throw new HttpError(
+                    409,
+                    "The running instance changed. Run vataha status and try again.",
+                  );
+                setTimeout(() => services.runtime?.shutdown("Stop requested"), 50);
+                return json({ ok: true });
+              },
+            },
+          ]
+        : []),
       ...taskRoutes({ db, bus, tasks: taskRuntime, pageItems }),
       ...assemblyRoutes({ db, assemblies: assemblyService }),
       ...gitRoutes({ git }),
@@ -465,20 +495,32 @@ export async function serveUntilSignal(
   config: CoreConfig,
   services: CoreServices = {},
 ): Promise<Core> {
-  const core = await startCore(config, services);
+  const instanceId = randomUUID();
+  claimRuntimeState(config.dataDir, { pid: process.pid, port: config.port, instanceId });
+  let core: Core;
   let stopping = false;
   const shutdown = (signal: string) => {
     if (stopping) return;
     stopping = true;
     console.log(`\n${signal} received, stopping Vataha…`);
     core.stop().then(
-      () => process.exit(0),
+      () => {
+        removeRuntimeState(config.dataDir, instanceId);
+        process.exit(0);
+      },
       (error: unknown) => {
         console.error("Vataha did not stop cleanly:", error);
         process.exit(1);
       },
     );
   };
+  try {
+    core = await startCore(config, { ...services, runtime: { instanceId, shutdown } });
+  } catch (error) {
+    removeRuntimeState(config.dataDir, instanceId);
+    throw error;
+  }
+  process.on("exit", () => removeRuntimeState(config.dataDir, instanceId));
   onStopSignal(shutdown);
   return core;
 }

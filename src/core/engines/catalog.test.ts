@@ -5,7 +5,9 @@ import { MCP_TOOL_TIMEOUT_MS } from "@shared/limits";
 import { BUILTIN_SERVER_NAME } from "../mcp/builtin";
 import { makeTempDir } from "../testing";
 import {
+  checkLogin,
   cliModel,
+  discoverModels,
   EXEC_CATALOGS,
   effortFor,
   mergeModels,
@@ -174,4 +176,11 @@ describe("Gemini MCP settings", () => {
     expect(mcp.env).toEqual({});
     expect(mcp.problem).toContain("could not be read");
   });
+});
+
+test("exec probes include script arguments and unsupported fake discovery fails promptly", async () => {
+  const script = join(import.meta.dir, "exec/fake-cli.ts");
+  const env = { ...process.env, VATAHA_FAKE_CLI: "codex" };
+  expect(await checkLogin(EXEC_CATALOGS.codex, process.execPath, env, 1000, [script])).toBe(true);
+  expect(await discoverModels("codex", process.execPath, env, 1000, [script])).toBeNull();
 });

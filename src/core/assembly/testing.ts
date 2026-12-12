@@ -143,6 +143,7 @@ export async function harness(
     rooms.dispose();
     await tasks.dispose();
     await sessions.stopAll();
+    await engines.dispose();
     db.close();
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });

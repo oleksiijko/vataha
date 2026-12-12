@@ -1008,12 +1008,22 @@ Where the screen differs from the above, and why:
   About section: the version is a row in General. Project Rules and limits live
   on the Project page, reached from the project switcher, board menu, palette
   and Settings → Projects.
+- As built (install): General also has **Start at login**, using the existing
+  setting row and switch. It reads the OS startup state from the core, shows
+  loading and retry states, and names changed files after saving. It is a
+  machine preference shared with the CLI, so it is not stored in the browser.
 - General shows a **default agent**, not a default engine: the core keeps only
   `defaultAgentId`, and a new task takes the agent of the last task first.
   The data folder row shows the folder the core reports in `GET /api/state`.
 - Notifications are off until turned on, and kept per browser like the theme,
   since the browser's permission is per browser too. A blocked or missing
   permission disables the switch and says how to fix it.
+- As built (install, lazy adapters): Engine details and blocked Tasks share an
+  adapter notice with estimated size, Download, per-file byte progress and Retry.
+  The engine row says Adapter needed / Downloading adapter / Download failed.
+  These states use existing buttons, borders and semantic text tokens; task
+  creation never starts the download. The notice replaces CLI install advice
+  while the adapter is missing, because it needs a different action.
 - As built (accounts, P60/U14/U18): Engines use compact rows containing the
   name, account, status and one Manage/Set up action. Details open in a dialog
   so six default engines and additional accounts can be scanned at 390 px.

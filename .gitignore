@@ -11,3 +11,5 @@ coverage/
 .env
 .env.*
 .worktrees/
+
+.*.bun-build
