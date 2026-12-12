@@ -6,18 +6,21 @@ import { openApp, SAMPLE } from "./support";
 import { openTask } from "./task-fixtures";
 
 async function fits(locator: Locator) {
-  const bounds = await locator.evaluate((el) => {
-    const rect = el.getBoundingClientRect();
-    return {
-      left: rect.left,
-      right: rect.right,
-      width: innerWidth,
-      overflow: el.scrollWidth - el.clientWidth,
-    };
-  });
-  expect(bounds.left).toBeGreaterThanOrEqual(0);
-  expect(bounds.right).toBeLessThanOrEqual(bounds.width);
-  expect(bounds.overflow).toBeLessThanOrEqual(1);
+  // Visibility can precede the sheet's final animation frame, even with reduced motion.
+  await expect(async () => {
+    const bounds = await locator.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return {
+        left: rect.left,
+        right: rect.right,
+        width: innerWidth,
+        overflow: el.scrollWidth - el.clientWidth,
+      };
+    });
+    expect(bounds.left).toBeGreaterThanOrEqual(0);
+    expect(bounds.right).toBeLessThanOrEqual(bounds.width);
+    expect(bounds.overflow).toBeLessThanOrEqual(1);
+  }).toPass({ timeout: 5000 });
 }
 
 for (const theme of ["light", "dark"] as const) {

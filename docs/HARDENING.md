@@ -357,3 +357,59 @@ No timeout was raised, test retry added or assertion weakened. Local
 code-simplifier, code-humanizer, ponytail-review and adversarial passes covered
 all changes. Independent engine review was excluded by the no-real-engines
 rule. Native Windows/Linux, other browsers and real engines remain unverified.
+
+## Browser compatibility — 2026-12-11
+
+- WebKit exposed lost focus after closing room sheets, connection dialogs and
+  account confirmations, and after removing an assembly row. Safari does not
+  focus mouse-clicked buttons. The shared Button now focuses the activating
+  control before its action, allowing the existing return/keep-focus hooks to work.
+- Clipboard tests requested Chromium's permission pair in every engine. Native
+  paste now has user activation; only Chromium receives the headless permission
+  grant. Copy still exercises the real Clipboard API.
+- macOS WebKit uses Option+Tab to include buttons and links. The keyboard helper
+  uses that platform gesture; no application keyboard behavior was replaced.
+- Playwright Firefox reproducibly crashed its content process (SIGSEGV) during
+  bulk role-scoped DOM reads after Session handoffs, including with tracing off.
+  Direct selectors for the same labelled Conversation region avoid the crash.
+  Interaction/visibility assertions still use roles, and all content/order
+  assertions remain intact.
+- Sheet bounds could be sampled before the final animation frame even with
+  reduced motion. The layout helper now waits for the original bounds assertions.
+- Firefox/WebKit do not expose Long Animation Frames. Their 2,000-item scroll
+  test still runs fully, with an explicit metric-unavailable annotation. Chromium
+  retains the existing long-frame assertion; unsupported empty metrics are no
+  longer reported as performance evidence.
+- The first full unit check exposed an existing assembly consent race: the
+  assembly card's first Git refresh advanced its revision after the test read it.
+  The fixture now settles that read, matching the adjacent route test.
+
+Verification on macOS with fake engines and temporary data:
+
+- Final `bun run check`: **1487 passed, 1 existing skip, 0 failed**, 8306 assertions
+  across 113 files (433.42 seconds). Typecheck and lint passed. `bun run build`
+  passed (276 ms); existing bundler warnings remain. The first full check had
+  1486 passes and the one assembly fixture failure described above.
+- Requested injected UI plus board/task/settings scope: **313 passed per engine**
+  (Chromium, Firefox, WebKit). Chromium was rerun in full after its clipboard and
+  layout fixture corrections. Firefox/WebKit task groups passed all 21 tests
+  after the bulk-read correction and explicit performance annotation.
+- Screenshot runs: 41 passed in Firefox, 41 in WebKit; another 9 Chromium checks
+  cover Floor, archived history, flow runs/replay and the Project page. The
+  temporary Project capture spec was removed after verification. All 38 normally
+  gated screenshot specs ran in Firefox and WebKit; no browser-specific test skips
+  were added. There are **676 PNGs** in `.crew/shots/browsers/`, covering light/dark
+  at 1440 and 390, with additional 1024 captures. Representative viewport captures
+  were visually inspected; large element-only captures are clipped by their
+  scrolling ancestors and are not evidence of the complete scrolled content.
+- Config regression tests: 3 passed, including per-project data/port isolation,
+  matching spec groups and rejected/reserved ports. CI uses independent browser
+  matrix jobs, with Ubuntu browser dependency installation.
+- Logs are `/tmp/vataha-browsers-*`; final functional results are in
+  `e2e-final.json` and `e2e-rerun.json` with that prefix. All Playwright cores stopped;
+  none of their 24 configured ports retained a listener.
+
+Local simplifier, humanizer, ponytail and adversarial reviews covered the diff.
+Independent engine review was excluded by the no-real-engines rule. Native
+Windows/Linux execution and the Ubuntu CI jobs remain unverified here. Browser
+coverage uses Playwright's engines, not separate branded Chrome/Edge/Safari apps.

@@ -3273,3 +3273,20 @@ recovery preserves the journal rather than inventing fresh user consent.
   embedded UI, logs and stop in a temporary data directory with fake engines.
   Packaged Codex stdio dispatch is checked with empty and nonempty variable
   mappings, preserving the `--env` sentinel and embedded helper selection.
+
+### Browser compatibility verification
+
+- `playwright.config.ts` runs the injected-state UI specs in `chromium`,
+  `firefox`, and `webkit`. Chromium retains every `core-*` project. Firefox and
+  WebKit also run separate `*-board`, `*-task` (including composer), and
+  `*-settings` (including accounts) projects against the real core and fake engines.
+- Every project has its own temporary data folder and port, spaced by 100 from
+  `VATAHA_E2E_PORT`; browser-refused ports are reserved. Base ports ending in
+  00, 60 or 61 are rejected. `src/web/e2e-config.test.ts` verifies isolation,
+  spec selection and port allocation. CI splits the browsers into separate jobs.
+  Run the full new-browser scope with
+  `bunx playwright test --project='firefox*' --project='webkit*'`.
+- `e2e/support.ts` provides native `pasteText` with user activation and `pressTab`
+  with macOS WebKit's Option modifier. `ui/button.tsx` focuses clicked buttons
+  before their action so `ui/layer.ts:useReturnFocus` and `lib/keep-focus.ts`
+  also work in Safari.
