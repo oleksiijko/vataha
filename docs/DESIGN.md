@@ -1286,3 +1286,11 @@ History views are exercised in both themes at 1440 × 900, 1024 × 700 and
 - Git refreshes when either the displayed file list or diff changes, including
   binary-only changes. A refresh requested during another Git action runs after
   that action settles. Entry refresh and explicit retry remain available.
+
+## As built — browser compatibility
+
+- Shared buttons focus their activating control before changing the UI. Safari
+  does not focus buttons on mouse clicks, so dialogs and sheets otherwise lose
+  their return target and removed rows cannot preserve the user's place. This
+  keeps the existing focus-return contract consistent across browsers; layout
+  and tokens are unchanged.

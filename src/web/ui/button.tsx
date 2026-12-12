@@ -73,6 +73,9 @@ function Button({
           event.preventDefault();
           return;
         }
+        // Safari does not focus clicked buttons. Dialog return and row removal
+        // need the activating control recorded before its handler changes the UI.
+        if (!event.defaultPrevented) event.currentTarget.focus({ preventScroll: true });
         onClick?.(event);
       }}
       {...props}
