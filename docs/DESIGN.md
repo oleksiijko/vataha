@@ -1289,8 +1289,15 @@ History views are exercised in both themes at 1440 × 900, 1024 × 700 and
 
 ## As built — browser compatibility
 
-- Shared buttons focus their activating control before changing the UI. Safari
+- Shared buttons focus their activating control on browser-generated clicks
+  before changing the UI. Programmatic clicks leave focus to the action so a
+  rejected competing action cannot steal it during refusal recovery. Safari
   does not focus buttons on mouse clicks, so dialogs and sheets otherwise lose
   their return target and removed rows cannot preserve the user's place. This
   keeps the existing focus-return contract consistent across browsers; layout
   and tokens are unchanged.
+- New task, Add project, Add engine and Account dialogs let Radix focus the
+  first control on opening. React's `autoFocus` runs before Radix can record
+  the opener, losing the return target when the dialog closes.
+- A dialog opened from a dropdown item returns focus to the menu's trigger,
+  since the item disappears when the menu's exit animation finishes.

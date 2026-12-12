@@ -134,7 +134,6 @@ function AddProjectForm({
       <Field id="project-path" label="Folder" hint={hint} error={errors.path}>
         <Input
           {...fieldControlProps("project-path", errors.path, hint)}
-          autoFocus
           spellCheck={false}
           autoComplete="off"
           placeholder="/Users/you/code/my-app"

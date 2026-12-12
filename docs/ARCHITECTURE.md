@@ -3287,6 +3287,10 @@ recovery preserves the journal rather than inventing fresh user consent.
   Run the full new-browser scope with
   `bunx playwright test --project='firefox*' --project='webkit*'`.
 - `e2e/support.ts` provides native `pasteText` with user activation and `pressTab`
-  with macOS WebKit's Option modifier. `ui/button.tsx` focuses clicked buttons
-  before their action so `ui/layer.ts:useReturnFocus` and `lib/keep-focus.ts`
-  also work in Safari.
+  with macOS WebKit's Option modifier. `ui/button.tsx` focuses buttons on
+  browser-generated clicks before their action so `ui/layer.ts:useReturnFocus`
+  and `lib/keep-focus.ts` also work in Safari. Programmatic clicks leave focus
+  to the action's guard. `ui/button.test.tsx` and `e2e/button.spec.ts` cover
+  click focus ownership and dialog focus return across browsers.
+  `ui/layer.ts:useReturnFocus` resolves a dropdown item's return target through
+  Radix's menu-to-trigger `aria-labelledby` relationship before the menu unmounts.

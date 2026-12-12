@@ -40,7 +40,13 @@ export function useReturnFocus(
     // Runs before Radix moves focus in, so the active element is still the opener.
     onOpenAutoFocus: (event) => {
       const active = document.activeElement;
-      returnTo.current = active instanceof HTMLElement && active !== document.body ? active : null;
+      // A dropdown item disappears after its exit animation. Radix labels the
+      // menu with its trigger's id; return there after the dialog closes.
+      const triggerId = active
+        ?.closest('[data-slot="dropdown-menu-content"]')
+        ?.getAttribute("aria-labelledby");
+      const target = triggerId ? document.getElementById(triggerId) : active;
+      returnTo.current = target instanceof HTMLElement && target !== document.body ? target : null;
       handlers.onOpenAutoFocus?.(event);
     },
     onCloseAutoFocus: (event) => {

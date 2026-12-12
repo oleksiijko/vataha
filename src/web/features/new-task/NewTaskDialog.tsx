@@ -273,7 +273,6 @@ function NewTaskForm({
       <Field id="task-prompt" label="What should the agent do?" error={errors.prompt}>
         <Textarea
           {...fieldControlProps("task-prompt", errors.prompt)}
-          autoFocus
           rows={4}
           maxLength={PROMPT_MAX}
           className="max-h-60 min-h-24"
