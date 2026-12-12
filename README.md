@@ -17,6 +17,9 @@ Vataha gives each piece of work to a coding agent in its own git worktree,
 shows every agent's work live, and lets agents on different engines talk to
 each other. It runs on your machine; nothing goes through a Vataha server.
 
+Supported browsers: current Chrome, Edge and other Chromium browsers, Firefox,
+and Safari. Playwright tests Chromium, Firefox and WebKit (Safari's engine).
+
 ## Quick start
 
 Choose an installer, a downloaded executable, or a clone. The standalone app

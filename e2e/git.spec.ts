@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { PullRequest, State, Task, TaskGit } from "../src/shared/contracts";
 import { shoot } from "./crew";
-import { openApp, SAMPLE } from "./support";
+import { openApp, pressTab, SAMPLE } from "./support";
 import { baseTask, openTask, TASK_ID } from "./task-fixtures";
 
 /*
@@ -468,7 +468,7 @@ test.describe("refusals and late changes", () => {
     const dialog = page.getByTestId("pull-request-dialog");
     await dialog.getByRole("button", { name: "Open pull request" }).click();
     await expect(dialog.getByRole("link", { name: "View on GitHub" })).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
+    await pressTab(page, true);
     const done = dialog.getByRole("button", { name: "Done" });
     await expect(done).toBeFocused();
     await expect.poll(() => live.send !== undefined).toBe(true);

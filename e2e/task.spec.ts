@@ -5,6 +5,7 @@ import {
   longTranscript,
   sampleTranscript,
 } from "../src/web/app/preview/sample-transcript";
+import { pressTab } from "./support";
 import { baseTask, openTask, TASK_ID } from "./task-fixtures";
 
 const chat = (page: Page) => page.getByRole("region", { name: "Conversation" });
@@ -516,8 +517,8 @@ test.describe("task page: long chats", () => {
     await expect(openedTool).toBeVisible();
     const openedWork = log.getByRole("button", { name: /read 1 file · edited 1 file/i }).last();
     await openedWork.focus();
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Shift+Tab");
+    await pressTab(page);
+    await pressTab(page, true);
     await expect(openedWork).toBeFocused();
     const focusRoom = await openedWork.evaluate((button) => {
       const style = getComputedStyle(button);

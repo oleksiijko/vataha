@@ -7,7 +7,7 @@ import type { ProjectConfigView } from "@shared/config";
 import type { Agent, Engine, Project, PublicConnection, Task } from "@shared/contracts";
 import { DEFAULT_LIMITS } from "@shared/limits";
 import { SAMPLE_PROJECT_ID, sampleEngine } from "../src/web/app/preview/sample-data";
-import { openApp, SAMPLE, token } from "./support";
+import { openApp, pasteText, SAMPLE, token } from "./support";
 
 const NO_MCP = "It can't use connections, post in rooms or ask you questions.";
 const WORK_FREELY =
@@ -543,18 +543,12 @@ test.describe("settings, from injected state", () => {
     ).toBeFocused();
   });
 
-  test("a pasted command with a line break is refused in the project editor", async ({
-    page,
-    context,
-  }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  test("a pasted command with a line break is refused in the project editor", async ({ page }) => {
     await openWithSample(page, `/settings?section=projects&project=${SAMPLE_PROJECT_ID}`);
     for (const label of ["Setup command", "Check command"]) {
       const field = page.getByLabel(label);
       const before = await field.inputValue();
-      await page.evaluate(() => navigator.clipboard.writeText("bun install\ncp ../.env ."));
-      await field.focus();
-      await page.keyboard.press("ControlOrMeta+v");
+      await pasteText(field, "bun install\ncp ../.env .");
       await expect(field).toHaveValue(before);
       await expect(field).toHaveAccessibleDescription("Use one line — join the commands with &&");
       await expect(page.getByRole("alert").filter({ hasText: "Use one line" })).toHaveCount(1);

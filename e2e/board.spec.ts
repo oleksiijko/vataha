@@ -2,7 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 import type { State, Task } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
 import { shoot } from "./crew";
-import { openApp } from "./support";
+import { openApp, pasteText, pressTab } from "./support";
 
 const fresh = (patch: Partial<State> = {}): State => ({ ...sampleState(Date.now()), ...patch });
 const column = (page: Page, status: Task["status"]) =>
@@ -208,7 +208,7 @@ test.describe("board", () => {
     await card.focus();
     await expect(button).toHaveCSS("opacity", "1");
     await expect(button).toHaveAttribute("tabindex", "-1");
-    await page.keyboard.press("Tab");
+    await pressTab(page);
     await expect(button).not.toBeFocused();
     await expect(page.locator(":focus")).toHaveAttribute("data-testid", "task-card");
     // The tooltip the returned focus opened must be gone first: until it unmounts, Radix
@@ -746,11 +746,7 @@ test.describe("add project dialog", () => {
     await expect(dialog.getByText('This folder is already the project "Acme web".')).toBeVisible();
   });
 
-  test("a command copied with a trailing line break pastes as its one line", async ({
-    page,
-    context,
-  }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  test("a command copied with a trailing line break pastes as its one line", async ({ page }) => {
     await openApp(page, "/board", { state: fresh() });
     await page.getByRole("button", { name: /^Project:/ }).click();
     await page.getByRole("menuitem", { name: "Add project" }).click();
@@ -760,16 +756,13 @@ test.describe("add project dialog", () => {
       ["Check command", "bun test\r\n\r\n", "bun test"],
     ] as const) {
       const field = dialog.getByLabel(label);
-      await page.evaluate((text) => navigator.clipboard.writeText(text), copied);
-      await field.focus();
-      await page.keyboard.press("ControlOrMeta+v");
+      await pasteText(field, copied);
       await expect(field).toHaveValue(kept);
       await expect(field).not.toHaveAttribute("aria-invalid", "true");
     }
   });
 
-  test("a pasted command with a line break is refused, never joined", async ({ page, context }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  test("a pasted command with a line break is refused, never joined", async ({ page }) => {
     const posts: unknown[] = [];
     await page.route("**/api/projects", (route) => {
       if (route.request().method() !== "POST") return route.fallback();
@@ -784,9 +777,7 @@ test.describe("add project dialog", () => {
 
     for (const label of ["Setup command", "Check command"]) {
       const field = dialog.getByLabel(label);
-      await page.evaluate(() => navigator.clipboard.writeText("bun install\ncp ../.env ."));
-      await field.focus();
-      await page.keyboard.press("ControlOrMeta+v");
+      await pasteText(field, "bun install\ncp ../.env .");
       await expect(field).toHaveValue("");
       await expect(field).toHaveAccessibleDescription("Use one line — join the commands with &&");
       await expect(field).toHaveAttribute("aria-invalid", "true");
@@ -794,9 +785,7 @@ test.describe("add project dialog", () => {
 
     // One line pastes as it is, and typing clears the refusal.
     const setup = dialog.getByLabel("Setup command");
-    await page.evaluate(() => navigator.clipboard.writeText("bun install && cp ../.env ."));
-    await setup.focus();
-    await page.keyboard.press("ControlOrMeta+v");
+    await pasteText(setup, "bun install && cp ../.env .");
     await expect(setup).toHaveValue("bun install && cp ../.env .");
     await expect(setup).not.toHaveAttribute("aria-invalid", "true");
     await dialog.getByRole("button", { name: "Add project" }).click();
