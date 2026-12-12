@@ -571,6 +571,8 @@ test("the real prompt queue holds during landing and carries contract changes wi
   writeFiles(part.worktreePath, { "api.ts": "export const value = 1;\n" });
   const head = await commitAll(part.worktreePath, "API work");
   await h.core.services.git.refresh(partId);
+  // Settle the assembly card's first Git read before capturing its consent revision.
+  await h.core.services.git.refresh(assembly.taskId);
   await h.call("POST", `/api/assemblies/${assembly.taskId}/parts/${partId}/land`, {
     expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
     expectedTip: h.core.services.assemblies.get(assembly.taskId).verifiedTip,
