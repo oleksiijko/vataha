@@ -590,6 +590,10 @@ the core; a stopped agent does not mean its code has landed.
 
 Implementation: `src/web/features/assembly/`, API methods in `lib/api.ts`,
 queries in `lib/assemblies.ts`, landing cache merges in `lib/assembly-store.ts`.
+As built: live git counts update through `task.git.updated`, independently of
+assembly consent. They do not reset a reviewed action or Finish confirmation.
+Finish preview reads current git state without changing the assembly revision.
+
 Assembly and landing snapshots use increasing `revision` values, never clocks,
 to reject older copies. The core must stamp each revision in the change's
 transaction and reject stale approval, finish and PATCH preconditions atomically

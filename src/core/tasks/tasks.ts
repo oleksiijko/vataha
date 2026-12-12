@@ -2275,7 +2275,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return turnBusy(taskId) || live?.run != null || live?.check != null;
     },
 
-    setGit: (taskId, change) => write(taskId, change),
+    setGit(taskId, change) {
+      const current = mustTask(taskId);
+      const before = { git: current.git, pullRequest: current.pullRequest };
+      const next = { ...before, ...change };
+      if (isDeepStrictEqual(before, next)) return current;
+      db.query("UPDATE tasks SET git=?2,pull_request=?3 WHERE id=?1").run(
+        taskId,
+        next.git === null ? null : JSON.stringify(next.git),
+        next.pullRequest === null ? null : JSON.stringify(next.pullRequest),
+      );
+      bus.emit("task.git.updated", { taskId, ...next });
+      return mustTask(taskId);
+    },
 
     async releaseWorkspace(taskId) {
       const task = mustTask(taskId);

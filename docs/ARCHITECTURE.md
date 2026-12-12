@@ -882,7 +882,7 @@ Rules that keep the system predictable:
   failed → `needs_you`; turn completed with an empty queue → `review`. A turn
   that ends while a question it asked still waits leaves the task `needs_you`
   with the question; Stop on such a task withdraws it and the task is `review`.
-- **Bus events**: `task.updated`, `task.read` (`{ taskId, readState }`), `task.removed`, `item.upsert`, `item.delta`,
+- **Bus events**: `task.updated`, `task.git.updated` (`{ taskId, git, pullRequest }`), `task.read` (`{ taskId, readState }`), `task.removed`, `item.upsert`, `item.delta`,
   `turn.updated`, `room.updated`, `room.message`, `flow.updated`, `flow.removed`,
   `flow_run.updated`, `engine.updated`, `engine.removed`, `project.updated`,
   `project.removed`, `notes.updated` (`{ projectId }`), `agent.updated`,
@@ -909,7 +909,8 @@ For a task with `isolation: "worktree"` in a git repository:
   the ordinary `/api/tasks` list, Board, Inbox and sidebar exclude them.
   `POST /api/tasks/:id/restore` requires the task's metadata `expectedRevision`.
   Task revisions advance on every metadata write, including other services'
-  writes; read receipts have a separate clock. Restore claims the task family,
+  writes; read receipts have a separate clock, and live Git display writes
+  do not advance consent (116). Restore claims the task family,
   refuses competing lifecycle actions, and uses the existing workspace lock.
   It validates the project, owned worktree path, repository and retained branch.
   An existing folder must use this repository's individual worktree registration,
@@ -2743,7 +2744,7 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   request open (`pr_open`), branch on origin (`pushed`), else `no_changes`. It
   is null for a task without a branch, when the branch is gone and when a block
   task's worktree is released. Writes go through `TaskService.setGit`, so the
-  board hears `task.updated`.
+  board hears `task.git.updated` for local display reads and pull request polling.
 - **Pull request state.** Read from GitHub every minute
   (`PULL_REQUEST_POLL_MS`) for each task that is not archived and has an open
   pull request, only while a window of the app is connected to the WebSocket,
@@ -3080,9 +3081,17 @@ owned commands, waits for workers and leaves interrupted work queued.
 The public read contracts and event union are in `src/shared/contracts.ts`;
 `src/shared/assembly.ts` owns dependency cycle detection. `assembly.updated`
 and `landing.updated` include the snapshot's strictly increasing `revision`.
-Card updates from the git service publish an assembly snapshot too: the
-card's SQL update advances its revision, so the UI must receive that revision
-before its next consent-bearing edit.
+Migration 116 separates live git display from consent. `tasks.setGit` stores
+`Task.git` and `Task.pullRequest` without changing the task or assembly revision, and publishes
+`task.git.updated` through the existing WebSocket/store. Counts, dirty files
+and ahead/behind updates cannot invalidate a reviewed action. Pull request
+polling uses that same display channel. The assembly task trigger versions state,
+branch and settings changes, not git display or task revision bookkeeping.
+Publishing an unchanged snapshot may update its display timestamp but never its
+consent revision; activity-only task frames therefore cannot invalidate consent.
+Finish preview reads pending commits without persisting a new assembly state;
+queueing and landing still record the part's pending commits as part of their
+state changes. Consent remains bound to `expectedRevision` and `expectedTip`.
 Commands use the existing git/shell/process helpers and argv arrays. There is no model-driven coordinator or automatic base update.
 
 Real-git regression coverage and its limits are recorded in
@@ -3186,7 +3195,8 @@ recovery preserves the journal rather than inventing fresh user consent.
   previously empty chat fetches messages and requests received while it was closed.
 - `core/tasks/tasks.ts` compares task values with Node's `isDeepStrictEqual`
   before writing. Reordered Git snapshot keys do not advance task or assembly
-  revisions; real metadata changes still do and retain the consent checks.
+  revisions; live git changes use their own channel. Real task and assembly
+  state changes retain their consent checks.
 - `web/features/flows/NewFlowDialog.tsx` retains its last Agent-load error
   during background refresh, preserving keyboard focus on Try again. Explicit
   retry uses `readAgain` so an in-flight failed read cannot absorb the retry.

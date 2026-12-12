@@ -1,7 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Assembly, Landing } from "@shared/contracts";
+import type { Assembly, Landing, TaskGit } from "@shared/contracts";
 import { OVERLAP_MAX_TASKS } from "@shared/limits";
 import { overlapMetric } from "../advisor/metrics";
 import { getTask, getTaskSession } from "../db/rows";
@@ -1447,34 +1447,75 @@ test("assembly frames carry the final revision after updating the card", async (
   }
 });
 
-test("git metadata on an assembly card publishes its new revision before a UI edit", async () => {
+test("git display updates keep assembly and task consent on their own channel", async () => {
   const h = await harness();
+  const part = await h.part("API");
+  const reviewed = h.service.get(h.card.id);
+  const gitFrames: Array<{ taskId: string; git: TaskGit | null }> = [];
+  const offGit = h.bus.on("task.git.updated", (frame) => gitFrames.push(frame));
   const frames: Assembly[] = [];
   const off = h.bus.on("assembly.updated", ({ assembly }) => frames.push(assembly));
   try {
-    h.tasks.setGit(h.card.id, {
-      git: {
-        state: "committed",
-        uncommitted: 0,
-        unpushed: 1,
-        behind: 0,
-        pushed: false,
-        remote: null,
-      },
-    });
-    const current = h.service.get(h.card.id);
-    expect(frames.at(-1)).toEqual(current);
+    for (const taskId of [h.card.id, part.id]) {
+      const before = getTask(h.db, taskId);
+      for (const uncommitted of [1, 2, 0]) {
+        h.tasks.setGit(taskId, {
+          git: {
+            state: "committed",
+            uncommitted,
+            unpushed: 1,
+            behind: 2,
+            pushed: false,
+            remote: null,
+          },
+        });
+        expect(getTask(h.db, taskId)?.git?.uncommitted).toBe(uncommitted);
+        expect(getTask(h.db, taskId)?.revision).toBe(before?.revision);
+        expect(h.service.get(h.card.id)).toEqual(reviewed);
+      }
+      for (const state of ["open", "closed", "merged"] as const) {
+        h.tasks.setGit(taskId, {
+          pullRequest: {
+            provider: "github",
+            number: 23,
+            url: "https://github.com/test/app/pull/23",
+            repo: "test/app",
+            base: "main",
+            title: "Reviewed change",
+            state,
+          },
+        });
+        expect(getTask(h.db, taskId)?.pullRequest?.state).toBe(state);
+        expect(getTask(h.db, taskId)?.revision).toBe(before?.revision);
+        expect(h.service.get(h.card.id)).toEqual(reviewed);
+      }
+    }
+    expect(frames).toHaveLength(0);
+    expect(gitFrames).toHaveLength(12);
+    expect(gitFrames.at(-1)?.taskId).toBe(part.id);
+    h.tasks.setByAssembly(part.id, { activity: "Reading files" });
+    expect(h.service.get(h.card.id).revision).toBe(reviewed.revision);
+    expect(h.service.get(h.card.id).parts).toEqual(reviewed.parts);
+    expect(frames.at(-1)?.revision).toBe(reviewed.revision);
     const paused = await h.service.update(h.card.id, {
-      expectedRevision: frames.at(-1)?.revision ?? -1,
+      expectedRevision: reviewed.revision,
       paused: true,
     });
     expect(paused.paused).toBe(true);
+    expect(paused.revision).toBeGreaterThan(reviewed.revision);
+    await expect(
+      h.service.update(h.card.id, {
+        expectedRevision: reviewed.revision,
+        contract: "Stale contract",
+      }),
+    ).rejects.toMatchObject({ status: 409 });
   } finally {
     off();
+    offGit();
   }
 });
 
-test("Finish preview keeps an unchanged revision and publishes newly discovered commits", async () => {
+test("Finish preview reads new commits without changing assembly consent", async () => {
   const h = await harness();
   const part = await h.part("API");
   writeFiles(part.worktreePath, { "feature.ts": "export const feature = true;\n" });
@@ -1490,8 +1531,8 @@ test("Finish preview keeps an unchanged revision and publishes newly discovered 
     writeFiles(part.worktreePath, { "followup.ts": "export const followup = true;\n" });
     await commitAll(part.worktreePath, "Add a followup");
     expect((await h.service.finishPreview(h.card.id)).merge.blocked).toContain("Land or exclude");
-    expect(frames.at(-1)).toEqual(h.service.get(h.card.id));
-    expect(frames.at(-1)?.parts[0]?.pendingCommits).toBe(1);
+    expect(h.service.get(h.card.id)).toEqual(before);
+    expect(frames).toHaveLength(0);
   } finally {
     off();
   }

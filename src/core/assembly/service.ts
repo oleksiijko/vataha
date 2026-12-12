@@ -120,8 +120,10 @@ export function createAssemblyService(deps: AssemblyDeps) {
 
   function announce(id: string): void {
     if (!getAssemblyRecord(db, id)) return;
-    const current = store.assembly(id);
-    store.saveAssembly(id, { updatedAt: Math.max(Date.now(), current.updatedAt + 1) });
+    db.query("UPDATE assemblies SET updated_at=MAX(?2,updated_at+1) WHERE task_id=?1").run(
+      id,
+      Date.now(),
+    );
     const assembly = get(id);
     const task = card(id);
     if (task.archivedAt === null && task.status !== "done" && task.attention === null) {
@@ -219,19 +221,9 @@ export function createAssemblyService(deps: AssemblyDeps) {
     );
   }
 
-  async function refreshPart(task: Task): Promise<number> {
+  async function pendingCommits(task: Task): Promise<number> {
     if (!task.parentTaskId || !task.worktreePath || !store.part(task.id)) return 0;
-    const count = await git.commitsAhead(
-      task.worktreePath,
-      store.assembly(task.parentTaskId).verifiedTip,
-    );
-    const part = store.part(task.id);
-    if (!part) return 0;
-    if (part.pendingCommits !== count) {
-      store.savePart(task.id, { pendingCommits: count });
-      announce(task.parentTaskId);
-    }
-    return count;
+    return git.commitsAhead(task.worktreePath, store.assembly(task.parentTaskId).verifiedTip);
   }
 
   async function aroundPartCheck<T>(task: Task, cwd: string, run: () => Promise<T>): Promise<T> {
@@ -690,8 +682,9 @@ export function createAssemblyService(deps: AssemblyDeps) {
       }
       return null;
     }
-    store.savePart(task.id, { commitAsked: false });
-    if ((await refreshPart(task)) === 0) {
+    const count = await pendingCommits(task);
+    store.savePart(task.id, { commitAsked: false, pendingCommits: count });
+    if (count === 0) {
       log(landing.id, {
         status: "skipped",
         detail: "No new commits to land.",
@@ -1071,7 +1064,11 @@ export function createAssemblyService(deps: AssemblyDeps) {
       if (part.excluded) continue;
       const task = partTask(assemblyId, part.taskId);
       if (tasks.isActive(task.id)) return "Stop every part before finishing the assembly.";
-      if (!part.landedSha || (await refreshPart(task)) > 0 || (await dirtyFiles(task)).length > 0)
+      if (
+        !part.landedSha ||
+        (await pendingCommits(task)) > 0 ||
+        (await dirtyFiles(task)).length > 0
+      )
         return "Land or exclude every part before finishing the assembly.";
       if (task.worktreePath && !(await git.isAncestor(task.worktreePath, part.landedSha, "HEAD")))
         return text.REWRITTEN_TEXT;
@@ -1261,7 +1258,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
   const offTask = bus.on("task.updated", ({ task }) => {
     if (task.parentTaskId && store.part(task.id)) announce(task.parentTaskId);
     else if (task.kind === "assembly" && getAssemblyRecord(db, task.id)) {
-      // Git metadata and other card edits also advance the snapshot's SQL revision.
+      // Card state changes advance the snapshot's SQL revision.
       // Publish it without announcing again, which would write the card recursively.
       bus.emit("assembly.updated", { assembly: get(task.id) });
     }
@@ -1332,7 +1329,7 @@ export function createAssemblyService(deps: AssemblyDeps) {
       if (
         part &&
         !part.excluded &&
-        ((await refreshPart(task)) > 0 ||
+        ((await pendingCommits(task)) > 0 ||
           (await dirtyFiles(task)).length > 0 ||
           store.open(task.parentTaskId ?? "").some((l) => l.partId === task.id))
       )

@@ -1747,16 +1747,7 @@ describe("changes, archive and remove", () => {
     const folder = h.task(task.id).worktreePath ?? "";
     rmSync(folder, { recursive: true });
     const restoring = h.tasks.restore(task.id, h.task(task.id).revision);
-    h.tasks.setGit(task.id, {
-      git: {
-        state: "committed",
-        uncommitted: 0,
-        unpushed: 1,
-        behind: 0,
-        pushed: false,
-        remote: null,
-      },
-    });
+    h.db.query("UPDATE tasks SET title = 'Changed during restore' WHERE id = ?1").run(task.id);
     await expectHttp(restoring, 409);
     expect(existsSync(folder)).toBe(true);
     expect(h.task(task.id).archivedAt).not.toBeNull();

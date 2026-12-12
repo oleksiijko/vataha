@@ -2766,6 +2766,12 @@ export type ClientFrame = z.infer<typeof clientFrameSchema>;
  */
 export const busEventFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("task.updated"), task: taskSchema }),
+  z.object({
+    t: z.literal("task.git.updated"),
+    taskId: idSchema,
+    git: taskGitSchema.nullable(),
+    pullRequest: pullRequestSchema.nullable(),
+  }),
   z.object({ t: z.literal("task.read"), taskId: idSchema, readState: taskReadStateSchema }),
   z.object({ t: z.literal("task.removed"), taskId: idSchema }),
   z.object({ t: z.literal("saved.messages.updated"), taskId: idSchema, revision: revisionSchema }),

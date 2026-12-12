@@ -96,6 +96,7 @@ describe("migrations", () => {
       "076_assembly_recovery.sql",
       "077_assembly_review.sql",
       "082_assembly_consent.sql",
+      "116_assembly_git_consent.sql",
     ]);
     for (const db of [fresh, incremental]) {
       for (const table of ["assemblies", "landings"]) {
@@ -221,7 +222,10 @@ describe("migrations", () => {
       const before = join(tempDir(), "migrations");
       mkdirSync(before);
       for (const { name } of readMigrations(MIGRATIONS_DIR).filter(
-        (migration) => migration.id < 95 || (laterMigrationsApplied && migration.id > 97),
+        // 116 replaces the 096 trigger, so it must follow the missing revision migrations.
+        (migration) =>
+          migration.id < 95 ||
+          (laterMigrationsApplied && migration.id > 97 && migration.id !== 116),
       )) {
         copyFileSync(join(MIGRATIONS_DIR, name), join(before, name));
       }

@@ -1,5 +1,56 @@
 # Hardening measurements
 
+## Assembly consent and live git — 2026-12-11
+
+The earlier reports below treated background Git refreshes as consent changes
+and settled reads in tests. That workaround is superseded: consent covers the
+assembly's own state, not live Git display data.
+
+The task revision trigger and assembly task trigger both reacted to Git writes;
+the part's `task.updated` listener also announced another assembly write. Migration
+116 and `tasks.setGit` separate local reads and pull request polling into `Task.git`,
+`Task.pullRequest` and
+`task.git.updated`, leaving task and assembly consent revisions unchanged.
+Unchanged snapshot publications update only their display timestamp, so
+activity-only task frames cannot advance consent either. Finish preview also
+reads pending commits without writing assembly state. The
+landing worker still records counts when it changes a part's integration state.
+Real part, dependency, tip, hold, resolution, branch and settings changes retain
+the existing consent checks and stale requests still get 409.
+
+Regression coverage now lands with consent captured before a delayed Git read.
+Stale-action assertions compare every persisted table, excluding only the live
+Git and pull request display fields. WebKit waits for the first landing row before injecting
+corrections; no timeout or retry was added.
+
+Verification on macOS, using fake engines and temporary data:
+
+- Five simultaneous `bun test src/core/assembly/` processes on the frozen code:
+  **156 passed per run, 0 failed**, 1,895 assertions each, 387.36–388.98 seconds.
+  Every run recovered all 101 discovered persisted checkpoints. Removing
+  redundant revision writes reduced the old 140-checkpoint path; the sweep
+  still tests every checkpoint. Logs: `/tmp/vataha-consent-settled-assembly-{1,2,3,4,5}.log`.
+- Chromium and WebKit, three repetitions including the real-core scenario:
+  **540 passed, 0 failed** (3.4 minutes). The 36 opt-in screenshot cases were
+  skipped in that run; four light/dark 1440/390 screenshot runs passed,
+  producing 92 PNGs in `.crew/shots/release/assembly-consent/`. Representative
+  Integration and Finish confirmation captures were visually inspected.
+- Final `bun run check` on the frozen code: **1492 passed, 1 existing skip,
+  0 failed**, 8,028 assertions across 114 files (602.20 seconds). Typecheck and
+  lint passed. Log: `/tmp/vataha-consent-verified-check.log`.
+- `bun run build` passed (449 ms), with existing chunk-size and directive
+  warnings. Logs: `/tmp/vataha-consent-final-build.log`,
+  `/tmp/vataha-consent-verified-e2e.log` and `/tmp/vataha-consent-shots.log`.
+- All test processes and browser cores stopped. No listener remained on the
+  four selected browser ports: 4851, 5751, 6751 and 7151.
+- Superseded verification runs mixed code versions in crash subprocesses or
+  overlapped enough processes to hit existing five-second test limits. Those
+  runs were stopped and excluded from the final results. No test timeout or
+  recovery assertion was relaxed.
+- Local simplifier, humanizer, ponytail and adversarial reviews found no
+  remaining finding. Independent engine review was excluded by the
+  no-real-engines rule. Native Linux and Windows runs remain for CI.
+
 ## Release CI run 2 — 2026-12-11
 
 - The assembly Land test read consent before the assembly card's background Git

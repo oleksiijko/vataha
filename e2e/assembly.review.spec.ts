@@ -529,6 +529,7 @@ test("revisions order snapshots despite timestamps and PATCH sends the visible r
     });
   });
   await h.open();
+  await expect(page.getByTestId("landing-100")).toBeVisible();
   const newest = {
     ...h.fixture.assembly,
     revision: 10,
@@ -555,6 +556,20 @@ test("revisions order snapshots despite timestamps and PATCH sends the visible r
   const contract = page.getByRole("textbox", { name: "Contract", exact: true });
   await expect(contract).toHaveValue("The newest contract.");
   await contract.fill("My reviewed contract.");
+  h.send({
+    t: "task.git.updated",
+    taskId: ASSEMBLY_ID,
+    pullRequest: null,
+    git: {
+      state: "uncommitted",
+      uncommitted: 3,
+      unpushed: 2,
+      behind: 1,
+      pushed: false,
+      remote: null,
+    },
+  });
+  await expect(contract).toHaveValue("My reviewed contract.");
   await page.getByRole("button", { name: "Save contract", exact: true }).click();
   await expect(
     page.getByText("The integration changed after revision 10. Read it again.", { exact: true }),

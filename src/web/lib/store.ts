@@ -24,6 +24,15 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
     case "task.updated":
       if (removedTasks?.has(frame.task.id)) return state;
       return withList(state, "tasks", upsertTask(state.tasks, frame.task));
+    case "task.git.updated": {
+      const current = state.tasks.find((task) => task.id === frame.taskId);
+      if (!current || removedTasks?.has(frame.taskId)) return state;
+      return withList(
+        state,
+        "tasks",
+        upsert(state.tasks, { ...current, git: frame.git, pullRequest: frame.pullRequest }),
+      );
+    }
     case "task.read": {
       const current = state.tasks.find((task) => task.id === frame.taskId);
       if (!current || current.readState.revision >= frame.readState.revision) return state;

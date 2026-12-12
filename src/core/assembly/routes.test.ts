@@ -62,7 +62,7 @@ test("dependencies, Exclude and Update from base reject missing or stale consent
     dependsOn: [],
     expectedRevision: assembly.revision,
   });
-  const before = h.core.db.serialize();
+  const before = h.consentState();
   const requests = [
     { method: "PATCH", path: `${root}/parts/${b.taskId}`, body: { dependsOn: [a.taskId] } },
     { method: "POST", path: `${root}/parts/${a.taskId}/exclude`, body: {} },
@@ -79,7 +79,7 @@ test("dependencies, Exclude and Update from base reject missing or stale consent
       },
       409,
     );
-    expect(h.core.db.serialize()).toEqual(before);
+    expect(h.consentState()).toEqual(before);
   }
   await h.call(
     "POST",
@@ -90,7 +90,7 @@ test("dependencies, Exclude and Update from base reject missing or stale consent
     },
     409,
   );
-  expect(h.core.db.serialize()).toEqual(before);
+  expect(h.consentState()).toEqual(before);
 });
 
 test("both Finish ways require the verified tip the user reviewed", async () => {
@@ -224,7 +224,27 @@ async function harness(realSessions = false) {
       },
       201,
     );
-  return { core, repo, project, agent, source, call, create };
+  // Keep the no-write assertion across every table; only live git display may change.
+  const consentState = () =>
+    core.db
+      .query<{ name: string }, []>(
+        "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name",
+      )
+      .all()
+      .map(({ name }) => ({
+        name,
+        rows: core.db
+          .query<Record<string, unknown>, []>(
+            `SELECT * FROM "${name.replaceAll('"', '""')}" ORDER BY rowid`,
+          )
+          .all()
+          .map((row) => {
+            if (name !== "tasks") return row;
+            const { git: _git, pull_request: _pullRequest, ...task } = row;
+            return task;
+          }),
+      }));
+  return { core, repo, project, agent, source, call, create, consentState };
 }
 
 test("creation keeps the source and makes a detached card, private part workspaces and a room", async () => {
@@ -593,22 +613,10 @@ test("the real prompt queue holds during landing and carries contract changes wi
   releaseCard.resolve();
   await h.core.services.git.refresh(assembly.taskId);
   expect(getTask(h.core.db, assembly.taskId)?.git).not.toBeNull();
-  expect(h.core.services.assemblies.get(assembly.taskId).revision).toBeGreaterThan(
-    beforeRefresh.revision,
-  );
-  await h.call(
-    "POST",
-    `/api/assemblies/${assembly.taskId}/parts/${partId}/land`,
-    {
-      expectedRevision: beforeRefresh.revision,
-      expectedTip: beforeRefresh.verifiedTip,
-    },
-    409,
-  );
-  const reviewed = h.core.services.assemblies.get(assembly.taskId);
+  expect(h.core.services.assemblies.get(assembly.taskId).revision).toBe(beforeRefresh.revision);
   await h.call("POST", `/api/assemblies/${assembly.taskId}/parts/${partId}/land`, {
-    expectedRevision: reviewed.revision,
-    expectedTip: reviewed.verifiedTip,
+    expectedRevision: beforeRefresh.revision,
+    expectedTip: beforeRefresh.verifiedTip,
   });
   await until(() => existsSync(entered));
   const before = answers().length;
@@ -696,8 +704,6 @@ for (const action of ["delete", "archive", "refused delete"] as const) {
     writeFiles(task.worktreePath, { "new.ts": "new\n" });
     await commitAll(task.worktreePath, "New work");
     await h.core.services.git.refresh(partId);
-    // The first card Git read is real metadata, so settle it before reviewing consent.
-    await h.core.services.git.refresh(assembly.taskId);
     await h.core.services.assemblies.land(assembly.taskId, partId, {
       expectedRevision: h.core.services.assemblies.get(assembly.taskId).revision,
       expectedTip: h.core.services.assemblies.get(assembly.taskId).verifiedTip,
@@ -732,7 +738,7 @@ for (const action of ["delete", "archive", "refused delete"] as const) {
 }
 
 for (const action of ["land", "reland", "adopt-branch", "start-anyway"] as const) {
-  test(`${action} rejects the stale snapshot without changing any state`, async () => {
+  test(`${action} rejects the stale snapshot without changing consent state`, async () => {
     const h = await harness();
     const assembly = await h.create({
       start: false,
@@ -780,10 +786,10 @@ for (const action of ["land", "reland", "adopt-branch", "start-anyway"] as const
         contract: "Changed after review",
       });
     await h.core.services.assemblies.idle();
-    const before = h.core.db.serialize();
+    const before = h.consentState();
     await h.call("POST", `${root}/parts/${partId}/${action}`, body, 409);
-    expect(h.core.db.serialize()).toEqual(before);
+    expect(h.consentState()).toEqual(before);
     await h.call("POST", `${root}/parts/${partId}/${action}`, {}, 400);
-    expect(h.core.db.serialize()).toEqual(before);
+    expect(h.consentState()).toEqual(before);
   });
 }

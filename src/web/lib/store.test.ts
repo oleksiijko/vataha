@@ -37,6 +37,43 @@ describe("applyFrame", () => {
       applyFrame(next, { t: "flow.updated", flow: { ...flow, updatedAt: newer.updatedAt + 5000 } }),
     ).toBe(next);
   });
+  test("git frames update display without changing consent or reviving removed tasks", async () => {
+    const state = base();
+    const task = firstTask(state);
+    const frame = {
+      t: "task.git.updated",
+      taskId: task.id,
+      pullRequest: {
+        provider: "github",
+        number: 23,
+        url: "https://github.com/test/app/pull/23",
+        repo: "test/app",
+        base: "main",
+        title: "Reviewed change",
+        state: "merged",
+      },
+      git: {
+        state: "uncommitted",
+        uncommitted: 3,
+        unpushed: 2,
+        behind: 1,
+        pushed: false,
+        remote: null,
+      },
+    } as const;
+    const next = applyFrame(state, frame);
+    expect(firstTask(next)).toEqual({ ...task, git: frame.git, pullRequest: frame.pullRequest });
+    const stale = applyFrame(next, { t: "task.updated", task });
+    expect(firstTask(stale).git).toEqual(frame.git);
+    const loader = new StateLoader();
+    const response = Promise.withResolvers<State>();
+    const loading = loader.load(() => response.promise);
+    loader.record(frame);
+    response.resolve(state);
+    expect(firstTask(await loading).git).toEqual(frame.git);
+    const gone = applyFrame(next, { t: "task.removed", taskId: task.id });
+    expect(applyFrame(gone, frame)).toBe(gone);
+  });
   test("read receipts reconcile independently from task edits and duplicate frames preserve identity", () => {
     const state = base();
     const task = firstTask(state);

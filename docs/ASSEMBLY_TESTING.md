@@ -307,3 +307,16 @@ fourth persisted checkpoint. macOS/Linux still test every checkpoint. Test names
 and logs identify sampled coverage and report recovered/total checkpoints.
 Windows execution awaits CI; simulated Windows reference paths and the ordinary
 assembly path are exercised locally.
+
+## Live git and consent
+
+Migration 116 keeps card and part git display writes out of both task and
+assembly consent revisions. Service tests cover repeated count changes, their
+separate live channel, pull request polling, unchanged consent, and 409 after
+a real assembly edit.
+The real prompt-queue route test captures consent before releasing a delayed
+background card refresh and successfully lands with that original consent.
+No pre-consent refresh is required. Finish preview reads newly committed work
+and refuses unfinished parts without writing assembly state. The browser
+revision-ordering test waits for the initial landing row before injecting live
+corrections, so it also works when WebKit loads that query later.

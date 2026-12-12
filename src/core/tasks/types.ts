@@ -81,7 +81,7 @@ export interface WakeDigest {
  * Owns tasks, their workspaces (section 7) and their status. Status is derived here and
  * only here, from session events on the bus (see SessionManager) and from `room.updated`
  * (a paused room sets its member tasks to `needs_you` with attention `room_paused`).
- * Every change emits `task.updated` (or `task.removed`).
+ * Task changes emit `task.updated` (or `task.removed`); live git display uses `task.git.updated`.
  */
 export interface TaskService {
   /**
