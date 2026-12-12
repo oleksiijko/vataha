@@ -396,15 +396,16 @@ export async function discoverModels(
   binary: string,
   env: Record<string, string | undefined>,
   timeoutMs = DISCOVERY_TIMEOUT_MS,
+  args: readonly string[] = [],
 ): Promise<CatalogModel[] | null> {
   try {
     if (adapter === "codex") {
-      const run = await runFor([binary, "app-server"], env, timeoutMs, codexAppServer);
+      const run = await runFor([binary, ...args, "app-server"], env, timeoutMs, codexAppServer);
       const models = run ? parseCodexModels(run.out) : [];
       return models.length ? models : null;
     }
     if (adapter === "antigravity") {
-      const run = await runFor([binary, "models"], env, timeoutMs);
+      const run = await runFor([binary, ...args, "models"], env, timeoutMs);
       const models = run?.code === 0 ? parseAntigravityModels(run.out) : [];
       return models.length ? models : null;
     }
@@ -421,9 +422,10 @@ export async function checkLogin(
   binary: string,
   env: Record<string, string | undefined>,
   timeoutMs = DISCOVERY_TIMEOUT_MS,
+  args: readonly string[] = [],
 ): Promise<boolean | null> {
   if (!catalog.loginProbe) return null;
-  const run = await runFor([binary, ...catalog.loginProbe], env, timeoutMs);
+  const run = await runFor([binary, ...args, ...catalog.loginProbe], env, timeoutMs);
   return run ? run.code === 0 : null;
 }
 
@@ -443,8 +445,10 @@ export async function execReadiness(
   const binary = resolveExecutable(exec.command, env);
   if (!binary) return { status, discovered: null };
   const [loggedIn, discovered] = await Promise.all([
-    probe.checkLogin(catalog, binary, env),
-    probe.discoverModels(exec.adapter, binary, env).catch(() => null),
+    probe.checkLogin(catalog, binary, env, DISCOVERY_TIMEOUT_MS, exec.args),
+    probe
+      .discoverModels(exec.adapter, binary, env, DISCOVERY_TIMEOUT_MS, exec.args)
+      .catch(() => null),
   ]);
   const notices: string[] = [];
   if (loggedIn === false)

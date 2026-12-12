@@ -23,6 +23,8 @@ type ConfirmDialogProps = {
   confirmLabel: string;
   /** Does the thing; the dialog closes when it resolves and shows the error when it throws. */
   onConfirm: () => Promise<void>;
+  /** A known refusal or preview refresh can disable confirmation while it stays visible. */
+  disabled?: boolean;
   /**
    * For a dialog whose action removed the row that opened it: `useKeepFocus`'s restore,
    * which puts focus back in the list. True when it moved focus.
@@ -40,6 +42,7 @@ export function ConfirmDialog({
   children,
   confirmLabel,
   onConfirm,
+  disabled = false,
   onFocusLost,
   actionGuard,
 }: ConfirmDialogProps) {
@@ -54,8 +57,9 @@ export function ConfirmDialog({
     onOpenChange(next);
   };
 
-  const confirm = () =>
-    guard.run(
+  const confirm = () => {
+    if (disabled) return;
+    return guard.run(
       async () => {
         setError(null);
         await onConfirm();
@@ -65,6 +69,7 @@ export function ConfirmDialog({
         setError(describeFailure(failure));
       },
     );
+  };
 
   return (
     <Dialog open={open} onOpenChange={change}>
@@ -84,7 +89,12 @@ export function ConfirmDialog({
           <Button variant="outline" size="lg" disabled={busy} onClick={() => change(false)}>
             Cancel
           </Button>
-          <Button variant="destructive" size="lg" disabled={busy} onClick={() => void confirm()}>
+          <Button
+            variant="destructive"
+            size="lg"
+            disabled={busy || disabled}
+            onClick={() => void confirm()}
+          >
             {busy ? "Working…" : confirmLabel}
           </Button>
         </DialogFooter>

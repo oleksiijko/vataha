@@ -7,7 +7,7 @@ import type { ProjectConfigView } from "@shared/config";
 import type { Agent, Engine, Project, PublicConnection, Task } from "@shared/contracts";
 import { DEFAULT_LIMITS } from "@shared/limits";
 import { SAMPLE_PROJECT_ID, sampleEngine } from "../src/web/app/preview/sample-data";
-import { openApp, SAMPLE, token } from "./support";
+import { openApp, pasteText, SAMPLE, token } from "./support";
 
 const NO_MCP = "It can't use connections, post in rooms or ask you questions.";
 const WORK_FREELY =
@@ -543,18 +543,12 @@ test.describe("settings, from injected state", () => {
     ).toBeFocused();
   });
 
-  test("a pasted command with a line break is refused in the project editor", async ({
-    page,
-    context,
-  }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  test("a pasted command with a line break is refused in the project editor", async ({ page }) => {
     await openWithSample(page, `/settings?section=projects&project=${SAMPLE_PROJECT_ID}`);
     for (const label of ["Setup command", "Check command"]) {
       const field = page.getByLabel(label);
       const before = await field.inputValue();
-      await page.evaluate(() => navigator.clipboard.writeText("bun install\ncp ../.env ."));
-      await field.focus();
-      await page.keyboard.press("ControlOrMeta+v");
+      await pasteText(field, "bun install\ncp ../.env .");
       await expect(field).toHaveValue(before);
       await expect(field).toHaveAccessibleDescription("Use one line — join the commands with &&");
       await expect(page.getByRole("alert").filter({ hasText: "Use one line" })).toHaveCount(1);
@@ -653,7 +647,7 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
     await openApp(page, "/settings?section=engines", { sample: false });
     const fake = await details(page, "Fake two drivers");
     // On the command line the fake reports its sign-in; on the agent protocol it says nothing.
-    await expect(fake.getByTestId("engine-health")).toHaveText("Not signed in");
+    await expect(fake.getByTestId("engine-health")).toHaveText("Signed in");
     let release = () => {};
     const released = new Promise<void>((resolve) => {
       release = resolve;
@@ -774,6 +768,10 @@ test.describe("settings, against the real core", { tag: "@core" }, () => {
     await dialog.getByRole("button", { name: "Add connection" }).click();
     await expect(dialog.getByText("A connection with this name already exists.")).toBeVisible();
     await page.keyboard.press("Escape");
+    await page
+      .getByRole("alertdialog", { name: "Discard connection changes?" })
+      .getByRole("button", { name: "Discard changes" })
+      .click();
 
     // Turning it off is saved at once.
     await renamed.getByRole("switch").click();
@@ -1100,6 +1098,10 @@ test.describe("settings screenshots", () => {
         await page.getByRole("button", { name: "Add variable" }).click();
         await shot("dialog-add-connection", page.getByRole("dialog"));
         await page.keyboard.press("Escape");
+        await page
+          .getByRole("alertdialog", { name: "Discard connection changes?" })
+          .getByRole("button", { name: "Discard changes" })
+          .click();
         await page
           .getByRole("listitem")
           .filter({ hasText: "Linear" })

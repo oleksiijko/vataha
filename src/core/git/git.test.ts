@@ -171,6 +171,8 @@ describe("a branch against a local bare origin", () => {
 
   test("status, push, up to date", async () => {
     expect(await readBranch(repo, "vataha/feature", repo, base)).toEqual({
+      untracked: 0,
+      ahead: 0,
       uncommitted: 0,
       unpushed: 0,
       behind: 0,
@@ -180,6 +182,8 @@ describe("a branch against a local bare origin", () => {
     expect((await readBranch(repo, "vataha/feature", repo, base))?.uncommitted).toBe(1);
     await commitAll(repo, "add a");
     expect(await readBranch(repo, "vataha/feature", repo, base)).toEqual({
+      untracked: 0,
+      ahead: 1,
       uncommitted: 0,
       unpushed: 1,
       behind: 0,
@@ -190,6 +194,8 @@ describe("a branch against a local bare origin", () => {
       await resolveCommit(repo, "HEAD"),
     );
     expect(await readBranch(repo, "vataha/feature", repo, base)).toEqual({
+      untracked: 0,
+      ahead: 0,
       uncommitted: 0,
       unpushed: 0,
       behind: 0,
@@ -317,6 +323,8 @@ describe("what a push sends", () => {
       await commitAll(clone, message);
       expect(await pushBranch(clone, "vataha/t")).toBe("pushed");
       expect(await readBranch(clone, "vataha/t", clone, base)).toEqual({
+        untracked: 0,
+        ahead: 0,
         uncommitted: 0,
         unpushed: 0,
         behind: 0,
@@ -345,7 +353,14 @@ describe("what a push sends", () => {
     await pushBranch(repo, "vataha/t");
     await gitOk(repo, ["commit", "-q", "--amend", "--allow-empty", "-m", "amended"]);
     const status = await readBranch(repo, "vataha/t", repo, base);
-    expect(status).toEqual({ uncommitted: 0, unpushed: 1, behind: 1, pushed: true });
+    expect(status).toEqual({
+      untracked: 0,
+      ahead: 1,
+      uncommitted: 0,
+      unpushed: 1,
+      behind: 1,
+      pushed: true,
+    });
     expect(status && gitStateOf(status, "open")).toBe("diverged");
   });
 

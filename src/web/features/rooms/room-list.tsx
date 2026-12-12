@@ -77,7 +77,7 @@ function MemberStack({ directory }: { directory: Directory }) {
         <MemberAvatar key={member.taskId} member={member} size="sm" />
       ))}
       {more > 0 && (
-        <span className="ml-1 truncate text-meta text-muted-foreground tabular-nums">+{more}</span>
+        <Truncated className="ml-1 text-meta text-muted-foreground tabular-nums">+{more}</Truncated>
       )}
     </span>
   );
@@ -123,11 +123,11 @@ export function RoomRow({ room }: { room: RoomWithMembers }) {
             )}
           </span>
           {room.paused && room.pauseReason && (
-            <span className="truncate text-ui text-warning-foreground">{room.pauseReason}</span>
+            <Truncated className="text-ui text-warning-foreground">{room.pauseReason}</Truncated>
           )}
-          <span className="truncate text-ui text-muted-foreground">
+          <Truncated className="text-ui text-muted-foreground">
             <LatestLine room={room} directory={directory} />
-          </span>
+          </Truncated>
           {names && <span className="sr-only">Members: {names}</span>}
         </span>
       </Link>
@@ -154,9 +154,9 @@ export function CompactRoomRow({ room, active }: { room: RoomWithMembers; active
             </>
           )}
         </span>
-        <span className="truncate text-meta text-muted-foreground">
+        <Truncated className="text-meta text-muted-foreground">
           <LatestLine room={room} directory={directory} />
-        </span>
+        </Truncated>
       </Link>
     </li>
   );

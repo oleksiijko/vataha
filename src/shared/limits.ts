@@ -46,6 +46,12 @@ export const CHECK_MAX_ROUNDS = 2;
 export const CHECK_OUTPUT_TAIL_BYTES = 8 * 1024;
 export const HALT_WAIT_MS = 10_000;
 
+// Assemblies (section 22)
+export const ASSEMBLY_PARTS_MAX = 12;
+export const CONTRACT_MAX = 20_000;
+/** Counted landing failures in a row after which a part waits for the user. */
+export const LANDING_ATTEMPTS = 2;
+
 // Advisor (section 16). A rule stays silent below its sample size.
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

@@ -324,8 +324,8 @@ describe("a Bun that Vataha starts in a task folder", () => {
           transport: "stdio",
           command: process.execPath,
           args: [...bunArgs, "-e", script],
-          // With no variables the launcher's arguments start with "--", which Bun drops.
-          env: { VATAHA_TEST_CONNECTION: "yes" },
+          // Exercise the empty mapping list that used to lose its separator in Bun.
+          env: {},
         },
       ],
       "free",
@@ -354,6 +354,32 @@ describe("a Bun that Vataha starts in a task folder", () => {
 });
 
 describe("launch-stdio", () => {
+  test("starts a connection with no variables and preserves its arguments", async () => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        LAUNCH_STDIO,
+        "--env",
+        "--",
+        process.execPath,
+        "-e",
+        "process.stdout.write(JSON.stringify(process.argv.slice(1)))",
+        "--",
+        "space here",
+        "--flag",
+      ],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+    );
+    const [out, error, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(error).toBe("");
+    expect(code).toBe(0);
+    expect(JSON.parse(out)).toEqual(["space here", "--flag"]);
+  });
+
   test("gives the server its variables under their real names and drops the hidden ones", async () => {
     const script =
       "process.stdout.write(JSON.stringify({ env: process.env, input: await Bun.stdin.text() }))";
@@ -361,6 +387,7 @@ describe("launch-stdio", () => {
       [
         process.execPath,
         LAUNCH_STDIO,
+        "--env",
         "PGPASSWORD=VATAHA_MCP_TOKEN_2_0",
         "EMPTY=VATAHA_MCP_TOKEN_2_9",
         "--",
@@ -531,9 +558,13 @@ describe.each(ADAPTERS)("the %s command line through the session manager", (adap
   test("the preamble goes first until the CLI has a session to continue", async () => {
     const h = setup(adapter);
     const session = h.create({ preamble: "You are a test." });
-    // Refused before the CLI started a session: nothing of that turn was kept.
+    // The CLI exited without a terminal protocol response; retain the input for a decision.
     expect((await h.turn(session.id, "refuse: no account")).status).toBe("failed");
     expect(h.engineSessionId(session.id)).toBeNull();
+    const uncertain = ofKind(h.items(session.id), "question").at(-1);
+    if (!uncertain) throw new Error("The unacknowledged input needs a resend decision");
+    expect(h.sessions.queuedTexts(session.id)).toEqual(["refuse: no account"]);
+    h.sessions.answerQuestion(uncertain.requestId, "Discard message");
     await h.turn(session.id, "echo-prompt");
     expect(answers(h.items(session.id)).at(-1)).toBe("You are a test.\n\necho-prompt");
     expect(h.engineSessionId(session.id)).not.toBeNull();
@@ -693,7 +724,11 @@ test("exec checks an account root again before the next turn in an open session"
   const account = h.engines.addAccount({ engineId: "fake-codex", name: "Work", command: null });
   const session = h.create({ engineId: account.id });
   expect((await h.turn(session.id, "reply: first")).status).toBe("completed");
+  // Finish background probes before deleting HOME; Bun's module cache can recreate it.
+  await h.engines.refresh(account.id);
   rmSync(account.account?.directory ?? "", { recursive: true });
+  expect(existsSync(account.account?.directory ?? "")).toBe(false);
+  expect(() => h.engines.validateAccount(account.id)).toThrow("Restore its private folder");
   expect((await h.turn(session.id, "reply: must not launch")).status).toBe("failed");
   expect(
     h

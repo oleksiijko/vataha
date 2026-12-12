@@ -19,8 +19,10 @@ import {
 } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
+import { SHORTCUTS } from "@/app/nav";
 import { type PageCommand, usePageCommands } from "@/app/page-commands";
 import { insideLayer, isTyping } from "@/app/shortcuts";
+import { AssemblyPage } from "@/features/assembly/AssemblyPage";
 import { api } from "@/lib/api";
 import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
@@ -31,10 +33,11 @@ import { useMarkTaskSeen } from "@/lib/task-read";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
 import { InlineCode } from "@/ui/inline-code";
-import { PageHeader } from "@/ui/layout";
+import { PageHeader, Truncated } from "@/ui/layout";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { statusLabel } from "@/ui/status";
+import { AdapterDownload } from "../settings/AdapterDownload";
 import { useTaskActions } from "./actions";
 import { WaitingPrompt } from "./blocks";
 import { Composer, type ComposerHandle } from "./Composer";
@@ -113,6 +116,7 @@ export function TaskChat({
     );
   }
   // A new task is a new page: drafts, scroll and requests never carry over.
+  if (task.kind === "assembly") return <AssemblyPage key={task.id} task={task} onClose={onClose} />;
   return <TaskView key={task.id} task={task} onClose={onClose} />;
 }
 
@@ -139,25 +143,14 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
     [task.id],
   );
   const session = useSessionItems({
-    queryKey: ["items", "task", task.id],
+    taskId: task.id,
     fetchPage,
-    // Any write: the first turn starting is one (its activity clears).
-    refetchWhileNoSession: task.updatedAt,
   });
   const items = session.items;
   useMarkTaskSeen(
     task,
     !searchOpen && session.hasLoaded && !session.isPlaceholder && !session.error,
   );
-  // A turn may start in a session the chat does not watch yet (a new agent took over the
-  // task): fetch the newest page again when the task starts working.
-  const working = task.status === "working";
-  const wasWorking = useRef(working);
-  const refetchItems = session.refetch;
-  useEffect(() => {
-    if (working && !wasWorking.current) void refetchItems();
-    wasWorking.current = working;
-  }, [working, refetchItems]);
   // Rendering a page of older items can take a moment; it never blocks typing or scrolling.
   const shown = useDeferredValue(items);
   const attentionKind = task.attention?.kind ?? null;
@@ -196,9 +189,16 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
   // ─── Inspector: beside the chat when wide, a sheet otherwise ────────────────────────────
   const windowWide = useMediaQuery(WIDE);
   const wide = windowWide && !onClose;
-  const [inspectorOpen, setInspectorOpen] = useState(
-    () => openChanges || (wide && task.status === "review"),
+  const [desktopInspectorOpen, setDesktopInspectorOpen] = useState(
+    () => openChanges || task.status === "review",
   );
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(() => !wide && openChanges);
+  const inspectorOpen = wide ? desktopInspectorOpen : mobileInspectorOpen;
+  const setInspectorOpen = wide ? setDesktopInspectorOpen : setMobileInspectorOpen;
+  // A desktop panel is a preference; a phone sheet is an explicit action for this visit.
+  useEffect(() => {
+    if (wide) setMobileInspectorOpen(false);
+  }, [wide]);
   const [tab, setTab] = useState<InspectorTab>(() =>
     !openChanges && checksCouldNotRun(task) ? "checks" : "changes",
   );
@@ -217,8 +217,8 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
       setTab("checks");
       if (wide) setInspectorOpen(true);
     }
-  }, [statusKey, task, wide]);
-  const toggleInspector = useCallback(() => setInspectorOpen((open) => !open), []);
+  }, [statusKey, task, wide, setInspectorOpen]);
+  const toggleInspector = useCallback(() => setInspectorOpen((open) => !open), [setInspectorOpen]);
   // The pull request dialog lives here: the inspector remounts when the window crosses WIDE.
   const [pullRequestFrom, setPullRequestFrom] = useState<HTMLElement | null>(null);
   const [pullRequestOpen, setPullRequestOpen] = useState(false);
@@ -246,7 +246,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
       if (key === INSPECTOR_SHORTCUT.toLowerCase()) {
         event.preventDefault();
         toggleInspector();
-      } else if (key === "c" && task.archivedAt === null) {
+      } else if (key === SHORTCUTS.compose.toLowerCase() && task.archivedAt === null) {
         event.preventDefault();
         composer.current?.focus();
       }
@@ -300,7 +300,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
         group,
         label: "Write a message",
         icon: MessageSquareIcon,
-        shortcut: "C",
+        shortcut: SHORTCUTS.compose,
         // The palette returns focus to its opener as it closes; focus after that.
         run: () => setTimeout(() => composer.current?.focus(), 0),
       });
@@ -443,9 +443,9 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
           {session.error && items.length > 0 && (
             <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
               <p role="alert" className="flex items-center gap-2 text-meta text-danger-foreground">
-                <span className="min-w-0 truncate">
+                <Truncated className="min-w-0">
                   Could not refresh the chat: {describeFailure(session.error).message}
-                </span>
+                </Truncated>
                 <Button variant="ghost" size="sm" onClick={() => void session.refetch()}>
                   Try again
                 </Button>
@@ -561,18 +561,22 @@ function StartFailed({ task, engine }: { task: Task; engine: Engine | null }) {
     >
       <p className="text-title-sm text-danger-foreground">The task could not start</p>
       <pre className="font-mono text-mono whitespace-pre-wrap">{task.attention?.detail}</pre>
-      <p className="text-ui">
-        {problem && engine ? (
-          <InlineCode
-            text={`${engine.label}: ${problem} ${engine.installHint} Then press Continue.`}
-          />
-        ) : (
-          "Fix what the message names, then press Continue to try again."
-        )}{" "}
-        <Link to="/settings?section=engines" className="underline underline-offset-2">
-          Engine settings
-        </Link>
-      </p>
+      {engine?.adapter && engine.adapter.state !== "ready" ? (
+        <AdapterDownload engine={engine} />
+      ) : (
+        <p className="text-ui">
+          {problem && engine ? (
+            <InlineCode
+              text={`${engine.label}: ${problem} ${engine.installHint} Then press Continue.`}
+            />
+          ) : (
+            "Fix what the message names, then press Continue to try again."
+          )}{" "}
+          <Link to="/settings?section=engines" className="underline underline-offset-2">
+            Engine settings
+          </Link>
+        </p>
+      )}
     </div>
   );
 }
@@ -586,6 +590,12 @@ function engineProblem(engine: Engine | null): string | null {
 }
 
 function EngineProblem({ engine }: { engine: Engine }) {
+  if (engine.adapter && engine.adapter.state !== "ready")
+    return (
+      <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
+        <AdapterDownload engine={engine} />
+      </div>
+    );
   const notice = engine.status?.installed === true && !engine.status.problem;
   return (
     <div className="mx-auto w-full max-w-[720px] px-4 md:px-6" data-testid="engine-problem">

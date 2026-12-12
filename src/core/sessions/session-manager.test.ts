@@ -1,14 +1,17 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { BusEventFrame, Item, ItemOfKind, Session, Turn } from "@shared/contracts";
 import { newId, randomHex } from "@shared/ids";
+import { composeLaunchPrompt } from "@shared/launch-prompt";
 import { z } from "zod";
+import { seeder } from "../advisor/test-kit";
 import { type Bus, createBus } from "../bus";
 import { type Db, openDatabase } from "../db/db";
 import { getSession, getTurn, insertRow, listItems, listTurns, turnToRow } from "../db/rows";
+import { AcpSession } from "../engines/acp-session";
 import { createEngineRegistry, FAKE_AGENT_PATH, fakeEngine } from "../engines/registry";
 import type { EngineRegistry } from "../engines/types";
 import { startServer } from "../http/server";
@@ -122,6 +125,236 @@ async function promptTurn(h: Harness, sessionId: string, text: string): Promise<
 }
 
 describe("SessionManager", () => {
+  test("boot recovery does not question a dispatch already running in this core", async () => {
+    const h = setup();
+    const session = h.create();
+    await h.sessions.prompt(session.id, { text: "delay: 10000", origin: "user" });
+    await until(() => h.db.query("SELECT id FROM session_prompts WHERE state='sending'").get());
+    expect(h.sessions.recoverDispatches()).toEqual([]);
+    expect(ofKind(h.items(session.id), "question")).toEqual([]);
+    await h.sessions.cancel(session.id);
+  });
+
+  test("shutdown retains an unacknowledged sending prompt for Resend or Discard", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const sending = spyOn(AcpSession.prototype, "prompt").mockImplementation(async () => {
+      entered.resolve();
+      await gate.promise;
+      throw new Error("Engine closed before receipt");
+    });
+    const h = setup();
+    const session = h.create({ preamble: "REQUIRED_PREAMBLE" });
+    const inputs = ["echo-prompt\nFIRST", "echo-prompt\nSECOND"];
+    try {
+      for (const text of inputs)
+        await h.sessions.prompt(session.id, { text, origin: "user", shown: null });
+      await entered.promise;
+      const stopped = h.sessions.stopAll();
+      gate.resolve();
+      await stopped;
+      expect(ofKind(h.items(session.id), "agent_message")).toEqual([]);
+      const restarted = await h.restart();
+      expect(restarted.queuedTexts(session.id)).toEqual(inputs);
+      expect(restarted.recoverDispatches()).toEqual([]);
+      const questions = ofKind(h.items(session.id), "question");
+      expect(questions).toHaveLength(1);
+      expect(questions[0]?.options).toEqual(["Resend message", "Discard message"]);
+      expect(questions[0]?.text).toContain(inputs[0] ?? "");
+    } finally {
+      gate.resolve();
+      sending.mockRestore();
+    }
+  });
+
+  test("held launch expands references once and replays the persisted skills and text", async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      beforeTurn: async () => {
+        await gate.promise;
+        return "Assembly context";
+      },
+    });
+    const seed = seeder(h.db);
+    const cwd = tempDir();
+    const task = seed.task(seed.project({ path: cwd }), null);
+    const session = h.create({ taskId: task.id, cwd, preamble: "Workspace rules" });
+    const input = composeLaunchPrompt(
+      { instructions: "Keep changes small.", skills: ["review"] },
+      "Read @late.ts and @missing.ts",
+    );
+    const received: string[][] = [];
+    const sending = spyOn(AcpSession.prototype, "prompt").mockImplementation(async (blocks) => {
+      received.push([...blocks]);
+      const row = h.db
+        .query<{ texts: string }, []>("SELECT texts FROM session_prompts WHERE state='sending'")
+        .get();
+      expect(JSON.parse(row?.texts ?? "null")).toEqual(blocks);
+      if (received.length === 1) throw new Error("Receipt was lost");
+      return { stopReason: "end_turn", usage: null };
+    });
+    try {
+      await h.sessions.prompt(session.id, { text: input, origin: "user" });
+      expect(received).toEqual([]);
+      writeFileSync(join(cwd, "late.ts"), "available at dispatch");
+      gate.resolve();
+      await until(() =>
+        ofKind(h.items(session.id), "question").some((item) => item.status === "pending"),
+      );
+      const expected = [
+        "Workspace rules",
+        `Assembly context\n\n${input.replace("@late.ts", join(cwd, "late.ts"))}`,
+      ];
+      expect(received).toEqual([expected]);
+      expect(expected.join("\n").match(/Skills to use for this task/g)).toHaveLength(1);
+      expect(ofKind(h.items(session.id), "user_message")[0]?.text).toBe(input);
+      rmSync(join(cwd, "late.ts"));
+      writeFileSync(join(cwd, "missing.ts"), "must stay unresolved on replay");
+      const restarted = await h.restart();
+      expect(restarted.recoverDispatches()).toEqual([]);
+      const review = ofKind(h.items(session.id), "question").find(
+        (item) => item.status === "pending",
+      );
+      if (!review) throw new Error("Missing delivery review");
+      expect(review.purpose).toBe("delivery_review");
+      restarted.answerQuestion(review.requestId, "Resend message");
+      await until(() => received.length === 2 && !restarted.isBusy(session.id));
+      expect(received).toEqual([expected, expected]);
+      expect(h.db.query("SELECT id FROM session_prompts").all()).toEqual([]);
+    } finally {
+      gate.resolve();
+      sending.mockRestore();
+    }
+  });
+
+  test("the first gated prompt stays before its accepted-handover notice", async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      beforeTurn: async () => {
+        await gate.promise;
+        return null;
+      },
+    });
+    const session = h.create();
+    try {
+      await h.sessions.prompt(session.id, { text: "reply: accepted", origin: "user" });
+      h.sessions.addNotice(session.id, { level: "info", text: "Accepted handover" });
+      gate.resolve();
+      await until(() => !h.sessions.isBusy(session.id));
+      expect(h.items(session.id).map((item) => item.kind)).toEqual([
+        "user_message",
+        "notice",
+        "agent_message",
+      ]);
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  test("shutdown retains a prepared prompt that never reached the engine", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      preambleContext: async () => {
+        entered.resolve();
+        await gate.promise;
+        return null;
+      },
+    });
+    const session = h.create({ preamble: "Instructions" });
+    await h.sessions.prompt(session.id, {
+      text: "reply: retained input",
+      shown: null,
+      origin: "landing",
+    });
+    await entered.promise;
+    const stopped = h.sessions.stopAll();
+    gate.resolve();
+    await stopped;
+    expect(h.sessions.queuedTexts(session.id)).toEqual(["reply: retained input"]);
+    expect(ofKind(h.items(session.id), "agent_message")).toEqual([]);
+    const restarted = await h.restart();
+    expect(restarted.recoverDispatches()).toEqual([]);
+    expect(restarted.release(session.id)).toBe(true);
+    await until(() => !restarted.isBusy(session.id));
+    expect(ofKind(h.items(session.id), "agent_message").map((item) => item.text)).toEqual([
+      "retained input",
+    ]);
+    expect(h.db.query("SELECT id FROM session_prompts").all()).toEqual([]);
+  });
+
+  for (const shown of ["Only the user's message", null]) {
+    test(`a gated ${shown === null ? "hidden" : "displayed"} prompt keeps its input and display across restart`, async () => {
+      const gate = Promise.withResolvers<void>();
+      const h = setup({
+        beforeTurn: async () => {
+          await gate.promise;
+          return null;
+        },
+      });
+      const session = h.create();
+      const input = "Task and handoff context\necho-prompt";
+      await h.sessions.prompt(session.id, { text: input, origin: "user", shown });
+      const visible = shown === null ? [] : [shown];
+      expect(ofKind(h.items(session.id), "user_message").map((item) => item.text)).toEqual(visible);
+      await h.restart();
+      expect(h.sessions.queuedTexts(session.id)).toEqual([input]);
+      gate.resolve();
+      expect(h.sessions.release(session.id)).toBe(true);
+      await until(() => listTurns(h.db, session.id).some((turn) => turn.status === "completed"));
+      expect(ofKind(h.items(session.id), "user_message").map((item) => item.text)).toEqual(visible);
+      expect(ofKind(h.items(session.id), "agent_message").map((item) => item.text)).toEqual([
+        input,
+      ]);
+      expect(h.sessions.queuedTexts(session.id)).toEqual([]);
+    });
+  }
+
+  test("a landing holds prompts in the visible queue and dispatches them in order afterwards", async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      beforeTurn: async () => {
+        await gate.promise;
+        return "Integrated work is ready.";
+      },
+    });
+    const session = h.create();
+    expect(await h.sessions.prompt(session.id, { text: "first", origin: "user" })).toEqual({
+      queued: true,
+    });
+    expect(await h.sessions.prompt(session.id, { text: "second", origin: "wake" })).toEqual({
+      queued: true,
+    });
+    expect(listTurns(h.db, session.id)).toEqual([]);
+    expect(ofKind(h.items(session.id), "user_message").every((i) => i.queued)).toBe(true);
+    gate.resolve();
+    await until(
+      () => listTurns(h.db, session.id).filter((t) => t.status === "completed").length === 2,
+    );
+    expect(listTurns(h.db, session.id).map((t) => t.origin)).toEqual(["user", "wake"]);
+    expect(ofKind(h.items(session.id), "user_message").every((i) => !i.queued)).toBe(true);
+  });
+
+  test("Stop while a landing holds a prompt keeps that prompt held", async () => {
+    const gate = Promise.withResolvers<void>();
+    const h = setup({
+      beforeTurn: async () => {
+        await gate.promise;
+        return null;
+      },
+    });
+    const session = h.create();
+    await h.sessions.prompt(session.id, { text: "first", origin: "user" });
+    await h.sessions.stop(session.id);
+    gate.resolve();
+    await Bun.sleep(20);
+    expect(listTurns(h.db, session.id)).toEqual([]);
+    expect(ofKind(h.items(session.id), "user_message")[0]?.queued).toBe(true);
+    await h.sessions.prompt(session.id, { text: "resume", origin: "user" });
+    await until(
+      () => listTurns(h.db, session.id).filter((t) => t.status === "completed").length === 2,
+    );
+  });
   test("account launches keep private homes despite Agent overrides and never inherit API credentials", async () => {
     const h = setup({
       launchExtras: () => ({
@@ -557,6 +790,12 @@ describe("SessionManager", () => {
     const notices = () =>
       ofKind(h.items(session.id), "notice").filter((n) => n.text === PERMISSION_RESTART_NOTE);
     expect(notices()).toHaveLength(1);
+    const delivery = ofKind(h.items(session.id), "question").find(
+      (item) => item.status === "pending",
+    );
+    expect(delivery?.options).toEqual(["Resend message", "Discard message"]);
+    if (!delivery) throw new Error("Missing delivery review");
+    h.sessions.answerQuestion(delivery.requestId, "Discard message");
     expect(h.sessions.isBusy(session.id)).toBe(false);
     expect(() => h.sessions.answerPermission(asked.requestId, "allow-once")).toThrow();
 
@@ -586,6 +825,10 @@ describe("SessionManager", () => {
 
     expect((await promptTurn(h, session.id, "reply: before\ncrash")).status).toBe("failed");
     expect(ofKind(h.items(session.id), "notice").at(-1)?.text).toContain("exited with code 3");
+    const uncertain = ofKind(h.items(session.id), "question").at(-1);
+    if (!uncertain) throw new Error("The unacknowledged input needs a resend decision");
+    expect(h.sessions.queuedTexts(session.id)).toEqual(["reply: before\ncrash"]);
+    h.sessions.answerQuestion(uncertain.requestId, "Discard message");
     // The next prompt starts the engine again.
     expect((await promptTurn(h, session.id, "reply: back")).status).toBe("completed");
 

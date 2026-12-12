@@ -69,6 +69,7 @@ for (const theme of ["light", "dark"] as const) {
       });
       expect(marked.ok()).toBe(true);
       await openApp(page, "/board", { sample: false, theme });
+      if (width === 390) await page.getByRole("radio", { name: /^Review/ }).click();
       const card = page.locator(`[data-task-card="${task.id}"]`);
       await expect(card.locator('[title="New messages"]')).toHaveCount(1);
       await findKey(page);
@@ -347,7 +348,11 @@ test("a cached conversation stays unread if its refresh fails", async ({ page, r
   if (!latest || !socket) throw new Error("Missing cached item or live socket");
   // A live frame is not proof that the missing history was fetched successfully.
   socket.send(
-    JSON.stringify({ t: "item.upsert", item: { ...latest, text: "Live after failure" } }),
+    JSON.stringify({
+      t: "task.event",
+      taskId: task.id,
+      event: { t: "item.upsert", item: { ...latest, text: "Live after failure" } },
+    }),
   );
   await expect(page.getByText("Live after failure", { exact: true })).toBeVisible();
   await expect(
@@ -400,6 +405,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.unroute("**/api/state");
       const task = await findTask(request);
       await page.goto(`/tasks/${task.id}`);
+      await expect(page.getByRole("region", { name: "Conversation" })).toBeVisible();
       await findKey(page);
       let releaseContext: (() => void) | undefined;
       const heldContext = new Promise<void>((resolve) => {
@@ -466,9 +472,15 @@ test("review: a real check startup failure opens Checks with safe recovery", asy
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      if (width === 390) {
+        await expect(recovery).toBeHidden();
+        await page.getByRole("button", { name: "More actions", exact: true }).click();
+        await page.getByRole("menuitem", { name: "Show details", exact: true }).click();
+      }
       await expect(recovery).toBeVisible();
       await noOverflow(page);
       await shot(page, `review-checks-recovery-${theme}-${width}`);
+      if (width === 390) await page.keyboard.press("Escape");
     }
   }
 });

@@ -266,6 +266,7 @@ describe("codex", () => {
     expect(launcher.slice(0, BUN_ARGS.length)).toEqual(BUN_ARGS);
     expect(launcher[BUN_ARGS.length]).toEndWith("launch-stdio.ts");
     expect(launcher.slice(BUN_ARGS.length + 1)).toEqual([
+      "--env",
       "PGPASSWORD=VATAHA_MCP_TOKEN_2_0",
       "PATH=VATAHA_MCP_TOKEN_2_1",
       "--",

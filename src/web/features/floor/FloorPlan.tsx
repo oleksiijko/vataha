@@ -291,7 +291,7 @@ export function FloorPlan({
                               className="block w-full truncate rounded-sm p-1 text-left hover:bg-accent"
                               aria-label={`Review ${task.title}`}
                             >
-                              {task.title}
+                              <Truncated>{task.title}</Truncated>
                             </button>
                           </li>
                         ))}
@@ -311,7 +311,7 @@ export function FloorPlan({
                         className="block truncate rounded-sm border border-border bg-surface px-2 py-1 text-meta hover:bg-accent"
                         label={`Review ${task.title}`}
                       >
-                        {task.title}
+                        <Truncated>{task.title}</Truncated>
                       </TaskSurface>
                     </li>
                   ))}

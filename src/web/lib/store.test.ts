@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { BusEventFrame, Engine, Item, State } from "@shared/contracts";
+import type { Assembly, BusEventFrame, Engine, Item, State } from "@shared/contracts";
 import { sampleEngine, sampleState } from "@/app/preview/sample-data";
 import {
   foldItemFrame,
@@ -36,6 +36,43 @@ describe("applyFrame", () => {
     expect(
       applyFrame(next, { t: "flow.updated", flow: { ...flow, updatedAt: newer.updatedAt + 5000 } }),
     ).toBe(next);
+  });
+  test("git frames update display without changing consent or reviving removed tasks", async () => {
+    const state = base();
+    const task = firstTask(state);
+    const frame = {
+      t: "task.git.updated",
+      taskId: task.id,
+      pullRequest: {
+        provider: "github",
+        number: 23,
+        url: "https://github.com/test/app/pull/23",
+        repo: "test/app",
+        base: "main",
+        title: "Reviewed change",
+        state: "merged",
+      },
+      git: {
+        state: "uncommitted",
+        uncommitted: 3,
+        unpushed: 2,
+        behind: 1,
+        pushed: false,
+        remote: null,
+      },
+    } as const;
+    const next = applyFrame(state, frame);
+    expect(firstTask(next)).toEqual({ ...task, git: frame.git, pullRequest: frame.pullRequest });
+    const stale = applyFrame(next, { t: "task.updated", task });
+    expect(firstTask(stale).git).toEqual(frame.git);
+    const loader = new StateLoader();
+    const response = Promise.withResolvers<State>();
+    const loading = loader.load(() => response.promise);
+    loader.record(frame);
+    response.resolve(state);
+    expect(firstTask(await loading).git).toEqual(frame.git);
+    const gone = applyFrame(next, { t: "task.removed", taskId: task.id });
+    expect(applyFrame(gone, frame)).toBe(gone);
   });
   test("read receipts reconcile independently from task edits and duplicate frames preserve identity", () => {
     const state = base();
@@ -179,6 +216,33 @@ describe("applyFrame", () => {
     expect(state.projects.some((p) => p.id === project.id)).toBe(false);
     expect(state.flows).toHaveLength(0);
     expect(state.engines).toHaveLength(0);
+  });
+
+  test("assembly.updated keeps the newest copy and goes with its card's task.removed", () => {
+    const state = base();
+    const task = firstTask(state);
+    const assembly: Assembly = {
+      revision: 2,
+      taskId: task.id,
+      integrationBranch: "vataha/abcd-checkout",
+      baseBranch: "main",
+      verifiedTip: "b".repeat(40),
+      folder: "/data/integration/x",
+      contract: "",
+      paused: false,
+      checksMode: "combined",
+      tipCheck: { status: "passed", sha: "b".repeat(40), summary: null, at: NOW },
+      parts: [],
+      overlaps: [],
+      updatedAt: NOW,
+    };
+    let next = applyFrame(state, { t: "assembly.updated", assembly });
+    expect(next.assemblies).toEqual([assembly]);
+    const paused = { ...assembly, paused: true, revision: 3, updatedAt: NOW - 1 };
+    next = applyFrame(next, { t: "assembly.updated", assembly: paused });
+    expect(next.assemblies).toEqual([paused]);
+    expect(applyFrame(next, { t: "assembly.updated", assembly })).toBe(next);
+    expect(applyFrame(next, { t: "task.removed", taskId: task.id }).assemblies).toEqual([]);
   });
 
   test("session and room-message frames leave the state alone", () => {

@@ -172,6 +172,7 @@ export function sampleState(now = Date.now()): State {
       },
     ],
     engines: [],
+    assemblies: [],
   };
 }
 

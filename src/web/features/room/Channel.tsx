@@ -7,6 +7,7 @@ import { useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
+import { Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { MemberAvatar, UserMark } from "./avatars";
@@ -353,7 +354,7 @@ function MessageGroup({
                     to={`/tasks/${member.task.id}`}
                     className="min-w-0 truncate text-meta text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                   >
-                    {member.task.title}
+                    <Truncated>{member.task.title}</Truncated>
                   </Link>
                 )}
                 <time

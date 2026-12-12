@@ -5,6 +5,7 @@ import { MCP_TOOL_TIMEOUT_MS } from "@shared/limits";
 import { BUILTIN_SERVER_NAME } from "../../mcp/builtin";
 import { isSameOrInside } from "../../platform/paths";
 import { resolveExecutable } from "../../platform/process";
+import { isPackaged } from "../../platform/resources";
 import type { McpServerSpec } from "../../sessions/types";
 import type { ToolEvent } from "../acp-session";
 import {
@@ -95,7 +96,9 @@ export function codexMcp(
       set("command", process.execPath);
       set("args", [
         ...bunArgs,
-        LAUNCH_STDIO,
+        isPackaged() ? "launch-stdio" : LAUNCH_STDIO,
+        // Bun consumes a bare `--` immediately after a script when there are no variables.
+        "--env",
         ...vars.map(([name, variable]) => `${name}=${variable}`),
         "--",
         spec.command,

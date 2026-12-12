@@ -110,7 +110,6 @@ export function AddEngineDialog({ open, onOpenChange }: AddEngineDialogProps) {
                 value={form.name}
                 onChange={(event) => set("name", event.target.value)}
                 autoComplete="off"
-                autoFocus
               />
             </Field>
             <Field

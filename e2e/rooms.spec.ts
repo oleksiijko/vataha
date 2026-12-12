@@ -112,7 +112,10 @@ test.describe("rooms, injected states", () => {
     await expect(members.locator('[data-member="Ada"]')).toBeVisible();
     // Over the conversation, not beside it.
     expect(await wide()).toBeGreaterThanOrEqual(300);
-    await page.getByRole("button", { name: "Hide members" }).click();
+    await page
+      .getByRole("dialog", { name: "Room members" })
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
     await expect(members).toHaveCount(0);
   });
 
@@ -154,12 +157,7 @@ test.describe("rooms, injected states", () => {
     await expect(members.locator('[data-member="Chen"]')).toContainText("Review");
     await expect(members.locator('[data-member="Ada"]')).toContainText("Needs an answer");
     const remove = members.getByRole("button", { name: "Take @Ada out of the room" });
-    await expect(remove).toHaveAttribute("aria-disabled", "true");
-    await remove.hover();
-    await expect(page.getByRole("tooltip")).toContainText("isn't available yet");
-    await page.mouse.move(0, 0);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("tooltip")).toBeHidden();
+    await expect(remove).toHaveCount(0);
     await shoot(page, "room");
 
     await members.getByRole("link", { name: /Ada/ }).click();

@@ -358,7 +358,7 @@ export class ExecSession implements EngineSession {
       usage ? new TurnFailedError(message, usage) : new Error(message);
     if (finished && !finished.ok) {
       // A session the CLI never created cannot be resumed.
-      throw failed(this.scrub(finished.message));
+      throw new TurnFailedError(this.scrub(finished.message), usage, true);
     }
     // A CLI that printed nothing it understood did no work, even if it exited 0.
     if (code === 0 && events > 0) return { stopReason: "end_turn", usage };

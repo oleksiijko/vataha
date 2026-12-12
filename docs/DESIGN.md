@@ -446,10 +446,6 @@ December 2026):
   round (command, result, output tail) and has its own "Checks could not run"
   state; Room shows the latest messages and links to the room. Both were asked
   for after this section was written.
-- **No line comments in Changes.** Selecting diff lines and "Send N comments"
-  is not built: the core has no comment route, and a message composed in the
-  inspector would duplicate the composer. Changes shows the file list and a
-  diff per file.
 - **No "Add to room" in the `⋯` menu.** There is no route that adds a running
   task to a room; the menu has Stop the agent, Copy branch name, Archive and
   Delete.
@@ -473,13 +469,6 @@ December 2026):
 - **A queued message cannot be removed.** The core has no route for it. A
   queued message says "Queued"; after a Stop it says "Held" and the composer
   says it goes out first with the next message.
-- **A message sent while the agent starts goes out when the first turn
-  begins.** The core refuses a message until the first prompt has reached the
-  agent, so Enter arms it instead: the composer says "Sends when the task
-  starts" with a Cancel, the text stays editable, and it is sent as it is then.
-  A failed send puts it back with the reason; a start that ends without a turn
-  leaves it unsent in the box. Meanwhile the task's prompt shows as the first
-  message, marked "Waiting for the task to start".
 - **Below 1280 px the inspector is a sheet**, not an overlay on the chat: the
   shared sheet already handles focus, Escape and narrow screens.
 - **The inspector shortcut is D**, not I: G then I already opens the Inbox.
@@ -533,6 +522,105 @@ December 2026):
   only Close. A draft the core refuses (no token) says how to sign in and
   links to Settings → GitHub. The task page owns it, so it stays open when the
   inspector turns into a sheet.
+
+### Integration
+
+An assembly is one task card whose parts work in their own branches. Its page
+opens on **Integration**, with **Combined changes** and **Contract** beside it.
+The card itself runs no agent. The UI uses the derived part state supplied by
+the core; a stopped agent does not mean its code has landed.
+
+- **Board.** The card says “N of M landed” and has a warning dot for a conflict
+  or held landing. Its parts sit underneath in a native, keyboard-operable
+  disclosure. Filtering for a part retains its card; flow children stay hidden.
+  The hover card lists every part and its state. Arrow keys skip collapsed parts.
+  The card keeps the git badge after Finish opens a pull request.
+- **Integration.** The verified commit, check result, branch and copyable folder
+  come first. Checks say passed, failed, running or not checked. With checks
+  off, one notice says “No check command — combined code is merged but not
+  verified.” No folder-opening action is offered: there is no route for it.
+- **Parts.** Rows show plain state words with a tooltip and “N commits not
+  landed”. Land now and Exclude are in the row menu. A typed refusal reason
+  offers Re-land for rewritten history or Adopt branch for branch drift.
+  Exclude asks for confirmation and says that what already landed stays.
+  Cancel returns focus to the row menu; a removed row uses `useKeepFocus`.
+  A held resolution shows dropped lines and who landed them before Approve
+  resolution. An incomplete list names the omitted count and requires “I have
+  seen that N lines are not shown”. Approval sends the reviewed landing id and
+  part HEAD. A changed resolution clears that acknowledgement.
+  Blocked rows name the removed dependency and offer Remove
+  dependency or Start anyway. Waiting rows name the parts they need.
+- **Landing log.** A timeline shows status, detail, expandable file/conflict
+  lists and capped check output. Earlier entries load using the last landing
+  id. Refreshing the first page resets paging while retaining newer revisions
+  of matching entries. Loading, empty, read failure and pagination failure have
+  their own states.
+- **Actions.** Finish is the page's primary action, enabled once every remaining
+  part is landed or excluded, including when no parts remain. The finish
+  preview decides whether it can proceed. More contains Pause integration / Resume,
+  Update from the base branch and the combined-check mode. Base-update outcomes
+  appear above the parts and in the log. Update confirms both branches, merging
+  the base and running checks; a paused integration queues the update. Cancel
+  returns focus to More. Pause leaves parts working. Actions guard repeated
+  submissions synchronously. Pending actions and refusals survive tab changes.
+- **Combined changes** reuses the task Changes view on the assembly card:
+  integration branch versus base. **Contract** is plain text, capped at
+  `CONTRACT_MAX`; saving sends the contract and expected revision. Running parts
+  get changes at their next turn. A concurrent edit preserves the draft and offers Reload.
+- **Finish.** Read the preview before offering Local merge or Pull request.
+  Every refusal uses the core's sentence, including commands as copyable code.
+  Local merge confirms the branch names and commit count. Known refusals stay
+  visible as plain sentences with confirmation disabled. A live assembly change
+  refreshes the preview before another submission. The confirmation survives
+  preview refreshes and errors; preview reads pause during a finish request.
+  Both ways send the reviewed verified tip. Pull request title and body are
+  editable. Its Task answer retains the git stream's pull request metadata.
+  Nothing announces success before the action succeeds.
+- **Split into parts…** is in a single task's More menu. The standalone
+  dialog accepts editable initial parts and a contract for the future Break
+  down entry point. Each part has a prompt, optional title, agent and selected
+  dependencies. The shared schema checks the 12-part cap, self-dependencies
+  and cycles. The source task stays as it is. A module store keyed by source
+  task id keeps drafts across closing, unmounts and refetch errors, clearing
+  them only after creation. A refusal preserves the draft and focuses the error.
+- **Inbox.** Landing attention appears under “Integration needs you”, with the
+  reason, Open part and Open integration. An assembly ready to finish has a
+  Finish link that opens its preview. Working and ordinary review states add
+  no integration entry.
+
+Implementation: `src/web/features/assembly/`, API methods in `lib/api.ts`,
+queries in `lib/assemblies.ts`, landing cache merges in `lib/assembly-store.ts`.
+As built: live git counts update through `task.git.updated`, independently of
+assembly consent. They do not reset a reviewed action or Finish confirmation.
+Finish preview reads current git state without changing the assembly revision.
+
+Assembly and landing snapshots use increasing `revision` values, never clocks,
+to reject older copies. The core must stamp each revision in the change's
+transaction and reject stale approval, finish and PATCH preconditions atomically
+with 409 and a sentence explaining what changed. `refusalReason` controls the
+offered recovery; prose is displayed without interpreting it.
+
+As built (assembly consent recovery): Exclude and Update from base retain the
+revision shown when their confirmation opened; Update also retains the verified
+tip. Live frames do not silently refresh that consent. A stale response remains
+in the shared confirmation, and reopening it captures the latest snapshot.
+Dependency removal sends the displayed revision. The existing layout and shared
+controls are unchanged.
+
+As built (assembly correctness re-review): Finish freezes the branch names,
+commit count and tip shown by its confirmation. A live change disables Merge
+and asks the user to close and review again. Adopt branch now reads and shows
+the exact branch name and HEAD in the shared confirmation before submitting
+that snapshot. These confirmations prevent a live update from changing what
+the user approves. Delivery reviews temporarily replace the free-form composer
+with Resend and Discard; they describe a saved delivery decision, not an agent
+question, because arbitrary text cannot answer that decision.
+
+All views use the shared kit, theme tokens and visible keyboard focus. The
+Integration view, log, contract, diffs and dialogs fit at 390 px; the board
+retains its existing horizontal column scrolling. Browser coverage combines
+parsed mock routes and live-frame regressions with a real-core fake-engine
+workflow that checks combined file contents, conflict approval and local finish.
 
 ### Rooms
 
@@ -783,6 +871,11 @@ As built (floor-ui), and integration details:
   `TaskChatSheet`, preserving task selection and historical conversation views.
   Graph validation, revisions and conflict reload have one implementation.
 
+As built (assembly/main integration): Floor gives assembly parts their agents' desks;
+the sessionless integration card appears in the review stack without an invented
+desk. Its review sheet reuses Integration, and Back closes the sheet and returns
+focus to the card.
+
 ### Project
 
 - Opened from the project switcher ("Project notes") and the palette. One
@@ -919,12 +1012,22 @@ Where the screen differs from the above, and why:
   About section: the version is a row in General. Project Rules and limits live
   on the Project page, reached from the project switcher, board menu, palette
   and Settings → Projects.
+- As built (install): General also has **Start at login**, using the existing
+  setting row and switch. It reads the OS startup state from the core, shows
+  loading and retry states, and names changed files after saving. It is a
+  machine preference shared with the CLI, so it is not stored in the browser.
 - General shows a **default agent**, not a default engine: the core keeps only
   `defaultAgentId`, and a new task takes the agent of the last task first.
   The data folder row shows the folder the core reports in `GET /api/state`.
 - Notifications are off until turned on, and kept per browser like the theme,
   since the browser's permission is per browser too. A blocked or missing
   permission disables the switch and says how to fix it.
+- As built (install, lazy adapters): Engine details and blocked Tasks share an
+  adapter notice with estimated size, Download, per-file byte progress and Retry.
+  The engine row says Adapter needed / Downloading adapter / Download failed.
+  These states use existing buttons, borders and semantic text tokens; task
+  creation never starts the download. The notice replaces CLI install advice
+  while the adapter is missing, because it needs a different action.
 - As built (accounts, P60/U14/U18): Engines use compact rows containing the
   name, account, status and one Manage/Set up action. Details open in a dialog
   so six default engines and additional accounts can be scanned at 390 px.
@@ -965,7 +1068,7 @@ Where the screen differs from the above, and why:
   when nothing was edited, and named with a Reload offer when something was.
   Remove is in the row menu as specified; the core decides whether the project
   can go, and its refusal shows under the button.
-- Core messages (hints, notices, problems) are rendered through `CommandText`,
+- Core messages (hints, notices, problems) are rendered through `InlineCode`,
   which shows each `` `command` `` as code with a copy button.
 - The off track of a switch has its own token, `--control-off`, at 3:1
   against every surface; `--border` was too faint for a control.
@@ -1124,3 +1227,81 @@ the raw message available under "Details".
 
 History views are exercised in both themes at 1440 × 900, 1024 × 700 and
 390 × 844. No additional primary action or new color token was introduced.
+
+## As built — UI audit fixes
+
+- Dialogs constrain their grid track, wrap long text and footer actions, and
+  scroll within the viewport. Long project paths stay complete in confirmations.
+- Below 1280 px, room members use the shared Sheet with Close, Escape and focus
+  return. Room and task desktop panel preferences never open a narrow sheet on
+  resize; narrow panels open only by explicit action or a task Changes link.
+  Room member removal stays hidden until the core supports it.
+- Below 768 px, Board shows a wrapping status selector with counts and one
+  column, initially Needs you. Working and every other status remain reachable
+  without sideways scrolling. Task titles get two lines and Details moves into
+  More actions, leaving the primary action visible. Crew's desktop hierarchy
+  already keeps branch and project metadata out of the header.
+- Connections ask before discarding an edited draft on dismissal. Notes invite
+  the first project decision and show one accessible title in the reader.
+- The shortcut reference includes task details, composing, stopping and answers;
+  its wording distinguishes single-key and contextual shortcuts.
+
+## As built — composer
+
+- Saved for later is a compact disclosure under the task composer. Each message
+  can be edited, deleted, moved up/down or sent now. Enter saves before the first
+  run and during a pending permission or question; it never arms an automatic
+  send. A question has its own answer field so composing a follow-up stays possible.
+  Delivery review keeps this draft/save path available while blocking sends; its
+  request card offers only Resend and Discard, with no free-text answer.
+  Archived tasks show the saved text without mutation controls.
+- Every saved-message action carries the collection revision. Conflicts reload
+  the current collection and retain the edit; accepting the latest revision is an
+  explicit action. An edit deleted elsewhere can be saved as a new message.
+- The shared reference field is used for messages, saved-message edits and diff
+  feedback. Its combobox supports arrows, Enter, Escape and Tab to descend into
+  folders, including quoted names with spaces. Verified references are highlighted;
+  unresolved references have a quiet advisory and remain sendable as typed.
+- Changes offers Expand diff. It uses the available width on both desktop and
+  phone; each diff scrolls horizontally inside its own bounds. Click or keyboard
+  activate a line to select it; Shift-click extends across files. The inline
+  composer sends or saves labelled, fenced snippets. Separate ranges keep their
+  own old/new line numbers. A changed diff requires selecting again, keeping the
+  typed message, so newly changed code is never silently substituted.
+- This replaces the previously deferred line-comment system with an ordinary
+  message containing selected lines: one send/save path, without a second comment
+  backend. File disclosures still offer the narrow review path.
+- Git beside Changes shows the branch, ahead/behind counts and separate tracked
+  uncommitted/untracked counts in words. Without a remote branch, ahead is labelled
+  "of base". Counts refresh on entry, when the displayed diff changes, and after
+  every completed turn, including turns followed immediately by queued work.
+
+## As built — integration polish
+
+- Flow-template load failures keep Try again visible and focused during a
+  background refresh. A successful read replaces it with the Agent choices.
+- Cut-off names, paths and titles use the shared `Truncated` tooltip, including
+  two-line mobile titles. Settings renders core command spans directly through
+  `InlineCode`, retaining copy controls and punctuation spacing.
+- Task chat subscribes before its initial history read, including before the first
+  Session exists. Reloading still preserves drafts and saved messages. Composer’s
+  Saved for later behavior supersedes the old “send when it starts” backlog item;
+  it does not reintroduce an automatic send.
+- Git refreshes when either the displayed file list or diff changes, including
+  binary-only changes. A refresh requested during another Git action runs after
+  that action settles. Entry refresh and explicit retry remain available.
+
+## As built — browser compatibility
+
+- Shared buttons focus their activating control on browser-generated clicks
+  before changing the UI. Programmatic clicks leave focus to the action so a
+  rejected competing action cannot steal it during refusal recovery. Safari
+  does not focus buttons on mouse clicks, so dialogs and sheets otherwise lose
+  their return target and removed rows cannot preserve the user's place. This
+  keeps the existing focus-return contract consistent across browsers; layout
+  and tokens are unchanged.
+- New task, Add project, Add engine and Account dialogs let Radix focus the
+  first control on opening. React's `autoFocus` runs before Radix can record
+  the opener, losing the return target when the dialog closes.
+- A dialog opened from a dropdown item returns focus to the menu's trigger,
+  since the item disappears when the menu's exit animation finishes.

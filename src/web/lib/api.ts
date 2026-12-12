@@ -1,4 +1,11 @@
 import {
+  referenceFilesSchema,
+  referenceResultSchema,
+  type SavedMessageAction,
+  savedMessagesSchema,
+  type TaskMessage,
+} from "@shared/composer";
+import {
   type ConfigDecision,
   configReviewSchema,
   type ExportSelection,
@@ -13,13 +20,19 @@ import {
 } from "@shared/config";
 import {
   type AddRoomMember,
+  type AdoptAssemblyBranch,
   type AdvisorDays,
   type AgentPatch,
+  type ApproveAssemblyPart,
   type ApproveGate,
+  type AssemblyPartPatch,
+  type AssemblyPatch,
+  adoptAssemblyBranchSchema,
   advisorViewSchema,
   agentRecordSchema,
   agentSchema,
   applyTipResultSchema,
+  assemblySchema,
   branchesSchema,
   type ConnectionPatch,
   type CustomEngineInput,
@@ -30,8 +43,10 @@ import {
   type EngineDriverInput,
   engineSchema,
   errorBodySchema,
+  type FinishAssembly,
   type FlowPatch,
   type FlowRunListQuery,
+  finishPreviewSchema,
   flowReplayPageSchema,
   flowRunListSchema,
   flowRunSchema,
@@ -43,7 +58,9 @@ import {
   healthSchema,
   itemContextSchema,
   itemsPageSchema,
+  landingsPageSchema,
   type NewAgent,
+  type NewAssembly,
   type NewConnection,
   type NewEngineAccount,
   type NewFlow,
@@ -83,8 +100,10 @@ import {
   taskSchema,
   taskSearchPageSchema,
   type UnsavedWork,
+  type UpdateAssemblyBase,
   unsavedWorkSchema,
 } from "@shared/contracts";
+import { autostartStatusSchema } from "@shared/install";
 import { FLOW_REPLAY_PAGE_MAX } from "@shared/limits";
 import { z } from "zod";
 
@@ -212,6 +231,83 @@ export const api = {
   health: (signal?: AbortSignal) => request("GET", "/api/health", healthSchema, { signal }),
   state: (signal?: AbortSignal) => request("GET", "/api/state", stateSchema, { signal }),
 
+  assemblies: {
+    get: (assemblyId: string, signal?: AbortSignal) =>
+      request("GET", `/api/assemblies/${id(assemblyId)}`, assemblySchema, { signal }),
+    create: (body: NewAssembly) => request("POST", "/api/assemblies", assemblySchema, { body }),
+    update: (assemblyId: string, body: AssemblyPatch) =>
+      request("PATCH", `/api/assemblies/${id(assemblyId)}`, assemblySchema, { body }),
+    landings: (
+      assemblyId: string,
+      page: { before?: number; limit?: number } = {},
+      signal?: AbortSignal,
+    ) =>
+      request(
+        "GET",
+        `/api/assemblies/${id(assemblyId)}/landings${pageQuery(page)}`,
+        landingsPageSchema,
+        { signal },
+      ),
+    updateBase: (assemblyId: string, body: UpdateAssemblyBase) =>
+      request("POST", `/api/assemblies/${id(assemblyId)}/update-base`, assemblySchema, { body }),
+    previewFinish: (assemblyId: string, signal?: AbortSignal) =>
+      request("GET", `/api/assemblies/${id(assemblyId)}/finish`, finishPreviewSchema, { signal }),
+    finish: (assemblyId: string, body: FinishAssembly) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/finish`,
+        z.union([assemblySchema, taskSchema]),
+        { body },
+      ),
+    partAction: (
+      assemblyId: string,
+      partId: string,
+      action: "land" | "reland" | "start-anyway",
+      body: UpdateAssemblyBase,
+    ) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/${action}`,
+        assemblySchema,
+        { body },
+      ),
+    previewAdoptBranch: (assemblyId: string, partId: string) =>
+      request(
+        "GET",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/adopt-branch`,
+        adoptAssemblyBranchSchema,
+      ),
+    adoptBranch: (assemblyId: string, partId: string, body: AdoptAssemblyBranch) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/adopt-branch`,
+        assemblySchema,
+        { body },
+      ),
+    excludePart: (
+      assemblyId: string,
+      partId: string,
+      body: Pick<AssemblyPatch, "expectedRevision">,
+    ) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/exclude`,
+        assemblySchema,
+        { body },
+      ),
+    approvePart: (assemblyId: string, partId: string, body: ApproveAssemblyPart) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/approve`,
+        assemblySchema,
+        { body },
+      ),
+    updatePart: (assemblyId: string, partId: string, body: AssemblyPartPatch) =>
+      request("PATCH", `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}`, assemblySchema, {
+        body,
+      }),
+  },
+
   projects: {
     list: (signal?: AbortSignal) =>
       request("GET", "/api/projects", z.array(projectSchema), { signal }),
@@ -276,6 +372,8 @@ export const api = {
   },
 
   engines: {
+    downloadAdapter: (engineId: string) =>
+      request("POST", `/api/engines/${id(engineId)}/adapter`, engineSchema),
     skills: (engineId: string, projectId?: string, signal?: AbortSignal) =>
       request(
         "GET",
@@ -325,6 +423,17 @@ export const api = {
   },
 
   tasks: {
+    savedMessages: (taskId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/saved-messages`, savedMessagesSchema, { signal }),
+    writeSavedMessage: (taskId: string, body: SavedMessageAction) =>
+      request("POST", `/api/tasks/${id(taskId)}/saved-messages`, savedMessagesSchema, { body }),
+    referenceFiles: (taskId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/reference-files`, referenceFilesSchema, { signal }),
+    checkReferences: (taskId: string, paths: string[], signal?: AbortSignal) =>
+      request("POST", `/api/tasks/${id(taskId)}/reference-check`, referenceResultSchema, {
+        body: { paths },
+        signal,
+      }),
     search: (taskId: string, query: string, before: number | undefined, signal?: AbortSignal) => {
       const params = new URLSearchParams({ query });
       if (before !== undefined) params.set("before", String(before));
@@ -353,7 +462,7 @@ export const api = {
       ),
     start: (taskId: string) => taskAction(taskId, "start"),
     stop: (taskId: string) => taskAction(taskId, "stop"),
-    send: (taskId: string, body: SendMessage) => taskAction(taskId, "send", body),
+    send: (taskId: string, body: TaskMessage) => taskAction(taskId, "send", body),
     markDone: (taskId: string) => taskAction(taskId, "done"),
     archive: (taskId: string) => taskAction(taskId, "archive"),
     restore: (taskId: string, expectedRevision: number) =>
@@ -503,6 +612,12 @@ export const api = {
       request("DELETE", `/api/connections/${id(connectionId)}`, noContentSchema),
   },
 
+  autostart: {
+    get: (signal?: AbortSignal) =>
+      request("GET", "/api/autostart", autostartStatusSchema, { signal }),
+    set: (enabled: boolean) =>
+      request("PUT", "/api/autostart", autostartStatusSchema, { body: { enabled } }),
+  },
   settings: {
     get: (signal?: AbortSignal) => request("GET", "/api/settings", settingsSchema, { signal }),
     set: (key: string, body: SettingValue) =>

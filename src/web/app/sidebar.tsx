@@ -113,7 +113,7 @@ function NavRow({
       className={cn(rowClass, rail && "relative mr-2 justify-center px-0")}
     >
       <Icon />
-      {!rail && <span className="min-w-0 flex-1 truncate">{entry.label}</span>}
+      {!rail && <Truncated className="min-w-0 flex-1">{entry.label}</Truncated>}
       {count !== null &&
         (rail ? (
           urgent && (
@@ -206,7 +206,7 @@ function ProjectSwitcher({ rail }: { rail: boolean }) {
             <DropdownMenuRadioGroup value={current?.id} onValueChange={setCurrentProjectId}>
               {projects.map((project) => (
                 <DropdownMenuRadioItem key={project.id} value={project.id}>
-                  <span className="truncate">{project.name}</span>
+                  <Truncated>{project.name}</Truncated>
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>

@@ -16,7 +16,7 @@ test.describe("layers", () => {
 
     const hint = dialog.getByRole("button", { name: "About shortcuts" });
     await hint.click();
-    const popover = page.getByText("Shortcuts work anywhere", { exact: false });
+    const popover = page.getByText("Single-key shortcuts pause", { exact: false });
     await expect(popover).toBeVisible();
 
     await page.keyboard.press("Escape");

@@ -1,5 +1,124 @@
 # Hardening measurements
 
+## Assembly consent and live git — 2026-12-11
+
+The earlier reports below treated background Git refreshes as consent changes
+and settled reads in tests. That workaround is superseded: consent covers the
+assembly's own state, not live Git display data.
+
+The task revision trigger and assembly task trigger both reacted to Git writes;
+the part's `task.updated` listener also announced another assembly write. Migration
+116 and `tasks.setGit` separate local reads and pull request polling into `Task.git`,
+`Task.pullRequest` and
+`task.git.updated`, leaving task and assembly consent revisions unchanged.
+Unchanged snapshot publications update only their display timestamp, so
+activity-only task frames cannot advance consent either. Finish preview also
+reads pending commits without writing assembly state. The
+landing worker still records counts when it changes a part's integration state.
+Real part, dependency, tip, hold, resolution, branch and settings changes retain
+the existing consent checks and stale requests still get 409.
+
+Regression coverage now lands with consent captured before a delayed Git read.
+Stale-action assertions compare every persisted table, excluding only the live
+Git and pull request display fields. WebKit waits for the first landing row before injecting
+corrections; no timeout or retry was added.
+
+Verification on macOS, using fake engines and temporary data:
+
+- Five simultaneous `bun test src/core/assembly/` processes on the frozen code:
+  **156 passed per run, 0 failed**, 1,895 assertions each, 387.36–388.98 seconds.
+  Every run recovered all 101 discovered persisted checkpoints. Removing
+  redundant revision writes reduced the old 140-checkpoint path; the sweep
+  still tests every checkpoint. Logs: `/tmp/vataha-consent-settled-assembly-{1,2,3,4,5}.log`.
+- Chromium and WebKit, three repetitions including the real-core scenario:
+  **540 passed, 0 failed** (3.4 minutes). The 36 opt-in screenshot cases were
+  skipped in that run; four light/dark 1440/390 screenshot runs passed,
+  producing 92 PNGs in `.crew/shots/release/assembly-consent/`. Representative
+  Integration and Finish confirmation captures were visually inspected.
+- Final `bun run check` on the frozen code: **1492 passed, 1 existing skip,
+  0 failed**, 8,028 assertions across 114 files (602.20 seconds). Typecheck and
+  lint passed. Log: `/tmp/vataha-consent-verified-check.log`.
+- `bun run build` passed (449 ms), with existing chunk-size and directive
+  warnings. Logs: `/tmp/vataha-consent-final-build.log`,
+  `/tmp/vataha-consent-verified-e2e.log` and `/tmp/vataha-consent-shots.log`.
+- All test processes and browser cores stopped. No listener remained on the
+  four selected browser ports: 4851, 5751, 6751 and 7151.
+- Superseded verification runs mixed code versions in crash subprocesses or
+  overlapped enough processes to hit existing five-second test limits. Those
+  runs were stopped and excluded from the final results. No test timeout or
+  recovery assertion was relaxed.
+- Local simplifier, humanizer, ponytail and adversarial reviews found no
+  remaining finding. Independent engine review was excluded by the
+  no-real-engines rule. Native Linux and Windows runs remain for CI.
+
+## Release CI run 2 — 2026-12-11
+
+- The assembly Land test read consent before the assembly card's background Git
+  refresh had finished. Waiting for the part and the assembly worker does not
+  wait for Git's separate queue. The card's newly visible Git metadata correctly
+  advances the assembly revision. The test now gates that read, proves old
+  consent gets 409, and reads new consent after the refresh. Contract editing
+  waits for the landing check's entry marker, after preparation has settled.
+- The restart fixture called `stopProcessTree` a clean stop, but Windows uses
+  `taskkill /T /F`. An engine can die first and the core can commit a failed turn
+  before it is killed. Assembly's dispatch journal retains that unacknowledged
+  input and its delivery-review question; restart only changes running turns to
+  interrupted. Composer's reference expansion does not change that distinction.
+  The clean-stop test now uses the authenticated runtime stop API on every OS.
+  A separate forced engine-first exit verifies the failed turn and delivery
+  review survive restart, Discard works, and a new prompt completes.
+- Five concurrent runs of both affected files' selected cases passed: 4 tests
+  per run, 20 passed total, zero failures (6.08–6.60 seconds per run). Logs:
+  `/tmp/vataha-release-ci2-load-{1,2,3,4,5}.log`.
+- Changes reuse the existing runtime identity schema, shutdown route, fake-engine
+  crash instruction, Git reader and polling helpers. Local simplifier,
+  humanizer and ponytail review found no remaining issue. Independent engine
+  review was not run: this task permits only fake engines.
+- `bun run check` ran once and passed: 1487 passed, 1 skipped, 0 failed,
+  8273 assertions across 113 files (397.03 seconds), including all 140 landing
+  crash checkpoints. Typecheck and lint passed. `bun run build` passed in
+  267 ms, with existing chunk-size and `use no memo` warnings. Logs:
+  `/tmp/vataha-release-ci2-check.log` and `/tmp/vataha-release-ci2-build.log`.
+- Native Windows execution awaits CI. Ubuntu and e2e were reported green in
+  the supplied CI result; e2e was not rerun. No UI changed and no screenshots
+  were needed.
+
+## Release CI repairs — 2026-12-11
+
+- Reference expansion used JSON string encoding for whitespace paths, doubling
+  Windows backslashes. Resolved paths now use literal double quotes and refuse
+  embedded quotes, including quotes inherited from a POSIX session root. Drive,
+  UNC, directory and quoted-root regressions failed before the correction.
+- The older-Claude setup test parsed a streamed agent-message prefix, not a
+  partially written file. Its existing wait now requires a completed turn before
+  parsing the same snapshot's message; no retries or fixture delays were added.
+- Landing preparation ran Git's shell-based submodule traversal even without
+  gitlinks. A batched index read now skips that empty traversal. Git tracing of
+  the raw-CRLF/binary regression fell from 141 to 119 Git processes. A real-git
+  regression preserves refusal for a gitlink without `.gitmodules`, and t8 still
+  proves submodule output cleanup. Assembly test timeouts share a 30-second
+  Windows default; macOS/Linux retain their existing budgets.
+- Windows crash sweeps now select the first, last and every fourth persisted
+  checkpoint after discovering the full path. macOS/Linux keep exhaustive coverage.
+
+Verification on macOS, with temporary data and fake-engine fixtures:
+
+- `bun run check` ran once: 1485 passed, 1 skipped, 0 failed across 113 files
+  (396.54 seconds), including all 140 crash checkpoints. The missing-`.gitmodules`
+  regression was added during that run; final standalone typecheck/lint and the
+  three targeted runs below cover the final implementation.
+- All 24 selected regressions passed three times (50.72, 50.52 and 50.67 seconds).
+  Each run includes every reported failing test, all reference/landing-workspace
+  tests, prior Windows timeout cases and the complete 20-checkpoint ignored-output
+  sweep. No test retries were used.
+- `bun run build` passed, with chunk-size and `use no memo` bundler warnings.
+  Logs are `/tmp/vataha-release-ci-check.log`, `-affected-{1,2,3}.log`,
+  `-typecheck.log`, `-lint.log` and `-build.log` with the same prefix.
+- Native Windows execution awaits CI. The supplied Ubuntu/e2e result was green;
+  e2e was not rerun and no screenshots were needed for these core/test changes.
+  Local simplifier, humanizer and ponytail reviews were completed. An independent
+  engine review was not run because this task permits only fake engines.
+
 ## Initial application optimization
 
 Measured on macOS with the installed Playwright Chromium, production UI, 4× CDP CPU
@@ -177,3 +296,171 @@ Validation on macOS, with no retries or increased timeouts:
 Windows and Linux execution remains for CI. Review used the local simplifier,
 humanizer and ponytail passes; an external engine review was not run because
 this task permits fake engines only.
+
+## Assembly merge with main 47a7237
+
+The merge preserves the Home consent snapshots and agent revisions, Floor room
+revisions and activity, History read receipts and restore, interruption handling,
+and assembly consent, landing holds and persisted prompt recovery. Migrations keep
+their assigned numbers and original contents. The shared revision helper remains
+in `core/db/revision.ts`; no parallel implementation was introduced.
+
+Merge regressions cover retained/missing detached integration folders, refused
+foreign HEAD/branch/pointers, preserved part edits, sessionless assembly cards on
+Floor, and closing an Integration review sheet with focus returned in both themes.
+The detached-folder and invented-desk cases failed before their merge fixes.
+
+Validation on macOS/Chromium:
+
+- `bun run check`: 1,414 passed, one skipped, zero failures; typecheck and lint passed.
+- `bun run build`: passed.
+- Two full final-build Playwright runs with four workers and no retries: 444 passed
+  with screenshots enabled; then 406 passed and 38 optional screenshot tests skipped.
+- Standalone assembly crash sweep: eight scenarios, 140 durable checkpoints,
+  1,420 assertions, zero failures.
+- 1,046 screenshots in `.crew/shots/assembly/merge-main`, covering both themes at
+  1440 and 390 px, with selected Integration, Board, task, Home, Floor and History
+  captures visually inspected.
+
+Five runs of the unchanged 2,000-item chat test, one worker, 4× CPU throttling and
+zero retries, with no other checks from this session running alongside them:
+
+| Run | Max frame (ms) | Long-animation frames ≥50 ms |
+| --- | -------------: | ---------------------------: |
+| 1   |         37.162 |                            0 |
+| 2   |         39.218 |                            0 |
+| 3   |         38.202 |                            0 |
+| 4   |         38.512 |                            0 |
+| 5   |         38.312 |                            0 |
+
+All five passed in 56.8 s. Maxima pair Chromium `AnimationFrame` begin/end spans
+on the measured renderer thread overlapping either original marked scroll interval,
+using the same method as the preceding tables. The original spec and its 50 ms
+threshold were not edited. Traces are `/tmp/vataha-assembly-chat-{0..4}.json`, with
+observer attachments alongside them and `/tmp/vataha-assembly-chat-summary.json`.
+The temporary importing wrapper and config were removed after measurement.
+
+Local adversarial, code-simplifier, code-humanizer and ponytail-review passes covered
+the resolutions and connected callers. An external engine review was not run because
+only fake engines are authorized. Windows, Linux and other browsers remain unverified.
+
+## Release integration test phase — 2026-12-11
+
+Tested `stream/release` on macOS with the installed Chromium, production UI,
+fake engines, disposable data and base port 4851. Playwright retries were zero.
+
+Product corrections:
+
+- Task writes compared JSON strings. Composer's new Git fields arrived in a
+  different key order from the parsed database snapshot, so unchanged reads
+  advanced task/assembly revisions and refused agent takeover and Resume.
+  Node's `isDeepStrictEqual` now compares values. The real-Git regression failed
+  first, then passed; real metadata changes still invalidate consent.
+- The watch-before-read query mounted disabled and inherited infinite freshness.
+  Enabling it did not fetch a cached empty conversation on reopening Floor's
+  task sheet. Task history is now stale when enabled; the existing permission
+  and failed-refresh/unread browser scenarios cover both paths.
+- A background state refresh replaced the flow-template Retry button with a
+  skeleton while it had focus. The last error now stays until a successful
+  read; explicit retry uses `readAgain`. A held refresh reproduces the focus
+  loss and asserts focus during and after the failed refresh, then Enter loads
+  the Agent choices.
+
+Test corrections follow deliberate product changes:
+
+- Phone Board, Assembly screenshots, Board hover, delete dialogs and history
+  select the desired status instead of expecting every column or sideways scroll.
+- Room removal stays absent until supported by the core; note readers have one
+  wrapping title; mobile Composer opens Details from More actions.
+- Connection tests confirm discarding an edited draft. Question text and option
+  answers use separate pending questions and assert controls disable after success.
+- The failed-history fixture sends the new `task.event` envelope.
+- The assembly deletion fixture waits for the card's first Git snapshot before
+  capturing consent. The snapshot legitimately changes the assembly revision.
+
+Verification and retained logs (all under `/tmp/vataha-release-`):
+
+- `check.log`: 1457 pass, 1 skip, 2 fail. This was the single full check run;
+  it includes the failing-first Git regression added while the run was active.
+  `core-final.log`: all 128 task, Git-route and assembly-route tests passed
+  after the fixes. `items.log`: all 6 item-query tests passed. Final typecheck
+  and lint passed; the rebuilt production bundle passed.
+- `e2e-initial.log`: 453 passed, 20 failed, 25 not run. Affected reruns fixed
+  the failures and exercised the previously skipped cases.
+- `e2e-final.log`: the one final full run ended with 497 passed and 2 failed.
+  It exposed the flow focus race above. A targeted runner was mistakenly
+  started before the final runner exited; although its port check refused
+  startup, it cleared shared trace artifacts and broke the last Floor test's
+  teardown. That Floor test passed separately (`final-fixes.log`), and the
+  corrected flow regression passed (`flow-final.log`). Subsequent runners
+  used separate output folders. Its controlled refresh fixture also waits for
+  the held route handler before removing routes, avoiding a route-already-handled
+  cleanup error. No third full suite was run.
+- `long-chat.log`: five of five 2,000-item chat runs passed at 4× CPU throttling,
+  one worker, zero retries, with no long animation frames in the measured phases.
+- `crash-sweep.log`: the standalone post-fix sweep passed all 8 tests and
+  recovered all 140 persisted checkpoints (1420 assertions, 175.83 seconds).
+- Screenshots cover the views in both themes at 1440 and 390 px (also 1024 where
+  specified), in `.crew/shots/release/`; 1166 PNGs were captured. Representative
+  Assembly, Composer, Rooms, Floor-sheet and flow-error views were visually inspected.
+
+No timeout was raised, test retry added or assertion weakened. Local
+code-simplifier, code-humanizer, ponytail-review and adversarial passes covered
+all changes. Independent engine review was excluded by the no-real-engines
+rule. Native Windows/Linux, other browsers and real engines remain unverified.
+
+## Browser compatibility — 2026-12-11
+
+- WebKit exposed lost focus after closing room sheets, connection dialogs and
+  account confirmations, and after removing an assembly row. Safari does not
+  focus mouse-clicked buttons. The shared Button now focuses the activating
+  control before its action, allowing the existing return/keep-focus hooks to work.
+- Clipboard tests requested Chromium's permission pair in every engine. Native
+  paste now has user activation; only Chromium receives the headless permission
+  grant. Copy still exercises the real Clipboard API.
+- macOS WebKit uses Option+Tab to include buttons and links. The keyboard helper
+  uses that platform gesture; no application keyboard behavior was replaced.
+- Playwright Firefox reproducibly crashed its content process (SIGSEGV) during
+  bulk role-scoped DOM reads after Session handoffs, including with tracing off.
+  Direct selectors for the same labelled Conversation region avoid the crash.
+  Interaction/visibility assertions still use roles, and all content/order
+  assertions remain intact.
+- Sheet bounds could be sampled before the final animation frame even with
+  reduced motion. The layout helper now waits for the original bounds assertions.
+- Firefox/WebKit do not expose Long Animation Frames. Their 2,000-item scroll
+  test still runs fully, with an explicit metric-unavailable annotation. Chromium
+  retains the existing long-frame assertion; unsupported empty metrics are no
+  longer reported as performance evidence.
+- The first full unit check exposed an existing assembly consent race: the
+  assembly card's first Git refresh advanced its revision after the test read it.
+  The fixture now settles that read, matching the adjacent route test.
+
+Verification on macOS with fake engines and temporary data:
+
+- Final `bun run check`: **1487 passed, 1 existing skip, 0 failed**, 8306 assertions
+  across 113 files (433.42 seconds). Typecheck and lint passed. `bun run build`
+  passed (276 ms); existing bundler warnings remain. The first full check had
+  1486 passes and the one assembly fixture failure described above.
+- Requested injected UI plus board/task/settings scope: **313 passed per engine**
+  (Chromium, Firefox, WebKit). Chromium was rerun in full after its clipboard and
+  layout fixture corrections. Firefox/WebKit task groups passed all 21 tests
+  after the bulk-read correction and explicit performance annotation.
+- Screenshot runs: 41 passed in Firefox, 41 in WebKit; another 9 Chromium checks
+  cover Floor, archived history, flow runs/replay and the Project page. The
+  temporary Project capture spec was removed after verification. All 38 normally
+  gated screenshot specs ran in Firefox and WebKit; no browser-specific test skips
+  were added. There are **676 PNGs** in `.crew/shots/browsers/`, covering light/dark
+  at 1440 and 390, with additional 1024 captures. Representative viewport captures
+  were visually inspected; large element-only captures are clipped by their
+  scrolling ancestors and are not evidence of the complete scrolled content.
+- Config regression tests: 3 passed, including per-project data/port isolation,
+  matching spec groups and rejected/reserved ports. CI uses independent browser
+  matrix jobs, with Ubuntu browser dependency installation.
+- Logs are `/tmp/vataha-browsers-*`; final functional results are in
+  `e2e-final.json` and `e2e-rerun.json` with that prefix. All Playwright cores stopped;
+  none of their 24 configured ports retained a listener.
+
+Local simplifier, humanizer, ponytail and adversarial reviews covered the diff.
+Independent engine review was excluded by the no-real-engines rule. Native
+Windows/Linux execution and the Ubuntu CI jobs remain unverified here. Browser
+coverage uses Playwright's engines, not separate branded Chrome/Edge/Safari apps.

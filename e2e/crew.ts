@@ -291,7 +291,7 @@ export async function openCrew(page: Page, path: string, options: OpenOptions = 
       server.onMessage((message) => {
         const frame: unknown = JSON.parse(String(message));
         const kind = typeof frame === "object" && frame !== null && "t" in frame ? frame.t : null;
-        if (kind === "ready" || kind === "error") ws.send(message);
+        if (kind === "ready" || kind === "error" || kind === "task.watched") ws.send(message);
       });
     });
   }

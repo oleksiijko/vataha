@@ -1,4 +1,4 @@
-import type { BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
+import type { Assembly, BusEventFrame, FlowRunView, State, Task } from "@shared/contracts";
 
 /**
  * Applies one live frame to the app state. Pure, so it is unit-tested and also used to
@@ -24,6 +24,15 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
     case "task.updated":
       if (removedTasks?.has(frame.task.id)) return state;
       return withList(state, "tasks", upsertTask(state.tasks, frame.task));
+    case "task.git.updated": {
+      const current = state.tasks.find((task) => task.id === frame.taskId);
+      if (!current || removedTasks?.has(frame.taskId)) return state;
+      return withList(
+        state,
+        "tasks",
+        upsert(state.tasks, { ...current, git: frame.git, pullRequest: frame.pullRequest }),
+      );
+    }
     case "task.read": {
       const current = state.tasks.find((task) => task.id === frame.taskId);
       if (!current || current.readState.revision >= frame.readState.revision) return state;
@@ -33,9 +42,12 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
         upsert(state.tasks, { ...current, readState: frame.readState }),
       );
     }
-    case "task.removed":
+    case "task.removed": {
       removedTasks?.add(frame.taskId);
-      return withList(state, "tasks", remove(state.tasks, frame.taskId));
+      // An assembly goes with its card.
+      const next = withList(state, "tasks", remove(state.tasks, frame.taskId));
+      return withList(next, "assemblies", removeAssembly(state.assemblies, frame.taskId));
+    }
     case "agent.updated":
       return withList(state, "agents", upsertNewer(state.agents, frame.agent));
     case "agent.removed":
@@ -69,9 +81,14 @@ function apply(state: State, frame: BusEventFrame, removedTasks: Set<string> | n
       );
     case "engine.removed":
       return withList(state, "engines", remove(state.engines, frame.engineId));
+    case "assembly.updated":
+      if (removedTasks?.has(frame.assembly.taskId)) return state;
+      return withList(state, "assemblies", upsertAssembly(state.assemblies, frame.assembly));
     case "room.message":
     case "flow_run.updated":
+    case "landing.updated":
     case "notes.updated":
+    case "saved.messages.updated":
     case "item.upsert":
     case "item.delta":
     case "turn.updated":
@@ -116,6 +133,22 @@ export function upsertNewer<
   )
     return list;
   return upsert(list, next);
+}
+
+/** Assemblies are keyed by their card's task id; an older copy never replaces a newer one. */
+function upsertAssembly(list: Assembly[], next: Assembly): Assembly[] {
+  const index = list.findIndex((entry) => entry.taskId === next.taskId);
+  if (index === -1) return [...list, next];
+  if ((list[index]?.revision ?? -1) >= next.revision) return list;
+  const copy = list.slice();
+  copy[index] = next;
+  return copy;
+}
+
+function removeAssembly(list: Assembly[], taskId: string): Assembly[] {
+  return list.some((entry) => entry.taskId === taskId)
+    ? list.filter((entry) => entry.taskId !== taskId)
+    : list;
 }
 
 /** Read receipts and task edits have independent clocks; neither may rewind the other. */

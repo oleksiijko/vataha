@@ -562,6 +562,7 @@ describe("status", () => {
       status: "needs_you",
       attention: { kind: "permission", detail: "Allow: Run rm -rf build" },
     });
+    await expect(h.tasks.send(task.id, "Follow-up")).rejects.toThrow("pending request");
     h.sessions.question(session, { requestId: "q1", text: "Which database?", status: "pending" });
     // The oldest request stays on the card.
     expect(h.task(task.id).attention?.kind).toBe("permission");
@@ -570,6 +571,8 @@ describe("status", () => {
       status: "needs_you",
       attention: { kind: "question", detail: "Which database?" },
     });
+    await expect(h.tasks.send(task.id, "Follow-up")).rejects.toThrow("pending request");
+    expect(h.sessions.prompts).toHaveLength(1);
     h.sessions.question(session, { requestId: "q1", text: "Which database?", status: "answered" });
     expect(h.task(task.id)).toMatchObject({ status: "working", attention: null });
     expect(statusFlow(h, task.id)).toEqual([
@@ -1744,16 +1747,7 @@ describe("changes, archive and remove", () => {
     const folder = h.task(task.id).worktreePath ?? "";
     rmSync(folder, { recursive: true });
     const restoring = h.tasks.restore(task.id, h.task(task.id).revision);
-    h.tasks.setGit(task.id, {
-      git: {
-        state: "committed",
-        uncommitted: 0,
-        unpushed: 1,
-        behind: 0,
-        pushed: false,
-        remote: null,
-      },
-    });
+    h.db.query("UPDATE tasks SET title = 'Changed during restore' WHERE id = ?1").run(task.id);
     await expectHttp(restoring, 409);
     expect(existsSync(folder)).toBe(true);
     expect(h.task(task.id).archivedAt).not.toBeNull();

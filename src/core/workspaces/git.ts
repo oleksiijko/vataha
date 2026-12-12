@@ -176,6 +176,7 @@ export async function ensureWorktree(
   path: string,
   branch: string,
   baseSha: string,
+  detached = false,
 ): Promise<boolean> {
   const registered = (await listWorktrees(repo)).find((w) => samePath(w.path, path));
   if (registered && existsSync(path)) return false;
@@ -185,6 +186,14 @@ export async function ensureWorktree(
     throw new GitError(`${path} exists but is not a worktree of ${repo}. Move it away and retry.`);
   }
   mkdirSync(dirname(path), { recursive: true });
+  if (detached) {
+    // The integration branch is advanced only by CAS; its folder never checks it out.
+    const config = ["-c", `core.hooksPath=${join(path, ".git", "no-hooks")}`];
+    if (!(await branchExists(repo, branch)))
+      await gitOk(repo, [...config, "branch", branch, baseSha]);
+    await gitOk(repo, [...config, "worktree", "add", "--detach", path, baseSha]);
+    return true;
+  }
   const args = (await branchExists(repo, branch))
     ? ["worktree", "add", path, branch]
     : ["worktree", "add", "-b", branch, path, baseSha];
@@ -197,10 +206,16 @@ export async function reattachWorktree(
   repo: string,
   path: string,
   branch: string,
+  detachedHead?: string,
 ): Promise<boolean> {
   if (!(await branchExists(repo, branch))) {
     throw new GitError(
       "The task's branch is gone. Recover that branch before restoring the task; its conversation is still available.",
+    );
+  }
+  if (detachedHead && (await resolveCommit(repo, `refs/heads/${branch}`)) !== detachedHead) {
+    throw new GitError(
+      "The integration branch changed. Recover its verified commit before restoring the assembly.",
     );
   }
   const worktrees = await listWorktrees(repo);
@@ -211,7 +226,8 @@ export async function reattachWorktree(
     const unowned =
       "The saved folder is no longer this task's worktree. Restore its original folder and branch, then try again.";
     if (!existsSync(join(path, ".git"))) throw new GitError(occupied);
-    if (!registered || registered.branch !== branch) throw new GitError(unowned);
+    if (!registered || registered.branch !== (detachedHead ? null : branch))
+      throw new GitError(unowned);
     const commonDir = async (folder: string) =>
       resolve(folder, (await gitOk(folder, ["rev-parse", "--git-common-dir"])).trim());
     const repositoryDir = await commonDir(repo);
@@ -231,11 +247,13 @@ export async function reattachWorktree(
       const gitDir = (await gitOk(path, ["rev-parse", "--absolute-git-dir"])).trim();
       if (!samePath(dirname(gitDir), join(repositoryDir, "worktrees"))) throw new GitError(unowned);
       const backReference = resolve(gitDir, (await Bun.file(join(gitDir, "gitdir")).text()).trim());
-      const head = (await gitOk(path, ["symbolic-ref", "--quiet", "HEAD"])).trim();
+      const head = detachedHead
+        ? await headOf(path)
+        : (await gitOk(path, ["symbolic-ref", "--quiet", "HEAD"])).trim();
       if (
         basename(backReference) !== ".git" ||
         !samePath(dirname(backReference), path) ||
-        head !== `refs/heads/${branch}`
+        head !== (detachedHead ?? `refs/heads/${branch}`)
       )
         throw new GitError(unowned);
     } catch (error) {
@@ -251,7 +269,7 @@ export async function reattachWorktree(
   if (registered) await gitOk(repo, ["worktree", "remove", registered.path]);
   mkdirSync(dirname(path), { recursive: true });
   // No -b: a branch deleted during validation must fail rather than start from the old base.
-  await gitOk(repo, ["worktree", "add", path, branch]);
+  await gitOk(repo, ["worktree", "add", ...(detachedHead ? ["--detach"] : []), path, branch]);
   return true;
 }
 
@@ -294,16 +312,16 @@ export async function defaultBranches(repo: string): Promise<Set<string>> {
 
 /**
  * Commits reachable from `tips` that no local branch, remote-tracking branch or tag holds,
- * newest first. `dropping` is a branch about to be deleted, so it does not count as holding.
+ * newest first. `dropping` are branches about to be deleted, so they do not count as holding.
  */
 export async function commitsOnlyIn(
   repo: string,
   tips: string[],
-  dropping: string | null,
+  dropping: readonly string[],
 ): Promise<CommitSummary[]> {
   if (tips.length === 0) return [];
   // For --branches the pattern is the name without refs/heads/ (git rev-parse --help).
-  const exclude = dropping ? [`--exclude=${dropping}`] : [];
+  const exclude = dropping.map((branch) => `--exclude=${branch}`);
   const out = await gitOk(repo, [
     "log",
     "--no-decorate",
@@ -349,6 +367,16 @@ export async function uncommittedFiles(worktree: string): Promise<string[]> {
 export async function headOf(worktree: string): Promise<string | null> {
   const result = await git(worktree, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+
+/** A part's diff starts at its actual shared history with the current verified tip. */
+export async function mergeBase(
+  repo: string,
+  a: string,
+  b: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  return (await gitOk(repo, ["merge-base", a, b], {}, signal)).trim();
 }
 
 /** Why deleting its task leaves `branch` alone, or null when the branch goes with the task. */
@@ -492,12 +520,15 @@ export async function changedNames(
  * conflict in the making). Empty when the task has no worktree to compare. Writes nothing.
  */
 export async function taskChangedPaths(
-  task: Pick<Task, "isolation" | "baseSha" | "worktreePath">,
+  task: Pick<Task, "isolation" | "baseSha" | "worktreePath"> & { verifiedTip?: string | null },
   signal?: AbortSignal,
 ): Promise<string[]> {
   if (task.isolation === "none" || task.baseSha === null || task.worktreePath === null) return [];
   if (!existsSync(task.worktreePath)) return [];
-  return changedNames(task.worktreePath, task.baseSha, signal);
+  const base = task.verifiedTip
+    ? await mergeBase(task.worktreePath, "HEAD", task.verifiedTip, signal)
+    : task.baseSha;
+  return changedNames(task.worktreePath, base, signal);
 }
 
 /** Joins `--name-status -z` and `--numstat -z` output (same diff) into one list. */

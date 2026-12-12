@@ -13,9 +13,9 @@ import {
   useSessionItems,
 } from "./items";
 
-function SessionQuery({ queryKey, items }: { queryKey: string[]; items: Item[] }) {
+function SessionQuery({ taskId, items }: { taskId: string; items: Item[] }) {
   useSessionItems({
-    queryKey,
+    taskId,
     fetchPage: async () => ({ items, hasMore: true }),
   });
   return null;
@@ -35,7 +35,7 @@ test("prepending through the session query preserves existing item identities", 
       createElement(
         QueryClientProvider,
         { client },
-        createElement(SessionQuery, { queryKey, items: [reply, later] }),
+        createElement(SessionQuery, { taskId: "identity-test", items: [reply, later] }),
       ),
     );
     const current = client.getQueryData<ItemsView>(queryKey);
@@ -63,6 +63,17 @@ test("a re-read shares unchanged items by id while an updated row still changes"
 });
 
 describe("mergeNewestPage", () => {
+  test("keeps items arriving during the first read and adopts the page's history boundary", () => {
+    const item = itemFactory(Date.now());
+    const older = item("user_message", { text: "before", queued: false });
+    const live = item("agent_message", { text: "during HTTP" });
+    const streamed = foldItemFrame({ items: [], hasMore: false }, { t: "item.upsert", item: live });
+    const merged = mergeNewestPage(streamed, { items: [older], hasMore: true });
+    expect(merged.items.map((entry) => entry.id)).toEqual([older.id, live.id]);
+    expect(merged.hasMore).toBe(true);
+    expect(mergeNewestPage(streamed, { items: [], hasMore: false }).items).toEqual([live]);
+  });
+
   const item = itemFactory(Date.now());
   const user: Item = item("user_message", { text: "Go", queued: false });
   const reply = item("agent_message", { text: "Paging the list" });

@@ -176,7 +176,10 @@ test.describe("account setup states", () => {
     await expect(details.getByLabel("Sign-in command", { exact: true })).toHaveAttribute(
       "readonly",
     );
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    // Chromium headless prompts for clipboard access; Firefox/WebKit require the click instead.
+    if (test.info().project.use.browserName === "chromium") {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    }
     await details.getByRole("button", { name: "Copy sign-in command", exact: true }).click();
     await expect(details.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
     await shoot(page, "account-sign-in-unknown-models");

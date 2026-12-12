@@ -1417,9 +1417,10 @@ describe("without flows or engines", () => {
       const call = clientOf(core);
       await call("POST", "/api/setup/send", { text: "echo-session" });
       const echoed = await eventually(async () => {
-        const found = (await call<SetupView>("GET", "/api/setup")).items.find(
-          (i) => i.kind === "agent_message" && i.text.startsWith("{"),
-        );
+        const view = await call<SetupView>("GET", "/api/setup");
+        // echo-session streams JSON in chunks; only a completed turn owns a full record.
+        if (view.turn?.status !== "completed") return undefined;
+        const found = view.items.find((i) => i.kind === "agent_message" && i.text.startsWith("{"));
         return found?.kind === "agent_message" ? found.text : undefined;
       });
       expect((JSON.parse(echoed) as { toolsOff: boolean }).toolsOff).toBe(true);
@@ -1500,9 +1501,12 @@ describe("without flows or engines", () => {
               ...fake.definition,
               id: "leaky",
               label: "Leaky",
-              launch: { ...fake.definition.launch, env: { MY_ENGINE_KEY: "sk-live-SECRET-42" } },
+              launch: {
+                command: process.execPath,
+                args: [script],
+                env: { MY_ENGINE_KEY: "sk-live-SECRET-42" },
+              },
             },
-            versionArgs: [script],
           },
         ],
       },
@@ -1517,8 +1521,14 @@ describe("without flows or engines", () => {
         );
         return found?.kind === "agent_message" ? found.text : undefined;
       });
+      const leaky = (await call<Engine[]>("GET", "/api/engines")).find(
+        (engine) => engine.id === "leaky",
+      );
+      expect(leaky?.status?.installed).toBe(false);
+      expect(leaky?.status?.problem).toContain("exited with code 3");
+      expect(leaky?.status?.problem).toContain("SECRET");
       expect(listed.split("\n").find((l) => l.includes('"id":"leaky"'))).toContain(
-        '"state":"failed to start"',
+        '"state":"not installed"',
       );
       expect(listed).not.toContain("SECRET");
     } finally {

@@ -10,10 +10,11 @@ import {
   SquareIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
-import { MOD } from "@/app/nav";
+import { MOD, SHORTCUTS } from "@/app/nav";
+import { CreateAssemblyDialog } from "@/features/assembly/CreateAssemblyDialog";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
@@ -41,8 +42,8 @@ import type { TaskActions } from "./actions";
 import { TaskLaunchButton } from "./TaskLaunchDetails";
 import type { ForwardAction } from "./transcript";
 
-export const STOP_SHORTCUT = `${MOD}.`;
-export const INSPECTOR_SHORTCUT = "D";
+export const STOP_SHORTCUT = SHORTCUTS.stop;
+export const INSPECTOR_SHORTCUT = SHORTCUTS.inspector;
 
 type TaskHeaderProps = {
   task: Task;
@@ -52,8 +53,12 @@ type TaskHeaderProps = {
   actions: TaskActions;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  primaryAction?: ReactNode;
+  menuItems?: ReactNode;
+  menuTriggerRef?: RefObject<HTMLButtonElement | null>;
+  showInspector?: boolean;
   onBack?: () => void;
-  onSearch: () => void;
+  onSearch?: () => void;
 };
 
 /** Back, the title (click to rename), what state the task is in, its one action, a menu. */
@@ -64,16 +69,24 @@ export function TaskHeader({
   actions,
   inspectorOpen,
   onToggleInspector,
+  primaryAction,
+  menuItems,
+  menuTriggerRef,
+  showInspector = true,
   onBack,
   onSearch,
 }: TaskHeaderProps) {
   const navigate = useNavigate();
   const findAfterMenu = useRef(false);
+  const detailsAfterMenu = useRef(false);
   const archived = task.archivedAt !== null;
+  const [splitting, setSplitting] = useState(false);
+  const ownMenuTrigger = useRef<HTMLButtonElement>(null);
+  const moreButton = menuTriggerRef ?? ownMenuTrigger;
   const canStop = task.status === "needs_you" && !archived && hasRunningTurn(task);
 
   return (
-    <header className="flex h-16 shrink-0 items-center gap-2 border-b border-border px-3 md:px-4">
+    <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 md:h-16 md:flex-nowrap md:px-4 md:py-0">
       <IconButton
         label="Back"
         onClick={() => {
@@ -89,22 +102,24 @@ export function TaskHeader({
       >
         <ArrowLeftIcon />
       </IconButton>
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col max-md:order-first max-md:w-full max-md:flex-none">
         <Title task={task} actions={actions} />
         <div className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
           <StatusGlyph status={task.status} attention={task.attention} size={14} withLabel />
           {archived && <span className="shrink-0">· Archived</span>}
-          <TaskLaunchButton task={task} agent={agent} />
+          <div className="min-w-0 flex-1">
+            <TaskLaunchButton task={task} agent={agent} />
+          </div>
         </div>
       </div>
 
-      {forward && <ForwardButton forward={forward} actions={actions} />}
+      {primaryAction ?? (forward && <ForwardButton forward={forward} actions={actions} />)}
 
       <DropdownMenu>
         <Tooltip>
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="More actions">
+              <Button ref={moreButton} variant="ghost" size="icon" aria-label="More actions">
                 <EllipsisIcon className="text-muted-foreground" />
               </Button>
             </DropdownMenuTrigger>
@@ -114,21 +129,47 @@ export function TaskHeader({
         <DropdownMenuContent
           align="end"
           onCloseAutoFocus={(event) => {
+            if (detailsAfterMenu.current) {
+              event.preventDefault();
+              detailsAfterMenu.current = false;
+              moreButton.current?.focus();
+              onToggleInspector();
+              return;
+            }
             if (!findAfterMenu.current) return;
             event.preventDefault();
             findAfterMenu.current = false;
-            onSearch();
+            onSearch?.();
           }}
         >
-          <DropdownMenuItem
-            onSelect={() => {
-              findAfterMenu.current = true;
-            }}
-          >
-            <SearchIcon />
-            Find in conversation{" "}
-            <span className="ml-auto text-meta text-muted-foreground">{MOD}F</span>
-          </DropdownMenuItem>
+          {showInspector && (
+            <DropdownMenuItem
+              className="md:hidden"
+              onSelect={() => {
+                detailsAfterMenu.current = true;
+              }}
+            >
+              <PanelRightIcon />
+              {inspectorOpen ? "Hide details" : "Show details"}
+            </DropdownMenuItem>
+          )}
+          {menuItems}
+          {!archived && task.kind === "single" && (
+            <DropdownMenuItem onSelect={() => setSplitting(true)}>
+              Split into parts…
+            </DropdownMenuItem>
+          )}
+          {onSearch && (
+            <DropdownMenuItem
+              onSelect={() => {
+                findAfterMenu.current = true;
+              }}
+            >
+              <SearchIcon />
+              Find in conversation{" "}
+              <span className="ml-auto text-meta text-muted-foreground">{MOD}F</span>
+            </DropdownMenuItem>
+          )}
           {canStop && (
             <DropdownMenuItem onSelect={() => void actions.stop()}>
               <SquareIcon />
@@ -162,17 +203,32 @@ export function TaskHeader({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <IconButton
-        label={inspectorOpen ? "Hide details" : "Show details"}
-        shortcut={INSPECTOR_SHORTCUT}
-        aria-pressed={inspectorOpen}
-        onClick={onToggleInspector}
-        className={cn(inspectorOpen && "bg-accent text-foreground")}
-      >
-        <PanelRightIcon />
-      </IconButton>
+      {showInspector && (
+        <IconButton
+          label={inspectorOpen ? "Hide details" : "Show details"}
+          shortcut={INSPECTOR_SHORTCUT}
+          aria-pressed={inspectorOpen}
+          onClick={onToggleInspector}
+          className={cn("max-md:hidden", inspectorOpen && "bg-accent text-foreground")}
+        >
+          <PanelRightIcon />
+        </IconButton>
+      )}
 
       <DeleteDialog task={task} actions={actions} />
+      {task.kind === "single" && (
+        <CreateAssemblyDialog
+          sourceTask={task}
+          open={splitting}
+          onOpenChange={setSplitting}
+          onCloseAutoFocus={(event) => {
+            // The menu item that opened the dialog has gone; return to its trigger.
+            if (!moreButton.current) return;
+            event.preventDefault();
+            moreButton.current.focus();
+          }}
+        />
+      )}
     </header>
   );
 }
@@ -204,7 +260,7 @@ function ForwardButton({ forward, actions }: { forward: ForwardAction; actions: 
       variant={forward.action === "stop" ? "outline" : "default"}
       aria-disabled={forward.disabledReason !== undefined || busy || undefined}
       aria-busy={busy || undefined}
-      className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+      className="max-md:ml-auto aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
       onClick={() => {
         if (forward.disabledReason || busy) return;
         void run();
@@ -269,20 +325,24 @@ function Title({ task, actions }: { task: Task; actions: TaskActions }) {
   }
 
   return (
-    <h1 className="min-w-0 truncate text-title-sm">
+    <h1 className="min-w-0 text-title-sm md:truncate">
       {archived ? (
-        <Truncated>{task.title}</Truncated>
+        <Truncated className="max-md:line-clamp-2 max-md:whitespace-normal [overflow-wrap:anywhere]">
+          {task.title}
+        </Truncated>
       ) : (
         <button
           type="button"
-          title={`${task.title} — click to rename`}
-          className="max-w-full cursor-text truncate rounded-sm text-left hover:bg-accent"
+          aria-label={`${task.title} — click to rename`}
+          className="max-w-full cursor-text rounded-sm text-left hover:bg-accent"
           onClick={() => {
             setDraft(task.title);
             setEditing(true);
           }}
         >
-          {task.title}
+          <Truncated className="max-md:line-clamp-2 max-md:whitespace-normal max-md:[overflow-wrap:anywhere]">
+            {task.title}
+          </Truncated>
         </button>
       )}
     </h1>
@@ -317,14 +377,18 @@ function DeleteDialog({ task, actions }: { task: Task; actions: TaskActions }) {
             </DialogHeader>
             <ul className="max-h-48 overflow-y-auto rounded-md border border-border p-2 font-mono text-mono">
               {work.unmergedCommits.map((commit) => (
-                <li key={commit.sha} className="truncate">
-                  <span className="text-muted-foreground">{commit.sha.slice(0, 7)}</span>{" "}
-                  {commit.subject}
+                <li key={commit.sha}>
+                  <Truncated>
+                    <span className="text-muted-foreground">{commit.sha.slice(0, 7)}</span>{" "}
+                    {commit.subject}
+                  </Truncated>
                 </li>
               ))}
               {work.uncommittedFiles.map((file) => (
-                <li key={file} className="truncate">
-                  <span className="text-muted-foreground">changed</span> {file}
+                <li key={file}>
+                  <Truncated>
+                    <span className="text-muted-foreground">changed</span> {file}
+                  </Truncated>
                 </li>
               ))}
             </ul>

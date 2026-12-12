@@ -33,6 +33,7 @@ import { codeSpans, InlineCode } from "@/ui/inline-code";
 import { Segmented } from "@/ui/segmented";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { AccountDialog } from "./AccountDialog";
+import { AdapterDownload } from "./AdapterDownload";
 import { AddEngineDialog } from "./AddEngineDialog";
 import { argsWarning } from "./engine-form";
 import {
@@ -44,7 +45,7 @@ import {
   WORK_FREELY_SENTENCE,
 } from "./engine-status";
 import { ModelDiscovery } from "./ModelDiscovery";
-import { Callout, CommandText, SectionHeader } from "./parts";
+import { Callout, SectionHeader } from "./parts";
 import { SETTINGS_SECTIONS } from "./sections";
 
 const SECTION = SETTINGS_SECTIONS[1];
@@ -231,10 +232,14 @@ function EngineDetails({
             <RefreshCwIcon /> Check again
           </Button>
         </div>
-        {status && !status.installed ? (
+        {engine.adapter && engine.adapter.state !== "ready" ? (
+          <AdapterDownload engine={engine} />
+        ) : status && !status.installed ? (
           <Callout tone="neutral">
             {status.problem && (
-              <CommandText text={`${status.problem}.`} className="text-muted-foreground" />
+              <p className="min-w-0 break-words text-ui leading-6 text-muted-foreground">
+                <InlineCode text={`${status.problem}.`} copy />
+              </p>
             )}
             <EngineFix engine={engine} />
           </Callout>
@@ -274,9 +279,12 @@ function EngineDetails({
         )}
         {status?.installed && status.problem && (
           <Callout tone="warning">
-            <CommandText
-              text={`Vataha found ${engine.label} but it didn't answer: ${status.problem}.`}
-            />
+            <p className="min-w-0 break-words text-ui leading-6">
+              <InlineCode
+                text={`Vataha found ${engine.label} but it didn't answer: ${status.problem}.`}
+                copy
+              />
+            </p>
             <EngineFix engine={engine} />
           </Callout>
         )}

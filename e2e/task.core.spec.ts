@@ -20,16 +20,18 @@ const chat = (page: Page) => page.getByRole("region", { name: "Conversation" });
 const header = (page: Page) => page.locator("header").first();
 const userBubble = (page: Page, text: string) =>
   chat(page).locator("[data-item-kind=user_message]").filter({ hasText: text });
+// Firefox's Playwright role query crashes in bulk DOM reads after a Session handoff.
+// Use the same labelled region directly for bulk reads; interaction assertions use roles.
 /** Every user bubble's text, in order, without the screen-reader prefix. */
 const bubbleTexts = (page: Page) =>
-  chat(page)
-    .locator("[data-item-kind=user_message]")
+  page
+    .locator('section[aria-label="Conversation"] [data-item-kind=user_message]')
     .evaluateAll((els) =>
       els.map((el) => (el.textContent ?? "").replace(/^You said: /, "").trim()),
     );
 const blockKinds = (page: Page) =>
-  chat(page)
-    .locator("[data-block]")
+  page
+    .locator('section[aria-label="Conversation"] [data-block]')
     .evaluateAll((els) => els.map((el) => el.getAttribute("data-block")));
 const agentText = (page: Page, text: string) =>
   chat(page).locator("[data-item-kind=agent_message]").filter({ hasText: text });
@@ -256,7 +258,7 @@ test("a message sent during a turn is queued, then goes out", async ({ page, req
   await expect(agentText(page, "First turn done")).toBeVisible();
 });
 
-test("a message sent while the task starts goes out when the first turn begins", async ({
+test("a message composed while starting is saved until explicitly sent", async ({
   page,
   request,
 }) => {
@@ -264,29 +266,21 @@ test("a message sent while the task starts goes out when the first turn begins",
     request,
     slow,
     "reply: First turn\ndelay: 1500\nreply: end",
-    "Send while starting",
+    "Save while starting",
   );
   await openApp(page, `/tasks/${task.id}`, { sample: false });
   await header(page).getByRole("button", { name: "Start", exact: true }).click();
   await expect(header(page).getByText("Working")).toBeVisible();
-  const box = page.getByRole("textbox", { name: "Message" });
+  const box = page.getByRole("combobox", { name: "Message", exact: true });
   await box.fill("reply: typed while starting");
   await box.press("Enter");
-  const pending = page.getByText("Sends when the task starts");
-  await expect(pending).toBeVisible();
-  await expect(box).toHaveValue("reply: typed while starting");
-  // Cancel keeps the text; Enter arms it again.
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(pending).toHaveCount(0);
-  await expect(box).toHaveValue("reply: typed while starting");
-  await box.press("Enter");
-  await expect(pending).toBeVisible();
-
-  await expect(agentText(page, "First turn")).toBeVisible({ timeout: 20_000 });
-  await expect(userBubble(page, "reply: typed while starting")).toBeVisible();
-  await expect(agentText(page, "typed while starting")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("saved-message")).toContainText("typed while starting");
   await expect(box).toHaveValue("");
-  await expect(pending).toHaveCount(0);
+  await expect(agentText(page, "First turn")).toBeVisible({ timeout: 20_000 });
+  await expect(userBubble(page, "reply: typed while starting")).toHaveCount(0);
+  await page.getByRole("button", { name: "Send saved message now" }).click();
+  await expect(agentText(page, "typed while starting")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("saved-message")).toHaveCount(0);
 });
 
 test("a task whose agent was deleted chooses another one", async ({ page, request }) => {
@@ -344,7 +338,7 @@ test("a new agent takes over in a fresh session; the chat keeps the old one", as
   await expect(agentText(page, "Old agent answer.")).toHaveCount(1);
   await page.getByRole("button", { name: "Agent", exact: true }).click();
   await page.getByRole("button", { name: new RegExp(`^${agent.name}`) }).click();
-  const box = page.getByRole("textbox", { name: "Message" });
+  const box = page.getByRole("combobox", { name: "Message" });
   await box.fill("echo-session");
   await box.press("Enter");
 
@@ -408,7 +402,9 @@ test("messages held by the old agent go to the new one with the next message", a
       { exact: true },
     ),
   ).toHaveCount(1);
-  const replies = await chat(page).locator("[data-item-kind=agent_message]").allInnerTexts();
+  const replies = await page
+    .locator('section[aria-label="Conversation"] [data-item-kind=agent_message]')
+    .allInnerTexts();
   expect(replies.map((text) => text.trim())).toEqual(["Fresh one.", "Held one."]);
   await expect(chat(page).getByText("Held", { exact: true })).toHaveCount(0);
   await expect(chat(page).getByText("Queued", { exact: true })).toHaveCount(0);
@@ -487,7 +483,7 @@ test("a check that fails, then passes after the fix round", async ({ page, reque
   await expect(inspector.getByText("1 fail: pages").first()).toBeVisible();
 });
 
-test("a 2,000-item chat scrolls without a long frame", async ({ page, request }) => {
+test("a 2,000-item chat scrolls through all history", async ({ page, request }) => {
   const cpuRate = Number(process.env.VATAHA_E2E_CPU_RATE ?? 1);
   if (!Number.isFinite(cpuRate) || cpuRate < 1) throw new Error("Use a CPU rate of at least 1.");
   if (cpuRate !== 1) {
@@ -505,6 +501,17 @@ test("a 2,000-item chat scrolls without a long frame", async ({ page, request })
   const log = chat(page);
   await expect(agentText(page, "Module 999 is tidy now.")).toBeVisible();
   await log.hover();
+  const measuresLongFrames = await page.evaluate(() =>
+    PerformanceObserver.supportedEntryTypes.includes("long-animation-frame"),
+  );
+  if (!measuresLongFrames) {
+    // Firefox/WebKit do not report this entry type. Keep the full scrolling regression,
+    // but never present an empty, unsupported measurement as a performance pass.
+    test.info().annotations.push({
+      type: "performance",
+      description: "Long Animation Frames API unavailable; scrolling coverage only.",
+    });
+  }
   // Playwright's role/text queries scan the transcript on the renderer thread. Keep
   // them outside the measured scroll phases so the harness cannot cause a long frame.
   const scrolling = await log.evaluateHandle((element) => {
@@ -525,7 +532,9 @@ test("a 2,000-item chat scrolls without a long frame", async ({ page, request })
       start: async () => {
         await frameBoundary();
         performance.mark("chat-scroll-start");
-        observer.observe({ type: "long-animation-frame" });
+        if (PerformanceObserver.supportedEntryTypes.includes("long-animation-frame")) {
+          observer.observe({ type: "long-animation-frame" });
+        }
       },
       stop: async () => {
         await frameBoundary();
@@ -555,9 +564,11 @@ test("a 2,000-item chat scrolls without a long frame", async ({ page, request })
   const frames = await scrolling.evaluate((measurement) => measurement.stop());
   await scrolling.dispose();
   await test.info().attach("long-chat-frames", {
-    body: JSON.stringify({ cpuRate, frames }),
+    body: JSON.stringify({ cpuRate, measuresLongFrames, frames }),
     contentType: "application/json",
   });
   expect(await page.locator("[data-item-kind=agent_message]").count()).toBeGreaterThanOrEqual(1000);
-  expect(frames, `long frames (ms): ${frames.map(Math.round).join(", ")}`).toEqual([]);
+  if (measuresLongFrames) {
+    expect(frames, `long frames (ms): ${frames.map(Math.round).join(", ")}`).toEqual([]);
+  }
 });

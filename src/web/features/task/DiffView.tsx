@@ -16,25 +16,29 @@ const SIGN_TONE = {
 } as const;
 
 /** Above this many rows only the first part is drawn; the rest is one line saying so. */
-const MAX_ROWS = 2_000;
+export const MAX_DIFF_ROWS = 2_000;
 
 /**
- * A readable diff: line numbers, a +/− gutter with words for screen readers, wrapped long
+ * A readable diff: line numbers, a +/− gutter with words for screen readers, horizontally scrolling long
  * lines. Colour is a tint behind the line, never the text itself.
  */
 export const DiffView = memo(function DiffView({
   rows,
   label,
   className,
+  selected,
+  onSelectLine,
 }: {
   rows: readonly DiffRow[];
   /** What the diff is of, for screen readers, e.g. "Changes to src/api.ts". */
   label: string;
   className?: string;
+  selected?: ReadonlySet<number>;
+  onSelectLine?: (index: number, extend: boolean) => void;
 }) {
-  const shown = rows.length > MAX_ROWS ? rows.slice(0, MAX_ROWS) : rows;
+  const shown = rows.length > MAX_DIFF_ROWS ? rows.slice(0, MAX_DIFF_ROWS) : rows;
   return (
-    <figure className={cn("overflow-x-auto font-mono text-mono", className)}>
+    <figure className={cn("min-w-0 max-w-full overflow-x-auto font-mono text-mono", className)}>
       <figcaption className="sr-only">{label}</figcaption>
       <div className="min-w-fit">
         {shown.map((row, index) => {
@@ -54,9 +58,30 @@ export const DiffView = memo(function DiffView({
               </div>
             );
           }
+          const Row = onSelectLine ? "button" : "div";
           return (
-            // biome-ignore lint/suspicious/noArrayIndexKey: rows are positional and never reorder
-            <div key={index} className={cn("flex", ROW_TONE[row.kind])}>
+            <Row
+              // biome-ignore lint/suspicious/noArrayIndexKey: rows are positional and never reorder
+              key={index}
+              type={onSelectLine ? "button" : undefined}
+              aria-label={
+                onSelectLine ? `Select ${row.kind} line ${row.newLine ?? row.oldLine}` : undefined
+              }
+              aria-pressed={onSelectLine ? (selected?.has(index) ?? false) : undefined}
+              onClick={onSelectLine ? (event) => onSelectLine(index, event.shiftKey) : undefined}
+              className={cn(
+                "flex w-full min-w-max text-left",
+                ROW_TONE[row.kind],
+                onSelectLine &&
+                  "hover:brightness-95 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                selected?.has(index) && "bg-accent font-medium",
+              )}
+            >
+              {onSelectLine && (
+                <span aria-hidden className="w-8 shrink-0 text-center">
+                  {selected?.has(index) ? "✓" : "+"}
+                </span>
+              )}
               <span className="w-10 shrink-0 pr-2 text-right text-muted-foreground select-none">
                 {row.oldLine ?? ""}
               </span>
@@ -69,10 +94,8 @@ export const DiffView = memo(function DiffView({
                   {row.kind === "added" ? "added" : row.kind === "removed" ? "removed" : ""}
                 </span>
               </span>
-              <span className="pr-3 whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {row.text === "" ? " " : row.text}
-              </span>
-            </div>
+              <span className="pr-3 whitespace-pre">{row.text === "" ? " " : row.text}</span>
+            </Row>
           );
         })}
         {rows.length > shown.length && (

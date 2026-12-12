@@ -15,7 +15,11 @@ export function Truncated({ className, children, ...props }: React.ComponentProp
       open={full !== null}
       onOpenChange={(open) => {
         const el = ref.current;
-        setFull(open && el && el.scrollWidth > el.clientWidth ? el.textContent : null);
+        setFull(
+          open && el && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)
+            ? el.textContent
+            : null,
+        );
       }}
     >
       <TooltipTrigger asChild>

@@ -1,5 +1,6 @@
-import type { Agent, Project, Task, TaskStatus } from "@shared/contracts";
+import type { Agent, Assembly, Project, Task, TaskStatus } from "@shared/contracts";
 import { MoreHorizontal, Search } from "lucide-react";
+import { RadioGroup } from "radix-ui";
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useNavigate } from "react-router";
@@ -9,6 +10,7 @@ import { useCurrentProject } from "@/lib/current-project";
 import { useStateQuery } from "@/lib/data";
 import { useFindShortcut } from "@/lib/find-shortcut";
 import { useKeepFocus } from "@/lib/keep-focus";
+import { useMediaQuery } from "@/lib/media";
 import { Button } from "@/ui/button";
 import {
   DropdownMenu,
@@ -29,6 +31,7 @@ import {
   type BoardFilter,
   boardColumns,
   isFiltering,
+  matchesFilter,
   NO_FILTER,
 } from "./board-model";
 import { TaskCard } from "./TaskCard";
@@ -156,6 +159,7 @@ export function BoardPage() {
       projects={projects}
       agents={agents}
       tasks={projectTasks}
+      assemblies={state.data.assemblies}
       restoreFocus={restoreFocus}
     />,
   );
@@ -168,13 +172,16 @@ type BoardProps = {
   projects: readonly Project[];
   agents: readonly Agent[];
   tasks: readonly Task[];
+  assemblies: readonly Assembly[];
 };
 
-function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
+function Board({ project, projects, agents, tasks, assemblies, restoreFocus }: BoardProps) {
   const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
   const [deleting, setDeleting] = useState<{ task: Task; card: HTMLElement | null } | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<TaskStatus>>(new Set());
   const wide = useWide();
+  const phone = useMediaQuery("(max-width: 767px)");
+  const [mobileStatus, setMobileStatus] = useState<TaskStatus>("needs_you");
 
   const columns = useMemo(() => boardColumns(tasks, filter), [tasks, filter]);
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
@@ -214,8 +221,8 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
           </>
         }
       />
-      <div className="flex shrink-0 items-center gap-2 px-6 pt-4">
-        <div className="relative w-64">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-4 md:px-6">
+        <div className="relative min-w-0 flex-1 md:max-w-64">
           <Search
             aria-hidden
             className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 stroke-[1.5] text-muted-foreground"
@@ -267,6 +274,27 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
         )}
       </div>
 
+      {phone && (
+        <RadioGroup.Root
+          aria-label="Task status"
+          value={mobileStatus}
+          onValueChange={(value) => {
+            const column = BOARD_COLUMNS.find(({ status }) => status === value);
+            if (column) setMobileStatus(column.status);
+          }}
+          className="mx-4 mt-3 flex shrink-0 flex-wrap gap-1"
+        >
+          {BOARD_COLUMNS.map(({ status, label }) => (
+            <RadioGroup.Item
+              key={status}
+              value={status}
+              className="cursor-pointer rounded-md border border-border px-2 py-1.5 text-meta text-muted-foreground hover:bg-accent data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"
+            >
+              {label} {columns.get(status)?.length ?? 0}
+            </RadioGroup.Item>
+          ))}
+        </RadioGroup.Root>
+      )}
       {shown === 0 && (
         <EmptyState
           headline="No tasks match"
@@ -281,15 +309,14 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
       {/* biome-ignore lint/a11y/noStaticElementInteractions: arrow keys move between the cards inside; each card is a link. */}
       <div
         hidden={shown === 0}
-        // A phone (the shell stops at 1024 px only from md up) keeps each column readable
-        // and scrolls the board sideways; from md up the columns share the width.
-        className="flex min-h-0 flex-1 gap-3 p-4 pt-3 max-md:overflow-x-auto"
+        className="flex min-h-0 flex-1 gap-3 p-4 pt-3"
         data-testid="board"
         onKeyDown={moveBetweenCards}
       >
         {BOARD_COLUMNS.map(({ status, label }) => {
+          if (phone && status !== mobileStatus) return null;
           const list = columns.get(status) ?? [];
-          if (collapsed(status, list.length)) {
+          if (!phone && collapsed(status, list.length)) {
             return (
               <button
                 key={status}
@@ -309,10 +336,10 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
               key={status}
               aria-label={label}
               data-board-column={status}
-              className="flex min-w-0 flex-1 flex-col max-md:min-w-60"
+              className="flex min-w-0 flex-1 flex-col"
             >
               <h2 className="flex h-8 shrink-0 items-center gap-2 px-1 font-medium text-meta text-muted-foreground">
-                {!wide && expanded.has(status) ? (
+                {!phone && !wide && expanded.has(status) ? (
                   <button
                     type="button"
                     className="cursor-pointer rounded-sm hover:text-foreground"
@@ -326,6 +353,11 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
                 )}
                 <span className="tabular-nums">{list.length > 0 ? list.length : ""}</span>
               </h2>
+              {phone && list.length === 0 && (
+                <p className="px-1 py-4 text-ui text-muted-foreground">
+                  No {label.toLowerCase()} tasks{isFiltering(filter) ? " match this filter" : ""}.
+                </p>
+              )}
               <ul className="-mx-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 pt-1 pb-2">
                 {list.map((task) => (
                   <li key={task.id} data-focus-row={task.id}>
@@ -334,7 +366,44 @@ function Board({ project, projects, agents, tasks, restoreFocus }: BoardProps) {
                       agent={task.agentId ? (agentById.get(task.agentId) ?? null) : null}
                       project={projectById.get(task.projectId) ?? null}
                       onDelete={onDelete}
+                      assembly={assemblies.find((entry) => entry.taskId === task.id)}
+                      family={tasks}
                     />
+                    {task.kind === "assembly" && (
+                      <details
+                        open
+                        className="mt-1 rounded-lg border border-border bg-surface-2/50 px-2 py-1"
+                      >
+                        <summary className="cursor-pointer py-1 text-meta text-muted-foreground">
+                          Parts
+                        </summary>
+                        <ul className="grid gap-2 pb-1">
+                          {tasks
+                            .filter(
+                              (part) =>
+                                part.parentTaskId === task.id &&
+                                (!isFiltering(filter) ||
+                                  matchesFilter(task, filter) ||
+                                  matchesFilter(part, filter)),
+                            )
+                            .map((part) => (
+                              <li key={part.id} data-focus-row={part.id}>
+                                <TaskCard
+                                  task={part}
+                                  agent={
+                                    part.agentId ? (agentById.get(part.agentId) ?? null) : null
+                                  }
+                                  project={projectById.get(part.projectId) ?? null}
+                                  onDelete={onDelete}
+                                  part={assemblies
+                                    .find((entry) => entry.taskId === task.id)
+                                    ?.parts.find((entry) => entry.taskId === part.id)}
+                                />
+                              </li>
+                            ))}
+                        </ul>
+                      </details>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -379,7 +448,11 @@ function moveBetweenCards(event: React.KeyboardEvent<HTMLElement>) {
   if (!(card instanceof HTMLElement) || !card.dataset.taskCard) return;
   if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
   const columns = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-board-column]")]
-    .map((column) => [...column.querySelectorAll<HTMLElement>("[data-task-card]")])
+    .map((column) =>
+      [...column.querySelectorAll<HTMLElement>("[data-task-card]")].filter(
+        (card) => !card.closest("details:not([open])") && card.getClientRects().length > 0,
+      ),
+    )
     .filter((cards) => cards.length > 0);
   const col = columns.findIndex((cards) => cards.includes(card));
   const row = columns[col]?.indexOf(card) ?? -1;

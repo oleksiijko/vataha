@@ -12,6 +12,7 @@ import { Field } from "@/ui/field";
 import { Hint } from "@/ui/help";
 import { IconButton } from "@/ui/icon-button";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 
 export function SkillsPicker({
   engine,
@@ -82,7 +83,7 @@ export function SkillsPicker({
               key={name}
               className="flex max-w-full items-center rounded-md bg-surface-2 pl-2 text-meta"
             >
-              <span className="truncate">/{name}</span>
+              <Truncated>/{name}</Truncated>
               <IconButton
                 label={`Remove skill ${name}`}
                 size="icon-sm"
@@ -145,7 +146,7 @@ export function SkillsPicker({
                         className="flex w-full items-start justify-between gap-2 px-2 py-1.5 text-left text-ui hover:bg-accent"
                         title={skill.description}
                       >
-                        <span className="truncate">/{skill.name}</span>
+                        <Truncated>/{skill.name}</Truncated>
                         <span className="shrink-0 text-meta text-muted-foreground">
                           {skill.source}
                         </span>

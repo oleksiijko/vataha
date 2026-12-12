@@ -5,6 +5,7 @@ import { nameIdentity } from "@shared/names";
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { skillEngine } from "@shared/agent-skills";
 import type { ProjectSettings } from "@shared/config";
 import { rulesCannotStop } from "@shared/config-display";
@@ -34,6 +35,7 @@ import { type Db, transaction } from "../db/db";
 import { requireRevision } from "../db/revision";
 import {
   getAgent,
+  getAssemblyRecord,
   getProject,
   getRoom,
   getRoomWithMembers,
@@ -67,6 +69,7 @@ import {
   deleteOwnBranch,
   ensureWorktree,
   headOf,
+  mergeBase,
   reattachWorktree,
   removeWorktree,
   repoOf,
@@ -86,7 +89,7 @@ import {
   handoverPrompt,
   oneLine,
 } from "./text";
-import type { CreateTaskInput, SetupRun, TaskRuntime, WakeDigest } from "./types";
+import type { AssemblyHooks, CreateTaskInput, SetupRun, TaskRuntime, WakeDigest } from "./types";
 
 export interface TaskServiceDeps {
   db: Db;
@@ -181,6 +184,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const removing = new Set<string>();
   const archiving = new Set<string>();
   const restoring = new Set<string>();
+  const userSends = new Set<string>();
   const refuseIfLifecycleBusy = (taskId: string) => {
     if (removing.has(taskId)) throw conflict("The task is being deleted.");
     if (archiving.has(taskId)) throw conflict("The task is being archived.");
@@ -191,6 +195,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   const sessionTasks = new Map<string, string | null>();
   const locks = new Map<string, Promise<void>>();
   let disposed = false;
+  /** Section 22: set once by the assembly service. */
+  let assembly: AssemblyHooks | null = null;
+  const isPart = (task: Task) => assembly?.isPart(task) ?? false;
   /** False during the boot pass: waiting tasks start only once the core listens (`releaseSlots`). */
   let booted = false;
 
@@ -243,7 +250,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         detail === CHECKS_COULD_NOT_RUN || Object.values(FAILED_DETAIL).includes(detail);
       next.attention = { kind: "failed", detail: knownDetail ? detail : failureSummary(detail) };
     }
-    const unchanged = JSON.stringify(next) === JSON.stringify(current);
+    const unchanged = isDeepStrictEqual(next, current);
     if (unchanged && !options.force && !options.check) return current;
     next.updatedAt = Date.now();
     const row = taskToRow(next);
@@ -270,7 +277,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
     bus.emit("task.updated", { task: saved });
     // A slot freed up (section 19): a waiting task may start.
-    if (current.status === "working" && saved.status !== "working" && saved.parentTaskId === null) {
+    if (
+      current.status === "working" &&
+      saved.status !== "working" &&
+      (saved.parentTaskId === null || isPart(saved))
+    ) {
       scheduleRelease(saved.projectId);
     }
     return saved;
@@ -325,11 +336,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         ?.at ?? 0) + 1,
     );
 
-  /** Top-level tasks working in the project: a flow card counts once, its blocks not at all. */
+  /**
+   * Tasks working in the project: a flow card counts once, its blocks not at all; an
+   * assembly's parts count each, its card not at all (section 22).
+   */
   const workingCount = (projectId: string, exceptId: string) =>
     db
       .query<{ n: number }, [string, string]>(
-        "SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?1 AND id != ?2 AND parent_task_id IS NULL AND status = 'working' AND archived_at IS NULL",
+        `SELECT COUNT(*) AS n FROM tasks t
+         WHERE t.project_id = ?1 AND t.id != ?2 AND t.status = 'working' AND t.archived_at IS NULL
+           AND ((t.parent_task_id IS NULL AND t.kind != 'assembly')
+             OR EXISTS (SELECT 1 FROM assembly_parts p WHERE p.task_id = t.id))`,
       )
       .get(projectId, exceptId)?.n ?? 0;
 
@@ -492,6 +509,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
    */
   function assertWriterFree(task: Task) {
     if (accessOf(task.id) !== "write") return;
+    assembly?.beforeWrite?.(task);
     const folder = writeFolder(task);
     const writers = db
       .query<{ id: string }, [string]>(
@@ -565,7 +583,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
 
   /** A flow card's copyFiles report, on its chat, as a task's first prompt posts it. */
   function noticeCardCopies(task: Task, workspace: Workspace): void {
-    if (task.kind !== "flow") return;
+    if (task.kind !== "flow" && task.kind !== "assembly") return;
     const text = copiedNotice(workspace.copied);
     if (text) notice(cardSession(task.id, workspace.cwd).id, "info", text);
   }
@@ -587,7 +605,13 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (!owner.baseSha) throw new Error("The task has no base commit to start from.");
     const path = owner.worktreePath ?? join(worktreesDir, owner.id);
     const branch = owner.branch ?? branchName(owner.title, owner.id, settings.branchTemplate);
-    const created = await ensureWorktree(repo.root, path, branch, owner.baseSha);
+    const created = await ensureWorktree(
+      repo.root,
+      path,
+      branch,
+      owner.baseSha,
+      owner.kind === "assembly",
+    );
     if (created) setSetupDone(owner.id, false);
     if (!getTask(db, owner.id)) {
       // A delete finished while the worktree was being made: nothing else will remove it.
@@ -671,6 +695,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       isolation: task.isolation,
       instructions,
       room: room ? { name: room.name, teammates } : null,
+      part: isPart(task),
     });
   }
 
@@ -875,6 +900,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return session.id;
     });
     if (sessionId === null || signal.aborted) return;
+    if (sessions.release(sessionId)) return;
     const current = mustTask(taskId);
     const agent = approved ? approvedAgent : current.agentId ? getAgent(db, current.agentId) : null;
     if (!agent) throw new Error("The task's agent was deleted. Choose another agent.");
@@ -896,6 +922,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   }
 
   async function continueSession(sessionId: string, signal: AbortSignal): Promise<void> {
+    if (sessions.release(sessionId)) return;
     await sessions.prompt(sessionId, { text: CONTINUE_PROMPT, origin: "user" });
     if (signal.aborted) await sessions.cancel(sessionId);
   }
@@ -918,6 +945,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     const task = mustTask(taskId);
     if (task.archivedAt !== null) throw conflict("The task is archived.");
     if (task.kind === "flow") throw conflict("A flow card runs through its flow.");
+    if (task.kind === "assembly") throw conflict("An assembly runs through its parts.");
     const live = liveOf(taskId);
     if (live.run) throw conflict("The task is already starting.");
     if (mode === "start" && task.status !== "todo") {
@@ -940,6 +968,11 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       throw conflict("The task has no agent. Choose one first.");
     }
     assertWriterFree(task);
+    // Section 22: a part's branch is cut from the verified tip when it first starts.
+    const partBase =
+      mode === "start" && assembly && isPart(task) && task.worktreePath === null
+        ? assembly.partStarting(task)
+        : null;
     if (overBudget) {
       db.query("UPDATE tasks SET budget_offset = ?2 WHERE id = ?1").run(
         taskId,
@@ -955,6 +988,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     ) {
       return continueAfterBudget(taskId, session.id, live);
     }
+    if (partBase !== null && partBase !== task.baseSha) write(taskId, { baseSha: partBase });
     if (options.agent) {
       if (options.agent.id !== task.agentId)
         throw conflict("The task's agent changed after approval.");
@@ -967,7 +1001,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       );
     }
     // Section 19: past the project's limit of working tasks, a start waits in To do.
-    if (mode === "start" && task.parentTaskId === null) {
+    if (mode === "start" && (task.parentTaskId === null || isPart(task))) {
       if (waitingForSlot(taskId)) return { task, done: Promise.resolve() };
       const max = settingsFor(mustProject(task)).limits.maxWorkingTasks;
       if (workingCount(task.projectId, taskId) >= max) {
@@ -1043,6 +1077,9 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     // A read-only block changes nothing, so there is nothing for the gate to check.
     if (!project || !settings || command === null || accessOf(taskId) === "read") {
       finalize(taskId, {}, { force: true });
+      if (project && settings && command === null && accessOf(taskId) === "write") {
+        assembly?.partReady(taskId);
+      }
       return;
     }
     const checkTimeoutMs = deps.checkTimeoutMs ?? settings.limits.checkTimeoutMs;
@@ -1062,13 +1099,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const cwd = await taskCwd(task, project);
       if (!existsSync(cwd)) throw new Error(`the folder ${cwd} no longer exists.`);
       if (controller.signal.aborted) return;
-      outcome = await runShellCommand(command, {
-        cwd,
-        env: withoutRepoVariables(),
-        timeoutMs: checkTimeoutMs,
-        tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
-        signal: controller.signal,
-      });
+      const run = () =>
+        runShellCommand(command, {
+          cwd,
+          env: withoutRepoVariables(),
+          timeoutMs: checkTimeoutMs,
+          tailBytes: L.CHECK_OUTPUT_TAIL_BYTES,
+          signal: controller.signal,
+        });
+      outcome =
+        assembly && isPart(task) ? await assembly.aroundPartCheck(task, cwd, run) : await run();
     } catch (error) {
       // The command never started (missing folder, spawn error): not a failed check, so no
       // fix round is spent and nothing goes to the agent.
@@ -1096,6 +1136,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     if (passed) {
       notice(sessionId, "info", commandNotice("check", command, { ...outcome, outputTail: "" }, 0));
       finalize(taskId, { checks: { status: "passed", rounds } }, { check });
+      assembly?.partReady(taskId);
       return;
     }
     const summary = commandNotice("check", command, outcome, checkTimeoutMs);
@@ -1222,14 +1263,16 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     }
     // A saved question can still be busy, but cannot make an interrupted turn live again.
     if (turn.status === "interrupted") {
+      const delivery = listPendingRequests(db, "question").find(
+        (item) => item.sessionId === turn.sessionId && item.purpose === "delivery_review",
+      );
       write(
         taskId,
         {
           status: "needs_you",
-          attention: {
-            kind: "interrupted",
-            detail: "The turn was interrupted. Continue when ready.",
-          },
+          attention: delivery
+            ? questionAttention(delivery.text)
+            : { kind: "interrupted", detail: "The turn was interrupted. Continue when ready." },
           activity: null,
         },
         { force: true },
@@ -1336,21 +1379,40 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         attention = { kind: "permission", detail: tool ? `Allow: ${tool}` : "Allow a tool call?" };
       }
       live.pending.set(item.requestId, attention);
-      write(taskId, { status: "needs_you", attention: firstPending(live) });
+      write(taskId, {
+        status: "needs_you",
+        attention:
+          item.kind === "question" && item.purpose === "delivery_review"
+            ? attention
+            : firstPending(live),
+      });
       return;
     }
     if (!live.pending.delete(item.requestId)) return;
     const next = firstPending(live);
     if (next) write(taskId, { status: "needs_you", attention: next });
     else if (sessions.isBusy(item.sessionId)) write(taskId, { status: "working", attention: null });
-    // Nothing runs: Stop withdrew a question the agent had stopped waiting for.
-    else if (item.status === "cancelled") finalize(taskId);
+    else if (
+      item.kind === "question" &&
+      item.purpose === "delivery_review" &&
+      listTurns(db, item.sessionId).at(-1)?.status === "interrupted"
+    ) {
+      // Discarding input does not finish the work interrupted by shutdown.
+      write(taskId, {
+        status: "needs_you",
+        attention: {
+          kind: "interrupted",
+          detail: "The turn was interrupted. Continue when ready.",
+        },
+        activity: null,
+      });
+    } else finalize(taskId);
   }
 
   function onRoom(room: Room & { members: { taskId: string }[] }) {
     for (const member of room.members) {
       const task = getTask(db, member.taskId);
-      if (!task || task.archivedAt !== null || task.kind === "flow") continue;
+      if (!task || task.archivedAt !== null || task.kind !== "single") continue;
       if (room.paused) {
         // Work in progress and finished work wait for the user's decision about the room. A
         // request, a failure or an interruption says more than the pause does, so it stays.
@@ -1374,13 +1436,21 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   // Questions remain answerable, but work whose last turn was cut short needs Continue.
   const questions = listPendingRequests(db, "question");
   for (const task of listTasks(db, { includeArchived: true })) {
-    if (task.kind === "flow" || task.status === "done") continue;
+    // A flow card's and an assembly card's status belong to their own services.
+    if (task.kind === "flow" || task.kind === "assembly" || task.status === "done") continue;
     const sessionId = getTaskSession(db, task.id)?.id;
     const asked = questions.filter((q) => q.sessionId === sessionId);
     const live = liveOf(task.id);
     for (const q of asked) live.pending.set(q.requestId, questionAttention(q.text));
     const lastTurn = sessionId ? listTurns(db, sessionId).at(-1) : null;
-    if (
+    const delivery = asked.find((item) => item.purpose === "delivery_review");
+    if (delivery) {
+      write(task.id, {
+        status: "needs_you",
+        attention: questionAttention(delivery.text),
+        activity: null,
+      });
+    } else if (
       lastTurn?.status === "running" ||
       lastTurn?.status === "interrupted" ||
       task.status === "working" ||
@@ -1546,31 +1616,45 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
   }
 
   /**
-   * What removing the task's worktree and branch would destroy: commits only its branch or
-   * its worktree's HEAD holds, and files not committed. A block task that shares its flow
-   * card's worktree and a task with isolation "none" have none, so neither loses anything; a
-   * race contender owns its worktree and is checked like any task.
+   * What removing these tasks' worktrees and branches would destroy: commits only their
+   * branches or their worktrees' HEADs hold, every one of their branches excluded at once,
+   * and files not committed. A block task that shares its flow card's worktree and a task with
+   * isolation "none" have none; a race contender and an assembly part own theirs. The
+   * integration worktree of an assembly is Vataha's own, so its files never count.
    */
-  async function unsavedWork(task: Task, family: Set<string>): Promise<Omit<UnsavedWork, "error">> {
-    const none = { unmergedCommits: [], uncommittedFiles: [] };
-    if ((task.parentTaskId !== null && !ownsWorktree(task.id)) || task.worktreePath === null) {
-      return none;
-    }
-    const project = getProject(db, task.projectId);
+  async function unsavedWork(
+    members: Task[],
+    family: Set<string>,
+  ): Promise<Omit<UnsavedWork, "error">> {
+    const owners = members.filter(
+      (task) => task.worktreePath !== null && (task.parentTaskId === null || ownsWorktree(task.id)),
+    );
+    const first = owners[0];
+    const project = first ? getProject(db, first.projectId) : null;
     const repo = project ? ((await repoOf(project.path))?.root ?? null) : null;
-    if (repo === null) return none;
-    const worktree = existsSync(task.worktreePath) ? task.worktreePath : null;
-    const dropping =
-      task.branch !== null &&
-      (await branchKeptBecause(repo, task.branch, branchHeldElsewhere(task, family))) === null &&
-      (await resolveCommit(repo, `refs/heads/${task.branch}`)) !== null
-        ? task.branch
-        : null;
-    const head = worktree ? await headOf(worktree) : null;
-    const tips = [...(dropping ? [`refs/heads/${dropping}`] : []), ...(head ? [head] : [])];
+    if (!first || repo === null) return { unmergedCommits: [], uncommittedFiles: [] };
+    const dropping: string[] = [];
+    const tips: string[] = [];
+    const uncommitted: string[] = [];
+    for (const task of owners) {
+      const worktree =
+        task.worktreePath && existsSync(task.worktreePath) ? task.worktreePath : null;
+      if (
+        task.branch !== null &&
+        (await branchKeptBecause(repo, task.branch, branchHeldElsewhere(task, family))) === null &&
+        (await resolveCommit(repo, `refs/heads/${task.branch}`)) !== null
+      ) {
+        dropping.push(task.branch);
+        tips.push(`refs/heads/${task.branch}`);
+      }
+      const head = worktree ? await headOf(worktree) : null;
+      if (head) tips.push(head);
+      if (worktree && task.kind !== "assembly")
+        uncommitted.push(...(await uncommittedFiles(worktree)));
+    }
     return {
       unmergedCommits: await commitsOnlyIn(repo, tips, dropping),
-      uncommittedFiles: worktree ? await uncommittedFiles(worktree) : [],
+      uncommittedFiles: uncommitted,
     };
   }
 
@@ -1612,7 +1696,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
       if (input.roomId && !getRoom(db, input.roomId)) throw notFound("No such room.");
       let agentId: string | null;
-      if (kind === "flow") {
+      if (kind === "flow" || kind === "assembly") {
         agentId = input.agentId ?? null;
         if (agentId && !getAgent(db, agentId)) throw notFound("No such agent.");
       } else {
@@ -1791,7 +1875,26 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       for (const id of ids) releaseSlots(id);
     },
 
-    send: (taskId, text) => deliver(taskId, { text, origin: "user" }),
+    send: async (taskId, text, expectedRevision) => {
+      const task = mustTask(taskId);
+      if (expectedRevision !== undefined) requireRevision(task.revision, expectedRevision);
+      if (userSends.has(taskId)) throw conflict("A message is being sent. Wait for it to finish.");
+      const pending = [
+        ...listPendingRequests(db, "permission"),
+        ...listPendingRequests(db, "question"),
+      ].some((item) => getSession(db, item.sessionId)?.taskId === taskId);
+      if (pending || task.attention?.kind === "permission" || task.attention?.kind === "question") {
+        throw conflict("Answer the pending request first. You can save this message for later.");
+      }
+      userSends.add(taskId);
+      try {
+        await deliver(taskId, { text, origin: "user" });
+        // Queuing can leave status unchanged. A consumed send revision must still advance.
+        if (getTask(db, taskId)) write(taskId, {}, { force: true });
+      } finally {
+        userSends.delete(taskId);
+      }
+    },
 
     wake: async (taskId, digest: WakeDigest) => {
       // A finished task is never woken by a room (section 9).
@@ -1843,11 +1946,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
     markDone(taskId) {
       const task = mustTask(taskId);
       if (task.archivedAt !== null) throw conflict("The task is archived.");
-      const live = liveOf(taskId);
-      if (task.status === "working" || live.run || live.check || turnBusy(taskId)) {
-        throw conflict("Stop the task before marking it done.");
+      const finish = () => {
+        refuseIfLifecycleBusy(taskId);
+        const current = mustTask(taskId);
+        const live = liveOf(taskId);
+        if (current.status === "working" || live.run || live.check || turnBusy(taskId))
+          throw conflict("Stop the task before marking it done.");
+        write(taskId, { status: "done", attention: null, activity: null });
+      };
+      if (task.kind === "assembly" || isPart(task)) {
+        const ready = assembly?.beforeDone(task);
+        if (ready) return ready.then(finish);
       }
-      write(taskId, { status: "done", attention: null, activity: null });
+      finish();
     },
 
     async archive(taskId) {
@@ -1857,7 +1968,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const family = [taskId, ...childIds(taskId)];
       for (const id of family) refuseIfLifecycleBusy(id);
       for (const id of family) archiving.add(id);
+      const release: Array<() => void> = [];
       try {
+        for (const id of family) {
+          const settled = await assembly?.settle(id);
+          if (settled) release.push(settled);
+        }
         for (const id of family) await halt(id);
         // Archiving changes no status of its own: stopping the work above follows the stop
         // rules (a cancelled turn ends in review, a start stopped early goes back to todo).
@@ -1869,6 +1985,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         scheduleRelease(task.projectId);
       } finally {
         for (const id of family) archiving.delete(id);
+        for (const done of release) done();
       }
     },
 
@@ -1904,7 +2021,19 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
               throw conflict(
                 "The project is no longer a Git repository. Recover it before restoring this task.",
               );
-            if (await reattachWorktree(repo.root, member.worktreePath, member.branch))
+            // Integration folders stay detached; their branch moves only through landing CAS.
+            const integration =
+              member.kind === "assembly" ? getAssemblyRecord(db, member.id) : null;
+            if (member.kind === "assembly" && !integration)
+              throw conflict("The assembly record is missing. Recover it before restoring.");
+            if (
+              await reattachWorktree(
+                repo.root,
+                member.worktreePath,
+                member.branch,
+                integration?.verifiedTip,
+              )
+            )
               recreated.add(member.id);
           }
         });
@@ -1950,20 +2079,32 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const task = mustTask(taskId);
       const family = [taskId, ...childIds(taskId)];
       for (const id of family) refuseIfLifecycleBusy(id);
-      if (family.some((id) => removing.has(id))) {
-        throw conflict("The task is already being deleted.");
-      }
       // Marked first, so no start, message or wake slips in while the delete runs.
       for (const id of family) removing.add(id);
+      const release: Array<() => void> = [];
       try {
+        // A landing can make a part's work safe to remove. Wait before weighing the family;
+        // no turn is stopped by this wait, so a safeguard refusal leaves the tasks running.
+        for (const id of family) {
+          const settled = await assembly?.settle(id);
+          if (settled) release.push(settled);
+        }
         // Checked before anything stops, so a refusal changes nothing. A flow card's total
         // includes the contenders that own their worktrees.
         if (!options.force) {
           const unsaved: Omit<UnsavedWork, "error"> = { unmergedCommits: [], uncommittedFiles: [] };
-          for (const id of family) {
-            const member = id === taskId ? task : getTask(db, id);
-            if (!member || (id !== taskId && !ownsWorktree(id))) continue;
-            const work = await unsavedWork(member, new Set(family));
+          // Section 22: an assembly's branches hold each other's commits, so the whole family
+          // is weighed at once, every family branch excluded.
+          const groups =
+            task.kind === "assembly"
+              ? [family]
+              : family.filter((id) => id === taskId || ownsWorktree(id)).map((id) => [id]);
+          for (const ids of groups) {
+            const members = ids.flatMap((id) => {
+              const member = id === taskId ? task : getTask(db, id);
+              return member ? [member] : [];
+            });
+            const work = await unsavedWork(members, new Set(family));
             unsaved.unmergedCommits.push(...work.unmergedCommits);
             unsaved.uncommittedFiles.push(...work.uncommittedFiles);
           }
@@ -1986,12 +2127,23 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         if (task.parentTaskId === null || ownsWorktree(taskId)) {
           await removeWorkspace(mustTask(taskId), new Set(family));
         }
+        // A flow card's room is its run's, an assembly's room its parts'; it goes with the card.
+        const room =
+          task.kind === "flow"
+            ? task.roomId
+            : task.kind === "assembly"
+              ? (task.roomId ??
+                db
+                  .query<{ room_id: string | null }, [string]>(
+                    "SELECT room_id FROM tasks WHERE parent_task_id = ?1 AND room_id IS NOT NULL LIMIT 1",
+                  )
+                  .get(taskId)?.room_id ??
+                null)
+              : null;
         const memberRooms = new Set(
           family.map((id) => getTask(db, id)?.roomId).filter((id): id is string => !!id),
         );
         db.query("DELETE FROM tasks WHERE id = ?1").run(taskId);
-        // A flow card's room is its run's; it goes with the card.
-        const room = task.kind === "flow" ? task.roomId : null;
         if (room !== null) db.query("DELETE FROM rooms WHERE id = ?1").run(room);
         for (const id of family) {
           const timer = lives.get(id)?.activity?.timer;
@@ -2007,6 +2159,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
         if (room !== null) bus.emit("room.removed", { roomId: room });
       } finally {
         for (const id of family) removing.delete(id);
+        for (const done of release) done();
       }
     },
 
@@ -2021,13 +2174,17 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       }
       try {
         const headSha = await headOf(root);
-        const contender = ownsWorktree(taskId);
+        const assembly =
+          isPart(task) && task.parentTaskId ? getAssemblyRecord(db, task.parentTaskId) : null;
+        const contender = !assembly && ownsWorktree(taskId);
         const parent = contender && task.parentTaskId ? getTask(db, task.parentTaskId) : null;
-        const baseSha = parent?.worktreePath ? await headOf(parent.worktreePath) : task.baseSha;
+        let baseSha: string | null = task.baseSha;
+        if (assembly) baseSha = await mergeBase(root, "HEAD", assembly.verifiedTip);
+        else if (parent?.worktreePath) baseSha = await headOf(parent.worktreePath);
         if (!baseSha)
           throw new HttpError(
             409,
-            "The comparison base is gone. Open the flow to check its workspace.",
+            "The comparison base is gone. Open the task to check its workspace.",
           );
         const changes =
           contender && headSha
@@ -2056,10 +2213,12 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       };
     },
 
-    async setUpWorkspace(taskId, signal) {
-      refuseIfLifecycleBusy(taskId);
+    async setUpWorkspace(taskId, signal, options = {}) {
       const task = mustTask(taskId);
-      if (task.kind !== "flow") throw badRequest("Only a flow card's setup runs for its flow.");
+      // Assembly removal waits for its landing, including this final setup, to finish.
+      if (task.kind !== "assembly") refuseIfLifecycleBusy(taskId);
+      if (task.kind !== "flow" && task.kind !== "assembly")
+        throw badRequest("Only a flow or assembly card runs setup without an agent.");
       const project = mustProject(task);
       // The setup command in force: the approved project file's, else the project's.
       const settings = settingsFor(project);
@@ -2070,6 +2229,7 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       const stop = AbortSignal.any([signal, own.signal]);
       // The same setup a task's first prompt runs, once per worktree, holding the same lock.
       const work = withWorkspaceLock(workspaceKey(task), async (): Promise<SetupRun> => {
+        if (options.force) setSetupDone(taskId, false);
         const workspace = await prepareWorkspace(task, project, settings);
         noticeCardCopies(task, workspace);
         if (!workspace.setupNeeded || setupCommand === null) return { status: "done" };
@@ -2096,7 +2256,38 @@ export function createTaskService(deps: TaskServiceDeps): TaskRuntime {
       return write(taskId, change);
     },
 
-    setGit: (taskId, change) => write(taskId, change),
+    attachAssembly(hooks) {
+      assembly = hooks;
+    },
+
+    setByAssembly(taskId, change) {
+      const task = mustTask(taskId);
+      if (task.kind !== "assembly" && !isPart(task)) {
+        throw badRequest("Only an assembly and its parts are changed by the assembly.");
+      }
+      return write(taskId, change);
+    },
+
+    sendFromAssembly: (taskId, text) => deliver(taskId, { text, origin: "landing" }),
+
+    isActive(taskId) {
+      const live = lives.get(taskId);
+      return turnBusy(taskId) || live?.run != null || live?.check != null;
+    },
+
+    setGit(taskId, change) {
+      const current = mustTask(taskId);
+      const before = { git: current.git, pullRequest: current.pullRequest };
+      const next = { ...before, ...change };
+      if (isDeepStrictEqual(before, next)) return current;
+      db.query("UPDATE tasks SET git=?2,pull_request=?3 WHERE id=?1").run(
+        taskId,
+        next.git === null ? null : JSON.stringify(next.git),
+        next.pullRequest === null ? null : JSON.stringify(next.pullRequest),
+      );
+      bus.emit("task.git.updated", { taskId, ...next });
+      return mustTask(taskId);
+    },
 
     async releaseWorkspace(taskId) {
       const task = mustTask(taskId);

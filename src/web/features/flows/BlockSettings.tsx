@@ -9,6 +9,7 @@ import { Button } from "@/ui/button";
 import { CommandField, Field } from "@/ui/field";
 import { IconButton } from "@/ui/icon-button";
 import { fieldClass, Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { Textarea } from "@/ui/textarea";
 import { BLOCK_ICONS } from "./canvas/FlowCanvas";
 import { BLOCK_NAMES } from "./canvas/model";
@@ -414,9 +415,9 @@ function Connections({
       {outgoing.map((edge) => (
         <div key={edge.id} className="grid gap-2 rounded-md border border-border p-2">
           <div className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-ui">
+            <Truncated className="min-w-0 flex-1 text-ui">
               {graph.blocks.find((entry) => entry.id === edge.to)?.name}
-            </span>
+            </Truncated>
             <IconButton
               label={`Remove connection to ${graph.blocks.find((entry) => entry.id === edge.to)?.name}`}
               size="icon-sm"

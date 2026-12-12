@@ -1122,8 +1122,10 @@ export function createFlowRunner(deps: FlowRunnerDeps): FlowRunner {
     if (!active?.taskIds.includes(taskId)) return;
     const task = getTask(db, taskId);
     if (!task) return;
-    if (!stopped(task) && !(atBoot && task.status === "todo")) return;
     const last = lastTurnOf(taskId);
+    const interruptedAtBoot =
+      atBoot && (last?.turn?.status === "interrupted" || last?.turn?.status === "cancelled");
+    if (!interruptedAtBoot && !stopped(task) && !(atBoot && task.status === "todo")) return;
     const key = last?.turn?.id ?? `start:${task.status}`;
     if (evaluated.get(taskId) === key) return;
     evaluated.set(taskId, key);

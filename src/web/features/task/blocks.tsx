@@ -264,14 +264,12 @@ function WorkGroup({ entries }: { entries: WorkEntry[] }) {
         onClick={() => setOpen((value) => !value)}
         className="-mx-2 flex h-8 min-w-0 items-center gap-1.5 self-start rounded-md px-2 text-ui text-muted-foreground before:mx-1.5 before:size-1.5 before:shrink-0 before:-rotate-45 before:border-r-[1.5px] before:border-b-[1.5px] before:transition-transform hover:bg-accent hover:text-foreground aria-expanded:before:rotate-45"
       >
-        <span className="truncate">{summary}</span>
+        <Truncated>{summary}</Truncated>
         {running && (
           <span className="flex min-w-0 items-center gap-1.5 text-foreground">
             <span aria-hidden>·</span>
             <span className="size-1.5 shrink-0 animate-status-pulse rounded-full bg-info" />
-            <span className="truncate">
-              {running.kind === "thought" ? "Thinking" : running.item.title}
-            </span>
+            <Truncated>{running.kind === "thought" ? "Thinking" : running.item.title}</Truncated>
           </span>
         )}
         {failed > 0 && <span className="shrink-0 text-danger-foreground">· {failed} failed</span>}
@@ -345,9 +343,9 @@ function ThoughtRow({
     <div>
       <RowToggle open={open} onToggle={() => setOpen((v) => !v)} controls={id}>
         <BrainIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="truncate text-muted-foreground">
+        <Truncated className="text-muted-foreground">
           {streaming ? "Thinking…" : `Thought for ${shortDuration(thoughtMs(thought, false, now))}`}
-        </span>
+        </Truncated>
       </RowToggle>
       {open && (
         <div id={id} className="py-1 pr-2 pl-8 text-ui whitespace-pre-wrap text-muted-foreground">
@@ -401,7 +399,7 @@ function ToolRow({ tool, permission }: { tool: ToolCall; permission: Permission 
       <RowToggle open={open} onToggle={() => setOpen((v) => !v)} controls={id}>
         <ToolStatus status={tool.status} />
         <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="truncate">{tool.title}</span>
+        <Truncated>{tool.title}</Truncated>
         {diffs.length > 0 && (
           <span className="shrink-0 font-mono text-meta">
             <span className="text-success-foreground">+{counts.added}</span>{" "}
@@ -624,7 +622,9 @@ function QuestionBlock({ item }: { item: ItemOfKind<"question"> }) {
   return (
     <div className="flex flex-col gap-2" data-item-kind="question">
       <div className="flex flex-col gap-1">
-        <span className="text-label text-muted-foreground">Question</span>
+        <span className="text-label text-muted-foreground">
+          {item.purpose === "delivery_review" ? "Message delivery" : "Question"}
+        </span>
         <p className="text-body whitespace-pre-wrap">{item.text}</p>
       </div>
       {item.status === "answered" && item.answer !== null && (
@@ -637,7 +637,11 @@ function QuestionBlock({ item }: { item: ItemOfKind<"question"> }) {
       )}
       {item.status === "pending" && (
         <p className="text-meta text-muted-foreground">
-          {readOnly ? "Not answered." : "Waiting for your answer below."}
+          {readOnly
+            ? "Not answered."
+            : item.purpose === "delivery_review"
+              ? "Choose Resend or Discard below."
+              : "Waiting for your answer below."}
         </p>
       )}
       {item.status === "cancelled" && (
@@ -760,7 +764,7 @@ function CentredLine({
       )}
     >
       {Icon && <Icon aria-hidden className="size-4 shrink-0" />}
-      <span className="min-w-0 truncate">{children}</span>
+      <Truncated className="min-w-0">{children}</Truncated>
     </div>
   );
 }
@@ -814,7 +818,7 @@ function ExpandableLine({
           )}
         >
           <Icon aria-hidden className="size-4 shrink-0" />
-          <span className="min-w-0 truncate">{title}</span>
+          <Truncated className="min-w-0">{title}</Truncated>
           <ChevronRightIcon
             aria-hidden
             className={cn("size-3.5 transition-transform", open && "rotate-90")}
@@ -855,9 +859,7 @@ function CheckLine({ check, level }: { check: CheckRound; level: "info" | "warni
       {check.command && (
         <>
           {" · "}
-          <code className="font-mono text-mono" title={check.command}>
-            {check.command}
-          </code>
+          <code className="font-mono text-mono">{check.command}</code>
         </>
       )}
     </>
@@ -896,9 +898,7 @@ function SetupLine({
         <>
           Setup {RESULT_TEXT[command.result]}
           {command.exitCode && ` (exit ${command.exitCode})`} ·{" "}
-          <code className="font-mono text-mono" title={command.command}>
-            {command.command}
-          </code>
+          <code className="font-mono text-mono">{command.command}</code>
         </>
       }
       body={command.output}

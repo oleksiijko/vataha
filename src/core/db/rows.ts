@@ -5,6 +5,7 @@ import {
   type Agent,
   agentSchema,
   type Connection,
+  checksModeSchema,
   connectionSchema,
   type Flow,
   type FlowEvent,
@@ -16,9 +17,14 @@ import {
   type Item,
   type ItemOfKind,
   type ItemsPage,
+  idSchema,
   itemSchema,
+  type Landing,
+  landingSchema,
   launchSnapshotSchema,
+  type PartOverlap,
   type Project,
+  partOverlapSchema,
   projectSchema,
   type Room,
   type RoomMember,
@@ -37,6 +43,8 @@ import {
   type TurnStatus,
   taskEventSchema,
   taskSchema,
+  timestampSchema,
+  tipCheckSchema,
   turnSchema,
   type Usage,
   usageSchema,
@@ -60,7 +68,11 @@ export type TableName =
   | "flow_events"
   | "connections"
   | "settings"
-  | "notes";
+  | "notes"
+  | "assemblies"
+  | "assembly_parts"
+  | "landings"
+  | "assembly_overlaps";
 
 type Value = string | number | bigint | boolean | null;
 const COLUMN = /^[a-z_]+$/;
@@ -1122,4 +1134,316 @@ export function getSetting(db: Db, key: string): z.infer<typeof jsonSchema> | un
     .query<{ value: string }, [string]>("SELECT value FROM settings WHERE key = ?1")
     .get(key);
   return row ? parse(jsonSchema, json(row.value, "settings", key), "settings", key) : undefined;
+}
+
+// ─── Assemblies (section 22) ─────────────────────────────────────────────────────────────
+
+const countSchema = z.number().int().nonnegative();
+
+/** An assembly's own row. Its card's task and its parts complete the view (`assembly/view.ts`). */
+export const assemblyRecordSchema = z.object({
+  revision: countSchema,
+  taskId: idSchema,
+  verifiedTip: z.string(),
+  contract: z.string(),
+  contractUpdatedAt: timestampSchema,
+  paused: z.boolean(),
+  checksMode: checksModeSchema,
+  tipCheck: tipCheckSchema,
+  /** Titles of deleted parts by id, for their dependents. */
+  removedParts: z.record(idSchema, z.string()),
+  updatedAt: timestampSchema,
+});
+export type AssemblyRecord = z.infer<typeof assemblyRecordSchema>;
+
+export interface AssemblyRow {
+  revision: number;
+  task_id: string;
+  verified_tip: string;
+  contract: string;
+  contract_updated_at: number;
+  paused: number;
+  checks_mode: string;
+  tip_check: string;
+  removed_parts: string;
+  updated_at: number;
+}
+
+export function assemblyRecordFromRow(row: AssemblyRow): AssemblyRecord {
+  return parse(
+    assemblyRecordSchema,
+    {
+      taskId: row.task_id,
+      revision: row.revision,
+      verifiedTip: row.verified_tip,
+      contract: row.contract,
+      contractUpdatedAt: row.contract_updated_at,
+      paused: bool(row.paused),
+      checksMode: row.checks_mode,
+      tipCheck: json(row.tip_check, "assemblies", row.task_id),
+      removedParts: json(row.removed_parts, "assemblies", row.task_id),
+      updatedAt: row.updated_at,
+    },
+    "assemblies",
+    row.task_id,
+  );
+}
+
+export function assemblyRecordToRow(a: AssemblyRecord): AssemblyRow {
+  return {
+    task_id: a.taskId,
+    revision: a.revision,
+    verified_tip: a.verifiedTip,
+    contract: a.contract,
+    contract_updated_at: a.contractUpdatedAt,
+    paused: bit(a.paused),
+    checks_mode: a.checksMode,
+    tip_check: JSON.stringify(a.tipCheck),
+    removed_parts: JSON.stringify(a.removedParts),
+    updated_at: a.updatedAt,
+  };
+}
+
+/** Assemblies whose card is not archived, in board order. */
+export function listAssemblyRecords(db: Db): AssemblyRecord[] {
+  return db
+    .query<AssemblyRow, []>(
+      `SELECT a.* FROM assemblies a JOIN tasks t ON t.id = a.task_id
+       WHERE t.archived_at IS NULL ORDER BY t.position, t.created_at`,
+    )
+    .all()
+    .map(assemblyRecordFromRow);
+}
+
+export function getAssemblyRecord(db: Db, taskId: string): AssemblyRecord | null {
+  const row = db
+    .query<AssemblyRow, [string]>("SELECT * FROM assemblies WHERE task_id = ?1")
+    .get(taskId);
+  return row ? assemblyRecordFromRow(row) : null;
+}
+
+/** A part's integration state; its task is the part. */
+export const partRecordSchema = z.object({
+  taskId: idSchema,
+  dependsOn: z.array(idSchema),
+  landedSha: z.string().nullable(),
+  lastSyncedTip: z.string().nullable(),
+  checkOutputs: z.array(z.string()),
+  excluded: z.boolean(),
+  attempts: countSchema,
+  pendingCommits: countSchema,
+  commitAsked: z.boolean(),
+  /** The tip a merge Vataha started in the part's worktree is merging. */
+  merging: z.string().nullable(),
+  approvedMerges: z.array(z.string()),
+  nextPromptLines: z.array(z.string()),
+  contractSeenAt: timestampSchema.nullable(),
+});
+export type PartRecord = z.infer<typeof partRecordSchema>;
+
+export interface PartRow {
+  task_id: string;
+  depends_on: string;
+  landed_sha: string | null;
+  last_synced_tip: string | null;
+  check_outputs: string;
+  excluded: number;
+  attempts: number;
+  pending_commits: number;
+  commit_asked: number;
+  merging: string | null;
+  approved_merges: string;
+  next_prompt_lines: string;
+  contract_seen_at: number | null;
+}
+
+export function partRecordFromRow(row: PartRow): PartRecord {
+  return parse(
+    partRecordSchema,
+    {
+      taskId: row.task_id,
+      dependsOn: json(row.depends_on, "assembly_parts", row.task_id),
+      landedSha: row.landed_sha,
+      lastSyncedTip: row.last_synced_tip,
+      checkOutputs: json(row.check_outputs, "assembly_parts", row.task_id),
+      excluded: bool(row.excluded),
+      attempts: row.attempts,
+      pendingCommits: row.pending_commits,
+      commitAsked: bool(row.commit_asked),
+      merging: row.merging,
+      approvedMerges: json(row.approved_merges, "assembly_parts", row.task_id),
+      nextPromptLines: json(row.next_prompt_lines, "assembly_parts", row.task_id),
+      contractSeenAt: row.contract_seen_at,
+    },
+    "assembly_parts",
+    row.task_id,
+  );
+}
+
+export function partRecordToRow(p: PartRecord): PartRow {
+  return {
+    task_id: p.taskId,
+    depends_on: JSON.stringify(p.dependsOn),
+    landed_sha: p.landedSha,
+    last_synced_tip: p.lastSyncedTip,
+    check_outputs: JSON.stringify(p.checkOutputs),
+    excluded: bit(p.excluded),
+    attempts: p.attempts,
+    pending_commits: p.pendingCommits,
+    commit_asked: bit(p.commitAsked),
+    merging: p.merging,
+    approved_merges: JSON.stringify(p.approvedMerges),
+    next_prompt_lines: JSON.stringify(p.nextPromptLines),
+    contract_seen_at: p.contractSeenAt,
+  };
+}
+
+/** The parts of an assembly in creation order, archived ones included. */
+export function listPartRecords(db: Db, assemblyId: string): PartRecord[] {
+  return db
+    .query<PartRow, [string]>(
+      `SELECT p.* FROM assembly_parts p JOIN tasks t ON t.id = p.task_id
+       WHERE t.parent_task_id = ?1 ORDER BY t.created_at, t.rowid`,
+    )
+    .all(assemblyId)
+    .map(partRecordFromRow);
+}
+
+export interface LandingRow {
+  revision: number;
+  dropped_lines_truncated: number;
+  dropped_lines_omitted: number;
+  id: number;
+  assembly_id: string;
+  kind: string;
+  part_id: string | null;
+  part_title: string;
+  status: string;
+  refusal_reason: string | null;
+  counted: number;
+  tip_before: string | null;
+  tip_after: string | null;
+  part_head: string | null;
+  files: string;
+  conflict_files: string;
+  dropped_lines: string;
+  check_tail: string | null;
+  detail: string | null;
+  created_at: number;
+  started_at: number | null;
+  ended_at: number | null;
+}
+
+export function landingFromRow(row: LandingRow): Landing {
+  return parse(
+    landingSchema,
+    {
+      id: row.id,
+      revision: row.revision,
+      droppedLinesTruncated: bool(row.dropped_lines_truncated),
+      droppedLinesOmitted: row.dropped_lines_omitted,
+      assemblyId: row.assembly_id,
+      kind: row.kind,
+      partId: row.part_id,
+      partTitle: row.part_title,
+      status: row.status,
+      refusalReason: row.refusal_reason,
+      counted: bool(row.counted),
+      tipBefore: row.tip_before,
+      tipAfter: row.tip_after,
+      partHead: row.part_head,
+      files: json(row.files, "landings", row.id),
+      conflictFiles: json(row.conflict_files, "landings", row.id),
+      droppedLines: json(row.dropped_lines, "landings", row.id),
+      checkTail: row.check_tail,
+      detail: row.detail,
+      createdAt: row.created_at,
+      startedAt: row.started_at,
+      endedAt: row.ended_at,
+    },
+    "landings",
+    row.id,
+  );
+}
+
+/** Without `id`: the database assigns it. */
+export function landingToRow(l: Omit<Landing, "id">): Omit<LandingRow, "id"> {
+  return {
+    assembly_id: l.assemblyId,
+    revision: l.revision,
+    dropped_lines_truncated: bit(l.droppedLinesTruncated),
+    dropped_lines_omitted: l.droppedLinesOmitted,
+    kind: l.kind,
+    part_id: l.partId,
+    part_title: l.partTitle,
+    status: l.status,
+    refusal_reason: l.refusalReason,
+    counted: bit(l.counted),
+    tip_before: l.tipBefore,
+    tip_after: l.tipAfter,
+    part_head: l.partHead,
+    files: JSON.stringify(l.files),
+    conflict_files: JSON.stringify(l.conflictFiles),
+    dropped_lines: JSON.stringify(l.droppedLines),
+    check_tail: l.checkTail,
+    detail: l.detail,
+    created_at: l.createdAt,
+    started_at: l.startedAt,
+    ended_at: l.endedAt,
+  };
+}
+
+/** One page of an assembly's landing log, newest first; `before` is a landing id. */
+export function pageLandings(
+  db: Db,
+  assemblyId: string,
+  page: { before?: number; limit: number },
+): { landings: Landing[]; hasMore: boolean } {
+  const rows = db
+    .query<LandingRow, [string, number, number]>(
+      "SELECT * FROM landings WHERE assembly_id = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
+    )
+    .all(assemblyId, page.before ?? Number.MAX_SAFE_INTEGER, page.limit + 1);
+  return {
+    landings: rows.slice(0, page.limit).map(landingFromRow),
+    hasMore: rows.length > page.limit,
+  };
+}
+
+/** The newest landing of each part of an assembly, by part id. */
+export function lastLandingByPart(db: Db, assemblyId: string): Map<string, Landing> {
+  const rows = db
+    .query<LandingRow, [string]>(
+      `SELECT l.* FROM landings l
+       WHERE l.assembly_id = ?1 AND l.part_id IS NOT NULL
+         AND l.id = (SELECT MAX(id) FROM landings WHERE part_id = l.part_id)`,
+    )
+    .all(assemblyId);
+  const byPart = new Map<string, Landing>();
+  for (const row of rows) if (row.part_id !== null) byPart.set(row.part_id, landingFromRow(row));
+  return byPart;
+}
+
+export interface OverlapRow {
+  assembly_id: string;
+  part_a: string;
+  part_b: string;
+  path: string;
+  created_at: number;
+}
+
+export function listOverlaps(db: Db, assemblyId: string): PartOverlap[] {
+  return db
+    .query<OverlapRow, [string]>(
+      "SELECT * FROM assembly_overlaps WHERE assembly_id = ?1 ORDER BY created_at, path",
+    )
+    .all(assemblyId)
+    .map((row) =>
+      parse(
+        partOverlapSchema,
+        { partA: row.part_a, partB: row.part_b, path: row.path, at: row.created_at },
+        "assembly_overlaps",
+        `${row.part_a}+${row.part_b}:${row.path}`,
+      ),
+    );
 }

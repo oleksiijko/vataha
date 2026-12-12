@@ -1,6 +1,6 @@
 import type { PullRequest, Task } from "@shared/contracts";
 import { ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
@@ -50,8 +50,10 @@ export function GitSection({
   task,
   actions,
   onOpenPullRequest,
+  changesFingerprint,
 }: {
   task: Task;
+  changesFingerprint?: string;
   actions: TaskActions;
   /** Opens the page's pull request dialog; `from` gets focus back while it is there. */
   onOpenPullRequest: (from: HTMLElement) => void;
@@ -66,6 +68,7 @@ export function GitSection({
   const [outcome, setOutcome] = useState("");
   // Whether a read came back: then no git state means no branch, not "not read yet".
   const [read, setRead] = useState(false);
+  const lastAutomaticRead = useRef<string | null>(null);
 
   const run = async (kind: "commit" | "push" | "refresh", call: () => Promise<Task>) => {
     if (busy) return;
@@ -106,6 +109,16 @@ export function GitSection({
       setOutcome("Git read again.");
     }
   };
+
+  // Read on entry or changed files, deferring through an active write/read. Task frames
+  // from the refresh itself must not trigger another refresh.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh uses the current task; only a new fingerprint requests a read
+  useEffect(() => {
+    const key = JSON.stringify([task.id, changesFingerprint]);
+    if (busy || lastAutomaticRead.current === key) return;
+    lastAutomaticRead.current = key;
+    void refresh();
+  }, [task.id, changesFingerprint, busy]);
 
   const line = gitStatusLine(task);
   const git = task.git;
@@ -152,6 +165,17 @@ export function GitSection({
             <RefreshCwIcon className={cn(busy === "refresh" && "motion-safe:animate-spin")} />
           </IconButton>
         </div>
+        <p className="text-meta text-muted-foreground break-words" data-testid="git-counts">
+          <span className="font-mono">{task.branch}</span>
+          {git && (
+            <>
+              {" "}
+              · {git.ahead ?? "…"} ahead{!git.pushed ? " of base" : ""} · {git.behind} behind ·{" "}
+              {git.untracked === undefined ? "…" : git.uncommitted - git.untracked} uncommitted ·{" "}
+              {git.untracked ?? "…"} untracked
+            </>
+          )}
+        </p>
         <p
           data-testid="git-status"
           className={cn(

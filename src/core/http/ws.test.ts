@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { type ServerFrame, serverFrameSchema, WS_UNAUTHORIZED } from "@shared/contracts";
+import { rmSync } from "node:fs";
+import {
+  agentSchema,
+  newTaskSchema,
+  type ServerFrame,
+  serverFrameSchema,
+  WS_UNAUTHORIZED,
+} from "@shared/contracts";
 import { newId } from "@shared/ids";
-import { startTestCore, type TestCore } from "../testing";
+import { createProject } from "../tasks/projects";
+import { makeTempDir, startTestCore, type TestCore } from "../testing";
 
 /** A test client that records every frame it receives. */
 class Client {
@@ -81,6 +89,74 @@ describe("WebSocket hub", () => {
     core.bus.emit("project.removed", { projectId });
     expect(await client.next("project.removed")).toEqual({ t: "project.removed", projectId });
     client.close();
+  });
+
+  test("a task watch is acknowledged before events, follows new sessions, and can be removed", async () => {
+    const folder = makeTempDir();
+    const watcher = await authedClient();
+    const other = await authedClient();
+    try {
+      const project = createProject(
+        { db: core.db, bus: core.bus, dataDir: core.config.dataDir },
+        { path: folder },
+      );
+      const response = await core.api("/api/agents", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Watcher", engineId: "fake" }),
+      });
+      const agent = agentSchema.parse(await response.json());
+      const task = await core.services.tasks.create(
+        newTaskSchema.parse({ projectId: project.id, agentId: agent.id, prompt: "Watch me" }),
+      );
+      watcher.send({ t: "watch.task", taskId: task.id, watchId: newId() });
+      expect(await watcher.next("task.watched")).toMatchObject({ taskId: task.id });
+      // Both sessions are created after the watch, as on first start and an Agent takeover.
+      for (const delta of ["first", "replacement"]) {
+        const session = core.services.sessions.create({
+          kind: "task",
+          taskId: task.id,
+          engineId: "fake",
+          cwd: folder,
+          model: null,
+          engineMode: null,
+          autonomy: "ask",
+          role: "crew",
+          preamble: null,
+        });
+        watcher.frames.length = 0;
+        core.bus.emit("item.delta", { sessionId: session.id, itemId: newId(), delta });
+        expect(await watcher.next("task.event")).toMatchObject({
+          taskId: task.id,
+          event: { t: "item.delta", delta },
+        });
+      }
+      expect(other.frames.some((frame) => frame.t === "task.event")).toBe(false);
+      watcher.send({ t: "unwatch.task", taskId: task.id });
+      // Acknowledgement on the same socket proves the preceding unwatch was processed.
+      watcher.send({ t: "watch.task", taskId: newId(), watchId: newId() });
+      await watcher.next("task.watched");
+      const session = core.services.sessions.create({
+        kind: "task",
+        taskId: task.id,
+        engineId: "fake",
+        cwd: folder,
+        model: null,
+        engineMode: null,
+        autonomy: "ask",
+        role: "crew",
+        preamble: null,
+      });
+      watcher.frames.length = 0;
+      core.bus.emit("item.delta", { sessionId: session.id, itemId: newId(), delta: "hidden" });
+      watcher.send({ t: "watch.task", taskId: newId(), watchId: newId() });
+      await watcher.next("task.watched");
+      expect(watcher.frames.some((frame) => frame.t === "task.event")).toBe(false);
+    } finally {
+      watcher.close();
+      other.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   test("a wrong token, or any other first frame, closes the socket", async () => {

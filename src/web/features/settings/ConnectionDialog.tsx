@@ -5,6 +5,7 @@ import { useEngines } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { sortErrors } from "@/lib/form-errors";
 import { Button } from "@/ui/button";
+import { ConfirmDialog } from "@/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -63,9 +64,12 @@ export function ConnectionDialog({
 }: ConnectionDialogProps) {
   const editing = connection !== null;
   const audience = connectionAudience(useEngines().data ?? []);
-  const [form, setForm] = useState<ConnectionForm>(() =>
+  const [base] = useState<ConnectionForm>(() =>
     connection ? formFromConnection(connection) : emptyConnectionForm(),
   );
+  const [form, setForm] = useState(base);
+  const [discarding, setDiscarding] = useState(false);
+  const dirty = JSON.stringify(form) !== JSON.stringify(base);
   const [errors, setErrors] = useState<ConnectionErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -77,8 +81,11 @@ export function ConnectionDialog({
 
   const close = (next: boolean) => {
     if (busy) return;
+    if (!next && dirty) {
+      setDiscarding(true);
+      return;
+    }
     if (!next) {
-      setForm(connection ? formFromConnection(connection) : emptyConnectionForm());
       setErrors({});
       setFormError(null);
     }
@@ -285,6 +292,21 @@ export function ConnectionDialog({
           </DialogFooter>
         </form>
       </DialogContent>
+      <ConfirmDialog
+        open={discarding}
+        onOpenChange={setDiscarding}
+        title="Discard connection changes?"
+        confirmLabel="Discard changes"
+        onConfirm={async () => {
+          setForm(base);
+          setErrors({});
+          setFormError(null);
+          setDiscarding(false);
+          onOpenChange(false);
+        }}
+      >
+        <p>Your unsaved connection settings will be lost.</p>
+      </ConfirmDialog>
     </Dialog>
   );
 }

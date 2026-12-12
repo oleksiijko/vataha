@@ -9,9 +9,10 @@ import { Button } from "@/ui/button";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { FailureMessage } from "@/ui/failure";
 import { Hint } from "@/ui/help";
+import { InlineCode } from "@/ui/inline-code";
 import { Input } from "@/ui/input";
 import { Skeleton } from "@/ui/skeleton";
-import { Callout, CommandText, SectionHeader, SettingGroup, SettingRow } from "./parts";
+import { Callout, SectionHeader, SettingGroup, SettingRow } from "./parts";
 import { SETTINGS_SECTIONS } from "./sections";
 
 const SECTION = SETTINGS_SECTIONS[4];
@@ -93,7 +94,11 @@ function SignInRow({ auth }: { auth: GitHubAuth }) {
   return (
     <SettingRow
       label="Sign-in"
-      description={<CommandText text={description} className="text-meta leading-4" />}
+      description={
+        <p className="min-w-0 break-words text-meta leading-4">
+          <InlineCode text={description} copy />
+        </p>
+      }
     >
       <span data-testid="github-source" className="flex items-center gap-1.5 text-ui">
         {auth.source && <CheckIcon aria-hidden className="size-4 text-success" />}

@@ -207,7 +207,12 @@ describe("permission rules and agent settings over HTTP", () => {
     expect(stopped.attention?.detail).toBe("Budget reached: 1,200 of 1,000 tokens used.");
     const refused = await api.refused("POST", `/api/tasks/${task.id}/continue`, undefined, 409);
     expect(refused).toContain("override");
-    await api.refused("POST", `/api/tasks/${task.id}/send`, { text: "go on" }, 409);
+    await api.refused(
+      "POST",
+      `/api/tasks/${task.id}/send`,
+      { text: "go on", expectedRevision: stopped.revision },
+      409,
+    );
     await api.post(`/api/tasks/${task.id}/continue`, { overrideBudget: true }, 202);
     await settled(api, task.id, "review");
     await api.put(`/api/projects/${project.id}/config`, {});
