@@ -2885,7 +2885,8 @@ otherwise an agent's resolution merge could disappear from this decision.
 5. **Check the combined tree.** Use one Vataha-owned detached landing folder at
    `<dataDir>/assembly-landings/<assemblyId>`. Before each check, including the
    retry, reset it to the candidate and remove all untracked files, including ignored
-   output and nested repositories, also inside submodules. Copy approved files
+   output and nested repositories, also inside submodules. One batched index read
+   skips the shell-based submodule traversal only when there are no gitlinks. Copy approved files
    and rerun approved setup on every attempt. Check filesystem types against
    tree modes (regular, executable, symlink, gitlink) before hashing. When
    `core.fileMode=false`, compare index modes with the candidate tree instead of
@@ -3144,7 +3145,9 @@ recovery preserves the journal rather than inventing fresh user consent.
 - `sessions/session-manager.ts:runTurn` expands references immediately before
   engine dispatch for task sessions only. Existing regular files and directories
   must resolve inside the real session folder; directories retain a separator and
-  whitespace paths are quoted. Unresolved tokens stay verbatim. Stored task prompts,
+  whitespace paths use literal double quotes (Windows backslashes are never JSON-escaped).
+  `formatResolvedReference` refuses a resolved path containing `"`, including one
+  inherited from the session root. Such tokens and unresolved tokens stay verbatim. Stored task prompts,
   saved messages, queue entries and transcript text retain their original tokens.
   Ignored files may resolve even though the picker does not list them. Crew composes
   the launch instructions and skills before expansion; Assembly journals the final

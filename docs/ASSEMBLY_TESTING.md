@@ -294,7 +294,16 @@ a non-repository folder. `changedNames` puts its options before the revision and
 The five 5-second timeouts reached later landings, check retries, setup or local
 finish, without merge-driver failures. Windows single-landing tests in the log
 take roughly 2–3 seconds, and the existing multi-retry test takes 14 seconds.
-Only t1b, t2, t8, repeated landing setup and ignored JavaScript now allow 30 seconds
-on Windows; other platforms retain 5 seconds. Submodule cleanup, setup and raw
-verification still run on every attempt. Windows execution awaits CI; these
-inputs and the ordinary assembly path are exercised locally.
+The real-git assembly test files now share `testing.ts:assemblyTestTimeout`:
+30 seconds on Windows, retaining the existing defaults on macOS/Linux (including
+15 seconds for the counted-failures scenario). Per-test Windows numbers are removed.
+Landing preparation uses one batched index read to skip Git's shell-based submodule
+traversal when there are no gitlinks. A gitlink with missing `.gitmodules` still refuses;
+submodule cleanup remains covered by a stale-output assertion in t8. Setup and raw
+verification still run on every attempt.
+
+Windows crash sweeps discover the full path, then test its first, last and every
+fourth persisted checkpoint. macOS/Linux still test every checkpoint. Test names
+and logs identify sampled coverage and report recovered/total checkpoints.
+Windows execution awaits CI; simulated Windows reference paths and the ordinary
+assembly path are exercised locally.

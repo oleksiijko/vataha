@@ -25,6 +25,11 @@ import { createAssemblyService } from "./service";
 
 export const cleanups: Array<() => Promise<void>> = [];
 
+/** Real-git landings spawn many processes; Windows CI needs more than Bun's default. */
+export function assemblyTestTimeout(timeoutMs = 5_000): number {
+  return process.platform === "win32" ? Math.max(timeoutMs, 30_000) : timeoutMs;
+}
+
 export async function harness(
   checkCommand: string | null = null,
   copyFiles: string[] = [],

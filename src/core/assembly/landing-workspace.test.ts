@@ -1,11 +1,13 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { defaultSettings } from "../config/project-file";
 import { gitOk, headOf } from "../workspaces/git";
-import { bunLine, commitAll, writeFiles } from "../workspaces/test-repo";
+import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
 import { landingWorkspaces, verifyCandidateBytes } from "./landing-workspace";
-import { cleanups, harness } from "./testing";
+import { assemblyTestTimeout, cleanups, harness } from "./testing";
+
+setDefaultTimeout(assemblyTestTimeout());
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -94,26 +96,45 @@ test("every preparation removes ignored outputs and nested repositories before a
   expect(existsSync(join(root, "node_modules/ready"))).toBe(true);
 });
 
-// Multiple real-git landings/check retries exceed five seconds on Windows CI.
-test(
-  "ignored JavaScript from an earlier check cannot mask broken tracked JSON",
-  async () => {
-    const h = await harness(
-      bunLine(
-        "const fs=require('fs'); const value=require(process.cwd()+'/payload'); if(value !== 'SAFE') process.exit(1); fs.writeFileSync('payload.js', 'module.exports = '+JSON.stringify(value))",
-      ),
-    );
-    const p = await h.part("Output shadow");
-    writeFiles(p.worktreePath, { ".gitignore": "payload.js\n", "payload.json": '"SAFE"\n' });
-    await commitAll(p.worktreePath, "Safe input");
-    await h.land(p.id);
-    expect(h.log()[0]?.status).toBe("landed");
-    const before = h.service.get(h.card.id).verifiedTip;
-    writeFiles(p.worktreePath, { "payload.json": '"BROKEN"\n' });
-    await commitAll(p.worktreePath, "Broken input");
-    await h.land(p.id);
-    expect(h.service.get(h.card.id).verifiedTip).toBe(before);
-    expect(h.log()[0]?.status).toBe("checks_failed");
-  },
-  process.platform === "win32" ? 30_000 : 5_000,
-);
+test("a gitlink without submodule metadata cannot bypass landing cleanup", async () => {
+  const h = await harness();
+  const library = await makeRepo({ "version.txt": "one\n" });
+  cleanups.push(async () => rmSync(library, { recursive: true, force: true }));
+  await gitOk(library, ["worktree", "add", "--detach", join(h.repo, "lib"), "HEAD"]);
+  const candidate = await commitAll(h.repo, "Gitlink without .gitmodules");
+  const root = join(h.dataDir, "assembly-landings", h.card.id);
+  await gitOk(h.repo, ["worktree", "add", "--detach", root, candidate]);
+  await gitOk(library, ["worktree", "add", "--detach", join(root, "lib"), "HEAD"]);
+  writeFiles(join(root, "lib"), { "stale-output.txt": "old check output\n" });
+  const workspaces = landingWorkspaces(h.dataDir, join(h.dataDir, "no-hooks"));
+  await expect(
+    workspaces.prepare({
+      assemblyId: h.card.id,
+      repo: h.repo,
+      project: h.repo,
+      prefix: "",
+      candidate,
+      settings: defaultSettings(h.project),
+      signal: new AbortController().signal,
+    }),
+  ).rejects.toThrow(".gitmodules");
+});
+
+test("ignored JavaScript from an earlier check cannot mask broken tracked JSON", async () => {
+  const h = await harness(
+    bunLine(
+      "const fs=require('fs'); const value=require(process.cwd()+'/payload'); if(value !== 'SAFE') process.exit(1); fs.writeFileSync('payload.js', 'module.exports = '+JSON.stringify(value))",
+    ),
+  );
+  const p = await h.part("Output shadow");
+  writeFiles(p.worktreePath, { ".gitignore": "payload.js\n", "payload.json": '"SAFE"\n' });
+  await commitAll(p.worktreePath, "Safe input");
+  await h.land(p.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  const before = h.service.get(h.card.id).verifiedTip;
+  writeFiles(p.worktreePath, { "payload.json": '"BROKEN"\n' });
+  await commitAll(p.worktreePath, "Broken input");
+  await h.land(p.id);
+  expect(h.service.get(h.card.id).verifiedTip).toBe(before);
+  expect(h.log()[0]?.status).toBe("checks_failed");
+});

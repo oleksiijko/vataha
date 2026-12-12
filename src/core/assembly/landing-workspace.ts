@@ -139,12 +139,18 @@ export function landingWorkspaces(dataDir: string, noHooks: string) {
       await retryTransient(() => gitOk(root, ["clean", "-ffdx"], {}, signal));
       await updateSubmodules(root);
       // Submodule worktrees are tracked gitlinks, so the parent clean does not enter them.
-      await gitOk(
-        root,
-        ["submodule", "foreach", "--recursive", "git", "clean", "-ffdx"],
-        {},
-        signal,
-      );
+      // Inspect the index: a gitlink with missing .gitmodules must still fail cleanup.
+      const hasSubmodules = (await gitOk(root, ["ls-files", "--stage", "-z"], {}, signal))
+        .split("\0")
+        .some((entry) => entry.startsWith("160000 "));
+      if (hasSubmodules) {
+        await gitOk(
+          root,
+          ["submodule", "foreach", "--recursive", "git", "clean", "-ffdx"],
+          {},
+          signal,
+        );
+      }
       await verifyCandidateBytes(root, candidate);
       const cwd = join(root, prefix);
       copyMatchingFiles(project, cwd, settings.copyFiles);

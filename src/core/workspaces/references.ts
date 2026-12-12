@@ -10,6 +10,12 @@ import { HttpError } from "../http/server";
 import { isInside } from "../platform/paths";
 import { gitOk, repoOf } from "./git";
 
+/** Agent prompts contain literal paths, not JSON strings or shell arguments. */
+export function formatResolvedReference(absolute: string): string | null {
+  if (absolute.includes('"')) return null;
+  return /\s/.test(absolute) ? `"${absolute}"` : absolute;
+}
+
 /** Existence and containment are checked again at dispatch, never trusted from the picker. */
 export function resolveReference(
   cwd: string,
@@ -24,7 +30,7 @@ export function resolveReference(
     const stat = statSync(resolved);
     if (directory ? !stat.isDirectory() : !stat.isFile() && !stat.isDirectory()) return null;
     const absolute = stat.isDirectory() ? resolved + sep : resolved;
-    return /\s/.test(absolute) ? JSON.stringify(absolute) : absolute;
+    return formatResolvedReference(absolute);
   } catch (error) {
     if (error instanceof Error && "code" in error) return null;
     throw error;

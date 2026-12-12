@@ -1,5 +1,41 @@
 # Hardening measurements
 
+## Release CI repairs — 2026-12-11
+
+- Reference expansion used JSON string encoding for whitespace paths, doubling
+  Windows backslashes. Resolved paths now use literal double quotes and refuse
+  embedded quotes, including quotes inherited from a POSIX session root. Drive,
+  UNC, directory and quoted-root regressions failed before the correction.
+- The older-Claude setup test parsed a streamed agent-message prefix, not a
+  partially written file. Its existing wait now requires a completed turn before
+  parsing the same snapshot's message; no retries or fixture delays were added.
+- Landing preparation ran Git's shell-based submodule traversal even without
+  gitlinks. A batched index read now skips that empty traversal. Git tracing of
+  the raw-CRLF/binary regression fell from 141 to 119 Git processes. A real-git
+  regression preserves refusal for a gitlink without `.gitmodules`, and t8 still
+  proves submodule output cleanup. Assembly test timeouts share a 30-second
+  Windows default; macOS/Linux retain their existing budgets.
+- Windows crash sweeps now select the first, last and every fourth persisted
+  checkpoint after discovering the full path. macOS/Linux keep exhaustive coverage.
+
+Verification on macOS, with temporary data and fake-engine fixtures:
+
+- `bun run check` ran once: 1485 passed, 1 skipped, 0 failed across 113 files
+  (396.54 seconds), including all 140 crash checkpoints. The missing-`.gitmodules`
+  regression was added during that run; final standalone typecheck/lint and the
+  three targeted runs below cover the final implementation.
+- All 24 selected regressions passed three times (50.72, 50.52 and 50.67 seconds).
+  Each run includes every reported failing test, all reference/landing-workspace
+  tests, prior Windows timeout cases and the complete 20-checkpoint ignored-output
+  sweep. No test retries were used.
+- `bun run build` passed, with chunk-size and `use no memo` bundler warnings.
+  Logs are `/tmp/vataha-release-ci-check.log`, `-affected-{1,2,3}.log`,
+  `-typecheck.log`, `-lint.log` and `-build.log` with the same prefix.
+- Native Windows execution awaits CI. The supplied Ubuntu/e2e result was green;
+  e2e was not rerun and no screenshots were needed for these core/test changes.
+  Local simplifier, humanizer and ponytail reviews were completed. An independent
+  engine review was not run because this task permits only fake engines.
+
 ## Initial application optimization
 
 Measured on macOS with the installed Playwright Chromium, production UI, 4× CDP CPU

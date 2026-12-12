@@ -10,7 +10,12 @@ import {
 } from "@shared/at-refs";
 import { makeTempDir } from "../testing";
 import { gitOk } from "./git";
-import { expandReferences, listReferenceFiles, resolveReference } from "./references";
+import {
+  expandReferences,
+  formatResolvedReference,
+  listReferenceFiles,
+  resolveReference,
+} from "./references";
 import { makeRepo } from "./test-repo";
 
 const dirs: string[] = [];
@@ -75,6 +80,38 @@ test("only existing contained paths expand, directories retain their marker, raw
   expect(resolveReference(root, "escape/secret")).toBeNull();
   expect(expandReferences(root, "@escape/secret")).toBe("@escape/secret");
 });
+
+test("resolved Windows paths use literal quotes without escaping backslashes", () => {
+  for (const absolute of [
+    "C:\\Users\\Builder\\my folder\\a.ts",
+    "C:\\Users\\Builder\\my folder\\",
+    "\\\\server\\shared folder\\a.ts",
+  ]) {
+    expect(formatResolvedReference(absolute)).toBe(`"${absolute}"`);
+    expect(expandAtTokens('Read @"my folder/a.ts".', () => formatResolvedReference(absolute))).toBe(
+      `Read "${absolute}".`,
+    );
+  }
+  expect(formatResolvedReference("C:\\repo\\a.ts")).toBe("C:\\repo\\a.ts");
+});
+
+test("resolved POSIX paths containing a quote leave the original token intact", () => {
+  for (const absolute of ['/repo/with"quote/a.ts', '/repo/with "quote/a.ts']) {
+    expect(formatResolvedReference(absolute)).toBeNull();
+    const text = 'Read @"my folder/a.ts", then @a.ts.';
+    expect(expandAtTokens(text, () => formatResolvedReference(absolute))).toBe(text);
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "a quote in the real session root refuses expansion",
+  () => {
+    const root = join(temp(), 'with "quote');
+    mkdirSync(root);
+    writeFileSync(join(root, "a.ts"), "hello");
+    expect(expandReferences(root, "Read @a.ts.")).toBe("Read @a.ts.");
+  },
+);
 
 test("the base listing stays pinned and the live listing includes new files but no deletions or escapes", async () => {
   const root = await makeRepo({ "src/a.ts": "a", "deleted.ts": "gone", ".gitignore": "ignored\n" });

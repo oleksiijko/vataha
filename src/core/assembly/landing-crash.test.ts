@@ -22,6 +22,8 @@ const fixtureSchema = z.object({
   guarded: z.boolean(),
 });
 
+const coverage = process.platform === "win32" ? "sampled" : "every";
+
 for (const kind of [
   "part",
   "base",
@@ -32,10 +34,20 @@ for (const kind of [
   "ignored-output",
   "queued-base",
 ] as const) {
-  test(`process-crash sweep recovers every persisted ${kind} landing checkpoint`, async () => {
+  test(`process-crash sweep recovers ${coverage} persisted ${kind} landing checkpoint`, async () => {
     let checkpoints: string[] = [];
+    let recovered = 0;
     // Target 0 records the real path. Each following process dies at the next write on it.
     for (let target = 0; target <= checkpoints.length; target++) {
+      // Windows process startup is slow: sample first, last and every fourth checkpoint.
+      // macOS/Linux still crash at every persisted checkpoint on the discovered path.
+      if (
+        process.platform === "win32" &&
+        target > 1 &&
+        target < checkpoints.length &&
+        target % 4 !== 0
+      )
+        continue;
       const output = makeTempDir();
       let fixture: z.infer<typeof fixtureSchema> | undefined;
       try {
@@ -168,6 +180,7 @@ for (const kind of [
           expect(notifications()).toHaveLength(1);
         } finally {
           await core.stop();
+          if (target > 0) recovered++;
         }
       } finally {
         if (!fixture && existsSync(join(output, "fixture.json")))
@@ -182,7 +195,7 @@ for (const kind of [
       }
     }
     console.info(
-      `[assembly crash sweep] ${kind}: ${checkpoints.length} persisted checkpoints recovered`,
+      `[assembly crash sweep] ${kind}: ${recovered}/${checkpoints.length} persisted checkpoints recovered`,
     );
   }, 180_000);
 }

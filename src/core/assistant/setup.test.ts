@@ -1417,9 +1417,10 @@ describe("without flows or engines", () => {
       const call = clientOf(core);
       await call("POST", "/api/setup/send", { text: "echo-session" });
       const echoed = await eventually(async () => {
-        const found = (await call<SetupView>("GET", "/api/setup")).items.find(
-          (i) => i.kind === "agent_message" && i.text.startsWith("{"),
-        );
+        const view = await call<SetupView>("GET", "/api/setup");
+        // echo-session streams JSON in chunks; only a completed turn owns a full record.
+        if (view.turn?.status !== "completed") return undefined;
+        const found = view.items.find((i) => i.kind === "agent_message" && i.text.startsWith("{"));
         return found?.kind === "agent_message" ? found.text : undefined;
       });
       expect((JSON.parse(echoed) as { toolsOff: boolean }).toolsOff).toBe(true);

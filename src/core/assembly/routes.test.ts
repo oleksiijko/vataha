@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProjectConfigView } from "@shared/config";
@@ -14,6 +14,9 @@ import { gitOk, headOf } from "../workspaces/git";
 import { bunLine, commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
 import { currentBranch, landingCommit, treeOf } from "./git";
 import { assemblyStore } from "./store";
+import { assemblyTestTimeout } from "./testing";
+
+setDefaultTimeout(assemblyTestTimeout());
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {

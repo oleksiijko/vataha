@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Assembly, Landing } from "@shared/contracts";
@@ -11,38 +11,33 @@ import * as assemblyGit from "./git";
 import { abortMerge, detachAt, landingCommit, mergingCommit, treeOf } from "./git";
 import { assemblyStore } from "./store";
 
-import { cleanups, harness } from "./testing";
+import { assemblyTestTimeout, cleanups, harness } from "./testing";
+
+setDefaultTimeout(assemblyTestTimeout());
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-// Multiple real-git landings/check retries exceed five seconds on Windows CI.
-test(
-  "a failed combined check leaves the branch and the part intact, and re-landing keeps its work (t1b)",
-  async () => {
-    const h = await harness(
-      bunLine("if (!require('fs').existsSync('.gitignore')) process.exit(1)"),
-    );
-    const p = await h.part("API");
-    writeFiles(p.worktreePath, { "new.ts": "export const added = true;\n" });
-    const original = await commitAll(p.worktreePath, "Add API");
-    await h.land(p.id);
-    expect(h.log()[0]?.status).toBe("checks_failed");
-    expect(await headOf(h.repo)).toBe(h.card.baseSha);
-    expect(await headOf(p.worktreePath)).toBe(original);
-    h.sessions.finish(p.sessionId, "cancelled");
-    writeFiles(p.worktreePath, { ".gitignore": "coverage/\n" });
-    await commitAll(p.worktreePath, "Fix checks");
-    await h.land(p.id);
-    expect(h.log()[0]?.status).toBe("landed");
-    expect(await gitOk(h.repo, ["show", `${h.card.branch}:new.ts`])).toContain("added");
-    expect(await gitOk(h.card.worktreePath ?? "", ["rev-parse", "HEAD"])).toBe(
-      await gitOk(h.repo, ["rev-parse", h.card.branch ?? ""]),
-    );
-  },
-  process.platform === "win32" ? 30_000 : 5_000,
-);
+test("a failed combined check leaves the branch and the part intact, and re-landing keeps its work (t1b)", async () => {
+  const h = await harness(bunLine("if (!require('fs').existsSync('.gitignore')) process.exit(1)"));
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "new.ts": "export const added = true;\n" });
+  const original = await commitAll(p.worktreePath, "Add API");
+  await h.land(p.id);
+  expect(h.log()[0]?.status).toBe("checks_failed");
+  expect(await headOf(h.repo)).toBe(h.card.baseSha);
+  expect(await headOf(p.worktreePath)).toBe(original);
+  h.sessions.finish(p.sessionId, "cancelled");
+  writeFiles(p.worktreePath, { ".gitignore": "coverage/\n" });
+  await commitAll(p.worktreePath, "Fix checks");
+  await h.land(p.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  expect(await gitOk(h.repo, ["show", `${h.card.branch}:new.ts`])).toContain("added");
+  expect(await gitOk(h.card.worktreePath ?? "", ["rev-parse", "HEAD"])).toBe(
+    await gitOk(h.repo, ["rev-parse", h.card.branch ?? ""]),
+  );
+});
 
 function controlledCheck(h: Awaited<ReturnType<typeof harness>>, flag = "pass") {
   const script = join(h.dataDir, "check.cjs");
@@ -150,47 +145,42 @@ for (const scope of ["part", "repository"] as const) {
   });
 }
 
-// Multiple real-git landings/check retries exceed five seconds on Windows CI.
-test(
-  "landing setup runs after every clean attempt and follows changed inputs",
-  async () => {
-    const h = await harness();
-    const p = await h.part("Dependencies");
-    const control = controlledCheck(h, "fail");
-    const setup = join(h.dataDir, "landing-setup.cjs");
-    const count = join(h.dataDir, "setup-count");
-    writeFileSync(count, "0");
-    writeFileSync(
-      setup,
-      `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(count)}, String(Number(fs.readFileSync(${JSON.stringify(count)}, 'utf8')) + 1)); fs.mkdirSync('node_modules', {recursive: true}); fs.writeFileSync('node_modules/installed', fs.readFileSync('dependencies.txt'));`,
-    );
-    h.db
-      .query("UPDATE projects SET setup_command=?1 WHERE id=?2")
-      .run(`"${process.execPath}" "${setup}"`, h.project.id);
-    writeFiles(p.worktreePath, { ".gitignore": "node_modules/\n", "dependencies.txt": "one\n" });
-    await commitAll(p.worktreePath, "Dependency inputs");
-    await h.land(p.id);
-    const folder = join(h.dataDir, "assembly-landings", h.card.id);
-    expect(readFileSync(count, "utf8")).toBe("2");
-    expect(existsSync(join(p.worktreePath, "node_modules"))).toBe(false);
-    expect(readFileSync(join(folder, "node_modules/installed"), "utf8")).toBe("one\n");
-    h.sessions.finish(p.sessionId, "cancelled");
-    rmSync(join(folder, "node_modules"), { recursive: true });
-    await h.land(p.id);
-    expect(readFileSync(count, "utf8")).toBe("4");
-    writeFiles(p.worktreePath, { "dependencies.txt": "two\n" });
-    await commitAll(p.worktreePath, "Changed inputs");
-    control.set("pass");
-    await h.land(p.id);
-    expect(h.log()[0]?.status).toBe("landed");
-    expect(readFileSync(count, "utf8")).toBe("5");
-    expect(readFileSync(join(folder, "node_modules/installed"), "utf8")).toBe("two\n");
-    await h.tasks.remove(h.card.id, { force: true });
-    await h.service.idle();
-    expect(existsSync(folder)).toBe(false);
-  },
-  process.platform === "win32" ? 30_000 : 5_000,
-);
+test("landing setup runs after every clean attempt and follows changed inputs", async () => {
+  const h = await harness();
+  const p = await h.part("Dependencies");
+  const control = controlledCheck(h, "fail");
+  const setup = join(h.dataDir, "landing-setup.cjs");
+  const count = join(h.dataDir, "setup-count");
+  writeFileSync(count, "0");
+  writeFileSync(
+    setup,
+    `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(count)}, String(Number(fs.readFileSync(${JSON.stringify(count)}, 'utf8')) + 1)); fs.mkdirSync('node_modules', {recursive: true}); fs.writeFileSync('node_modules/installed', fs.readFileSync('dependencies.txt'));`,
+  );
+  h.db
+    .query("UPDATE projects SET setup_command=?1 WHERE id=?2")
+    .run(`"${process.execPath}" "${setup}"`, h.project.id);
+  writeFiles(p.worktreePath, { ".gitignore": "node_modules/\n", "dependencies.txt": "one\n" });
+  await commitAll(p.worktreePath, "Dependency inputs");
+  await h.land(p.id);
+  const folder = join(h.dataDir, "assembly-landings", h.card.id);
+  expect(readFileSync(count, "utf8")).toBe("2");
+  expect(existsSync(join(p.worktreePath, "node_modules"))).toBe(false);
+  expect(readFileSync(join(folder, "node_modules/installed"), "utf8")).toBe("one\n");
+  h.sessions.finish(p.sessionId, "cancelled");
+  rmSync(join(folder, "node_modules"), { recursive: true });
+  await h.land(p.id);
+  expect(readFileSync(count, "utf8")).toBe("4");
+  writeFiles(p.worktreePath, { "dependencies.txt": "two\n" });
+  await commitAll(p.worktreePath, "Changed inputs");
+  control.set("pass");
+  await h.land(p.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  expect(readFileSync(count, "utf8")).toBe("5");
+  expect(readFileSync(join(folder, "node_modules/installed"), "utf8")).toBe("two\n");
+  await h.tasks.remove(h.card.id, { force: true });
+  await h.service.idle();
+  expect(existsSync(folder)).toBe(false);
+});
 
 test("the landing folder checks raw CRLF and binary bytes, and refuses a check that edits tracked content", async () => {
   const h = await harness(
@@ -297,42 +287,37 @@ test("Done reads current git state, and local finish refuses each unsafe checkou
   expect(await headOf(h.repo)).toBe(h.service.get(h.card.id).verifiedTip);
 });
 
-// Multiple real-git landings/check retries exceed five seconds on Windows CI.
-test(
-  "a failed base update keeps the coworker's commit, then a passing retry can finish (t2)",
-  async () => {
-    const h = await harness();
-    const p = await h.part("API");
-    writeFiles(p.worktreePath, { "feature.ts": "feature\n" });
-    await commitAll(p.worktreePath, "Feature");
-    await h.land(p.id);
-    const tip = h.service.get(h.card.id).verifiedTip;
-    writeFiles(h.repo, { "coworker.ts": "coworker\n" });
-    const coworker = await commitAll(h.repo, "Coworker");
-    expect((await h.service.finishPreview(h.card.id)).merge.blocked).toContain("Update from base");
-    const control = controlledCheck(h, "fail");
-    await h.service.updateBase(h.card.id, {
-      expectedRevision: h.service.get(h.card.id).revision,
-      expectedTip: h.service.get(h.card.id).verifiedTip,
-    });
-    await h.service.idle();
-    expect(h.log()[0]?.status).toBe("checks_failed");
-    expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
-    expect(await headOf(h.repo)).toBe(coworker);
-    control.set("pass");
-    await h.service.updateBase(h.card.id, {
-      expectedRevision: h.service.get(h.card.id).revision,
-      expectedTip: h.service.get(h.card.id).verifiedTip,
-    });
-    await h.service.idle();
-    await h.service.finish(h.card.id, {
-      way: "merge",
-      expectedTip: h.service.get(h.card.id).verifiedTip,
-    });
-    expect(readFileSync(join(h.repo, "coworker.ts"), "utf8")).toBe("coworker\n");
-  },
-  process.platform === "win32" ? 30_000 : 5_000,
-);
+test("a failed base update keeps the coworker's commit, then a passing retry can finish (t2)", async () => {
+  const h = await harness();
+  const p = await h.part("API");
+  writeFiles(p.worktreePath, { "feature.ts": "feature\n" });
+  await commitAll(p.worktreePath, "Feature");
+  await h.land(p.id);
+  const tip = h.service.get(h.card.id).verifiedTip;
+  writeFiles(h.repo, { "coworker.ts": "coworker\n" });
+  const coworker = await commitAll(h.repo, "Coworker");
+  expect((await h.service.finishPreview(h.card.id)).merge.blocked).toContain("Update from base");
+  const control = controlledCheck(h, "fail");
+  await h.service.updateBase(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    expectedTip: h.service.get(h.card.id).verifiedTip,
+  });
+  await h.service.idle();
+  expect(h.log()[0]?.status).toBe("checks_failed");
+  expect(h.service.get(h.card.id).verifiedTip).toBe(tip);
+  expect(await headOf(h.repo)).toBe(coworker);
+  control.set("pass");
+  await h.service.updateBase(h.card.id, {
+    expectedRevision: h.service.get(h.card.id).revision,
+    expectedTip: h.service.get(h.card.id).verifiedTip,
+  });
+  await h.service.idle();
+  await h.service.finish(h.card.id, {
+    way: "merge",
+    expectedTip: h.service.get(h.card.id).verifiedTip,
+  });
+  expect(readFileSync(join(h.repo, "coworker.ts"), "utf8")).toBe("coworker\n");
+});
 
 test("delete during a landing waits and its safeguard counts every family branch (t11)", async () => {
   const h = await harness();
@@ -889,58 +874,55 @@ test("a queued part that starts a turn is skipped and requeued only after a comp
   expect(h.service.get(h.card.id).parts[0]?.landedSha).toBe(head);
 });
 
-// Multiple real-git landings/check retries exceed five seconds on Windows CI.
-test(
-  "a submodule bump is checked out in the integration folder and before the next turn (t8)",
-  async () => {
-    const h = await harness();
-    const library = await makeRepo({ "version.txt": "one\n" });
-    cleanups.push(async () => rmSync(library, { recursive: true, force: true }));
-    const one = await headOf(library);
-    if (!one) throw new Error("The library has no commit");
-    writeFiles(library, { "version.txt": "two\n" });
-    const two = await commitAll(library, "Library two");
-    const a = await h.part("Library");
-    const prime = async (folder: string) =>
-      gitOk(library, ["worktree", "add", "--detach", join(folder, "lib"), one]);
-    await prime(a.worktreePath);
-    await prime(h.card.worktreePath ?? "");
-    writeFiles(a.worktreePath, {
-      ".gitmodules": `[submodule "lib"]\n\tpath = lib\n\turl = ${JSON.stringify(library.replaceAll("\\", "/"))}\n`,
-    });
-    await commitAll(a.worktreePath, "Add library");
-    await h.land(a.id);
-    expect(h.log()[0]?.status).toBe("landed");
-    const b = await h.part("Bump");
-    const c = await h.part("Consumer");
-    await prime(b.worktreePath);
-    await prime(c.worktreePath);
-    await gitOk(join(b.worktreePath, "lib"), ["checkout", "--detach", two]);
-    await commitAll(b.worktreePath, "Bump library");
-    const landingFolder = join(h.dataDir, "assembly-landings", h.card.id);
-    await gitOk(h.repo, ["worktree", "add", "--detach", landingFolder, "HEAD"]);
-    await prime(landingFolder);
-    h.db
-      .query("UPDATE projects SET check_command=?2 WHERE id=?1")
-      .run(
-        h.project.id,
-        bunLine(
-          "process.exit(require('fs').readFileSync('lib/version.txt', 'utf8').trim() === 'two' ? 0 : 1)",
-        ),
-      );
-    await h.land(b.id);
-    expect(h.log()[0]?.status).toBe("landed");
-    expect(await headOf(join(h.card.worktreePath ?? "", "lib"))).toBe(two);
-    const session = getTaskSession(h.db, c.id);
-    if (!session) throw new Error("Missing consumer session");
-    expect(await h.service.beforeTurn(session, false)).toContain(
-      "Their work is in your workspace now",
+test("a submodule bump is checked out in the integration folder and before the next turn (t8)", async () => {
+  const h = await harness();
+  const library = await makeRepo({ "version.txt": "one\n" });
+  cleanups.push(async () => rmSync(library, { recursive: true, force: true }));
+  const one = await headOf(library);
+  if (!one) throw new Error("The library has no commit");
+  writeFiles(library, { "version.txt": "two\n" });
+  const two = await commitAll(library, "Library two");
+  const a = await h.part("Library");
+  const prime = async (folder: string) =>
+    gitOk(library, ["worktree", "add", "--detach", join(folder, "lib"), one]);
+  await prime(a.worktreePath);
+  await prime(h.card.worktreePath ?? "");
+  writeFiles(a.worktreePath, {
+    ".gitmodules": `[submodule "lib"]\n\tpath = lib\n\turl = ${JSON.stringify(library.replaceAll("\\", "/"))}\n`,
+  });
+  await commitAll(a.worktreePath, "Add library");
+  await h.land(a.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  const b = await h.part("Bump");
+  const c = await h.part("Consumer");
+  await prime(b.worktreePath);
+  await prime(c.worktreePath);
+  await gitOk(join(b.worktreePath, "lib"), ["checkout", "--detach", two]);
+  await commitAll(b.worktreePath, "Bump library");
+  const landingFolder = join(h.dataDir, "assembly-landings", h.card.id);
+  await gitOk(h.repo, ["worktree", "add", "--detach", landingFolder, "HEAD"]);
+  await prime(landingFolder);
+  writeFiles(join(landingFolder, "lib"), { "stale-output.txt": "old check output\n" });
+  h.db
+    .query("UPDATE projects SET check_command=?2 WHERE id=?1")
+    .run(
+      h.project.id,
+      bunLine(
+        "process.exit(require('fs').readFileSync('lib/version.txt', 'utf8').trim() === 'two' ? 0 : 1)",
+      ),
     );
-    expect(readFileSync(join(c.worktreePath, "lib", "version.txt"), "utf8").trim()).toBe("two");
-    expect(await gitOk(library, ["remote"])).toBe("");
-  },
-  process.platform === "win32" ? 30_000 : 5_000,
-);
+  await h.land(b.id);
+  expect(h.log()[0]?.status).toBe("landed");
+  expect(existsSync(join(landingFolder, "lib", "stale-output.txt"))).toBe(false);
+  expect(await headOf(join(h.card.worktreePath ?? "", "lib"))).toBe(two);
+  const session = getTaskSession(h.db, c.id);
+  if (!session) throw new Error("Missing consumer session");
+  expect(await h.service.beforeTurn(session, false)).toContain(
+    "Their work is in your workspace now",
+  );
+  expect(readFileSync(join(c.worktreePath, "lib", "version.txt"), "utf8").trim()).toBe("two");
+  expect(await gitOk(library, ["remote"])).toBe("");
+});
 
 test("shutdown before a check starts is bounded and leaves the landing queued for restart", async () => {
   const h = await harness();
@@ -963,35 +945,39 @@ test("shutdown before a check starts is bounded and leaves the landing queued fo
   expect(h.service.get(h.card.id).parts[0]?.landedSha).toBe(head);
 });
 
-test("counted failures hold after two, a new tip resets the count, and a successful retry clears attention", async () => {
-  const h = await harness();
-  const a = await h.part("API");
-  const b = await h.part("UI");
-  const control = controlledCheck(h, "fail");
-  writeFiles(a.worktreePath, { "api-new.ts": "a\n" });
-  await commitAll(a.worktreePath, "API");
-  await h.land(a.id);
-  expect(h.service.get(h.card.id).parts[0]?.attempts).toBe(1);
-  h.sessions.finish(a.sessionId, "cancelled");
-  control.set("pass");
-  writeFiles(b.worktreePath, { "ui.ts": "b\n" });
-  await commitAll(b.worktreePath, "UI");
-  await h.land(b.id);
-  control.set("fail");
-  await h.land(a.id);
-  expect(h.log()[0]?.counted).toBe(false);
-  expect(h.service.get(h.card.id).parts[0]?.attempts).toBe(0);
-  h.sessions.finish(a.sessionId, "cancelled");
-  await h.land(a.id);
-  h.sessions.finish(a.sessionId, "cancelled");
-  await h.land(a.id);
-  expect(h.service.get(h.card.id).parts[0]?.attempts).toBe(2);
-  expect(getTask(h.db, a.id)?.attention?.kind).toBe("landing");
-  control.set("pass");
-  await h.land(a.id);
-  expect(h.service.get(h.card.id).parts[0]?.state).toBe("landed");
-  expect(getTask(h.db, a.id)?.attention).toBeNull();
-}, 15_000);
+test(
+  "counted failures hold after two, a new tip resets the count, and a successful retry clears attention",
+  async () => {
+    const h = await harness();
+    const a = await h.part("API");
+    const b = await h.part("UI");
+    const control = controlledCheck(h, "fail");
+    writeFiles(a.worktreePath, { "api-new.ts": "a\n" });
+    await commitAll(a.worktreePath, "API");
+    await h.land(a.id);
+    expect(h.service.get(h.card.id).parts[0]?.attempts).toBe(1);
+    h.sessions.finish(a.sessionId, "cancelled");
+    control.set("pass");
+    writeFiles(b.worktreePath, { "ui.ts": "b\n" });
+    await commitAll(b.worktreePath, "UI");
+    await h.land(b.id);
+    control.set("fail");
+    await h.land(a.id);
+    expect(h.log()[0]?.counted).toBe(false);
+    expect(h.service.get(h.card.id).parts[0]?.attempts).toBe(0);
+    h.sessions.finish(a.sessionId, "cancelled");
+    await h.land(a.id);
+    h.sessions.finish(a.sessionId, "cancelled");
+    await h.land(a.id);
+    expect(h.service.get(h.card.id).parts[0]?.attempts).toBe(2);
+    expect(getTask(h.db, a.id)?.attention?.kind).toBe("landing");
+    control.set("pass");
+    await h.land(a.id);
+    expect(h.service.get(h.card.id).parts[0]?.state).toBe("landed");
+    expect(getTask(h.db, a.id)?.attention).toBeNull();
+  },
+  assemblyTestTimeout(15_000),
+);
 
 test("resetting a landed part to its base is held without queuing an empty landing", async () => {
   const h = await harness();

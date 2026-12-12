@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { git, gitOk, headOf } from "../workspaces/git";
@@ -13,6 +13,9 @@ import {
   retryTransient,
   treeOf,
 } from "./git";
+import { assemblyTestTimeout } from "./testing";
+
+setDefaultTimeout(assemblyTestTimeout());
 
 const repos: string[] = [];
 afterEach(() => {
