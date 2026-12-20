@@ -50,12 +50,14 @@ jobs:
           bun-version: 1.4.3
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - if: matrix.browser == 'chromium'
-        run: bunx playwright install --with-deps chromium
-      - if: matrix.browser != 'chromium'
-        run: bunx playwright install --with-deps firefox webkit
-      # The UI is already built above, so run Playwright directly instead of `bun run e2e`.
-      - run: bunx playwright test ${{ matrix.projects }}
+      - run: bunx playwright install --with-deps ${{ matrix.browser }}
+      # Trace snapshots and concurrent browsers compete with the page for frame time.
+      - name: Measure long chat scrolling in isolation
+        id: scroll
+        run: bunx playwright test ${{ matrix.projects }} --grep '2,000-item chat' --workers=1 --trace=off --output=scroll-results
+      - name: Run the remaining browser tests
+        if: ${{ !cancelled() && steps.scroll.outcome != 'skipped' }}
+        run: bunx playwright test ${{ matrix.projects }} --grep-invert '2,000-item chat'
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -63,4 +65,5 @@ jobs:
           path: |
             playwright-report/
             test-results/
+            scroll-results/
           retention-days: 7

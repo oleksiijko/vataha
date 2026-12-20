@@ -343,7 +343,9 @@ test.describe("task page: states", () => {
   test("the header lists a shared agent and engine name once", async ({ page }) => {
     await openTask(page, { engine: { label: "Ada" } });
     const launch = header(page).getByRole("button", { name: "Launch settings" });
-    await expect(launch).toContainText("Ada · sonnet");
+    await expect(
+      launch.getByText("Ada · Asks first · sonnet · default", { exact: true }),
+    ).toBeVisible();
     await expect(launch).not.toContainText("Ada · Ada");
   });
 
