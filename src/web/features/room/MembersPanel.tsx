@@ -1,6 +1,6 @@
 import type { RoomWithMembers, Task } from "@shared/contracts";
 import { UserMinus, UserPlus } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
 import {
@@ -14,6 +14,7 @@ import {
 } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
+import { useKeepFocus } from "@/lib/keep-focus";
 import {
   Command,
   CommandEmpty,
@@ -22,6 +23,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/ui/command";
+import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { IconButton } from "@/ui/icon-button";
 import { Truncated } from "@/ui/layout";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
@@ -29,17 +31,18 @@ import { LiveLine, StatusGlyph } from "@/ui/status";
 import { MemberAvatar } from "./avatars";
 import type { Directory, MemberInfo } from "./members";
 
-/** The core has no route to take a task out of a room yet (named in the handoff). */
-const REMOVE_UNAVAILABLE = "Taking a task out of a room isn't available yet.";
-
 /** Each member's task and how it is doing; opens the task. Adds tasks to the room. */
 export function MembersPanel({ room, directory }: { room: RoomWithMembers; directory: Directory }) {
+  const [removing, setRemoving] = useState<{ member: MemberInfo; revision: number } | null>(null);
+  const root = useRef<HTMLElement>(null);
+  const restoreFocus = useKeepFocus(root);
   return (
     <aside
+      ref={root}
       aria-label="Members"
-      className="flex w-70 shrink-0 flex-col border-l border-border bg-surface max-md:absolute max-md:top-14 max-md:right-0 max-md:bottom-0 max-md:z-10 max-md:max-w-[85%] max-md:shadow-dialog"
+      className="flex min-h-0 w-full min-w-0 flex-1 flex-col border-border bg-surface xl:w-70 xl:shrink-0 xl:flex-none xl:border-l"
     >
-      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border pr-3 pl-4">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border pr-12 pl-4 xl:pr-3">
         <h2 className="text-title-sm">
           Members{" "}
           <span className="font-normal text-muted-foreground">{directory.members.length}</span>
@@ -53,15 +56,47 @@ export function MembersPanel({ room, directory }: { room: RoomWithMembers; direc
       ) : (
         <ul className="min-h-0 flex-1 overflow-y-auto p-2">
           {directory.members.map((member) => (
-            <MemberRow key={member.taskId} member={member} />
+            <MemberRow
+              key={member.taskId}
+              member={member}
+              onRemove={() => setRemoving({ member, revision: room.revision })}
+            />
           ))}
         </ul>
       )}
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoving(null);
+        }}
+        title="Remove this member?"
+        confirmLabel="Remove member"
+        onFocusLost={restoreFocus}
+        onConfirm={async () => {
+          if (!removing) return;
+          try {
+            const updated = await api.rooms.removeMember(
+              room.id,
+              removing.member.taskId,
+              removing.revision,
+            );
+            applyLocally({ t: "room.updated", room: updated });
+          } catch (error) {
+            await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+            throw error;
+          }
+        }}
+      >
+        <p>
+          Remove @{removing?.member.handle} from “{room.name}”? The task and past messages stay. A
+          running task is not stopped.
+        </p>
+      </ConfirmDialog>
     </aside>
   );
 }
 
-function MemberRow({ member }: { member: MemberInfo }) {
+function MemberRow({ member, onRemove }: { member: MemberInfo; onRemove: () => void }) {
   const task = member.task;
   const body = (
     <>
@@ -104,7 +139,11 @@ function MemberRow({ member }: { member: MemberInfo }) {
   );
   const bodyClass = "flex min-w-0 flex-1 items-start gap-2.5 rounded-md py-2 pl-2";
   return (
-    <li className="flex items-start gap-1 rounded-md hover:bg-accent" data-member={member.handle}>
+    <li
+      className="flex items-start gap-1 rounded-md hover:bg-accent"
+      data-member={member.handle}
+      data-focus-row={member.taskId}
+    >
       {task ? (
         <Link to={`/tasks/${task.id}`} className={bodyClass}>
           {body}
@@ -113,10 +152,10 @@ function MemberRow({ member }: { member: MemberInfo }) {
         <div className={bodyClass}>{body}</div>
       )}
       <IconButton
-        label={`Take @${member.handle} out of the room`}
-        disabledReason={REMOVE_UNAVAILABLE}
+        label={`Remove @${member.handle} from the room`}
         size="icon-sm"
-        className="mt-1.5 mr-1"
+        className="mt-1"
+        onClick={onRemove}
       >
         <UserMinus />
       </IconButton>
@@ -199,8 +238,8 @@ function AddMember({ room }: { room: RoomWithMembers }) {
                   >
                     <StatusGlyph status={task.status} attention={task.attention} size={14} />
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate">{task.title}</span>
-                      <span className="truncate text-meta text-muted-foreground">
+                      <Truncated>{task.title}</Truncated>
+                      <Truncated className="text-meta text-muted-foreground">
                         {elsewhere ? (
                           <>
                             In <bdi>{roomName(task)}</bdi> · a task joins one room
@@ -208,7 +247,7 @@ function AddMember({ room }: { room: RoomWithMembers }) {
                         ) : (
                           agentName(task)
                         )}
-                      </span>
+                      </Truncated>
                     </span>
                   </CommandItem>
                 );

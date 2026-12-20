@@ -8,14 +8,14 @@ or a coding agent writes it.
 
 ## Setup
 
-You need [Bun](https://bun.sh) 1.3 or newer and git.
+You need [Bun](https://bun.sh) 1.4.3 or newer and Git.
 
 ```bash
 bun install
 bun run dev        # core on 127.0.0.1:4747 + Vite on 127.0.0.1:5174, data in ~/.vataha-dev
 ```
 
-Open the link the core prints (it carries the access token).
+Open the local development link the core prints. Keep any access token private.
 
 ## Checks
 

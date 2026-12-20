@@ -536,7 +536,7 @@ describe("the advisor over real history from the fake engine", () => {
     expect(before.metrics.checksPassedFirstTime).toMatchObject({ value: 0, sample: 1 });
 
     // Marking it done is a status change: the cached answer is dropped at once.
-    await call("POST", `/api/tasks/${task.id}/done`, 200);
+    await call("POST", `/api/tasks/${task.id}/done`, 200, { expectedRevision: reviewed.revision });
     const after = await view();
     expect(after.metrics.inReviewNow.value).toBe(0);
     expect(after.metrics.finishedTasks).toBe(1);

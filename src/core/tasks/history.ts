@@ -30,8 +30,9 @@ function searchableText(db: Db, item: Item): string {
     case "user_message":
     case "agent_message":
     case "agent_thought":
-    case "notice":
       return item.text;
+    case "notice":
+      return [item.text, item.compaction?.summary ?? ""].filter(Boolean).join("\n");
     case "question":
       return [item.text, ...item.options, item.answer ?? ""].join("\n");
     case "plan":

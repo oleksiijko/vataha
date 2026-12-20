@@ -1,12 +1,11 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import type { Agent, Block, FlowGraph } from "@shared/contracts";
 import { blockAgentIds } from "@shared/flow-graph";
+import { BLOCK_HEIGHT, BLOCK_WIDTH } from "@shared/flow-layout";
 import * as L from "@shared/limits";
 import type { Edge, Node } from "@xyflow/react";
 import { predicateSentence } from "../predicate";
 
-export const BLOCK_WIDTH = 240;
-export const BLOCK_HEIGHT = 56;
 export type BlockNode = Node<{ block: Block }, "block">;
 export type BlockEdge = Edge<{ label: string; control: boolean }, "block">;
 export const BLOCK_NAMES: Record<Block["type"], string> = {
@@ -18,11 +17,11 @@ export const BLOCK_NAMES: Record<Block["type"], string> = {
   condition: "Condition",
   loop: "Loop",
   command: "Command",
+  subflow: "Subflow",
+  switch: "Switch",
 };
 
-export function graphSignature(graph: FlowGraph): string {
-  return JSON.stringify(graph);
-}
+export { graphSignature } from "@shared/flow-graph";
 
 export function toNodes(graph: FlowGraph): BlockNode[] {
   return graph.blocks.map((block) => ({
@@ -43,7 +42,7 @@ export function toEdges(graph: FlowGraph): BlockEdge[] {
     type: "block",
     data: {
       label: edge.label ?? "",
-      control: ["condition", "loop", "command"].includes(
+      control: ["condition", "switch", "loop", "command"].includes(
         graph.blocks.find((block) => block.id === edge.from)?.type ?? "",
       ),
     },
@@ -103,52 +102,6 @@ export function fromCanvas(
   };
 }
 
-/** Layer a spanning forest; revisiting a cycle never adds another rank. */
-export function autoLayout(
-  graph: FlowGraph,
-  measured?: ReadonlyMap<string, { width: number; height: number }>,
-): FlowGraph {
-  const ranks = new Map<string, number>();
-  const ids = new Set(graph.blocks.map((block) => block.id));
-  for (const root of [graph.startBlockId, ...ids]) {
-    if (!ids.has(root) || ranks.has(root)) continue;
-    const queue = [root];
-    ranks.set(root, 0);
-    for (let i = 0; i < queue.length; i++) {
-      const id = queue[i];
-      if (!id) continue;
-      for (const edge of graph.edges.filter((edge) => edge.from === id)) {
-        if (!ids.has(edge.to) || ranks.has(edge.to)) continue;
-        ranks.set(edge.to, (ranks.get(id) ?? 0) + 1);
-        queue.push(edge.to);
-      }
-    }
-  }
-  const widths = new Map<number, number>();
-  for (const block of graph.blocks) {
-    const rank = ranks.get(block.id) ?? 0;
-    widths.set(
-      rank,
-      Math.max(widths.get(rank) ?? BLOCK_WIDTH, measured?.get(block.id)?.width ?? BLOCK_WIDTH),
-    );
-  }
-  const heights = new Map<number, number>();
-  return {
-    ...graph,
-    blocks: graph.blocks.map((block) => {
-      const rank = ranks.get(block.id) ?? 0;
-      let x = 0;
-      for (let i = 0; i < rank; i++) x += (widths.get(i) ?? BLOCK_WIDTH) + 100;
-      const y = heights.get(rank) ?? 0;
-      heights.set(
-        rank,
-        y + Math.max(BLOCK_HEIGHT, measured?.get(block.id)?.height ?? BLOCK_HEIGHT) + 56,
-      );
-      return { ...block, position: { x, y } };
-    }),
-  };
-}
-
 export function newBlock(
   type: Block["type"],
   id: string,
@@ -195,6 +148,14 @@ export function newBlock(
       };
     case "gate":
       return { ...base, type, prompt: "Review the work, then approve to continue." };
+    case "subflow":
+      return { ...base, type, flowId: "" };
+    case "switch":
+      return {
+        ...base,
+        type,
+        cases: [{ label: "passed", when: { field: "outcome", op: "==", value: "passed" } }],
+      };
     case "condition":
       return { ...base, type, when: { field: "exitCode", op: "==", value: 0 } };
     case "loop":
@@ -221,6 +182,10 @@ export function blockSummary(block: Block, agents: readonly Agent[]): string {
       return "Author and critic";
     case "gate":
       return "Approval";
+    case "subflow":
+      return block.flowId ? "Saved flow" : "Choose a saved flow";
+    case "switch":
+      return `${block.cases.length} ${block.cases.length === 1 ? "case" : "cases"}, then default`;
     case "condition":
       return `If ${predicateSentence(block.when)}`;
     case "loop":

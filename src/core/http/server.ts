@@ -3,6 +3,7 @@ import { extname, resolve, sep } from "node:path";
 import type { BunRequest, Server } from "bun";
 import type { z } from "zod";
 import { isInside } from "../platform/paths";
+import { ownsLoopbackClient } from "../platform/socket-owner";
 import { allowedFor, checkOrigin, hasValidToken } from "./auth";
 import type { SocketData, WsHub } from "./ws";
 
@@ -19,8 +20,8 @@ export interface Route {
   method: Method;
   /** A Bun route pattern under /api or /mcp, e.g. "/api/tasks/:id". */
   path: string;
-  /** "token" (the default) requires the bearer token. "none" is for /api/health and /mcp, which its key authorises. */
-  auth?: "token" | "none";
+  /** Lifecycle routes require the CLI credential. Health and key-protected MCP use "none". */
+  auth?: "token" | "cli" | "none";
   /**
    * The answer may legitimately take longer than the idle timeout (an MCP tool call that
    * waits for the user, a stop that waits for a process): the request never times out.
@@ -83,7 +84,7 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024;
 // Applied to the UI's HTML; the app needs nothing outside its own origin.
 const UI_HEADERS = {
   "Content-Security-Policy":
-    "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
@@ -92,6 +93,7 @@ export interface ServerOptions {
   /** 0 picks a free port. */
   port: number;
   token: string;
+  browserToken?: string;
   routes: readonly Route[];
   hub: WsHub;
   /** Folder of the built UI to serve, or null when Vite serves it (development). */
@@ -125,8 +127,9 @@ export function startServer(options: ServerOptions): Server<SocketData> {
       if (route.waits) srv.timeout(req, 0);
       const blocked = guard(req);
       if (blocked) return blocked;
-      if (route.auth !== "none" && !hasValidToken(req, options.token)) {
-        return errorResponse(401, "Missing or wrong token. Open Vataha from the link it printed.");
+      const browserToken = route.auth === "cli" ? undefined : options.browserToken;
+      if (route.auth !== "none" && !hasValidToken(req, options.token, browserToken)) {
+        return errorResponse(401, "Missing or wrong token. Reload Vataha or run vataha open.");
       }
       try {
         return await route.handler({ req, params: req.params, url: new URL(req.url) });
@@ -163,6 +166,13 @@ export function startServer(options: ServerOptions): Server<SocketData> {
           if (options.hub.upgrade(req, srv)) return undefined;
           return errorResponse(400, "Expected a WebSocket upgrade");
         }
+        if (
+          url.pathname === "/api/browser-session" &&
+          req.method === "POST" &&
+          options.browserToken
+        ) {
+          return browserSession(req, srv, options.browserToken, options.devUiOrigin);
+        }
         if (/^\/(api|mcp)(\/|$)/.test(url.pathname)) {
           // Never the path: a mistyped method on /mcp/:mcpKey would reflect the secret key.
           return errorResponse(404, "No such route");
@@ -180,6 +190,56 @@ export function startServer(options: ServerOptions): Server<SocketData> {
   // With port 0 the real port is known only now.
   allowed = allowedFor(server.port ?? options.port, options.devUiOrigin);
   return server;
+}
+
+/** Called only after the Host/Origin allowlist. Never send the on-disk CLI token. */
+async function browserSession(
+  req: Request,
+  srv: Server<SocketData>,
+  token: string,
+  devUiOrigin: string | null,
+): Promise<Response> {
+  const peer = srv.requestIP(req);
+  const origin = req.headers.get("origin");
+  const devClient = req.headers.get("x-vataha-dev-client-port");
+  if (
+    origin !== `http://${req.headers.get("host")}` ||
+    (devUiOrigin ? origin !== devUiOrigin : devClient !== null) ||
+    req.headers.get("sec-fetch-site") !== "same-origin" ||
+    req.headers.get("content-type") !== "application/json" ||
+    peer?.address !== "127.0.0.1" ||
+    !srv.port
+  ) {
+    return errorResponse(403, "Open Vataha in a local browser tab.");
+  }
+  try {
+    if (devUiOrigin) {
+      const port = Number(devClient);
+      if (
+        !Number.isInteger(port) ||
+        port < 1 ||
+        port > 65535 ||
+        !(await ownsLoopbackClient(port, Number(new URL(devUiOrigin).port)))
+      ) {
+        return errorResponse(403, "Open the local Vataha development URL.");
+      }
+    }
+    if (!(await ownsLoopbackClient(peer.port, srv.port))) {
+      return errorResponse(403, "Cannot verify the local browser. Run vataha open.");
+    }
+  } catch {
+    return errorResponse(503, "Local browser verification failed. Run vataha open.");
+  }
+  return Response.json(
+    { token },
+    {
+      headers: {
+        "Cache-Control": "no-store",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "X-Content-Type-Options": "nosniff",
+      },
+    },
+  );
 }
 
 /** Serves the built UI: files as they are, any other path the single-page app's index. */

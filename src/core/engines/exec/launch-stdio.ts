@@ -1,5 +1,5 @@
 // Starts a stdio MCP server for a command-line engine that can hand a server only variables
-// from its own environment. `bun launch-stdio.ts NAME=HIDDEN … -- command arg…` gives the
+// from its own environment. `bun launch-stdio.ts --env NAME=HIDDEN … -- command arg…` gives the
 // server each HIDDEN variable's value under NAME and drops the hidden names, so a
 // connection's variables (its PATH, its password) reach that server only, never the engine
 // or the commands its agent runs. Run with the core's own runtime; no shell.
@@ -12,10 +12,11 @@ function fail(message: string): never {
   process.exit(2);
 }
 
-const argv = process.argv.slice(2);
+if (process.argv[2] !== "--env") fail("expected --env before the variable mappings");
+const argv = process.argv.slice(3);
 const split = argv.indexOf("--");
 const [command, ...args] = split < 0 ? [] : argv.slice(split + 1);
-if (command === undefined) fail("usage: launch-stdio.ts NAME=HIDDEN … -- command arg…");
+if (command === undefined) fail("usage: launch-stdio.ts --env NAME=HIDDEN … -- command arg…");
 
 const env: Record<string, string | undefined> = { ...process.env };
 const hidden: string[] = [];

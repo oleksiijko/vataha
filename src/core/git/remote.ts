@@ -1,9 +1,9 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 // What `origin` points at (docs/ARCHITECTURE.md, section 21): its host, ssh aliases resolved
-// the way ssh resolves them, and which provider can open its pull requests. Only github.com
-// has one in v0.1; GitHub Enterprise and every other host get none.
+// the way ssh resolves them. Self-hosted GitLab is identified by its saved connection.
 
-import type { GitRemote } from "@shared/contracts";
+import type { GitProvider, GitRemote } from "@shared/contracts";
+import { repositoryPathSchema } from "@shared/git-hosting";
 import { resolveExecutable, runFor } from "../platform/process";
 
 export interface ParsedRemote {
@@ -62,16 +62,8 @@ export const sshHostname: SshHostname = (alias) => {
   return lookup;
 };
 
-/** owner/name of a GitHub repository, when the path is exactly that. */
-function githubRepo(path: string): { owner: string; name: string } | null {
-  const [owner, name, ...rest] = path.split("/");
-  const segment = (s: string | undefined): s is string =>
-    !!s && /^[\w.-]+$/.test(s) && s !== "." && s !== "..";
-  return segment(owner) && segment(name) && rest.length === 0 ? { owner, name } : null;
-}
-
 export interface RemoteInfo extends GitRemote {
-  /** Set when the provider is GitHub. */
+  /** Namespace and repository, including nested GitLab groups. */
   repo: { owner: string; name: string } | null;
 }
 
@@ -79,6 +71,7 @@ export interface RemoteInfo extends GitRemote {
 export async function describeRemote(
   url: string,
   resolveAlias: SshHostname = sshHostname,
+  configured: (host: string) => GitProvider | null = () => null,
 ): Promise<RemoteInfo> {
   const parsed = parseRemote(url);
   if (!parsed) return { host: null, provider: null, repo: null };
@@ -88,8 +81,29 @@ export async function describeRemote(
   }
   const github =
     parsed.transport === "https" ? GITHUB_HTTPS_HOSTS.has(host) : GITHUB_SSH_HOSTS.has(host);
-  const repo = github ? githubRepo(parsed.path) : null;
-  return repo
-    ? { host: "github.com", provider: "github", repo }
-    : { host, provider: null, repo: null };
+  if (parsed.transport === "https") {
+    if (!URL.canParse(url)) return { host, provider: null, repo: null };
+    const address = new URL(url);
+    if (address.protocol !== "https:" || address.username || address.password)
+      return { host, provider: null, repo: null };
+    host = address.host.toLowerCase();
+  }
+  const provider = github
+    ? "github"
+    : host === "gitlab.com"
+      ? "gitlab"
+      : ["bitbucket.org", "altssh.bitbucket.org"].includes(host)
+        ? "bitbucket"
+        : configured(host);
+  if (github) host = "github.com";
+  if (provider === "bitbucket") host = "bitbucket.org";
+  const parts = parsed.path.split("/");
+  if (
+    !provider ||
+    !repositoryPathSchema.safeParse(parsed.path).success ||
+    (provider !== "gitlab" && parts.length !== 2)
+  )
+    return { host, provider: null, repo: null };
+  const name = parts.pop() ?? "";
+  return { host, provider, repo: { owner: parts.join("/"), name } };
 }

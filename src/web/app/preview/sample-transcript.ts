@@ -174,6 +174,7 @@ export function sampleTranscript(now: number): Item[] {
       queued: false,
     }),
     item("proposal", {
+      revision: 0,
       proposalId: "prp000000001",
       summary: "Split the audit work into two tasks.",
       items: [

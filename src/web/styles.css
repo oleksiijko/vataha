@@ -185,27 +185,27 @@
 
   /* Type scale: text-label, text-meta, text-ui, text-body, text-title-sm, text-title,
      text-display, text-mono (pair with font-mono). Label is also uppercase; see below. */
-  --text-label: 11px;
-  --text-label--line-height: 16px;
+  --text-label: calc(11px * var(--font-scale, 1));
+  --text-label--line-height: calc(16px * var(--font-scale, 1));
   --text-label--letter-spacing: 0.02em;
   --text-label--font-weight: 500;
-  --text-meta: 12px;
-  --text-meta--line-height: 16px;
-  --text-ui: 13px;
-  --text-ui--line-height: 20px;
-  --text-body: 14px;
-  --text-body--line-height: 22px;
-  --text-title-sm: 16px;
-  --text-title-sm--line-height: 24px;
+  --text-meta: calc(12px * var(--font-scale, 1));
+  --text-meta--line-height: calc(16px * var(--font-scale, 1));
+  --text-ui: calc(13px * var(--font-scale, 1));
+  --text-ui--line-height: calc(20px * var(--font-scale, 1));
+  --text-body: calc(14px * var(--font-scale, 1));
+  --text-body--line-height: calc(22px * var(--font-scale, 1));
+  --text-title-sm: calc(16px * var(--font-scale, 1));
+  --text-title-sm--line-height: calc(24px * var(--font-scale, 1));
   --text-title-sm--font-weight: 600;
-  --text-title: 20px;
-  --text-title--line-height: 28px;
+  --text-title: calc(20px * var(--font-scale, 1));
+  --text-title--line-height: calc(28px * var(--font-scale, 1));
   --text-title--font-weight: 600;
-  --text-display: 24px;
-  --text-display--line-height: 32px;
+  --text-display: calc(24px * var(--font-scale, 1));
+  --text-display--line-height: calc(32px * var(--font-scale, 1));
   --text-display--font-weight: 600;
-  --text-mono: 12px;
-  --text-mono--line-height: 18px;
+  --text-mono: calc(12px * var(--font-scale, 1));
+  --text-mono--line-height: calc(18px * var(--font-scale, 1));
 
   /* Radii: rounded-sm 4 (kbd, chips) · md 6 (buttons, inputs, menu items) · lg 8 (cards,
      blocks) · xl 12 (inset panel, popovers, dialogs, palette) · full */
@@ -249,11 +249,12 @@
     @apply border-border;
   }
   html {
-    @apply bg-background font-sans text-ui text-foreground antialiased;
+    /* Keep rem spacing on the browser's base size. The UI type scale belongs on body. */
+    @apply bg-background font-sans text-foreground antialiased;
     text-rendering: optimizeLegibility;
   }
   body {
-    @apply min-h-svh bg-background;
+    @apply min-h-svh bg-background text-ui;
   }
   /* One visible focus style for everything that can be focused from the keyboard. Inputs
      and menu items replace it with their own (border ring, highlighted row). */

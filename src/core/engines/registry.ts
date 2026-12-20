@@ -1,10 +1,12 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { AdapterProgress } from "@shared/adapter-install";
 import {
   type CustomEngineInput,
   customEngineInputSchema,
   type DriverCapabilities,
+  disabledEnginesSchema,
   type Engine,
   type EngineDefinition,
   type EngineDriver,
@@ -15,12 +17,14 @@ import {
   engineChoiceSchema,
   engineDriverInputSchema,
   engineDriverSchema,
+  engineEnabledInputSchema,
   engineIdSchema,
   newEngineAccountSchema,
   storedCustomEngineSchema,
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { ENGINE_DETECT_CACHE_MS } from "@shared/limits";
+import { type EngineQuota, engineQuotaSchema } from "@shared/quota";
 import { revisionInputSchema } from "@shared/revision";
 import { z } from "zod";
 import type { Bus } from "../bus";
@@ -28,9 +32,11 @@ import { type Db, transaction } from "../db/db";
 import { requireRevision } from "../db/revision";
 import { getSetting } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
+import { embeddedScriptArgs } from "../platform/embedded-scripts";
 import { resolveExecutable } from "../platform/process";
 import { accountEntry, engineSetup, validateAccountDirectory } from "./accounts";
 import type { EngineChoices } from "./acp-session";
+import { adapterLaunch, adapterPlan, adapterReady, installAdapter } from "./adapter-install";
 import {
   type CatalogModel,
   EFFORT_CHOICES,
@@ -228,7 +234,7 @@ export function fakeEngine(): BuiltinEngine {
     definition: {
       id: FAKE_ENGINE_ID,
       label: "Fake engine",
-      launch: { command: process.execPath, args: [FAKE_AGENT_PATH] },
+      launch: { command: process.execPath, args: embeddedScriptArgs("fake-engine") },
       exec: null,
       drivers: ["acp"],
       requires: process.execPath,
@@ -247,10 +253,10 @@ export function fakeExecEngine(adapter: ExecAdapterId): BuiltinEngine {
     definition: {
       id: `fake-${adapter}`,
       label: `Fake ${adapter}`,
-      launch: { command: process.execPath, args: [FAKE_CLI_PATH] },
+      launch: { command: process.execPath, args: embeddedScriptArgs("fake-cli") },
       exec: {
         command: process.execPath,
-        args: [FAKE_CLI_PATH],
+        args: embeddedScriptArgs("fake-cli"),
         env: { VATAHA_FAKE_CLI: adapter },
         adapter,
       },
@@ -273,7 +279,7 @@ export function fakeTwoDriverEngine(): BuiltinEngine {
       ...exec.definition,
       id: "fake-two-drivers",
       label: "Fake two drivers",
-      launch: { command: process.execPath, args: [FAKE_AGENT_PATH] },
+      launch: { command: process.execPath, args: embeddedScriptArgs("fake-engine") },
       drivers: ["exec", "acp"],
     },
   };
@@ -366,12 +372,55 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   const detect = deps.detect ?? detectEngine;
   const readiness = deps.readiness ?? execReadiness;
   const now = deps.now ?? Date.now;
+  let disabled = readSetting(db, "engines.disabled", disabledEnginesSchema, []);
+  const quotas = new Map<string, EngineQuota>();
   const statuses = new Map<string, EngineStatus>();
   /** Models a command-line engine's account offers, from its last detection. */
   const discovered = new Map<string, CatalogModel[]>();
   const inFlight = new Map<string, Promise<void>>();
   const pending = new Set<Promise<void>>();
   let disposed = false;
+  const downloads = new Map<string, AdapterProgress>();
+  const installing = new Map<string, Promise<void>>();
+  const downloadAbort = new AbortController();
+  function planFor(definition: EngineDefinition, driver: EngineDriver) {
+    return driver === "acp" && deps.dataDir
+      ? adapterPlan(definition.account?.engineId ?? definition.id)
+      : undefined;
+  }
+  function withAdapter(definition: EngineDefinition, driver: EngineDriver): EngineDefinition {
+    const plan = planFor(definition, driver);
+    if (!plan || !deps.dataDir) return definition;
+    const launch = adapterLaunch(deps.dataDir, plan);
+    return {
+      ...definition,
+      launch: { ...definition.launch, ...launch, env: { ...definition.launch.env, ...launch.env } },
+    };
+  }
+  function adapterStatus(
+    definition: EngineDefinition,
+    driver: EngineDriver,
+  ): AdapterProgress | undefined {
+    const plan = planFor(definition, driver);
+    if (!plan || !deps.dataDir) return undefined;
+    if (adapterReady(deps.dataDir, plan))
+      return { state: "ready", message: "Adapter downloaded", receivedBytes: 0, totalBytes: null };
+    return (
+      downloads.get(plan.name) ?? {
+        state: "missing",
+        message: `${definition.label} adapter not downloaded yet (≈${plan.approximateMB} MB)`,
+        receivedBytes: 0,
+        totalBytes: null,
+      }
+    );
+  }
+  function publishAdapter(): void {
+    if (disposed) return;
+    for (const entry of entries()) {
+      if (planFor(entry.definition, driverOf(entry.definition)))
+        bus.emit("engine.updated", { engine: toEngine(entry) });
+    }
+  }
   const discovery = new Map<string, NonNullable<Engine["modelDiscovery"]>>();
   let customs = readSetting(db, CUSTOM_KEY, z.array(storedCustomEngineSchema), []);
   let choices: StoredChoices = readSetting(db, CHOICES_KEY, choicesSchema, {});
@@ -400,6 +449,11 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   }
 
   function validateAccount(engineId: string): void {
+    if (disabled.includes(engineId))
+      throw new HttpError(
+        409,
+        "This engine or account is disabled. Enable it in Settings → Engines before starting another turn.",
+      );
     const account = accounts.find((entry) => entry.id === engineId);
     if (account) {
       validateAccountDirectory(
@@ -446,9 +500,13 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
       entry.definition.drivers.map((d) => [d, capabilitiesOf(entry.definition, d)]),
     );
     const id = entry.definition.id;
+    const adapter = adapterStatus(entry.definition, driver);
     const base = {
-      ...entry.definition,
+      ...withAdapter(entry.definition, driver),
+      ...(adapter ? { adapter } : {}),
       revision: revisionOf(id),
+      enabled: !disabled.includes(id),
+      ...(quotas.has(id) ? { quota: quotas.get(id) } : {}),
       setup: engineSetup(entry.definition),
       modelDiscovery: discovery.get(id) ?? {
         source:
@@ -461,7 +519,19 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         problem: null,
       },
       experimental: entry.experimental,
-      status: driver === driverOf(entry.definition) ? (statuses.get(id) ?? null) : null,
+      status:
+        adapter && adapter.state !== "ready"
+          ? {
+              installed: false,
+              version: null,
+              loggedIn: null,
+              notice: null,
+              checkedAt: now(),
+              problem: adapter.message,
+            }
+          : driver === driverOf(entry.definition)
+            ? (statuses.get(id) ?? null)
+            : null,
     };
     const exec = entry.definition.exec;
     if (driver === "exec" && exec) {
@@ -493,7 +563,9 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   }
 
   function saveChoices(id: string, reported: EngineChoices): void {
-    const updated = { ...choices, [id]: reported };
+    if (reported.quota && reported.quota.checkedAt >= (quotas.get(id)?.checkedAt ?? 0))
+      quotas.set(id, reported.quota);
+    const updated = { ...choices, [id]: { models: reported.models, modes: reported.modes } };
     writeSetting(db, CHOICES_KEY, updated);
     choices = updated;
     discovery.set(id, {
@@ -504,6 +576,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   }
 
   function invalidate(id: string): void {
+    quotas.delete(id);
     statuses.delete(id);
     discovered.delete(id);
     discovery.delete(id);
@@ -514,7 +587,7 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
   }
 
   function detectOne(entry: BuiltinEngine, modelsRequested = false): Promise<void> {
-    if (disposed) return Promise.resolve();
+    if (disposed || disabled.includes(entry.definition.id)) return Promise.resolve();
     const id = entry.definition.id;
     const running = inFlight.get(id);
     if (running)
@@ -530,16 +603,39 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
     const run = Promise.resolve()
       .then(() => {
         validateAccount(id);
-        return detect(detectedDefinition(entry.definition, driver), entry.versionArgs, { now });
+        const adapter = adapterStatus(entry.definition, driver);
+        if (adapter && adapter.state !== "ready")
+          return {
+            installed: false,
+            version: null,
+            loggedIn: null,
+            notice: null,
+            checkedAt: now(),
+            problem: adapter.message,
+          };
+        return detect(
+          detectedDefinition(withAdapter(entry.definition, driver), driver),
+          entry.versionArgs,
+          { now, driver },
+        );
       })
       .then((status) => {
         validateAccount(id);
         return driver === "exec"
           ? readiness(entry.definition, status)
-          : { status: claudeCodeStatus(entry.definition, status), discovered: [] };
+          : {
+              status: claudeCodeStatus(entry.definition, status),
+              discovered: [],
+              quota: undefined,
+            };
       })
-      .then(async ({ status, discovered: models }) => {
+      .then(async ({ status, discovered: models, quota }) => {
         if (!isCurrent()) return;
+        const previousQuota = quotas.get(id);
+        if (driver === "exec") {
+          if (quota) quotas.set(id, quota);
+          else quotas.delete(id);
+        }
         const previousProblem = discovery.get(id)?.problem;
         const statusChanged = !sameStatus(statuses.get(id), status);
         const changed =
@@ -580,12 +676,15 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
         // A custom engine removed while detection ran must not reappear.
         const current = entryById(id);
         const discoveryChanged = previousProblem !== discovery.get(id)?.problem;
-        if ((changed || modelsRequested || discoveryChanged) && current)
+        if (
+          (changed || modelsRequested || discoveryChanged || previousQuota !== quotas.get(id)) &&
+          current
+        )
           bus.emit("engine.updated", { engine: toEngine(current) });
       })
       .catch((error: unknown) => {
-        console.error(`[engines] detecting "${id}" failed:`, error);
         if (!isCurrent()) return;
+        console.error(`[engines] detecting "${id}" failed:`, error);
         statuses.set(id, {
           installed: false,
           version: null,
@@ -614,9 +713,79 @@ export function createEngineRegistry(deps: EngineRegistryDeps): EngineRegistry {
 
   return {
     validateAccount,
+    rememberQuota(id, quota, expectedRevision) {
+      const entry = entryById(id);
+      if (
+        !entry ||
+        revisionOf(id) !== expectedRevision ||
+        quota.checkedAt < (quotas.get(id)?.checkedAt ?? 0)
+      )
+        return;
+      quotas.set(id, engineQuotaSchema.parse(quota));
+      bus.emit("engine.updated", { engine: toEngine(entry) });
+    },
+    setEnabled(id, enabled, expectedRevision) {
+      const entry = entryById(id);
+      if (!entry) throw new HttpError(404, "Engine not found.");
+      const next = enabled
+        ? disabled.filter((value) => value !== id)
+        : [...new Set([...disabled, id])];
+      transaction(db, () => {
+        advanceRevision(id, expectedRevision);
+        writeSetting(db, "engines.disabled", next);
+      });
+      disabled = next;
+      const engine = toEngine(entry);
+      bus.emit("engine.updated", { engine });
+      return engine;
+    },
+    downloadAdapter(id) {
+      const entry = entryById(id);
+      if (!entry) throw new HttpError(404, "Engine not found");
+      const plan = planFor(entry.definition, driverOf(entry.definition));
+      const dataDir = deps.dataDir;
+      if (!plan || !dataDir)
+        throw new HttpError(400, "This engine does not need an adapter download.");
+      if (!installing.has(plan.name)) {
+        const run = installAdapter(
+          dataDir,
+          plan,
+          (progress) => {
+            downloads.set(plan.name, progress);
+            publishAdapter();
+          },
+          downloadAbort.signal,
+        )
+          .then(async () => {
+            downloads.delete(plan.name);
+            const affected = entries().filter(
+              (entry) => planFor(entry.definition, driverOf(entry.definition))?.name === plan.name,
+            );
+            // Keep model discovery timestamps: resetting them would make the UI reject
+            // these live frames as older than the status it already holds.
+            await Promise.all(affected.map((entry) => detectOne(entry)));
+            publishAdapter();
+          })
+          .catch((error: unknown) => {
+            downloads.set(plan.name, {
+              state: "error",
+              message: `Could not download the adapter. Check your connection and retry. ${messageOf(error)}`,
+              receivedBytes: 0,
+              totalBytes: null,
+            });
+            publishAdapter();
+          })
+          .finally(() => {
+            installing.delete(plan.name);
+          });
+        installing.set(plan.name, run);
+      }
+      return toEngine(entry);
+    },
     async dispose() {
       disposed = true;
-      await Promise.all(pending);
+      downloadAbort.abort();
+      await Promise.all([...pending, ...installing.values()]);
     },
     list() {
       const list = entries();
@@ -823,7 +992,20 @@ const refreshQuerySchema = z.object({ engineId: engineIdSchema.optional() });
  */
 export function engineRoutes(deps: { engines: EngineRegistry }): RouteModule {
   return [
+    {
+      method: "PUT",
+      path: "/api/engines/:id/enabled",
+      async handler({ req, params }) {
+        const { enabled, expectedRevision } = await readBody(req, engineEnabledInputSchema);
+        return json(deps.engines.setEnabled(params.id ?? "", enabled, expectedRevision));
+      },
+    },
     { method: "GET", path: "/api/engines", handler: () => json(deps.engines.list()) },
+    {
+      method: "POST",
+      path: "/api/engines/:id/adapter",
+      handler: ({ params }) => json(deps.engines.downloadAdapter(params.id ?? ""), 202),
+    },
     {
       method: "POST",
       path: "/api/engines/:id/models/refresh",

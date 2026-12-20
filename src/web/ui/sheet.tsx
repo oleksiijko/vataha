@@ -36,7 +36,7 @@ function SheetContent({
         data-slot="sheet-content"
         {...returnFocus}
         className={cn(
-          "fixed z-50 flex flex-col gap-4 rounded-xl border border-border bg-popover p-5 text-ui text-popover-foreground shadow-dialog outline-none duration-180 ease-panel data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+          "fixed z-50 flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-popover p-5 text-ui text-popover-foreground shadow-dialog outline-none duration-180 ease-panel data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
           sideClass[side],
           className,
         )}
@@ -61,11 +61,18 @@ function SheetContent({
 }
 
 function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return <div className={cn("flex flex-col gap-1 pr-8", className)} {...props} />;
+  return (
+    <div
+      className={cn("flex min-w-0 flex-col gap-1 pr-8 [overflow-wrap:anywhere]", className)}
+      {...props}
+    />
+  );
 }
 
 function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
-  return <div className={cn("mt-auto flex justify-end gap-2", className)} {...props} />;
+  return (
+    <div className={cn("mt-auto flex min-w-0 flex-wrap justify-end gap-2", className)} {...props} />
+  );
 }
 
 function SheetTitle({ className, ...props }: React.ComponentProps<typeof SheetPrimitive.Title>) {

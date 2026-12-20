@@ -59,6 +59,16 @@ export function roomRoutes(deps: { rooms: Rooms }): RouteModule {
       },
     },
     {
+      method: "DELETE",
+      path: "/api/rooms/:id/members/:taskId",
+      handler: async (ctx) => {
+        const id = roomId(ctx);
+        const taskId = idSchema.parse(ctx.params.taskId);
+        const { expectedRevision } = await readBody(ctx.req, revisionInputSchema);
+        return json(rooms.removeMember(id, taskId, expectedRevision));
+      },
+    },
+    {
       method: "POST",
       path: "/api/rooms/:id/pause",
       handler: async (ctx) => {

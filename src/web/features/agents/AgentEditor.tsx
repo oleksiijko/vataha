@@ -33,7 +33,7 @@ import {
 import { Textarea } from "@/ui/textarea";
 import {
   type AgentDraft,
-  AUTONOMY,
+  autonomyChoices,
   COLOR_LABEL,
   type DraftErrors,
   type DraftField,
@@ -349,13 +349,13 @@ function EditorForm({
             label="Autonomy"
             value={draft.autonomy}
             onValueChange={(autonomy) => change({ autonomy })}
-            options={[
-              { value: "ask", label: AUTONOMY.ask.label },
-              { value: "free", label: AUTONOMY.free.label },
-            ]}
-            className="w-fit"
+            aria-describedby={`${formId}-autonomy-help`}
+            options={autonomyChoices(engine)}
+            className="w-fit max-w-full flex-wrap"
           />
-          <p className="text-meta text-muted-foreground">{autonomyHelp(engine, draft.autonomy)}</p>
+          <p id={`${formId}-autonomy-help`} className="text-meta text-muted-foreground">
+            {autonomyHelp(engine, draft.autonomy)}
+          </p>
         </div>
 
         <Field
@@ -521,12 +521,12 @@ function EngineField({
         </SelectTrigger>
         <SelectContent>
           {engines.map((e) => (
-            <SelectItem key={e.id} value={e.id}>
+            <SelectItem key={e.id} value={e.id} disabled={e.enabled === false}>
               <span className="flex items-center gap-2">
                 <EngineGlyph engineId={e.account?.engineId ?? e.id} size="sm" />
                 {e.label}
                 <span className="text-muted-foreground">
-                  {READINESS_SUFFIX[engineReadiness(e).kind]}
+                  {e.enabled === false ? " — disabled" : READINESS_SUFFIX[engineReadiness(e).kind]}
                 </span>
               </span>
             </SelectItem>

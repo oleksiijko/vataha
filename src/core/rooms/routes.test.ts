@@ -133,3 +133,39 @@ test("review 10: stale and missing room revisions refuse every user write withou
   expect(rooms.messages(room.id, { limit: 100 }).messages).toHaveLength(0);
   expect(tasks.wakes).toHaveLength(0);
 });
+
+test("remove member requires the shown revision and preserves messages and task status", async () => {
+  const task = kit.task("Mira");
+  const room = rooms.createWithMembers({ name: "Team", taskIds: [task.id] });
+  rooms.postFromUser(room.id, "History stays");
+  const remove = (body: Record<string, unknown>) =>
+    served.api(`/api/rooms/${room.id}/members/${task.id}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  expect((await remove({})).status).toBe(400);
+  rooms.pause(room.id, "Changed", "user");
+  expect((await remove({ expectedRevision: room.revision })).status).toBe(409);
+  expect(rooms.get(room.id).members).toHaveLength(1);
+  const current = rooms.get(room.id);
+  const response = await remove({ expectedRevision: current.revision });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ members: [], revision: current.revision + 1 });
+  expect(kit.db.query("SELECT room_id, status FROM tasks WHERE id = ?1").get(task.id)).toEqual({
+    room_id: null,
+    status: task.status,
+  });
+  expect(rooms.messages(room.id, { limit: 10 }).messages.map((message) => message.text)).toEqual([
+    "History stays",
+  ]);
+  expect(() =>
+    rooms.post(room.id, {
+      sender: "agent",
+      senderTaskId: task.id,
+      mentions: [],
+      text: "Removed",
+      depth: 0,
+    }),
+  ).toThrow("Only a member");
+});

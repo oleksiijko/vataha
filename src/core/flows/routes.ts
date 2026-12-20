@@ -6,10 +6,13 @@ import {
   flowRunListQuerySchema,
   idSchema,
   newFlowSchema,
+  pauseFlowSchema,
   pickFlowSchema,
+  requestChangesSchema,
   runFlowSchema,
 } from "@shared/contracts";
-import { revisionInputSchema } from "@shared/revision";
+import { revisionHeaderSchema, revisionInputSchema } from "@shared/revision";
+import { requireRevision } from "../db/revision";
 import {
   HttpError,
   json,
@@ -68,7 +71,16 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
       waits: true,
       handler: async (ctx) => {
         const id = flowId(ctx);
-        return json(await runner.run(id, await readBody(ctx.req, runFlowSchema)), 201);
+        const input = await readBody(ctx.req, runFlowSchema);
+        const expected = ctx.req.headers.get("If-Match");
+        if (expected !== null) {
+          const flow = store.list().find((entry) => entry.id === id);
+          if (!flow) throw new HttpError(404, "Flow not found.");
+          const revision = revisionHeaderSchema.safeParse(expected);
+          if (!revision.success) throw new HttpError(400, "If-Match must be a revision number.");
+          requireRevision(flow.revision, revision.data);
+        }
+        return json(await runner.run(id, input), 201);
       },
     },
     {
@@ -90,6 +102,26 @@ export function flowRoutes(deps: { store: FlowStore; runner: FlowRunner }): Rout
         const id = runId(ctx);
         const input = await readBody(ctx.req, approveGateSchema);
         return json(await runner.approve(id, input));
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/flow-runs/:id/pause",
+      waits: true,
+      handler: async (ctx) => {
+        const id = runId(ctx);
+        const input = await readBody(ctx.req, pauseFlowSchema);
+        return json(await runner.pause(id, input));
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/flow-runs/:id/request-changes",
+      waits: true,
+      handler: async (ctx) => {
+        const id = runId(ctx);
+        const input = await readBody(ctx.req, requestChangesSchema);
+        return json(await runner.requestChanges(id, input));
       },
     },
     {

@@ -1,11 +1,24 @@
 import type { Autonomy, ConnectionReach, Engine, EngineDriver } from "@shared/contracts";
+import { supportsWorkspaceEdits } from "@shared/engine-kind";
 
 export const EXEC_ASK_SENTENCE =
   "Never stops to ask, so with “Ask first” it can read but not change files.";
 
+/** Command-line drivers cannot stop for permission under Ask first. */
+export function autonomyLabel(autonomy: Autonomy, driver?: EngineDriver | null): string {
+  if (autonomy === "workspace") return driver === "acp" ? "Requires Codex CLI" : "Edits workspace";
+  if (autonomy === "free") return "Works freely";
+  return driver === "exec" ? "Read-only" : "Asks first";
+}
+
 /** The same driver capability wording used by Settings and at the autonomy choice. */
 export function autonomyHelp(engine: Engine | undefined, autonomy: Autonomy): string {
   if (!engine) return "Choose an engine to see how it handles autonomy.";
+  if (autonomy === "workspace") {
+    return supportsWorkspaceEdits(engine)
+      ? "Codex can edit files and run tests in its workspace without asking. Review changes before committing."
+      : "Edit workspace requires the Codex command line. Choose another autonomy setting.";
+  }
   if (!engine.followsRules) {
     return autonomy === "ask"
       ? EXEC_ASK_SENTENCE
@@ -27,6 +40,18 @@ export type EngineHealth = {
  * "Checking", and "Signed in" appears only when the engine itself said so.
  */
 export function engineHealth(engine: Engine): EngineHealth {
+  if (engine.enabled === false) return { badge: "outline", label: "Disabled" };
+  if (engine.adapter && engine.adapter.state !== "ready") {
+    const labels = {
+      missing: "Adapter needed",
+      downloading: "Downloading adapter…",
+      error: "Download failed",
+    };
+    return {
+      badge: engine.adapter.state === "error" ? "warning" : "outline",
+      label: labels[engine.adapter.state],
+    };
+  }
   const status = engine.status;
   if (!status) return { badge: "outline", label: "Checking…" };
   if (!status.installed) return { badge: "outline", label: "Not installed" };

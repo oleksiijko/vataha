@@ -69,8 +69,11 @@ export function useTaskActions(task: Task | null, onDeleted?: () => void) {
     [perform, taskId],
   );
   const markDone = useCallback(
-    () => perform("done", "Could not mark the task done", () => api.tasks.markDone(taskId)),
-    [perform, taskId],
+    () =>
+      perform("done", "Could not mark the task done", () =>
+        api.tasks.markDone(taskId, task?.revision ?? 0),
+      ),
+    [perform, taskId, task?.revision],
   );
   const archive = useCallback(async () => {
     if (await perform("archive", "Could not archive the task", () => api.tasks.archive(taskId))) {

@@ -602,3 +602,49 @@ test("background exec recovery announces that the discovery problem cleared even
   await registry.refresh("fake-codex");
   expect(problems).toEqual([null]);
 });
+
+test("enablement is revision guarded, account scoped, and survives a registry restart", async () => {
+  const { registry, db, bus, dataDir } = setup();
+  const account = registry.addAccount({ engineId: "fake", name: "Spare", command: null });
+  const disabled = registry.setEnabled(account.id, false, account.revision);
+  expect(disabled.enabled).toBe(false);
+  expect(() => registry.validateAccount(account.id)).toThrow("disabled");
+  expect(() => registry.validateAccount("fake")).not.toThrow();
+  expect(() => registry.setEnabled(account.id, true, account.revision)).toThrow(REVISION_CONFLICT);
+  const another = createEngineRegistry({
+    db,
+    bus,
+    dataDir,
+    builtins: [fakeEngine()],
+    detect: async () => ready(),
+  });
+  try {
+    expect(another.get(account.id)?.enabled).toBe(false);
+    expect(another.setEnabled(account.id, true, disabled.revision).enabled).toBe(true);
+  } finally {
+    await another.dispose();
+  }
+});
+
+test("quota snapshots preserve absent values, replace previous pools and reject old configurations", () => {
+  const { registry } = setup();
+  const engine = registry.get("fake");
+  if (!engine) throw new Error("Missing fixture engine");
+  const quota = {
+    pools: [
+      {
+        poolId: "plan",
+        meters: [{ meterId: "weekly", window: "P7D", resetsAt: "2030-01-01T00:00:00Z" }],
+      },
+    ],
+    checkedAt: 123,
+  };
+  registry.rememberQuota(engine.id, quota, engine.revision);
+  expect(registry.get(engine.id)?.quota).toEqual(quota);
+  expect(registry.get(engine.id)?.quota?.pools[0]?.meters[0]?.usedPercent).toBeUndefined();
+  const next = registry.setEnabled(engine.id, false, engine.revision);
+  registry.rememberQuota(engine.id, { pools: [], checkedAt: 124 }, engine.revision);
+  expect(registry.get(engine.id)?.quota?.pools).toHaveLength(1);
+  registry.rememberQuota(engine.id, { pools: [], checkedAt: 125 }, next.revision);
+  expect(registry.get(engine.id)?.quota?.pools).toHaveLength(0);
+});

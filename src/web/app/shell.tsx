@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Outlet, useMatches } from "react-router";
 import { useCurrentProject } from "@/lib/current-project";
 import { useAdvisor } from "@/lib/data";
+import { useFontShortcuts } from "@/lib/font-size";
 import { InsetPanel } from "@/ui/layout";
 import { useAttentionAlerts, useDocumentTitleCount } from "./attention";
 import { CommandPalette } from "./command-palette";
@@ -87,6 +88,7 @@ function useSidebarRail(): [boolean, () => void] {
 
 /** The app frame: sidebar on the window background, the inset content panel, overlays. */
 export function Shell() {
+  useFontShortcuts();
   const [rail, toggleRail] = useSidebarRail();
   const project = useCurrentProject();
   const advisor = useAdvisor(project?.id, 7);
@@ -105,9 +107,15 @@ export function Shell() {
   useAttentionAlerts();
 
   return (
-    <div className="flex h-svh overflow-hidden bg-background md:min-h-[700px] md:min-w-[1024px]">
-      <Sidebar rail={rail} onToggle={toggleRail} tipCount={advisor.data?.tips.length} />
-      <div className="flex min-w-0 flex-1 py-2 pr-2">
+    <div className="flex h-dvh flex-col overflow-hidden bg-background md:flex-row">
+      <Sidebar
+        rail={rail}
+        onToggle={toggleRail}
+        onSearch={togglePalette}
+        onShortcuts={showShortcuts}
+        tipCount={advisor.data?.tips.length}
+      />
+      <div className="flex min-h-0 min-w-0 flex-1 md:py-2 md:pr-2">
         <InsetPanel>
           <Outlet />
         </InsetPanel>

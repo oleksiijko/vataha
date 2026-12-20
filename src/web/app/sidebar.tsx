@@ -1,13 +1,24 @@
 import type { Task, TaskStatus } from "@shared/contracts";
-import { ChevronsUpDown, PanelLeftClose, PanelLeftOpen, Plus } from "lucide-react";
+import {
+  ChevronsUpDown,
+  Inbox,
+  Keyboard,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Search,
+} from "lucide-react";
 import type * as React from "react";
 import { Link, NavLink } from "react-router";
 import { setCurrentProjectId, useCurrentProject } from "@/lib/current-project";
 import { useProjects, useStateQuery, useTasks } from "@/lib/data";
 import { useInboxCount } from "@/lib/inbox";
 import { useLiveStatus } from "@/lib/live";
+import { useMediaQuery } from "@/lib/media";
 import { hasUnread } from "@/lib/task-read";
 import { cn } from "@/lib/utils";
+import { Button } from "@/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/dropdown-menu";
 import { IconButton } from "@/ui/icon-button";
+import { VatahaMark } from "@/ui/identity";
 import { Kbd } from "@/ui/kbd";
 import { Truncated } from "@/ui/layout";
 import { ScrollArea } from "@/ui/scroll-area";
@@ -28,30 +40,123 @@ import { needsYouEdge, StatusGlyph } from "@/ui/status";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
 import { UnreadMarker } from "@/ui/unread";
 import { openAddProject } from "./dialog-store";
-import { FOOTER_NAV, MAIN_NAV, type NavEntry, navShortcut, SHORTCUTS } from "./nav";
+import { ALL_NAV, FOOTER_NAV, MAIN_NAV, type NavEntry, navShortcut, SHORTCUTS } from "./nav";
 
 type SidebarProps = {
   /** The 56 px icon rail instead of the 240 px sidebar. */
   rail: boolean;
   onToggle: () => void;
+  onSearch: () => void;
+  onShortcuts: () => void;
   /** Open Advisor tips, shown muted beside Advisor; nothing when 0 or undefined. */
   tipCount?: number;
 };
 
 /** DESIGN.md section 4: switcher, navigation, the Active groups, then Agents and Settings. */
-export function Sidebar({ rail, onToggle, tipCount }: SidebarProps) {
+export function Sidebar({ rail, onToggle, onSearch, onShortcuts, tipCount }: SidebarProps) {
   const inboxCount = useInboxCount();
+  const phone = useMediaQuery("(max-width: 767px)");
+  const search = (
+    <IconButton label="Search and commands" shortcut={SHORTCUTS.palette} onClick={onSearch}>
+      <Search />
+    </IconButton>
+  );
+  if (phone) {
+    return (
+      <nav aria-label="Main" className="flex h-12 shrink-0 items-center gap-1 px-2">
+        <DropdownMenu
+          open={!rail}
+          onOpenChange={(open) => {
+            if (open === rail) onToggle();
+          }}
+        >
+          <DropdownMenuTrigger asChild>
+            <IconButton label="Navigation">
+              <Menu />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-60">
+            {ALL_NAV.map(({ to, label, icon: Icon }) => (
+              <DropdownMenuItem key={to} asChild className="h-10">
+                <NavLink to={to} end={to === "/"} className="aria-[current=page]:bg-accent">
+                  <Icon />
+                  {label}
+                  {to === "/inbox" && !!inboxCount && (
+                    <span className="ml-auto text-warning-foreground">{inboxCount}</span>
+                  )}
+                </NavLink>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <div className="flex min-w-0 flex-1">
+          <ProjectSwitcher rail={false} />
+        </div>
+        {!!inboxCount && (
+          <Link
+            to="/inbox"
+            aria-label={`Inbox, ${inboxCount} need you`}
+            className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-warning-tint px-2 text-ui text-warning-foreground"
+          >
+            <Inbox className="size-4" aria-hidden />
+            {inboxCount}
+          </Link>
+        )}
+        <ul>
+          <ConnectionRow rail />
+        </ul>
+        {search}
+      </nav>
+    );
+  }
   return (
     <nav
       aria-label="Main"
       data-rail={rail ? "" : undefined}
       className={cn(
-        "flex h-full shrink-0 flex-col gap-4 py-2 pl-2 transition-[width] duration-180 ease-panel",
+        "flex h-full shrink-0 flex-col gap-3 overflow-y-auto py-2 pl-2 transition-[width] duration-180 ease-panel",
         rail ? "w-14 pr-0" : "w-60 pr-2",
       )}
     >
+      <div
+        className={cn(
+          "flex h-9 shrink-0 items-center gap-2",
+          rail ? "justify-center pr-2" : "pl-1.5",
+        )}
+      >
+        {!rail && (
+          <>
+            <VatahaMark className="size-6" />
+            <span className="mr-auto text-body font-semibold tracking-tight">Vataha</span>
+          </>
+        )}
+        <IconButton
+          label={rail ? "Expand sidebar" : "Collapse sidebar"}
+          shortcut={SHORTCUTS.sidebar}
+          onClick={onToggle}
+          data-testid="sidebar-toggle"
+        >
+          {rail ? <PanelLeftOpen /> : <PanelLeftClose />}
+        </IconButton>
+      </div>
       <ProjectSwitcher rail={rail} />
-      <ul className="flex flex-col gap-0.5">
+      {rail ? (
+        <div className="flex justify-center pr-2">{search}</div>
+      ) : (
+        <Button
+          variant="ghost"
+          aria-label="Search and commands"
+          className="justify-start gap-2 px-2 font-normal text-muted-foreground hover:text-foreground"
+          onClick={onSearch}
+        >
+          <Search aria-hidden />
+          <span className="min-w-0 truncate">Search</span>
+          <Kbd aria-hidden className="ml-auto">
+            {SHORTCUTS.palette}
+          </Kbd>
+        </Button>
+      )}
+      <ul className="flex flex-col gap-0.5 border-t border-border pt-3">
         {MAIN_NAV.map((entry) => (
           <li key={entry.to}>
             <NavRow entry={entry} rail={rail} inboxCount={inboxCount} />
@@ -59,24 +164,28 @@ export function Sidebar({ rail, onToggle, tipCount }: SidebarProps) {
         ))}
       </ul>
       {rail ? <div className="flex-1" /> : <ActiveGroups />}
-      <ul className="flex flex-col gap-0.5">
+      <ul className="flex flex-col gap-0.5 border-t border-border pt-3">
         {FOOTER_NAV.map((entry) => (
           <li key={entry.to}>
             <NavRow entry={entry} rail={rail} tipCount={tipCount} />
           </li>
         ))}
         <ConnectionRow rail={rail} />
-        <li className={cn("flex", rail ? "justify-center pr-2" : "justify-end")}>
-          <IconButton
-            label={rail ? "Expand sidebar" : "Collapse sidebar"}
-            shortcut={SHORTCUTS.sidebar}
-            size="icon-sm"
-            onClick={onToggle}
-            data-testid="sidebar-toggle"
-          >
-            {rail ? <PanelLeftOpen /> : <PanelLeftClose />}
-          </IconButton>
-        </li>
+        {!rail && (
+          <li>
+            <Button
+              variant="ghost"
+              onClick={onShortcuts}
+              className="w-full justify-start gap-2 px-2 font-normal text-muted-foreground hover:text-foreground"
+            >
+              <Keyboard aria-hidden />
+              <span className="min-w-0 truncate">Keyboard shortcuts</span>
+              <Kbd aria-hidden className="ml-auto">
+                {SHORTCUTS.help}
+              </Kbd>
+            </Button>
+          </li>
+        )}
       </ul>
     </nav>
   );
@@ -113,7 +222,7 @@ function NavRow({
       className={cn(rowClass, rail && "relative mr-2 justify-center px-0")}
     >
       <Icon />
-      {!rail && <span className="min-w-0 flex-1 truncate">{entry.label}</span>}
+      {!rail && <Truncated className="min-w-0 flex-1">{entry.label}</Truncated>}
       {count !== null &&
         (rail ? (
           urgent && (
@@ -173,11 +282,11 @@ function ProjectSwitcher({ rail }: { rail: boolean }) {
     <DropdownMenuTrigger
       aria-label={`Project: ${name}`}
       className={cn(
-        "flex h-9 cursor-pointer items-center gap-2 rounded-md px-1.5 text-ui transition-colors hover:bg-accent data-[state=open]:bg-accent",
-        rail && "mr-2 justify-center px-0",
+        "flex h-10 min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface px-2 max-md:max-w-full text-ui transition-colors hover:bg-accent data-[state=open]:bg-accent",
+        rail && "mr-2 justify-center border-transparent bg-transparent px-0",
       )}
     >
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-md border border-border bg-surface font-semibold text-meta">
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent font-semibold text-meta">
         {initial}
       </span>
       {!rail && (
@@ -206,7 +315,7 @@ function ProjectSwitcher({ rail }: { rail: boolean }) {
             <DropdownMenuRadioGroup value={current?.id} onValueChange={setCurrentProjectId}>
               {projects.map((project) => (
                 <DropdownMenuRadioItem key={project.id} value={project.id}>
-                  <span className="truncate">{project.name}</span>
+                  <Truncated>{project.name}</Truncated>
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
@@ -238,7 +347,9 @@ function ActiveGroups() {
   const state = useStateQuery();
   const tasks = useTasks().data ?? [];
   const project = useCurrentProject();
-  const mine = project ? tasks.filter((task) => task.projectId === project.id) : tasks;
+  const mine = tasks.filter(
+    (task) => task.archivedAt === null && (!project || task.projectId === project.id),
+  );
   const groups = ACTIVE_GROUPS.map((group) => ({
     ...group,
     tasks: mine
@@ -253,10 +364,13 @@ function ActiveGroups() {
       ) : (
         groups.map((group) => (
           <section key={group.status} aria-label={group.label} className="mb-3">
-            <h2 className="flex h-7 items-center px-2 text-label text-muted-foreground">
-              {group.label}
+            <h2 className="flex h-7 items-center gap-1.5 px-2 text-label text-muted-foreground">
+              {group.label}{" "}
+              <span aria-hidden className="tabular-nums">
+                {group.tasks.length}
+              </span>
             </h2>
-            <ul className="flex flex-col gap-0.5">
+            <ul className="flex flex-col gap-0.5 border-t border-border pt-3">
               {group.tasks.map((task) => (
                 <li key={task.id}>
                   <TaskRow task={task} />

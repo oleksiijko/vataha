@@ -11,6 +11,7 @@ export function AppDialogs() {
       <NewTaskDialog
         open={current.newTask !== null}
         projectId={current.newTask?.projectId}
+        source={current.newTask?.source}
         onOpenChange={(open) => {
           if (!open) setDialogs({ newTask: null });
         }}
@@ -23,7 +24,7 @@ export function AppDialogs() {
           // An open "New task" gets the new project preselected.
           setDialogs({
             addProject: false,
-            newTask: current.newTask ? { projectId: project.id } : null,
+            newTask: current.newTask ? { ...current.newTask, projectId: project.id } : null,
           });
         }}
       />

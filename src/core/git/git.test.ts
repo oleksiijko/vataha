@@ -55,7 +55,7 @@ describe("remotes", () => {
     }
   });
 
-  test("only github.com offers pull requests; ssh aliases resolve first", async () => {
+  test("known hosts offer pull requests; ssh aliases resolve first", async () => {
     const aliases: Record<string, string> = { work: "github.com", gh443: "ssh.github.com" };
     const resolve = async (alias: string) => aliases[alias] ?? null;
     const github = {
@@ -69,8 +69,6 @@ describe("remotes", () => {
     // GitHub Enterprise and every other host: no provider in v0.1.
     for (const [url, host] of [
       ["https://github.mycompany.com/acme/widgets.git", "github.mycompany.com"],
-      ["https://gitlab.com/group/sub/project.git", "gitlab.com"],
-      ["git@bitbucket.org:acme/widgets.git", "bitbucket.org"],
     ] as const) {
       expect(await describeRemote(url, resolve)).toEqual({ host, provider: null, repo: null });
     }
@@ -171,6 +169,8 @@ describe("a branch against a local bare origin", () => {
 
   test("status, push, up to date", async () => {
     expect(await readBranch(repo, "vataha/feature", repo, base)).toEqual({
+      untracked: 0,
+      ahead: 0,
       uncommitted: 0,
       unpushed: 0,
       behind: 0,
@@ -180,6 +180,8 @@ describe("a branch against a local bare origin", () => {
     expect((await readBranch(repo, "vataha/feature", repo, base))?.uncommitted).toBe(1);
     await commitAll(repo, "add a");
     expect(await readBranch(repo, "vataha/feature", repo, base)).toEqual({
+      untracked: 0,
+      ahead: 1,
       uncommitted: 0,
       unpushed: 1,
       behind: 0,
@@ -190,6 +192,8 @@ describe("a branch against a local bare origin", () => {
       await resolveCommit(repo, "HEAD"),
     );
     expect(await readBranch(repo, "vataha/feature", repo, base)).toEqual({
+      untracked: 0,
+      ahead: 0,
       uncommitted: 0,
       unpushed: 0,
       behind: 0,
@@ -317,6 +321,8 @@ describe("what a push sends", () => {
       await commitAll(clone, message);
       expect(await pushBranch(clone, "vataha/t")).toBe("pushed");
       expect(await readBranch(clone, "vataha/t", clone, base)).toEqual({
+        untracked: 0,
+        ahead: 0,
         uncommitted: 0,
         unpushed: 0,
         behind: 0,
@@ -345,7 +351,14 @@ describe("what a push sends", () => {
     await pushBranch(repo, "vataha/t");
     await gitOk(repo, ["commit", "-q", "--amend", "--allow-empty", "-m", "amended"]);
     const status = await readBranch(repo, "vataha/t", repo, base);
-    expect(status).toEqual({ uncommitted: 0, unpushed: 1, behind: 1, pushed: true });
+    expect(status).toEqual({
+      untracked: 0,
+      ahead: 1,
+      uncommitted: 0,
+      unpushed: 1,
+      behind: 1,
+      pushed: true,
+    });
     expect(status && gitStateOf(status, "open")).toBe("diverged");
   });
 
@@ -435,6 +448,104 @@ describe("GitHub's API", () => {
     expect((again as GitHubError).status).toBe(422);
     expect((again as GitHubError).message).toContain("already exists");
     expect((await api.openPullFrom(repo, "vataha/y"))?.number).toBe(2);
+  });
+
+  test("feedback pages stay on the API host and distinguish unavailable checks from empty results", async () => {
+    const paths: string[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        paths.push(url.pathname);
+        if (url.pathname.endsWith("/pulls/1"))
+          return Response.json({ number: 1, head: { sha: "a".repeat(40) } });
+        if (url.pathname.endsWith("/check-runs"))
+          return Response.json({ message: "unreadable token detail" }, { status: 403 });
+        if (url.pathname.endsWith("/status")) return Response.json({ statuses: [] });
+        if (url.pathname.endsWith("/reviews"))
+          return Response.json([{ id: 5, state: "PENDING", user: null, body: "private draft" }]);
+        if (url.pathname.endsWith("/pulls/1/comments"))
+          return Response.json([
+            {
+              id: 4,
+              user: null,
+              body: "outdated",
+              created_at: "2026-01-01",
+              path: "old.ts",
+              original_line: 17,
+              line: null,
+            },
+          ]);
+        if (url.pathname.endsWith("/issues/1/comments")) {
+          const page = Number(url.searchParams.get("page"));
+          return Response.json(
+            Array.from({ length: page }, (_, i) => ({
+              id: i + 1,
+              user: null,
+              body: `Page ${i + 1}`,
+              created_at: "2026-01-01",
+            })),
+            {
+              headers: page === 1 ? { link: '<https://example.invalid/private>; rel="next"' } : {},
+            },
+          );
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    try {
+      const feedback = await gitHub(server.url.href, fake.token).feedback(
+        repo,
+        1,
+        new AbortController().signal,
+      );
+      expect(paths.filter((path) => path.endsWith("/issues/1/comments"))).toHaveLength(2);
+      expect(feedback.entries.map((entry) => entry.body)).toEqual(["outdated", "Page 1", "Page 2"]);
+      expect(feedback.entries[0]?.location).toBe("old.ts:17 (original)");
+      expect(feedback.warnings).toHaveLength(1);
+      expect(feedback.warnings[0]).toContain("Checks unavailable");
+      expect(JSON.stringify(feedback)).not.toContain("unreadable token detail");
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  test("review replies require a confirmed creation on the selected thread and never auto-retry", async () => {
+    const api = gitHub(fake.url, fake.token);
+    const before = fake.requests.length;
+    fake.answerNext(403, { message: "private GitHub details" });
+    await expect(api.reply(repo, 1, 33, "hello")).rejects.toThrow(
+      "Check pull request write access",
+    );
+    fake.answerNext(201, { id: 42, in_reply_to_id: 34 });
+    await expect(api.reply(repo, 1, 33, "hello")).rejects.toThrow("Check the thread");
+    fake.answerNext(500, { message: "private GitHub details" });
+    await expect(api.reply(repo, 1, 33, "hello")).rejects.toThrow("Check the thread");
+    expect(fake.requests.slice(before).map((r) => r.method)).toEqual(["POST", "POST", "POST"]);
+  });
+
+  test("truncated inline lists expose no hash for posting to the incomplete thread", async () => {
+    fake.answerNext(200, { number: 1, head: { sha: "a".repeat(40) } });
+    const entry = {
+      id: 33,
+      user: null,
+      body: "Please fix",
+      created_at: "2026-04-10T10:45:00Z",
+      path: "x.ts",
+      line: 3,
+    };
+    fake.answerNext(200, [entry], { link: '<https://example.invalid/page>; rel="next"' });
+    fake.answerNext(403, { message: "private GitHub details" });
+    const partial = await gitHub(fake.url, fake.token).feedback(
+      repo,
+      1,
+      new AbortController().signal,
+      "inline",
+    );
+    expect(partial.entries).toHaveLength(1);
+    expect(partial.entries[0]?.threadHash).toBeUndefined();
+    expect(partial.warnings).toHaveLength(1);
   });
 
   test("errors say what happened; rate limits say when to come back", async () => {

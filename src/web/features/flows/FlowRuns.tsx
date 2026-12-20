@@ -1,3 +1,4 @@
+import type { Flow } from "@shared/contracts";
 import { Link } from "react-router";
 import { useFlowRuns } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
@@ -5,16 +6,17 @@ import { Button } from "@/ui/button";
 import { Truncated } from "@/ui/layout";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { RunStatus } from "./parts";
+import { WhatIfButton } from "./RunFlowDialog";
 export function FlowRuns({
-  flowId,
+  flow,
   onRun,
   disabledReason,
 }: {
-  flowId: string;
+  flow: Flow;
   onRun: () => void;
   disabledReason: string | null;
 }) {
-  const query = useFlowRuns(flowId);
+  const query = useFlowRuns(flow.id);
   const runs = query.data?.pages.flatMap((page) => page.runs) ?? [];
   if (query.isLoading) return <ListSkeleton className="p-6" />;
   if (query.error)
@@ -50,20 +52,28 @@ export function FlowRuns({
     <div className="min-h-0 overflow-y-auto p-4 md:p-6">
       <div className="mx-auto grid max-w-3xl gap-2">
         {runs.map((run) => (
-          <Link
+          <div
             key={run.id}
-            to={`/flow-runs/${run.id}`}
-            className="flex flex-wrap items-center gap-3 rounded-lg border border-border p-4 hover:bg-surface-2"
+            className="flex items-center gap-3 rounded-lg border border-border pr-3 hover:bg-surface-2"
           >
-            <Truncated className="min-w-0 flex-1 font-medium text-ui">{run.state.goal}</Truncated>
-            <RunStatus run={run} />
-            <time
-              className="w-full text-meta text-muted-foreground"
-              dateTime={new Date(run.createdAt).toISOString()}
+            <Link
+              to={`/flow-runs/${run.id}`}
+              className="flex min-w-0 flex-1 flex-wrap items-center gap-3 rounded-lg py-4 pl-4"
             >
-              {new Date(run.createdAt).toLocaleString()}
-            </time>
-          </Link>
+              <Truncated className="min-w-0 flex-1 font-medium text-ui">
+                {run.state.whatIf && "What if · "}
+                {run.state.goal}
+              </Truncated>
+              <RunStatus run={run} />
+              <time
+                className="w-full text-meta text-muted-foreground"
+                dateTime={new Date(run.createdAt).toISOString()}
+              >
+                {new Date(run.createdAt).toLocaleString()}
+              </time>
+            </Link>
+            {!disabledReason && <WhatIfButton run={run} flow={flow} />}
+          </div>
         ))}
         {query.hasNextPage && (
           <Button

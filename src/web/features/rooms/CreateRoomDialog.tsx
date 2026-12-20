@@ -163,7 +163,7 @@ export function CreateRoomDialog({ open, onOpenChange }: CreateRoomDialogProps) 
                         <Truncated className={cn("text-ui", disabled && "text-muted-foreground")}>
                           {task.title}
                         </Truncated>
-                        <span
+                        <Truncated
                           id={`${task.id}-why`}
                           className="truncate text-meta text-muted-foreground"
                         >
@@ -178,7 +178,7 @@ export function CreateRoomDialog({ open, onOpenChange }: CreateRoomDialogProps) 
                               />
                             ))
                           )}
-                        </span>
+                        </Truncated>
                       </label>
                     </li>
                   );

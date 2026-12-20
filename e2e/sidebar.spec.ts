@@ -74,3 +74,37 @@ test.describe("sidebar", () => {
     await expect(page).toHaveTitle(`(${needsYou}) Vataha`);
   });
 });
+
+test("visible search and shortcuts open the existing dialogs and return focus", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page, "/board");
+  for (const [label, title] of [
+    ["Search and commands", "Command palette"],
+    ["Keyboard shortcuts", "Keyboard shortcuts"],
+  ] as const) {
+    const trigger = nav(page).getByRole("button", { name: label, exact: true });
+    await trigger.click();
+    await expect(page.getByRole("dialog", { name: title })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+  }
+});
+
+test("phone navigation uses a menu and opens the first populated column", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = structuredClone(SAMPLE);
+  state.tasks = state.tasks.filter((t) => t.status === "todo");
+  await openApp(page, "/board", { state });
+  await expect(page.getByRole("radio", { name: /^To do/ })).toBeChecked();
+  await expect(page.getByTestId("task-card").first()).toBeVisible();
+  const menu = nav(page).getByRole("button", { name: "Navigation" });
+  await menu.click();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Agents", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Agents", level: 1 })).toBeVisible();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+});

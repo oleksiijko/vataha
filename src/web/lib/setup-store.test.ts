@@ -58,6 +58,7 @@ describe("setup snapshots and live frames", () => {
 
   test("completed turns and answered plans cannot regress to pending snapshots", () => {
     const proposal = item("proposal", {
+      revision: 0,
       proposalId: "prp000000001",
       summary: "Create a room",
       status: "pending",
@@ -66,6 +67,12 @@ describe("setup snapshots and live frames", () => {
       items: [{ op: "create_room", ref: "room", name: "Review", tasks: [] }],
     });
     const pending: SetupView = { ...view, items: [proposal], turn: running };
+    const revised = { ...proposal, revision: 2, updatedAt: 0, summary: "Newer revision" };
+    const revisionView = { ...pending, items: [revised] };
+    expect(foldSetupFrame(revisionView, { t: "item.upsert", item: proposal }).items[0]).toEqual(
+      revised,
+    );
+    expect(mergeSetupView(revisionView, pending).items[0]).toEqual(revised);
     const current: SetupView = {
       ...pending,
       items: [{ ...proposal, status: "dismissed" }],

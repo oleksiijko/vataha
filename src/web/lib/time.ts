@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
 
+const messageTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+export function clock(at: number): string {
+  return messageTime.format(at);
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 /** DESIGN.md: "quiet for 1m (then 2m, 5m…)". */

@@ -27,8 +27,9 @@ export function mergeSetupView(current: SetupView | undefined, incoming: SetupVi
   const items = incoming.items.map((item) => {
     const previous = cached.get(item.id);
     if (!previous) return item;
-    if (previous.updatedAt > item.updatedAt) return previous;
     if (previous.kind === "proposal" && item.kind === "proposal") {
+      if (previous.revision !== item.revision)
+        return previous.revision > item.revision ? previous : item;
       if (previous.status !== "pending" && item.status === "pending") return previous;
       if (
         previous.status !== "applying" &&
@@ -38,6 +39,7 @@ export function mergeSetupView(current: SetupView | undefined, incoming: SetupVi
         return previous;
       if ((previous.results?.length ?? 0) > (item.results?.length ?? 0)) return previous;
     }
+    if (previous.updatedAt > item.updatedAt) return previous;
     if (
       previous.kind === "user_message" &&
       item.kind === "user_message" &&

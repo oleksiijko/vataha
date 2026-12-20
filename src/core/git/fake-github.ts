@@ -53,6 +53,7 @@ export function startFakeGitHub(token = "test-token-1234"): FakeGitHub {
   const repos = new Map<string, FakeRepo>();
   const requests: FakeRequest[] = [];
   const queued: Response[] = [];
+  const replies = new Map<string, string[]>();
 
   const pullJson = (repo: string, pull: FakePull) => ({
     number: pull.number,
@@ -61,7 +62,7 @@ export function startFakeGitHub(token = "test-token-1234"): FakeGitHub {
     merged: pull.state === "merged",
     merged_at: pull.state === "merged" ? "2026-01-01T00:00:00Z" : null,
     base: { ref: pull.base },
-    head: { ref: pull.head },
+    head: { ref: pull.head, sha: "a".repeat(40) },
     title: pull.title,
     body: pull.body,
   });
@@ -143,6 +144,86 @@ export function startFakeGitHub(token = "test-token-1234"): FakeGitHub {
         200,
         open.map((p) => pullJson(name, p)),
       );
+    }
+    const reply = /^\/pulls\/(\d+)\/comments\/33\/replies$/.exec(rest);
+    if (req.method === "POST" && reply && repo.pulls.some((p) => p.number === Number(reply[1]))) {
+      const input = (await req.json()) as { body: string };
+      const key = `${name}#${reply[1]}`;
+      const thread = replies.get(key) ?? [];
+      thread.push(input.body);
+      replies.set(key, thread);
+      return respond(201, { id: 33 + thread.length, in_reply_to_id: 33 });
+    }
+    if (req.method === "GET") {
+      const user = { login: "maya" };
+      const at = "2026-04-10T10:45:00Z";
+      if (rest === `/commits/${"a".repeat(40)}/check-runs`)
+        return respond(200, {
+          check_runs: [
+            {
+              id: 21,
+              name: "API integration tests",
+              status: "completed",
+              conclusion: "failure",
+              output: { text: "private-run-metadata" },
+            },
+            { id: 22, name: "TypeScript", status: "completed", conclusion: "success" },
+          ],
+        });
+      if (rest === `/commits/${"a".repeat(40)}/status`)
+        return respond(200, {
+          statuses: [
+            {
+              id: 23,
+              context: "Preview deployment",
+              state: "pending",
+              description: "Waiting for a runner",
+            },
+          ],
+        });
+      const thread = /^\/(pulls|issues)\/(\d+)\/(comments|reviews)$/.exec(rest);
+      if (thread && repo.pulls.some((p) => p.number === Number(thread[2]))) {
+        if (thread[1] === "issues")
+          return respond(200, [
+            {
+              id: 31,
+              user: { login: "noah" },
+              created_at: at,
+              body: "Please leave the release notes for me.",
+            },
+          ]);
+        if (thread[3] === "reviews")
+          return respond(200, [
+            {
+              id: 32,
+              user,
+              state: "CHANGES_REQUESTED",
+              submitted_at: at,
+              body: "Please cover empty pages before we merge.",
+            },
+          ]);
+        return respond(200, [
+          {
+            id: 33,
+            user,
+            created_at: at,
+            body: "Return an empty list when the cursor is past the last page.",
+            path: "pages.ts",
+            line: 14,
+            side: "RIGHT",
+          },
+          ...(replies.get(`${name}#${thread[2]}`) ?? []).map((body, index) => ({
+            id: 34 + index,
+            in_reply_to_id: 33,
+            user: { login: "alex" },
+            created_at: new Date(Date.now() + index).toISOString(),
+            body,
+            path: "pages.ts",
+            line: 14,
+            side: "RIGHT",
+          })),
+        ]);
+      }
     }
     if (pullNumber && req.method === "GET") {
       const pull = repo.pulls.find((p) => p.number === Number(pullNumber));

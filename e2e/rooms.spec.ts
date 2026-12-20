@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import type { RoomWithMembers } from "../src/shared/contracts";
+import type { Flow, RoomWithMembers, Task } from "../src/shared/contracts";
 import {
   core,
   crewMessages,
@@ -112,7 +112,10 @@ test.describe("rooms, injected states", () => {
     await expect(members.locator('[data-member="Ada"]')).toBeVisible();
     // Over the conversation, not beside it.
     expect(await wide()).toBeGreaterThanOrEqual(300);
-    await page.getByRole("button", { name: "Hide members" }).click();
+    await page
+      .getByRole("dialog", { name: "Room members" })
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
     await expect(members).toHaveCount(0);
   });
 
@@ -154,12 +157,7 @@ test.describe("rooms, injected states", () => {
     await expect(members.locator('[data-member="Chen"]')).toContainText("Review");
     await expect(members.locator('[data-member="Ada"]')).toContainText("Needs an answer");
     const remove = members.getByRole("button", { name: "Take @Ada out of the room" });
-    await expect(remove).toHaveAttribute("aria-disabled", "true");
-    await remove.hover();
-    await expect(page.getByRole("tooltip")).toContainText("isn't available yet");
-    await page.mouse.move(0, 0);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("tooltip")).toBeHidden();
+    await expect(remove).toHaveCount(0);
     await shoot(page, "room");
 
     await members.getByRole("link", { name: /Ada/ }).click();
@@ -454,6 +452,58 @@ test.describe("rooms, injected states", () => {
     await shoot(page, "rooms-error");
   });
 
+  test("room history finds the next pin beyond the first 25 results", async ({ page }) => {
+    const state = crewState();
+    const { id } = room(state, "API change");
+    await page.addInitScript((roomId) => {
+      for (const message of [100, ...Array.from({ length: 25 }, (_, i) => 135 + i)]) {
+        localStorage.setItem(`vataha.room.pin.${roomId}.${message}`, "1");
+      }
+    }, id);
+    await serveMessages(page, crewMessages(state));
+    await openCrew(page, `/rooms/${id}`, { state });
+    await page.getByRole("button", { name: "Pinned messages" }).click();
+    const dialog = page.getByRole("dialog", { name: "Room history" });
+    await expect(dialog.getByRole("button", { name: /Checked part/ })).toHaveCount(25);
+    await dialog.getByRole("button", { name: "Show more" }).click();
+    await dialog.getByRole("button", { name: /Checked part 1 of/ }).click();
+    await expect(messagesRegion(page).getByText(/Checked part 1 of/)).toBeInViewport();
+  });
+
+  test("room history keeps pins made in two tabs", async ({ page, context }) => {
+    const state = crewState();
+    const { id } = room(state, "API change");
+    const other = await context.newPage();
+    for (const tab of [page, other]) {
+      await serveMessages(tab, crewMessages(state));
+      await openCrew(tab, `/rooms/${id}`, { state });
+      await expect(messagesRegion(tab).getByText(/Done in audit/)).toBeVisible();
+    }
+    const pins = (tab: Page) => tab.getByRole("button", { name: "Pinned messages" });
+    for (const [tab, message] of [
+      [page, 204],
+      [other, 205],
+    ] as const) {
+      await messagesRegion(tab)
+        .locator(`[data-message-id="${message}"]`)
+        .getByRole("button", { name: "Message actions" })
+        .click();
+      await tab.getByRole("menuitem", { name: "Pin on this device" }).click();
+      await expect(pins(tab === page ? other : page)).toBeVisible();
+    }
+    for (const tab of [page, other]) {
+      if (tab === other) await tab.reload();
+      await pins(tab).focus();
+      await pins(tab).press("Enter");
+      const dialog = tab.getByRole("dialog", { name: "Room history" });
+      await expect(dialog.getByText(/Done in audit/)).toBeVisible();
+      await expect(dialog.getByText(/Thanks/)).toBeVisible();
+      if (tab === page) await shoot(page, "room-pinned-list");
+      await tab.keyboard.press("Escape");
+      await expect(pins(tab)).toBeFocused();
+    }
+  });
+
   test("the palette opens New room", async ({ page }) => {
     await openCrew(page, "/board", { state: crewState() });
     const palette = page.getByRole("dialog", { name: "Command palette" });
@@ -568,6 +618,194 @@ test.describe("rooms, the real core with the fake engine", { tag: "@core" }, () 
     ]);
   });
 
+  test("room messages become a reviewed flow brief across searches", async ({ page, request }) => {
+    const api = core(request);
+    const project = await api.project();
+    const agent = await api.agent(`Moderator ${api.unique()}`);
+    const flow = await api.call<Flow>("POST", "/api/flows", {
+      name: `Release review ${api.unique()}`,
+      graph: {
+        blocks: [
+          {
+            id: "review",
+            type: "agent",
+            name: "Review",
+            access: "read",
+            agentId: agent.id,
+            instructions: 'mcp:finish {"summary":"Compared the figures"}',
+            position: { x: 0, y: 0 },
+          },
+        ],
+        edges: [],
+        startBlockId: "review",
+        maxSteps: 2,
+      },
+    });
+    const room = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+      name: `Release ${api.unique()}`,
+      taskIds: [],
+    });
+    for (const text of ["199 of 200 should show 99%", "Skip this aside", "Keep 2 of 3 at 67%"]) {
+      await api.call("POST", `/api/rooms/${room.id}/messages`, {
+        text,
+        expectedRevision: room.revision,
+      });
+    }
+    await openApp(page, `/rooms/${room.id}`, { sample: false });
+    const dialog = page.getByRole("dialog", { name: "Run flow from room" });
+    await page.getByRole("button", { name: "Message actions" }).last().click();
+    await page.getByRole("menuitem", { name: "Run flow from message" }).click();
+    await expect(dialog.getByText(/1 message from/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Search room" }).click();
+    const history = page.getByRole("dialog", { name: "Room history" });
+    await history.getByRole("button", { name: "Select messages for a flow" }).click();
+    await history.getByRole("button", { name: /Keep 2 of 3/ }).click();
+    await history.getByRole("searchbox").fill("199");
+    await history.getByRole("button", { name: /199 of 200/ }).click();
+    await history.getByRole("searchbox").clear();
+    await shoot(page, "room-select");
+    await history.getByRole("button", { name: /Choose flow · 2/ }).click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(history.getByRole("button", { pressed: true })).toHaveCount(2);
+    await history.getByRole("button", { name: /Choose flow · 2/ }).click();
+    const submit = dialog.getByRole("button", { name: "Run", exact: true });
+    await dialog.getByText(/2 messages from/).click();
+    await expect(dialog.locator("blockquote")).toHaveText([/199 of 200/, /Keep 2 of 3/]);
+    await dialog.getByLabel("Flow", { exact: true }).selectOption(flow.id);
+    await dialog.getByLabel("Project", { exact: true }).selectOption(project.id);
+    await expect(submit).toBeDisabled();
+    await dialog.getByLabel("Goal", { exact: true }).fill("Compare the two rounding rules");
+    await shoot(page, "room-brief");
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await expect(submit).toBeEnabled();
+    await submit.click();
+    await expect(page).toHaveURL(/\/flow-runs\//);
+    await shoot(page, "room-result");
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await page.getByText("Room context · 2").click();
+    const snapshot = page.getByRole("tabpanel").locator("blockquote");
+    await expect(snapshot).toContainText(/199 of 200.*Keep 2 of 3/s);
+    await expect(snapshot).not.toContainText("Skip this aside");
+    await page.getByRole("link", { name: "Open source room" }).click();
+    await expect(page).toHaveURL(new RegExp(`/rooms/${room.id}$`));
+    await expect(page.getByText("Flow goal")).toHaveCount(0);
+    await page.getByRole("button", { name: "Select messages for a flow" }).click();
+    await expect(history.getByRole("button", { name: /Choose flow · 0/ })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await page.goBack();
+    await page.getByRole("tab", { name: "Room", exact: true }).click();
+    await page.getByRole("link", { name: "Open full room" }).click();
+    await page.getByText("Flow goal").click();
+    await expect(page.locator("details[open] p")).toHaveText("Compare the two rounding rules");
+    await shoot(page, "room-goal");
+  });
+
+  test("room history finds older messages, pins them and drafts an isolated task", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const room = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+      name: `History ${api.unique()}`,
+      taskIds: [],
+    });
+    await api.agent(`Agent ${api.unique()}`);
+    await api.project();
+    const post = (text: string) =>
+      api.call("POST", `/api/rooms/${room.id}/messages`, { text, expectedRevision: room.revision });
+    const marker = api.unique();
+    await post(`Проверить отчёт @file.ts \`\`\` ${marker}`);
+    for (let i = 0; i < 50; i++) await post(`Update ${i}`);
+    await openApp(page, `/rooms/${room.id}`, { sample: false });
+    await page.keyboard.press("n");
+    const prompt = page.getByLabel("What should the agent do?");
+    await prompt.fill("Do not lose my task");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Search room" }).click();
+    const dialog = page.getByRole("dialog", { name: "Room history" });
+    await dialog.getByRole("searchbox").fill("ОТЧЁТ");
+    await dialog.getByRole("button", { name: /Проверить отчёт/ }).click();
+    const row = messagesRegion(page)
+      .locator("[data-message-id]")
+      .filter({ hasText: "Проверить отчёт" });
+    await expect(row).toBeInViewport();
+    await row.getByRole("button", { name: "Message actions" }).click();
+    await page.getByRole("menuitem", { name: "Pin on this device" }).click();
+    await page.reload();
+    await page.getByRole("button", { name: "Pinned messages" }).click();
+    await expect(dialog.getByRole("button", { name: /Проверить отчёт/ })).toBeVisible();
+    await shoot(page, "room-pins");
+    await dialog.getByRole("button", { name: /Проверить отчёт/ }).click();
+    await row.getByRole("button", { name: "Message actions" }).click();
+    await page.getByRole("menuitem", { name: "Create task from message" }).click();
+    await expect(prompt).toHaveValue(/````text[\s\S]*Проверить отчёт ＠file\.ts/);
+    await expect(prompt).not.toHaveValue(/Do not lose/);
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await expect(title).toHaveValue(/^Проверить отчёт/);
+    await title.fill("Проверить отчёт за неделю");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(
+      page.getByRole("dialog", { name: "New task" }).getByRole("button", { name: /^Create task/ }),
+    ).toBeInViewport({ ratio: 1 });
+    await shoot(page, "room-create-task");
+    await expect(page.getByRole("switch", { name: "Start now" })).not.toBeChecked();
+    await page
+      .getByRole("dialog", { name: "New task" })
+      .getByRole("button", { name: /^Create task/ })
+      .click();
+    await expect(prompt).toBeHidden();
+    const created = (await api.call<Task[]>("GET", "/api/tasks")).filter(
+      (t) => t.prompt.includes(marker) && t.prompt.includes("Проверить отчёт"),
+    );
+    expect(created).toHaveLength(1);
+    expect(created[0]?.status).toBe("todo");
+    expect(created[0]?.title).toBe("Проверить отчёт за неделю");
+    await page.keyboard.press("n");
+    await expect(prompt).toHaveValue("Do not lose my task");
+    await page.keyboard.press("Escape");
+    await row.getByRole("button", { name: "Message actions" }).click();
+    await page.getByRole("menuitem", { name: "Unpin" }).click();
+    await expect(page.getByRole("button", { name: "Pinned messages" })).toHaveCount(0);
+  });
+
+  test("returning to a room during a post does not offer to post it twice", async ({
+    page,
+    request,
+  }) => {
+    const api = core(request);
+    const room = await api.call<RoomWithMembers>("POST", "/api/rooms", {
+      name: `Daily ${api.unique()}`,
+      taskIds: [],
+    });
+    await openApp(page, `/rooms/${room.id}`, { sample: false });
+    const box = composer(page);
+    const gate = Promise.withResolvers<void>();
+    const path = `**/api/rooms/${room.id}/messages`;
+    await page.route(path, async (route) => {
+      if (route.request().method() === "POST") await gate.promise;
+      await route.continue();
+    });
+    const sent = page.waitForRequest(path);
+    await box.fill("Only one update");
+    await box.press("Enter");
+    try {
+      await sent;
+      await page.getByRole("link", { name: "Home", exact: true }).click();
+      await expect(box).toHaveCount(0);
+      await page.goBack();
+      await expect(box).toHaveValue("Only one update");
+      await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+      await box.press("Enter");
+    } finally {
+      gate.resolve();
+    }
+    await expect(messagesRegion(page).getByText("Only one update", { exact: true })).toHaveCount(1);
+    await expect(box).toHaveValue("");
+    await page.reload();
+    await expect(box).toHaveValue("");
+  });
+
   test("text typed while a message is sending stays in the composer", async ({ page, request }) => {
     const api = core(request);
     const tag = api.unique();
@@ -639,7 +877,9 @@ test.describe("rooms, the real core with the fake engine", { tag: "@core" }, () 
     const done = await api.task(await api.agent(`Dana${tag}`), `Finish docs ${tag}`, "reply: done");
     const other = await api.task(await api.agent(`Omar${tag}`), `Other work ${tag}`, "reply: ok");
     await api.start(done);
-    await api.call("POST", `/api/tasks/${done.id}/done`);
+    await api.call("POST", `/api/tasks/${done.id}/done`, {
+      expectedRevision: (await api.getTask(done.id)).revision,
+    });
     const made = await api.call<RoomWithMembers>("POST", "/api/rooms", {
       name: `Docs ${tag}`,
       taskIds: [done.id, other.id],
@@ -701,4 +941,25 @@ test.describe("rooms, the real core with the fake engine", { tag: "@core" }, () 
     );
     await expect(composer(page)).toHaveAttribute("placeholder", /Type @ to name a member/);
   });
+});
+
+test("reply targets only the member, keeps my draft and never posts on click", async ({ page }) => {
+  const state = crewState();
+  await serveMessages(page, crewMessages(state));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openCrew(page, "/rooms/rom000000001", { state });
+  const box = composer(page);
+  await box.fill("Keep the old field?");
+  const reply = messagesRegion(page)
+    .locator('[data-message-id="202"]')
+    .getByRole("button", { name: /Reply to @Ada/i });
+  await reply.click();
+  await expect(box).toHaveValue(/^@ada Keep the old field\?$/i);
+  await expect(box).toBeFocused();
+  await reply.click();
+  await expect(box).toHaveValue(/^@ada Keep the old field\?$/i);
+  await expect(page.getByRole("status").filter({ hasText: /Mentioned.*@Ada/i })).toBeVisible();
+  await shoot(page, "room-reply");
+  await page.reload();
+  await expect(box).toHaveValue(/^@ada Keep the old field\?$/i);
 });

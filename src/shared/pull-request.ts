@@ -6,7 +6,9 @@ import type { Task } from "./contracts";
 import { PULL_REQUEST_DRAFT_BODY_MAX } from "./limits";
 
 /** The task's title, and its prompt shortened to PULL_REQUEST_DRAFT_BODY_MAX characters. */
-export function pullRequestDraft(task: Pick<Task, "title" | "prompt">): {
+export function pullRequestDraft(
+  task: Pick<Task, "title" | "prompt" | "issueNumber" | "issueUrl">,
+): {
   title: string;
   body: string;
 } {
@@ -19,7 +21,13 @@ export function pullRequestDraft(task: Pick<Task, "title" | "prompt">): {
           .slice(0, PULL_REQUEST_DRAFT_BODY_MAX - 1)
           .join("")
           .trimEnd()}…`;
-  return { title: task.title.trim(), body };
+  // A fork PR targets another repository: keep imported issue provenance explicit.
+  const closing = task.issueUrl
+    ? `Closes ${task.issueUrl}`
+    : task.issueNumber
+      ? `Closes #${task.issueNumber}`
+      : "";
+  return { title: task.title.trim(), body: closing ? `${body}\n\n${closing}` : body };
 }
 
 /** `text` as one shell word: as it is when plain, else single-quoted. */

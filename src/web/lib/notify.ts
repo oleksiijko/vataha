@@ -17,24 +17,24 @@ export function notificationPermission(): NotificationPermissionState {
   return "Notification" in window ? Notification.permission : "unsupported";
 }
 
-function readEnabled(): boolean {
+type NotificationMode = "off" | "on" | "review";
+let mode: NotificationMode | undefined;
+
+function currentMode(): NotificationMode {
+  if (mode) return mode;
   try {
-    return localStorage.getItem(STORAGE_KEY) === "on";
+    const saved = localStorage.getItem(STORAGE_KEY);
+    mode = saved === "on" || saved === "review" ? saved : "off";
   } catch {
-    return false;
+    return "off";
   }
+  return mode;
 }
 
-let enabled: boolean | null = null;
-const isEnabled = () => {
-  enabled ??= readEnabled();
-  return enabled;
-};
-
-function store(next: boolean): void {
-  enabled = next;
+function store(next: NotificationMode): void {
+  mode = next;
   try {
-    localStorage.setItem(STORAGE_KEY, next ? "on" : "off");
+    localStorage.setItem(STORAGE_KEY, next);
   } catch {
     // Storage can be blocked; the choice then lasts until the page is closed.
   }
@@ -49,12 +49,16 @@ export async function turnOnNotifications(): Promise<NotificationPermissionState
   if (!("Notification" in window)) return "unsupported";
   let permission = Notification.permission;
   if (permission === "default") permission = await Notification.requestPermission();
-  if (permission === "granted") store(true);
+  if (permission === "granted") store("on");
   return permission;
 }
 
 export function turnOffNotifications(): void {
-  store(false);
+  store("off");
+}
+
+export function setReviewNotifications(enabled: boolean): void {
+  if (currentMode() !== "off") store(enabled ? "review" : "on");
 }
 
 function subscribe(listener: () => void): () => void {
@@ -65,11 +69,16 @@ function subscribe(listener: () => void): () => void {
 /** The user's choice and what the browser currently allows. */
 export function useNotifications(): {
   enabled: boolean;
+  reviews: boolean;
   permission: NotificationPermissionState;
 } {
-  const on = useSyncExternalStore(subscribe, isEnabled);
+  const selected = useSyncExternalStore(subscribe, currentMode);
   // Read on every render: the user can change it in the browser's site settings.
-  return { enabled: on, permission: notificationPermission() };
+  return {
+    enabled: selected !== "off",
+    reviews: selected === "review",
+    permission: notificationPermission(),
+  };
 }
 
 /** Shows a notification when the user turned them on, the browser allows it and the window is in the background. */
@@ -77,7 +86,8 @@ export async function notifySystem(
   title: string,
   options: { body?: string; tag?: string; onClick?: () => void } = {},
 ): Promise<boolean> {
-  if (!isEnabled() || notificationPermission() !== "granted" || document.hasFocus()) return false;
+  if (currentMode() === "off" || notificationPermission() !== "granted" || document.hasFocus())
+    return false;
   try {
     const notification = new Notification(title, {
       body: options.body,

@@ -1,7 +1,9 @@
-import type { ContentBlock, ItemOfKind, RoomWithMembers } from "@shared/contracts";
+import { findAtTokens, neutralizeReferences } from "@shared/at-refs";
+import type { ContentBlock, ItemOfKind, LaunchSnapshot, RoomWithMembers } from "@shared/contracts";
 import { splitLaunchPrompt } from "@shared/launch-prompt";
 import { useQuery } from "@tanstack/react-query";
 import {
+  BotIcon,
   BrainIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -13,6 +15,8 @@ import {
   MessagesSquareIcon,
   MoveRightIcon,
   PlayIcon,
+  ReplyIcon,
+  RotateCcwIcon,
   SearchIcon,
   ShieldCheckIcon,
   TerminalIcon,
@@ -26,10 +30,13 @@ import { Link } from "react-router";
 import { api } from "@/lib/api";
 import { useRoom } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
-import { relativeTime, useNow } from "@/lib/time";
+import { clock, relativeTime, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
+import { CopyButton } from "@/ui/copy-button";
+import { IconButton } from "@/ui/icon-button";
+import { AgentAvatar } from "@/ui/identity";
 import { InlineCode } from "@/ui/inline-code";
 import { Truncated } from "@/ui/layout";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/tooltip";
@@ -37,6 +44,7 @@ import { DiffView } from "./DiffView";
 import { type DiffRow, diffCounts, lineDiff } from "./diff";
 import { Markdown } from "./Markdown";
 import { ProposalCard } from "./ProposalCard";
+import { SentFiles } from "./TaskFiles";
 import {
   type Block,
   type CheckRound,
@@ -170,6 +178,72 @@ export const SearchTarget = createContext<string | null>(null);
 /** What the task offers now, for the next step under an error notice. */
 export const ChatOffers = createContext<NoticeOffers>({ continue: false, send: false });
 
+export const MessageActions = createContext<{
+  launch?: LaunchSnapshot | null;
+  insert?: (text: string) => void;
+  assistant?: string;
+}>({});
+
+export function quotedMessage(text: string): string {
+  const quoted = neutralizeReferences(text.trimEnd())
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+  return `${quoted}\n\n`;
+}
+
+function MessageBar({ item }: { item: ItemOfKind<"user_message"> | ItemOfKind<"agent_message"> }) {
+  const { launch, insert, assistant } = use(MessageActions);
+  const user = item.kind === "user_message";
+  const sender = launch?.sessionId === item.sessionId ? launch : null;
+  const text = user ? splitLaunchPrompt(item.text).prompt : item.text;
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-2 text-meta text-muted-foreground select-none",
+        user && "justify-end",
+      )}
+    >
+      {!user && (
+        <>
+          {sender?.color && sender.name ? (
+            <AgentAvatar name={sender.name} color={sender.color} size="sm" />
+          ) : (
+            <BotIcon className="size-4 shrink-0" aria-hidden />
+          )}
+          <Truncated className="min-w-0 font-medium text-foreground">
+            {sender?.name ?? assistant ?? "Agent"}
+          </Truncated>
+        </>
+      )}
+      <time
+        className="shrink-0 tabular-nums"
+        dateTime={new Date(item.createdAt).toISOString()}
+        title={new Date(item.createdAt).toLocaleString()}
+      >
+        {clock(item.createdAt)}
+      </time>
+      <div
+        className={cn(
+          "flex shrink-0 items-center transition-opacity [@media(hover:hover)]:opacity-0 group-hover/message:opacity-100 focus-within:opacity-100",
+          user ? "order-first" : "ml-auto",
+        )}
+      >
+        <CopyButton label="Copy message" text={text} />
+        {insert && (
+          <IconButton
+            size="icon-sm"
+            label={user ? "Reuse message" : "Reply with quote"}
+            onClick={() => insert(user ? text : quotedMessage(text))}
+          >
+            {user ? <RotateCcwIcon /> : <ReplyIcon />}
+          </IconButton>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Bubble({ text }: { text: string }) {
   const parts = splitLaunchPrompt(text);
   return (
@@ -199,31 +273,35 @@ export function WaitingPrompt({ text }: { text: string }) {
 function UserBubble({ item, queue }: { item: ItemOfKind<"user_message">; queue: QueueState }) {
   const readOnly = use(ReadOnlyChat);
   return (
-    <div className="flex flex-col items-end gap-1 pl-10" data-item-kind="user_message">
-      <Bubble text={item.text} />
-      {queue && readOnly && <Badge variant="outline">Not sent</Badge>}
-      {queue === "queued" && !readOnly && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Badge variant="outline" tabIndex={0}>
-              Queued
-            </Badge>
-          </TooltipTrigger>
-          <TooltipContent>Goes to the agent when its current turn ends.</TooltipContent>
-        </Tooltip>
-      )}
-      {queue === "held" && !readOnly && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Badge variant="warning" tabIndex={0}>
-              Held
-            </Badge>
-          </TooltipTrigger>
-          <TooltipContent>
-            Held after a stop. It goes out first with your next message.
-          </TooltipContent>
-        </Tooltip>
-      )}
+    <div className="group/message">
+      <div className="flex flex-col items-end gap-1 pl-10" data-item-kind="user_message">
+        <Bubble text={item.text} />
+        <SentFiles paths={findAtTokens(item.text).map((token) => token.path)} />
+        {queue && readOnly && <Badge variant="outline">Not sent</Badge>}
+        {queue === "queued" && !readOnly && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge variant="outline" tabIndex={0}>
+                Queued
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent>Goes to the agent when its current turn ends.</TooltipContent>
+          </Tooltip>
+        )}
+        {queue === "held" && !readOnly && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge variant="warning" tabIndex={0}>
+                Held
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent>
+              Held after a stop. It goes out first with your next message.
+            </TooltipContent>
+          </Tooltip>
+        )}
+      </div>
+      <MessageBar item={item} />
     </div>
   );
 }
@@ -236,8 +314,11 @@ const STREAMING_CARET =
 
 function AgentText({ item, streaming }: { item: ItemOfKind<"agent_message">; streaming: boolean }) {
   return (
-    <div className="relative" data-block="text" data-item-kind="agent_message">
-      <Markdown text={item.text} className={streaming ? STREAMING_CARET : undefined} />
+    <div className="group/message relative" data-block="text">
+      <MessageBar item={item} />
+      <div className="mt-1" data-item-kind="agent_message">
+        <Markdown text={item.text} className={streaming ? STREAMING_CARET : undefined} />
+      </div>
     </div>
   );
 }
@@ -264,14 +345,12 @@ function WorkGroup({ entries }: { entries: WorkEntry[] }) {
         onClick={() => setOpen((value) => !value)}
         className="-mx-2 flex h-8 min-w-0 items-center gap-1.5 self-start rounded-md px-2 text-ui text-muted-foreground before:mx-1.5 before:size-1.5 before:shrink-0 before:-rotate-45 before:border-r-[1.5px] before:border-b-[1.5px] before:transition-transform hover:bg-accent hover:text-foreground aria-expanded:before:rotate-45"
       >
-        <span className="truncate">{summary}</span>
+        <Truncated>{summary}</Truncated>
         {running && (
           <span className="flex min-w-0 items-center gap-1.5 text-foreground">
             <span aria-hidden>·</span>
             <span className="size-1.5 shrink-0 animate-status-pulse rounded-full bg-info" />
-            <span className="truncate">
-              {running.kind === "thought" ? "Thinking" : running.item.title}
-            </span>
+            <Truncated>{running.kind === "thought" ? "Thinking" : running.item.title}</Truncated>
           </span>
         )}
         {failed > 0 && <span className="shrink-0 text-danger-foreground">· {failed} failed</span>}
@@ -345,9 +424,9 @@ function ThoughtRow({
     <div>
       <RowToggle open={open} onToggle={() => setOpen((v) => !v)} controls={id}>
         <BrainIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="truncate text-muted-foreground">
+        <Truncated className="text-muted-foreground">
           {streaming ? "Thinking…" : `Thought for ${shortDuration(thoughtMs(thought, false, now))}`}
-        </span>
+        </Truncated>
       </RowToggle>
       {open && (
         <div id={id} className="py-1 pr-2 pl-8 text-ui whitespace-pre-wrap text-muted-foreground">
@@ -401,7 +480,7 @@ function ToolRow({ tool, permission }: { tool: ToolCall; permission: Permission 
       <RowToggle open={open} onToggle={() => setOpen((v) => !v)} controls={id}>
         <ToolStatus status={tool.status} />
         <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="truncate">{tool.title}</span>
+        <Truncated>{tool.title}</Truncated>
         {diffs.length > 0 && (
           <span className="shrink-0 font-mono text-meta">
             <span className="text-success-foreground">+{counts.added}</span>{" "}
@@ -492,6 +571,15 @@ function ToolDetails({
       {output.length > 0 && (
         <OutputBox label="Output">{output.map(contentText).join("\n")}</OutputBox>
       )}
+      <SentFiles
+        paths={output.flatMap((content) =>
+          content.type === "resource_link"
+            ? [content.uri]
+            : content.type === "resource"
+              ? [content.resource.uri]
+              : [],
+        )}
+      />
       {ranInTerminal && output.length === 0 && (
         <p className="text-meta text-muted-foreground">
           It ran in the engine's own terminal; its output is not shown here.
@@ -624,7 +712,9 @@ function QuestionBlock({ item }: { item: ItemOfKind<"question"> }) {
   return (
     <div className="flex flex-col gap-2" data-item-kind="question">
       <div className="flex flex-col gap-1">
-        <span className="text-label text-muted-foreground">Question</span>
+        <span className="text-label text-muted-foreground">
+          {item.purpose === "delivery_review" ? "Message delivery" : "Question"}
+        </span>
         <p className="text-body whitespace-pre-wrap">{item.text}</p>
       </div>
       {item.status === "answered" && item.answer !== null && (
@@ -637,7 +727,11 @@ function QuestionBlock({ item }: { item: ItemOfKind<"question"> }) {
       )}
       {item.status === "pending" && (
         <p className="text-meta text-muted-foreground">
-          {readOnly ? "Not answered." : "Waiting for your answer below."}
+          {readOnly
+            ? "Not answered."
+            : item.purpose === "delivery_review"
+              ? "Choose Resend or Discard below."
+              : "Waiting for your answer below."}
         </p>
       )}
       {item.status === "cancelled" && (
@@ -760,7 +854,7 @@ function CentredLine({
       )}
     >
       {Icon && <Icon aria-hidden className="size-4 shrink-0" />}
-      <span className="min-w-0 truncate">{children}</span>
+      <Truncated className="min-w-0">{children}</Truncated>
     </div>
   );
 }
@@ -814,7 +908,7 @@ function ExpandableLine({
           )}
         >
           <Icon aria-hidden className="size-4 shrink-0" />
-          <span className="min-w-0 truncate">{title}</span>
+          <Truncated className="min-w-0">{title}</Truncated>
           <ChevronRightIcon
             aria-hidden
             className={cn("size-3.5 transition-transform", open && "rotate-90")}
@@ -855,9 +949,7 @@ function CheckLine({ check, level }: { check: CheckRound; level: "info" | "warni
       {check.command && (
         <>
           {" · "}
-          <code className="font-mono text-mono" title={check.command}>
-            {check.command}
-          </code>
+          <code className="font-mono text-mono">{check.command}</code>
         </>
       )}
     </>
@@ -896,9 +988,7 @@ function SetupLine({
         <>
           Setup {RESULT_TEXT[command.result]}
           {command.exitCode && ` (exit ${command.exitCode})`} ·{" "}
-          <code className="font-mono text-mono" title={command.command}>
-            {command.command}
-          </code>
+          <code className="font-mono text-mono">{command.command}</code>
         </>
       }
       body={command.output}
@@ -913,6 +1003,23 @@ function NoticeLine({ item }: { item: ItemOfKind<"notice"> }) {
   const [first = "", ...rest] = item.text.split("\n");
   const body = rest.join("\n").trim();
   const automatic = /^(Allowed|Refused) by rule: /.test(item.text);
+  if (item.compaction)
+    return (
+      <div className="text-ui text-muted-foreground">
+        <p>{item.text}</p>
+        {item.compaction.summary && (
+          <details className="mt-2 rounded-md border border-border p-3">
+            <summary className="cursor-pointer">Compaction summary</summary>
+            <div className="mt-3 text-foreground">
+              <Markdown text={item.compaction.summary} />
+            </div>
+          </details>
+        )}
+        {item.compaction.error && (
+          <p className="text-warning-foreground">{item.compaction.error}</p>
+        )}
+      </div>
+    );
   if (item.level === "error" || (item.level === "warning" && !automatic)) {
     return (
       <div

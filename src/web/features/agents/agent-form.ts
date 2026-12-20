@@ -7,6 +7,7 @@ import {
   type Engine,
   type NewAgent,
 } from "@shared/contracts";
+import { supportsWorkspaceEdits } from "@shared/engine-kind";
 import { INSTRUCTIONS_MAX, NAME_MAX } from "@shared/limits";
 import { changedFields } from "@/lib/changed-fields";
 
@@ -26,15 +27,15 @@ export type AgentDraft = {
 export type DraftField = "name" | "engineId" | "instructions";
 export type DraftErrors = Partial<Record<DraftField, string>>;
 
-/** The two autonomy choices, each with the sentence that says what it means in practice. */
-export const AUTONOMY: Record<Autonomy, { label: string }> = {
-  ask: {
-    label: "Ask first",
-  },
-  free: {
-    label: "Work freely",
-  },
-};
+const ask = { value: "ask", label: "Ask first" } as const;
+const workspace = { value: "workspace", label: "Edit workspace" } as const;
+const free = { value: "free", label: "Work freely" } as const;
+
+export function autonomyChoices(engine: Engine | undefined) {
+  return supportsWorkspaceEdits(engine)
+    ? ([ask, workspace, free] as const)
+    : ([ask, free] as const);
+}
 
 export const COLOR_LABEL: Record<AgentColor, string> = {
   red: "Red",
@@ -58,6 +59,11 @@ export type EngineReadiness =
 
 export function engineReadiness(engine: Engine | undefined): EngineReadiness {
   if (!engine) return { kind: "missing" };
+  if (engine.enabled === false)
+    return {
+      kind: "problem",
+      message: "This engine or account is disabled. Enable it in Settings → Engines.",
+    };
   if (!engine.status) return { kind: "unchecked" };
   if (!engine.status.installed) return { kind: "not_installed", fix: engine.installHint };
   if (engine.status.problem) return { kind: "problem", message: engine.status.problem };
@@ -112,6 +118,8 @@ export function withEngine(draft: AgentDraft, engine: Engine | undefined): Agent
   return {
     ...draft,
     engineId: engine?.id ?? "",
+    autonomy:
+      draft.autonomy === "workspace" && !supportsWorkspaceEdits(engine) ? "ask" : draft.autonomy,
     model,
     engineMode:
       engine && offers(modeChoices(engine, model), draft.engineMode) ? draft.engineMode : null,
@@ -151,9 +159,13 @@ export function validateDraft(
   if (name === "") errors.name = "Give the agent a name.";
   else if ([...name].length > NAME_MAX) errors.name = `Use at most ${NAME_MAX} characters.`;
 
+  const engine = context.engines.find((e) => e.id === draft.engineId);
   if (draft.engineId === "") errors.engineId = "Choose an engine.";
-  else if (!context.engines.some((e) => e.id === draft.engineId)) {
+  else if (!engine) {
     errors.engineId = "This engine is no longer set up. Choose another.";
+  } else if (draft.autonomy === "workspace" && !supportsWorkspaceEdits(engine)) {
+    errors.engineId =
+      "Edit workspace requires the Codex command line. Choose another autonomy setting.";
   }
 
   const length = [...draft.instructions.trim()].length;

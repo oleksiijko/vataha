@@ -208,7 +208,7 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
 
     // Proposal items are stored like the real manager stores them: the setup service reads them back.
     addProposal(sessionId, fields) {
-      const item: ProposalItem = { ...base(sessionId), kind: "proposal", ...fields };
+      const item: ProposalItem = { ...base(sessionId), kind: "proposal", revision: 0, ...fields };
       insertRow(db, "items", itemToRow(item));
       bus.emit("item.upsert", { item });
       return item;
@@ -217,7 +217,12 @@ export function createFakeSessions(db: Db, bus: Bus): FakeSessions {
     updateProposal(itemId, patch) {
       const stored = getItem(db, itemId);
       if (stored?.kind !== "proposal") throw new Error(`Unknown proposal item ${itemId}`);
-      const item: ProposalItem = { ...stored, ...patch, updatedAt: Date.now() };
+      const item: ProposalItem = {
+        ...stored,
+        ...patch,
+        revision: stored.revision + 1,
+        updatedAt: Date.now(),
+      };
       db.query("UPDATE items SET data = ?2, updated_at = ?3 WHERE id = ?1").run(
         item.id,
         itemToRow(item).data,

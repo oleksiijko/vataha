@@ -1,3 +1,4 @@
+import type { LaunchSnapshot } from "@shared/contracts";
 import { ArrowDownIcon } from "lucide-react";
 import {
   type ReactNode,
@@ -9,12 +10,14 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
 } from "react";
 import { describeFailure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import { LiveLine } from "@/ui/status";
-import { BlockPage, ChatOffers, ReadOnlyChat } from "./blocks";
+import { BlockPage, ChatOffers, MessageActions, quotedMessage, ReadOnlyChat } from "./blocks";
 import { distanceFromBottom, INITIAL_PIN, pinReducer } from "./pin";
+import { TaskFilesContext } from "./TaskFiles";
 import { type Block, blockPages, type NoticeOffers } from "./transcript";
 
 /** How close to the top the next older page starts loading. */
@@ -44,6 +47,10 @@ type ConversationProps = {
   onLatest?: () => void;
   /** Above the messages: the empty state, a failed start. */
   header?: ReactNode;
+  onInsert?: (text: string) => void;
+  launch?: LaunchSnapshot | null;
+  assistant?: string;
+  taskId?: string;
 };
 
 /**
@@ -66,7 +73,12 @@ export function Conversation({
   header,
   searchTarget,
   onLatest,
+  onInsert,
+  launch,
+  assistant,
+  taskId,
 }: ConversationProps) {
+  const [selection, setSelection] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
@@ -200,12 +212,37 @@ export function Conversation({
     return () => observer.disconnect();
   }, [hasMore, olderError, requestOlder]);
 
+  const actions = useMemo(
+    () => ({ insert: readOnly ? undefined : onInsert, launch, assistant }),
+    [onInsert, launch, assistant, readOnly],
+  );
   const pages = useMemo(() => blockPages(blocks), [blocks]);
+
+  function rememberSelection() {
+    const selected = window.getSelection();
+    const content = contentRef.current;
+    if (!selected?.rangeCount || !content) {
+      setSelection("");
+      return;
+    }
+    const range = selected.getRangeAt(0).cloneRange();
+    if (!range.intersectsNode(content)) {
+      setSelection("");
+      return;
+    }
+    // Selecting a whole paragraph can put the end in the composer in Chromium/WebKit.
+    // Quote only the part of the native selection inside the conversation.
+    if (!content.contains(range.startContainer)) range.setStart(content, 0);
+    if (!content.contains(range.endContainer)) range.setEnd(content, content.childNodes.length);
+    setSelection(range.toString().trimEnd());
+  }
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <section
         ref={scrollRef}
+        onMouseUp={rememberSelection}
+        onKeyUp={rememberSelection}
         onScroll={(event) =>
           !searchTarget &&
           dispatch({ type: "scrolled", distance: distanceFromBottom(event.currentTarget) })
@@ -239,13 +276,17 @@ export function Conversation({
             </div>
           )}
           {header}
-          <ReadOnlyChat value={readOnly}>
-            <ChatOffers value={offers}>
-              {[...pages].map(([key, page]) => (
-                <BlockPage key={key} blocks={page} searchTarget={searchTarget} />
-              ))}
-            </ChatOffers>
-          </ReadOnlyChat>
+          <TaskFilesContext value={taskId ?? null}>
+            <ReadOnlyChat value={readOnly}>
+              <MessageActions value={actions}>
+                <ChatOffers value={offers}>
+                  {[...pages].map(([key, page]) => (
+                    <BlockPage key={key} blocks={page} searchTarget={searchTarget} />
+                  ))}
+                </ChatOffers>
+              </MessageActions>
+            </ReadOnlyChat>
+          </TaskFilesContext>
           {working && !readOnly && !searchTarget && (
             <div className="flex h-6 items-center gap-2" data-testid="live-line">
               <span
@@ -257,6 +298,21 @@ export function Conversation({
           )}
         </div>
       </section>
+      {selection.trim() && onInsert && !readOnly && (
+        <div className="absolute right-4 bottom-12">
+          <Button
+            size="sm"
+            variant="outline"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              onInsert(quotedMessage(selection));
+              setSelection("");
+            }}
+          >
+            Quote selection
+          </Button>
+        </div>
+      )}
       {(!pin.stuck || searchTarget) && (
         <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
           <Button

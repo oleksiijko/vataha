@@ -3,8 +3,9 @@ import { expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { agentSchema, itemsPageSchema, projectSchema, taskSchema } from "@shared/contracts";
+import { runtimeIdentitySchema } from "@shared/install";
 import { z } from "zod";
-import { getTaskSession, listTurns } from "./db/rows";
+import { getTask, getTaskSession, listTurns } from "./db/rows";
 import { killProcess, OWN_PROCESS_GROUP, stopProcessTree } from "./platform/process";
 import { makeTempDir } from "./testing";
 
@@ -67,14 +68,15 @@ async function boot(dataDir: string) {
   }
 }
 
-for (const crash of [false, true]) {
-  test(`a ${crash ? "killed" : "cleanly stopped"} core resumes every unfinished engine turn honestly`, async () => {
+for (const stop of ["cleanly stopped", "killed", "killed after an engine exits"] as const) {
+  test(`a ${stop} core resumes every unfinished engine turn honestly`, async () => {
     const dataDir = makeTempDir("vataha-restart-");
     const folders: string[] = [];
     let core: Awaited<ReturnType<typeof boot>> | undefined;
     try {
       core = await boot(dataDir);
       const tasks: string[] = [];
+      let failedTask: string | undefined;
       for (const [name, engineId, prompt, waiting] of [
         ["permission", "fake", "permission: Update packages", "permission"],
         ["question", "fake", 'mcp:ask_user {"question":"Which version?"}', "question"],
@@ -91,43 +93,103 @@ for (const crash of [false, true]) {
             autonomy: name === "permission" ? "ask" : "free",
           }),
         );
+        const engineExitsFirst = stop === "killed after an engine exits" && name === "mid-turn";
         const task = taskSchema.parse(
           await core.api("/api/tasks", {
             projectId: project.id,
             agentId: agent.id,
-            prompt,
+            prompt: engineExitsFirst ? "reply: started\ncrash" : prompt,
             isolation: "none",
           }),
         );
         tasks.push(task.id);
+        if (engineExitsFirst) failedTask = task.id;
         await core.api(`/api/tasks/${task.id}/start`, {});
         const running = core;
         await eventually(async () => {
           const items = itemsPageSchema.parse(
             await running.api(`/api/tasks/${task.id}/items`),
           ).items;
-          if (items.some((item) => item.kind === "notice" && item.level === "error")) {
+          if (
+            !engineExitsFirst &&
+            items.some((item) => item.kind === "notice" && item.level === "error")
+          ) {
             throw new Error(`${name}: ${JSON.stringify(items)}`);
+          }
+          if (engineExitsFirst) {
+            return items.some(
+              (item) => item.kind === "question" && item.purpose === "delivery_review",
+            )
+              ? true
+              : undefined;
           }
           return items.some((item) => item.kind === waiting) ? true : undefined;
         });
       }
-      if (crash) await killProcess(core.proc);
-      else await core.stop();
+      if (stop === "cleanly stopped") {
+        // taskkill /T /F is a kill, so use the authenticated shutdown on every OS.
+        const runtime = runtimeIdentitySchema.parse(await core.api("/api/runtime"));
+        await core.api("/api/runtime/stop", { instanceId: runtime.instanceId });
+        const stopping = core;
+        await eventually(async () => (stopping.proc.exitCode !== null ? true : undefined));
+        expect(core.proc.exitCode).toBe(0);
+      } else {
+        await killProcess(core.proc);
+      }
       core = await boot(dataDir);
       const recovered = z.array(taskSchema).parse(await core.api("/api/tasks"));
       const db = new Database(join(dataDir, "vataha.sqlite"), { readonly: true });
       try {
         for (const id of tasks) {
+          const items = itemsPageSchema.parse(await core.api(`/api/tasks/${id}/items`)).items;
+          const delivery = items.find(
+            (item) =>
+              item.kind === "question" &&
+              item.purpose === "delivery_review" &&
+              item.status === "pending",
+          );
           expect(recovered.find((task) => task.id === id)).toMatchObject({
             status: "needs_you",
-            attention: { kind: "interrupted" },
+            attention: { kind: delivery ? "question" : "interrupted" },
             activity: null,
           });
           const session = getTaskSession(db, id);
           if (!session) throw new Error("Missing recovered session");
-          expect(listTurns(db, session.id).map((turn) => turn.status)).toEqual(["interrupted"]);
-          await core.api(`/api/tasks/${id}/continue`, {});
+          // A child may die before taskkill reaches the core. Its committed failure is
+          // still a failure after restart; only turns left running become interrupted.
+          expect(listTurns(db, session.id).map((turn) => turn.status)).toEqual([
+            id === failedTask ? "failed" : "interrupted",
+          ]);
+          if (id === failedTask) expect(delivery).toBeDefined();
+          const uncertain = db
+            .query("SELECT 1 FROM session_prompts WHERE session_id=?1 AND state='sending'")
+            .get(session.id);
+          expect(Boolean(delivery)).toBe(Boolean(uncertain));
+          if (delivery?.kind === "question") {
+            expect(delivery.options).toEqual(["Resend message", "Discard message"]);
+            await core.api(`/api/questions/${delivery.requestId}/answer`, {
+              answer: "Discard message",
+            });
+          }
+          const question = items.find(
+            (item) =>
+              item.kind === "question" &&
+              item.purpose !== "delivery_review" &&
+              item.status === "pending",
+          );
+          if (question?.kind === "question")
+            await core.api(`/api/questions/${question.requestId}/answer`, {
+              answer: "Use version 2",
+            });
+          else if (id === failedTask) {
+            const discarded = getTask(db, id);
+            if (!discarded) throw new Error("Missing recovered task");
+            expect(discarded.status).toBe("review");
+            await core.api(`/api/tasks/${id}/send`, {
+              text: "reply: recovered",
+              expectedRevision: discarded.revision,
+            });
+          } else await core.api(`/api/tasks/${id}/continue`, {});
         }
       } finally {
         db.close();
@@ -135,13 +197,13 @@ for (const crash of [false, true]) {
       const restarted = core;
       await eventually(async () => {
         const after = z.array(taskSchema).parse(await restarted.api("/api/tasks"));
-        // The question is still answerable; Continue must nevertheless start a real turn.
+        // Both the original question and interrupted work can start real turns after review.
         const db = new Database(join(dataDir, "vataha.sqlite"), { readonly: true });
         try {
           return tasks.every((id) => {
             const session = getTaskSession(db, id);
             return session && listTurns(db, session.id).at(-1)?.status === "completed";
-          }) && after.filter((task) => task.status === "review").length === 3
+          }) && after.filter((task) => task.status === "review").length === 4
             ? true
             : undefined;
         } finally {

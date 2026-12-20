@@ -12,6 +12,7 @@ import { RoomPage } from "@/features/room/RoomPage";
 import { RoomsPage } from "@/features/rooms/RoomsPage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { TaskSkeleton } from "@/features/task/skeletons";
+import { WorktreesPage } from "@/features/worktrees/WorktreesPage";
 import { ListSkeleton } from "@/ui/states";
 import { Shell } from "./shell";
 
@@ -26,6 +27,7 @@ export const routes: RouteObject[] = [
     children: [
       { index: true, element: <HomePage /> },
       { path: "inbox", element: <InboxPage /> },
+      { path: "worktrees", element: <WorktreesPage /> },
       { path: "board", element: <BoardPage /> },
       { path: "floor", element: <FloorPage />, handle: { rail: true } },
       { path: "board/archived", element: <ArchivedPage /> },

@@ -6,11 +6,12 @@ import {
 } from "@shared/contracts";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { Bus } from "../bus";
-import { tokensEqual } from "./auth";
+import { matchesAppToken } from "./auth";
 
 export const WS_AUTH_TIMEOUT_MS = 5_000;
 const MAX_CLIENT_FRAME_BYTES = 64 * 1024;
 const GLOBAL_TOPIC = "global";
+const taskTopic = (taskId: string) => `task:${taskId}`;
 const sessionTopic = (sessionId: string) => `session:${sessionId}`;
 
 export interface SocketData {
@@ -48,12 +49,24 @@ function sessionOf(frame: BusEventFrame): string | null {
  * The single WebSocket at /ws. A client authenticates with its first frame, then receives
  * every global bus event, plus the events of the sessions it watches.
  */
-export function createWsHub(options: { bus: Bus; token: string }): WsHub {
+export function createWsHub(options: {
+  bus: Bus;
+  token: string;
+  browserToken?: string;
+  taskForSession?: (sessionId: string) => string | null;
+}): WsHub {
   let server: Server<SocketData> | null = null;
 
   const unsubscribe = options.bus.onAny((frame) => {
     const sessionId = sessionOf(frame);
     server?.publish(sessionId ? sessionTopic(sessionId) : GLOBAL_TOPIC, JSON.stringify(frame));
+    const taskId = sessionId ? options.taskForSession?.(sessionId) : null;
+    if (taskId) {
+      server?.publish(
+        taskTopic(taskId),
+        JSON.stringify({ t: "task.event", taskId, event: frame } satisfies ServerFrame),
+      );
+    }
   });
 
   const send = (ws: ServerWebSocket<SocketData>, frame: ServerFrame) =>
@@ -81,7 +94,7 @@ export function createWsHub(options: { bus: Bus; token: string }): WsHub {
           if (
             result.success &&
             result.data.t === "auth" &&
-            tokensEqual(result.data.token, options.token)
+            matchesAppToken(result.data.token, options.token, options.browserToken)
           ) {
             ws.data.authed = true;
             if (ws.data.authTimer) clearTimeout(ws.data.authTimer);
@@ -100,6 +113,11 @@ export function createWsHub(options: { bus: Bus; token: string }): WsHub {
         const frame = result.data;
         if (frame.t === "watch") ws.subscribe(sessionTopic(frame.sessionId));
         if (frame.t === "unwatch") ws.unsubscribe(sessionTopic(frame.sessionId));
+        if (frame.t === "watch.task") {
+          ws.subscribe(taskTopic(frame.taskId));
+          send(ws, { t: "task.watched", taskId: frame.taskId, watchId: frame.watchId });
+        }
+        if (frame.t === "unwatch.task") ws.unsubscribe(taskTopic(frame.taskId));
       },
       close(ws) {
         if (ws.data.authTimer) clearTimeout(ws.data.authTimer);

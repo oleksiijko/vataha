@@ -1,10 +1,11 @@
 import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
-import { type Item, QUESTION_NOT_WAITING_NOTE } from "../src/shared/contracts";
+import { clientFrameSchema, type Item, QUESTION_NOT_WAITING_NOTE } from "../src/shared/contracts";
 import {
   itemFactory,
   longTranscript,
   sampleTranscript,
 } from "../src/web/app/preview/sample-transcript";
+import { pressTab } from "./support";
 import { baseTask, openTask, TASK_ID } from "./task-fixtures";
 
 const chat = (page: Page) => page.getByRole("region", { name: "Conversation" });
@@ -91,7 +92,9 @@ test.describe("task page: every item kind", () => {
       await route.fulfill({ json: { ok: true, proposal: { ...card, status: "applied" } } });
     });
     await log.getByRole("button", { name: "Create 2 items" }).click();
-    await expect.poll(() => proposal).toEqual({ decision: "apply", items: card.items });
+    await expect
+      .poll(() => proposal)
+      .toEqual({ decision: "apply", expectedRevision: card.revision, items: card.items });
     await expect(log.locator('[data-item-kind="proposal"]')).toContainText("Created");
     await expect(log.getByRole("button", { name: "Create 2 items" })).toHaveCount(0);
 
@@ -125,7 +128,7 @@ test.describe("task page: every item kind", () => {
     await expect(inspector.getByRole("link", { name: "Open room" })).toBeVisible();
 
     // D toggles it; Escape leaves the composer so the shortcut works.
-    await page.getByRole("textbox", { name: "Message" }).focus();
+    await page.getByRole("combobox", { name: "Message" }).focus();
     await page.keyboard.press("Escape");
     await page.keyboard.press("d");
     await expect(inspector).toHaveCount(0);
@@ -174,7 +177,7 @@ test.describe("task page: requests", () => {
     const card = page.getByTestId("request-card");
     await expect(card).toContainText("Run the migration");
     await expect(card).toContainText("$ bun run migrate --env staging");
-    await expect(page.getByPlaceholder("Queue a message for when this turn ends")).toBeVisible();
+    await expect(page.getByPlaceholder("Write a message to save for later")).toBeVisible();
     // The header carries no second answer.
     await expect(header(page).getByRole("button", { name: "Continue", exact: true })).toHaveCount(
       0,
@@ -183,38 +186,47 @@ test.describe("task page: requests", () => {
     await expect.poll(() => answer).toEqual({ optionId: "never" });
   });
 
-  test("a question is answered with an option or in the composer", async ({ page }) => {
-    const item = itemFactory(Date.now());
-    const items: Item[] = [
-      item("user_message", { text: "Export the audit log.", queued: false }),
-      item("question", {
-        requestId: "req-format",
-        text: "Which date format should the export use?",
-        options: ["ISO 8601", "The user's locale"],
-        status: "pending",
-        answer: null,
-        agentWaiting: true,
-      }),
-    ];
-    const answers: unknown[] = [];
-    await page.route("**/api/questions/req-format/answer", async (route) => {
-      answers.push(route.request().postDataJSON());
-      await route.fulfill({ json: { ok: true } });
+  for (const method of ["text", "option"] as const) {
+    test(`a question is answered with ${method}`, async ({ page }) => {
+      const item = itemFactory(Date.now());
+      const items: Item[] = [
+        item("user_message", { text: "Export the audit log.", queued: false }),
+        item("question", {
+          requestId: "req-format",
+          text: "Which date format should the export use?",
+          options: ["ISO 8601", "The user's locale"],
+          status: "pending",
+          answer: null,
+          agentWaiting: true,
+        }),
+      ];
+      const answers: unknown[] = [];
+      await page.route("**/api/questions/req-format/answer", async (route) => {
+        answers.push(route.request().postDataJSON());
+        await route.fulfill({ json: { ok: true } });
+      });
+      await openTask(page, {
+        task: {
+          status: "needs_you",
+          attention: { kind: "question", detail: "Which date format?" },
+        },
+        items,
+      });
+      if (method === "text") {
+        const box = page.getByRole("textbox", { name: "Your answer" });
+        await box.fill("ISO, with the time zone");
+        await box.press("Enter");
+        await expect.poll(() => answers).toEqual([{ answer: "ISO, with the time zone" }]);
+      } else {
+        await page
+          .getByTestId("request-card")
+          .getByRole("button", { name: /ISO 8601/ })
+          .click();
+        await expect.poll(() => answers).toEqual([{ answer: "ISO 8601" }]);
+      }
+      await expect(page.getByTestId("request-card").getByRole("button").first()).toBeDisabled();
     });
-    await openTask(page, {
-      task: { status: "needs_you", attention: { kind: "question", detail: "Which date format?" } },
-      items,
-    });
-    const box = page.getByPlaceholder("Answer the question above");
-    await box.fill("ISO, with the time zone");
-    await box.press("Enter");
-    await expect.poll(() => answers).toEqual([{ answer: "ISO, with the time zone" }]);
-    await page
-      .getByTestId("request-card")
-      .getByRole("button", { name: /ISO 8601/ })
-      .click();
-    await expect.poll(() => answers.length).toBe(2);
-  });
+  }
 });
 
 test("a question the agent stopped waiting for says so, and Stop stays offered", async ({
@@ -253,10 +265,9 @@ test.describe("task page: states", () => {
     await expect(chat(page)).toBeVisible();
   });
 
-  test("a task update during the first items load reads the items again", async ({ page }) => {
-    // The page reads the items while the task is still starting, so the core has none yet;
-    // the turn then starts (the task changes) before that empty answer arrives. That change
-    // must lead to a second read: no session is known yet, so no item frame reaches the page.
+  test("a task watch keeps items arriving during its only initial read", async ({ page }) => {
+    // The subscribed task receives its first session's items while the HTTP snapshot
+    // is still in flight. No second read is needed to discover that session.
     const prompt = itemFactory(Date.now())("user_message", {
       text: "The first message, written once the turn began.",
       queued: false,
@@ -273,7 +284,11 @@ test.describe("task page: states", () => {
     let socket: WebSocketRoute | null = null;
     await page.routeWebSocket("**/ws", (ws) => {
       socket = ws;
-      ws.onMessage(() => ws.send(JSON.stringify({ t: "ready" })));
+      ws.onMessage((message) => {
+        const frame = clientFrameSchema.parse(JSON.parse(String(message)));
+        if (frame.t === "auth") ws.send(JSON.stringify({ t: "ready" }));
+        if (frame.t === "watch.task") ws.send(JSON.stringify({ ...frame, t: "task.watched" }));
+      });
     });
     const task = baseTask({ status: "working", activity: "Preparing workspace", checks: null });
     await openTask(page, {
@@ -291,12 +306,19 @@ test.describe("task page: states", () => {
     await firstAsked;
     const started = { ...task, activity: null, updatedAt: task.updatedAt + 1_000 };
     (socket as WebSocketRoute | null)?.send(JSON.stringify({ t: "task.updated", task: started }));
-    await page.waitForTimeout(200);
+    (socket as WebSocketRoute | null)?.send(
+      JSON.stringify({
+        t: "task.event",
+        taskId: task.id,
+        event: { t: "item.upsert", item: prompt },
+      }),
+    );
     releaseFirst();
     await expect(
       chat(page).getByText("The first message, written once the turn began."),
     ).toBeVisible();
     await expect(chat(page).getByText("Waiting for the task to start")).toHaveCount(0);
+    expect(reads).toBe(1);
   });
 
   test("before the first run: the prompt and Start", async ({ page }) => {
@@ -309,13 +331,20 @@ test.describe("task page: states", () => {
       task: { status: "todo", checks: null, branch: null, worktreePath: null, usage: null },
     });
     await expect(page.getByTestId("first-prompt")).toContainText("Start sends this to Ada.");
-    await expect(page.getByPlaceholder("Write a message for after the start")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Send message" })).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
+    await expect(page.getByPlaceholder("Write a message to save for later")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send message" })).toHaveCount(0);
+    await expect(page.getByText("Start the task to send messages")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save for later", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Attach files" })).toBeDisabled();
     await header(page).getByRole("button", { name: "Start", exact: true }).click();
     await expect.poll(() => started).toBe(true);
+  });
+
+  test("the header lists a shared agent and engine name once", async ({ page }) => {
+    await openTask(page, { engine: { label: "Ada" } });
+    const launch = header(page).getByRole("button", { name: "Launch settings" });
+    await expect(launch).toContainText("Ada · sonnet");
+    await expect(launch).not.toContainText("Ada · Ada");
   });
 
   test("a session that failed to start shows the engine's message and the fix", async ({
@@ -401,7 +430,7 @@ test.describe("task page: states", () => {
     await expect(chat(page).getByText("Not sent")).toBeVisible();
     await expect(chat(page).getByRole("button", { name: "Create 2 items" })).toHaveCount(0);
     await expect(page.getByText("This task is archived. Its chat is read-only.")).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "Message" })).toHaveCount(0);
+    await expect(page.getByRole("combobox", { name: "Message" })).toHaveCount(0);
     await expect(header(page).getByRole("button", { name: "Mark done", exact: true })).toHaveCount(
       0,
     );
@@ -497,8 +526,8 @@ test.describe("task page: long chats", () => {
     await expect(openedTool).toBeVisible();
     const openedWork = log.getByRole("button", { name: /read 1 file · edited 1 file/i }).last();
     await openedWork.focus();
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Shift+Tab");
+    await pressTab(page);
+    await pressTab(page, true);
     await expect(openedWork).toBeFocused();
     const focusRoom = await openedWork.evaluate((button) => {
       const style = getComputedStyle(button);
@@ -590,6 +619,7 @@ test.describe("task page: long words", () => {
       item("notice", { level: "info", text: word("n") }),
       item("room_digest", { roomId: "rom000000001", messageIds: [1] }),
       item("proposal", {
+        revision: 0,
         proposalId: "prp000000009",
         summary: word("y"),
         items: [
@@ -665,7 +695,7 @@ test("each tab keeps its own draft across a reload", async ({ page, context }) =
   await openTask(page, { items: sampleTranscript(Date.now()) });
   const other = await context.newPage();
   await openTask(other, { items: sampleTranscript(Date.now()) });
-  const box = (p: Page) => p.getByRole("textbox", { name: "Message" });
+  const box = (p: Page) => p.getByRole("combobox", { name: "Message" });
   await box(page).fill("draft from tab A");
   await box(other).fill("x");
   await page.reload();

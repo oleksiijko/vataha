@@ -19,14 +19,20 @@ export function EmptyState({ headline, description, actions, visual, className }
   return (
     <div
       className={cn(
-        "flex flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center",
+        "flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 overflow-auto px-5 py-8 text-center [overflow-wrap:anywhere] md:px-6 md:py-12",
         className,
       )}
     >
-      {visual}
+      {visual && (
+        <div className="mb-1 flex size-14 shrink-0 items-center justify-center rounded-xl border border-border bg-surface-2">
+          {visual}
+        </div>
+      )}
       <h2 className="text-display">{headline}</h2>
       {description && <p className="max-w-sm text-body text-muted-foreground">{description}</p>}
-      {actions && <div className="mt-2 flex items-center gap-2">{actions}</div>}
+      {actions && (
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2">{actions}</div>
+      )}
     </div>
   );
 }
@@ -48,7 +54,7 @@ export function ErrorState({ title, description, details, action, className }: E
     <div
       role="alert"
       className={cn(
-        "flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center",
+        "flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-2 overflow-auto px-5 py-8 text-center [overflow-wrap:anywhere]",
         className,
       )}
     >
@@ -56,7 +62,7 @@ export function ErrorState({ title, description, details, action, className }: E
       {description && <p className="max-w-sm text-ui text-muted-foreground">{description}</p>}
       {action && <div className="mt-2">{action}</div>}
       {details && (
-        <details className="mt-2 max-w-md text-meta text-muted-foreground">
+        <details className="mt-2 w-full max-w-md text-meta text-muted-foreground">
           <summary className="cursor-pointer select-none">Details</summary>
           <pre className="mt-2 rounded-md bg-surface-2 p-2 text-left font-mono text-mono whitespace-pre-wrap">
             {details}

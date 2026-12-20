@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { FlowEvent, FlowReplayEntry, FlowRun, Item } from "@shared/contracts";
 import { graphProblems } from "@shared/flow-graph";
+import { autoLayout } from "@shared/flow-layout";
 import { buildCheckApprove, planBuildReview } from "@shared/flow-templates";
 import { sampleState } from "@/app/preview/sample-data";
 import { historyShortcut, recordGraph, travelHistory } from "./canvas/history";
 import {
-  autoLayout,
   blockSummary,
   fromCanvas,
   graphSignature,
@@ -188,11 +188,37 @@ test("templates bind every role and names do not collide", () => {
     "build-check-approve",
     "race-two-models",
     "research-in-parallel",
+    "decision-room",
   ] as const) {
     const roles = Object.fromEntries(templateRoles(id).map((role) => [role, "a"]));
     expect(graphProblems(templateGraph(id, roles, "bun test"))).toEqual([]);
   }
   expect(nextFlowName("New flow", ["new flow", "New flow 2"])).toBe("New flow 3");
+});
+
+test("Decision room compares two read-only views and hands both to a moderator", () => {
+  const roles = { advocate: "a", skeptic: "b", moderator: "c" };
+  expect(templateRoles("decision-room")).toEqual(Object.keys(roles));
+  const draft = templateGraph("decision-room", roles, "never run this");
+  expect(draft.blocks).toMatchObject([
+    {
+      type: "team",
+      members: [
+        { agentId: "a", access: "read" },
+        { agentId: "b", access: "read" },
+      ],
+    },
+    {
+      type: "agent",
+      agentId: "c",
+      access: "read",
+      outputSchema: [
+        { name: "decision", type: "string" },
+        { name: "acceptanceTest", type: "string" },
+      ],
+    },
+  ]);
+  expect(draft.edges).toMatchObject([{ from: draft.startBlockId, to: draft.blocks[1]?.id }]);
 });
 
 test("replay rewinds gates, retries, cycles, branch decisions and task identity", () => {
@@ -363,4 +389,12 @@ test("live permission and question attention block the run until the child can c
   expect(liveState(run, [], [{ ...task, status: "working", attention: null }]).blocks.plan).toBe(
     "active",
   );
+});
+
+test("budget holds use the warning state in replay", () => {
+  const held = event(1, 10, {
+    kind: "blocked",
+    data: { blockId: graph.startBlockId, kind: "budget", reason: "Token budget reached" },
+  });
+  expect(stateAt(graph, [held], 10).blocks[graph.startBlockId]).toBe("blocked");
 });

@@ -83,6 +83,17 @@ describe("acpMcpServers", () => {
     ]);
   });
 
+  test("Claude can bridge the built-in server while keeping external connections on HTTP", () => {
+    const [builtin, connection] = acpMcpServers(
+      [builtinMcpSpec("http://127.0.0.1:1", "private"), ...specs],
+      true,
+      BUN_ARGS,
+      true,
+    );
+    expect(shimArgs(builtin)).toEqual(["mcp-shim", "http://127.0.0.1:1/mcp"]);
+    expect(connection).toMatchObject({ type: "http", url: "http://127.0.0.1:1/mcp/k" });
+  });
+
   test("the shim gets the built-in server's key in a header, not in its arguments", () => {
     const [shim] = acpMcpServers(
       [builtinMcpSpec("http://127.0.0.1:1", "s3cr3tkey")],
@@ -281,4 +292,79 @@ describe("engineEvents", () => {
     ]);
     expect(engineEvents({ sessionUpdate: "current_mode_update", currentModeId: "x" })).toEqual([]);
   });
+});
+
+test("commands and compaction are normalized without turning invalid discovery into success", () => {
+  expect(
+    engineEvents({
+      sessionUpdate: "available_commands_update",
+      availableCommands: [{ name: "review", description: "Review changes" }],
+    }),
+  ).toEqual([{ type: "commands", commands: [{ name: "review", description: "Review changes" }] }]);
+  expect(
+    engineEvents({
+      sessionUpdate: "available_commands_update",
+      availableCommands: [{ name: "bad command", description: "Invalid" }],
+    }),
+  ).toMatchObject([
+    { type: "commands", commands: [] },
+    { type: "notice", level: "warning" },
+  ]);
+  expect(
+    engineEvents({
+      sessionUpdate: "compaction_update",
+      compactionId: "one",
+      status: "completed",
+      summary: [{ type: "text", text: "Kept facts" }],
+    }),
+  ).toMatchObject([{ type: "compaction", id: "one", status: "completed", summary: "Kept facts" }]);
+  expect(
+    engineEvents({
+      sessionUpdate: "compaction_update",
+      compactionId: "one",
+      status: "failed",
+      summary: null,
+      error: "No summary",
+    }),
+  ).toMatchObject([{ type: "compaction", summary: "", error: "No summary" }]);
+  expect(
+    engineEvents({
+      sessionUpdate: "compaction_summary_chunk",
+      compactionId: "one",
+      content: { type: "text", text: "More" },
+    }),
+  ).toEqual([{ type: "compaction", id: "one", append: "More" }]);
+});
+
+test("ACP quota capability provides reported windows and reset times without a prompt", async () => {
+  const reports: unknown[] = [];
+  const { session } = await AcpSession.open({
+    launch: { ...fakeEngine().definition.launch, env: { VATAHA_FAKE_QUOTA: "1" } },
+    cwd: dataDir,
+    mcpServers: [],
+    resumeId: null,
+    model: null,
+    mode: null,
+    bunArgs: () => BUN_ARGS,
+    handlers: {
+      onEvent: (event) => {
+        if (event.type === "quota") reports.push(event.quota);
+      },
+      onPermission: async () => null,
+      onExit: () => {},
+    },
+  });
+  try {
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      pools: [
+        {
+          poolId: "fixture",
+          meters: [{ usedPercent: 25, window: "PT5H", resetsAt: "2030-01-01T12:00:00Z" }],
+        },
+      ],
+    });
+  } finally {
+    await session.close();
+  }
 });

@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { healthSchema, stateSchema } from "@shared/contracts";
+import { browserSessionSchema, healthSchema, stateSchema } from "@shared/contracts";
 import { z } from "zod";
 import pkg from "../../../package.json" with { type: "json" };
 import { createBus } from "../bus";
 import { EMPTY_BUN_CONFIG } from "../platform/bun-child";
+import * as socketOwner from "../platform/socket-owner";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { HttpError, json, type Route, readBody, startServer } from "./server";
 import { createWsHub } from "./ws";
@@ -35,6 +36,7 @@ describe("core API", () => {
       rooms: [],
       flows: [],
       engines: [expect.objectContaining({ id: "fake", builtin: true })],
+      assemblies: [],
     });
   });
 
@@ -50,6 +52,18 @@ describe("core API", () => {
       headers: { Authorization: `Bearer ${"0".repeat(64)}` },
     });
     expect(wrong.status).toBe(401);
+  });
+
+  test("a core without a UI does not issue browser credentials", async () => {
+    const res = await fetch(`${core.url}/api/browser-session`, {
+      method: "POST",
+      headers: {
+        Origin: core.url,
+        "Sec-Fetch-Site": "same-origin",
+        "Content-Type": "application/json",
+      },
+    });
+    expect(res.status).toBe(404);
   });
 
   test("requests from another origin or host name are refused", async () => {
@@ -215,7 +229,17 @@ describe("built UI", () => {
     writeFileSync(join(uiDir, "index.html"), "<!doctype html><title>Vataha</title>");
     writeFileSync(join(uiDir, "assets", "app.js"), "console.log(1)");
     writeFileSync(join(outside, "secret.txt"), "secret");
-    core = await startTestCore({ uiDir });
+    core = await startTestCore(
+      { uiDir },
+      {
+        runtime: {
+          instanceId: crypto.randomUUID(),
+          shutdown: () => {
+            throw new Error("Unexpected stop");
+          },
+        },
+      },
+    );
   });
   afterAll(async () => {
     await core.dispose();
@@ -223,6 +247,61 @@ describe("built UI", () => {
     rmSync(outside, { recursive: true, force: true });
   });
   const get = (path: string) => fetch(`${core.url}${path}`);
+
+  const session = (headers: Record<string, string>) =>
+    fetch(`${core.url}/api/browser-session`, { method: "POST", headers });
+  const browserHeaders = () => ({
+    Origin: core.url,
+    "Sec-Fetch-Site": "same-origin",
+    "Content-Type": "application/json",
+  });
+
+  test("a direct visit gets a temporary UI credential without exposing the install token", async () => {
+    expect(new URL(core.uiUrl).hash.length).toBe(0);
+    const res = await session(browserHeaders());
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = browserSessionSchema.parse(await res.json());
+    expect(body.token === core.token).toBe(false);
+    const headers = { Authorization: `Bearer ${body.token}` };
+    expect((await fetch(`${core.url}/api/state`, { headers })).status).toBe(200);
+    expect((await core.api("/api/runtime")).status).toBe(200);
+    expect((await fetch(`${core.url}/api/runtime`, { headers })).status).toBe(401);
+    expect((await fetch(`${core.url}/api/runtime/stop`, { method: "POST", headers })).status).toBe(
+      401,
+    );
+    expect((await get("/api/state")).status).toBe(401);
+  });
+
+  test("only a same-origin request from the UI can start a browser session", async () => {
+    const headers = browserHeaders();
+    for (const attempt of [
+      {},
+      { ...headers, Origin: "null" },
+      { ...headers, Origin: "https://example.org" },
+      { ...headers, Origin: `http://localhost:${core.port}` },
+      { ...headers, Host: "example.org" },
+      { ...headers, "Sec-Fetch-Site": "cross-site" },
+      { ...headers, "Sec-Fetch-Site": "same-site" },
+      { ...headers, "Content-Type": "text/plain" },
+      { ...headers, "X-Vataha-Dev-Client-Port": "5174" },
+    ]) {
+      expect((await session(attempt)).status).toBe(403);
+    }
+    expect((await get("/api/browser-session")).status).toBe(404);
+  });
+
+  test("another OS user or a failed owner lookup cannot get the browser key", async () => {
+    const lookup = spyOn(socketOwner, "ownsLoopbackClient");
+    try {
+      lookup.mockResolvedValueOnce(false);
+      expect((await session(browserHeaders())).status).toBe(403);
+      lookup.mockRejectedValueOnce(new Error("Process lookup unavailable"));
+      expect((await session(browserHeaders())).status).toBe(503);
+    } finally {
+      lookup.mockRestore();
+    }
+  });
 
   test("page paths get the app's index with a strict CSP", async () => {
     for (const path of ["/", "/tasks/abc", "/index.html"]) {

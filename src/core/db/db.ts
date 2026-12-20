@@ -3,9 +3,11 @@ import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { resourcePath } from "../platform/resources";
+
 export type Db = Database;
 
-export const MIGRATIONS_DIR = join(import.meta.dir, "migrations");
+export const MIGRATIONS_DIR = resourcePath("migrations") ?? join(import.meta.dir, "migrations");
 const MIGRATION_FILE = /^(\d{3})_[a-z0-9_]+\.sql$/;
 
 export interface Migration {

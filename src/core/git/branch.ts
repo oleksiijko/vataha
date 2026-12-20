@@ -13,6 +13,8 @@ import { cleanOutput } from "./clean";
 export interface BranchStatus {
   /** Changed or new (not ignored) files in the worktree, files copied in for setup aside. */
   uncommitted: number;
+  untracked?: number;
+  ahead?: number;
   /** Commits on the branch that no ref of origin has, past the base commit. */
   unpushed: number;
   /** Commits origin's copy of the branch has that the branch lacks: history was rewritten. */
@@ -55,7 +57,20 @@ export async function readBranch(
   if (tip === null) return null;
   const tracked = await resolveCommit(dir, `refs/remotes/origin/${branch}`);
   const changed = worktree === null ? [] : await uncommittedFiles(worktree);
+  const untracked =
+    worktree === null
+      ? []
+      : (await gitOk(worktree, ["ls-files", "-z", "--others", "--exclude-standard"]))
+          .split("\0")
+          .filter((path) => path && !copied.has(path));
   return {
+    untracked: untracked.length,
+    ahead:
+      tracked === null
+        ? baseSha === null
+          ? 0
+          : await count(dir, [`${baseSha}..${tip}`])
+        : await count(dir, [`${tracked}..${tip}`]),
     uncommitted: changed.filter((path) => !copied.has(path)).length,
     unpushed: await count(dir, unpushedRange(tip, baseSha)),
     behind: tracked === null ? 0 : await count(dir, [`${tip}..${tracked}`]),

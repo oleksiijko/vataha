@@ -127,7 +127,7 @@ test.describe("agents, injected states", () => {
     const chen = state.agents.find((agent) => agent.name === "Chen");
     if (!chen) throw new Error("no Chen");
     await page.route("**/api/settings", (route) =>
-      route.fulfill({ json: { defaultAgentId: chen.id } }),
+      route.fulfill({ json: { revision: 0, defaultAgentId: chen.id } }),
     );
     await openCrew(page, "/agents", { state });
     await card(page, "Chen").getByRole("button", { name: "More for Chen" }).click();
@@ -263,6 +263,36 @@ test.describe("agents, injected states", () => {
 
 test.describe("agents, the real core with the fake engine", { tag: "@core" }, () => {
   test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("Edit workspace is saved for Codex CLI and resets when changing engines", async ({
+    page,
+    request,
+  }) => {
+    const name = `Editor${core(request).unique()}`;
+    await openWithDialog(page, "/agents?new=1", { sample: false });
+    const sheet = editor(page);
+    await sheet.getByLabel("Name", { exact: true }).fill(name);
+    await sheet.getByLabel("Engine").click();
+    await page.getByRole("option", { name: /Fake codex/i }).click();
+    const workspace = sheet.getByRole("radio", { name: "Edit workspace" });
+    await sheet.getByRole("radio", { name: "Ask first" }).press("ArrowRight");
+    await expect(workspace).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(workspace).toBeChecked();
+    await expect(sheet).toContainText("Review changes before committing");
+    await shoot(page, "codex-workspace", workspace);
+    await sheet.getByRole("button", { name: "Create agent" }).click();
+    await expect(card(page, name)).toContainText("Edits workspace");
+    await page.reload();
+    await card(page, name)
+      .getByRole("button", { name: new RegExp(`^${name}`) })
+      .click();
+    await expect(workspace).toBeChecked();
+    await sheet.getByLabel("Engine").click();
+    await page.getByRole("option", { name: /Fake engine/ }).click();
+    await expect(workspace).toHaveCount(0);
+    await expect(sheet.getByRole("radio", { name: "Ask first" })).toBeChecked();
+  });
 
   test("create, edit and delete an agent", async ({ page, request }) => {
     const api = core(request);

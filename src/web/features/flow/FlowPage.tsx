@@ -6,7 +6,8 @@ import {
   flowGraphInputSchema,
   flowProblemsSchema,
 } from "@shared/contracts";
-import { blockAgentIds, graphProblems, PORTS } from "@shared/flow-graph";
+import { blockAgentIds, blockPorts, graphProblems } from "@shared/flow-graph";
+import { autoLayout } from "@shared/flow-layout";
 import { newId } from "@shared/ids";
 import { NAME_MAX } from "@shared/limits";
 import {
@@ -28,6 +29,7 @@ import {
   useAgents,
   useEngines,
   useFlow,
+  useFlows,
 } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
@@ -49,7 +51,6 @@ import {
   travelHistory,
 } from "../flows/canvas/history";
 import {
-  autoLayout,
   type BlockEdge,
   type BlockNode,
   blockSummary,
@@ -102,6 +103,7 @@ export function FlowPage() {
 function FlowEditor({ flow }: { flow: Flow }) {
   const agents = useAgents().data ?? [];
   const engines = useEngines().data ?? [];
+  const flows = useFlows().data ?? [];
   const [nodes, setNodes, onNodesChange] = useNodesState<BlockNode>(toNodes(flow.graph));
   const [edges, setEdges, onEdgesChange] = useEdgesState<BlockEdge>(toEdges(flow.graph));
   const [name, setName] = useState(flow.name);
@@ -330,6 +332,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
           block={selected}
           graph={graph}
           agents={agents}
+          flows={flows.filter((entry) => entry.id !== flow.id)}
           onChange={(block) => {
             if (saveGuard.isRunning()) return;
             setNodes((current) =>
@@ -528,7 +531,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
         </div>
       )}
       {tab === "runs" ? (
-        <FlowRuns flowId={flow.id} onRun={() => setRunOpen(true)} disabledReason={runReason} />
+        <FlowRuns flow={flow} onRun={() => setRunOpen(true)} disabledReason={runReason} />
       ) : (
         <div className="flex min-h-0 flex-1">
           <div className="relative flex min-w-0 flex-1 flex-col">
@@ -550,11 +553,7 @@ function FlowEditor({ flow }: { flow: Flow }) {
                 if (saveGuard.isRunning()) return;
                 setHistory((current) => recordGraph(current, serialized));
                 const block = graph.blocks.find((block) => block.id === source);
-                const ports =
-                  block &&
-                  (block.type === "condition" || block.type === "loop" || block.type === "command")
-                    ? PORTS[block.type]
-                    : [];
+                const ports = block ? blockPorts(block) : [];
                 const label = ports.find(
                   (port) =>
                     !graph.edges.some((edge) => edge.from === source && edge.label === port),

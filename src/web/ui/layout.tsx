@@ -15,7 +15,11 @@ export function Truncated({ className, children, ...props }: React.ComponentProp
       open={full !== null}
       onOpenChange={(open) => {
         const el = ref.current;
-        setFull(open && el && el.scrollWidth > el.clientWidth ? el.textContent : null);
+        setFull(
+          open && el && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)
+            ? el.textContent
+            : null,
+        );
       }}
     >
       <TooltipTrigger asChild>
@@ -40,7 +44,7 @@ export function PageHeader({ title, action, className }: PageHeaderProps) {
   return (
     <header
       className={cn(
-        "flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border px-6",
+        "flex min-h-14 shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2 md:gap-4 md:px-6",
         className,
       )}
     >
@@ -57,7 +61,7 @@ export function InsetPanel({ className, ...props }: React.ComponentProps<"main">
   return (
     <main
       className={cn(
-        "flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-surface",
+        "flex min-w-0 flex-1 flex-col overflow-hidden border-t border-border bg-surface md:rounded-xl md:border",
         className,
       )}
       {...props}

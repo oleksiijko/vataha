@@ -4,23 +4,19 @@ import {
   type PullRequestDraft,
   type Task,
 } from "@shared/contracts";
+import { HOSTING_TARGET_CHANGED } from "@shared/git-hosting";
+import { REVISION_CONFLICT } from "@shared/revision";
 import { useQuery } from "@tanstack/react-query";
-import {
-  CheckIcon,
-  CircleAlertIcon,
-  CircleIcon,
-  ExternalLinkIcon,
-  LoaderCircle,
-} from "lucide-react";
+import { ExternalLinkIcon } from "lucide-react";
 import type * as React from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { settingsHref } from "@/features/settings/sections";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
 import { describeFailure, type Failure } from "@/lib/failure";
 import { type FieldErrors, fieldErrorsFromApi, fieldErrorsFromIssues } from "@/lib/field-errors";
-import { cn } from "@/lib/utils";
+import { useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import {
   Dialog,
@@ -45,9 +41,8 @@ type PullRequestDialogProps = {
 };
 
 /**
- * Opens a pull request on GitHub: title, body and base start from the core's draft and can be
- * edited. Open runs the two steps in view — push the branch when origin lacks commits, then
- * open the pull request — and ends on its link.
+ * Opens a pull request on the Git host: title, body and base start from the core's draft and can be
+ * edited. The core checks the reviewed target and task revision before pushing and opening.
  */
 export function PullRequestDialog({ task, open, onOpenChange, opener }: PullRequestDialogProps) {
   const [running, setRunning] = useState(false);
@@ -71,9 +66,12 @@ export function PullRequestDialog({ task, open, onOpenChange, opener }: PullRequ
         }}
       >
         <DialogHeader>
-          <DialogTitle>Open a pull request</DialogTitle>
+          <DialogTitle>
+            Open a {task.git?.remote?.provider === "gitlab" ? "merge" : "pull"} request
+          </DialogTitle>
           <DialogDescription>
-            On GitHub, from <span className="font-mono text-mono">{task.branch}</span>.
+            On {task.git?.remote?.host ?? "the Git host"}, from{" "}
+            <span className="font-mono text-mono">{task.branch}</span>.
           </DialogDescription>
         </DialogHeader>
         {/* Unmounted on close: the next open reads the draft again. */}
@@ -122,7 +120,7 @@ function PullRequestBody({
         <DialogFooter>
           <Button variant="ghost" size="lg" asChild>
             <Link to={settingsHref("github")} onClick={onClose}>
-              GitHub settings
+              Git hosting settings
             </Link>
           </Button>
           {/* Focus left the loading skeleton on the close button; the next step is here. */}
@@ -147,7 +145,7 @@ const CONTROL_ID: Record<PullRequestField, string> = {
 };
 
 const REWRITE: Partial<Record<PullRequestField, string>> = {
-  base: "Name a branch on GitHub, such as main.",
+  base: "Name a branch on the Git host, such as main.",
 };
 
 /**
@@ -158,10 +156,6 @@ const placeRefusal =
   (branch: string | null) =>
   (message: string): PullRequestField | null =>
     /\bbase\b|into itself/i.test(branch ? message.replaceAll(branch, "") : message) ? "base" : null;
-
-type StepState = "waiting" | "running" | "done" | "skipped" | "failed";
-type Steps = { push: StepState; open: StepState };
-type StepFailure = { step: keyof Steps; failure: Failure };
 
 /** Shown instead of the form once the task is archived: nothing of it goes to GitHub. */
 function Archived({ onClose }: { onClose: () => void }) {
@@ -191,8 +185,14 @@ function PullRequestForm({
 }) {
   const [values, setValues] = useState<Record<PullRequestField, string>>(draft);
   const [errors, setErrors] = useState<FieldErrors<PullRequestField>>({});
-  const [steps, setSteps] = useState<Steps | null>(null);
-  const [failure, setFailure] = useState<StepFailure | null>(null);
+  const action = useGuardedAction();
+  const { busy: running } = action;
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [baseline, setBaseline] = useState({ revision: task.revision, target: draft.target });
+  const [conflict, setConflict] = useState(false);
+  const [latest, setLatest] = useState<{ revision: number; target: string | undefined } | null>(
+    null,
+  );
   const [opened, setOpened] = useState<PullRequest | null>(null);
   // Focused once, when the opened view comes; a later render (a live frame) leaves focus be.
   const openedLink = useRef<HTMLAnchorElement>(null);
@@ -202,9 +202,8 @@ function PullRequestForm({
   // Focused after the render that enables the fields again (they are disabled while running).
   const [focusTarget, setFocusTarget] = useState<{ id: string } | null>(null);
   useEffect(() => {
-    if (focusTarget) document.getElementById(focusTarget.id)?.focus();
-  }, [focusTarget]);
-  const running = steps !== null && Object.values(steps).includes("running");
+    if (focusTarget && !running) document.getElementById(focusTarget.id)?.focus();
+  }, [focusTarget, running]);
 
   const change =
     (field: PullRequestField) =>
@@ -222,8 +221,12 @@ function PullRequestForm({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (running) return;
-    const parsed = newPullRequestSchema.safeParse(values);
+    if (action.isRunning() || conflict) return;
+    const parsed = newPullRequestSchema.safeParse({
+      ...values,
+      expectedRevision: baseline.revision,
+      expectedTarget: baseline.target,
+    });
     if (!parsed.success) {
       showErrors(fieldErrorsFromIssues(parsed.error.issues, FIELDS, REWRITE));
       return;
@@ -231,45 +234,46 @@ function PullRequestForm({
     setErrors({});
     setFailure(null);
     onRunning(true);
-    // Origin lacks commits: push first, in view. Otherwise the step is already done.
-    const needsPush = (task.git?.unpushed ?? 0) > 0;
-    let current: Steps = { push: needsPush ? "running" : "skipped", open: "waiting" };
-    setSteps(current);
-    try {
-      if (needsPush) {
-        applyLocally({ t: "task.updated", task: await api.tasks.push(task.id) });
-        current = { ...current, push: "done" };
-      }
-      current = { ...current, open: "running" };
-      setSteps(current);
-      const next = await api.tasks.openPullRequest(task.id, parsed.data);
-      applyLocally({ t: "task.updated", task: next });
-      setSteps({ ...current, open: "done" });
-      setOpened(next.pullRequest);
-    } catch (error) {
-      const step: keyof Steps = current.push === "running" ? "push" : "open";
-      setSteps(
-        step === "push" ? { push: "failed", open: "waiting" } : { ...current, open: "failed" },
-      );
-      // Only the open step's refusals are about the fields; a push refusal is about the branch.
-      const placed =
-        step === "open" ? fieldErrorsFromApi(error, FIELDS, placeRefusal(task.branch)) : {};
-      if (placed.base || placed.title || placed.body) showErrors(placed);
-      else {
-        setFailure({ step, failure: describeFailure(error) });
-        setFocusTarget({ id: SUBMIT_ID });
-      }
-    } finally {
-      onRunning(false);
-    }
+    await action.run(
+      async () => {
+        const next = await api.tasks.openPullRequest(task.id, parsed.data);
+        applyLocally({ t: "task.updated", task: next });
+        setOpened(next.pullRequest);
+      },
+      async (error) => {
+        const placed = fieldErrorsFromApi(error, FIELDS, placeRefusal(task.branch));
+        if (placed.base || placed.title || placed.body) showErrors(placed);
+        else {
+          setFailure(describeFailure(error));
+          setFocusTarget({ id: SUBMIT_ID });
+        }
+        if (
+          error instanceof ApiError &&
+          error.status === 409 &&
+          [REVISION_CONFLICT, HOSTING_TARGET_CHANGED].includes(error.message)
+        ) {
+          setConflict(true);
+          try {
+            const refreshed = await api.tasks.refreshGit(task.id);
+            applyLocally({ t: "task.updated", task: refreshed });
+            const prepared = await api.tasks.pullRequestDraft(task.id);
+            setLatest({ revision: refreshed.revision, target: prepared.target });
+          } catch (reloadError) {
+            setFailure(describeFailure(reloadError));
+          }
+        }
+      },
+    );
+    onRunning(false);
   };
 
   if (opened) {
     return (
       <div className="grid gap-4" data-testid="pull-request-opened">
-        <StepList steps={steps} />
         <p id="pull-request-opened-text" className="text-ui">
-          Pull request <span className="font-medium">#{opened.number}</span> is open on GitHub.
+          {opened.provider === "gitlab" ? "Merge" : "Pull"} request{" "}
+          <span className="font-medium">#{opened.number}</span> is open on{" "}
+          {opened.host ?? new URL(opened.url).host}.
         </p>
         <DialogFooter>
           <Button variant="ghost" size="lg" onClick={onClose}>
@@ -284,7 +288,7 @@ function PullRequestForm({
               aria-describedby="pull-request-opened-text"
               ref={openedLink}
             >
-              View on GitHub
+              View on the Git host
               <ExternalLinkIcon aria-hidden />
             </a>
           </Button>
@@ -298,6 +302,7 @@ function PullRequestForm({
 
   return (
     <form className="grid gap-4" onSubmit={submit} noValidate>
+      <p className="break-all font-mono text-mono">{baseline.target}</p>
       <fieldset disabled={running} className="grid gap-4">
         <Field id={CONTROL_ID.title} label="Title" error={errors.title}>
           <Input
@@ -319,14 +324,14 @@ function PullRequestForm({
         <Field
           id={CONTROL_ID.base}
           label="Merge into"
-          hint="The branch on GitHub this pull request merges into."
+          hint={`Target repository: ${draft.target ?? task.git?.remote?.host ?? "origin"}`}
           error={errors.base}
         >
           <Input
             {...fieldControlProps(
               CONTROL_ID.base,
               errors.base,
-              "The branch on GitHub this pull request merges into.",
+              "The branch on the Git host this pull request merges into.",
             )}
             autoComplete="off"
             spellCheck={false}
@@ -336,111 +341,57 @@ function PullRequestForm({
           />
         </Field>
       </fieldset>
-      {steps && <StepList steps={steps} failure={failure} onClose={onClose} />}
+      {running && (
+        <p role="status" className="text-ui">
+          Pushing if needed and opening the request…
+        </p>
+      )}
+      {failure && (
+        <div role="alert" className="text-ui text-danger-foreground">
+          <FailureMessage failure={failure} commands />
+          <Link to={settingsHref("github")} onClick={onClose} className="underline">
+            Git hosting settings
+          </Link>
+        </div>
+      )}
+      {conflict && (
+        <div className="grid gap-2 text-ui">
+          <p>
+            Your draft is kept. Review the latest target before trying again:{" "}
+            {latest?.target ?? "Close and reopen to reload."}
+          </p>
+          {latest && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setBaseline(latest);
+                setConflict(false);
+                setFailure(null);
+              }}
+            >
+              Use latest revision
+            </Button>
+          )}
+        </div>
+      )}
       <DialogFooter>
         <Button type="button" variant="ghost" size="lg" disabled={running} onClick={onClose}>
           Cancel
         </Button>
-        <Button id={SUBMIT_ID} type="submit" size="lg" aria-disabled={running || undefined}>
-          {running ? "Opening…" : steps ? "Try again" : "Open pull request"}
+        <Button
+          id={SUBMIT_ID}
+          type="submit"
+          size="lg"
+          aria-disabled={running || conflict || undefined}
+        >
+          {running
+            ? "Opening…"
+            : task.git?.remote?.provider === "gitlab"
+              ? "Open merge request"
+              : "Open pull request"}
         </Button>
       </DialogFooter>
     </form>
   );
-}
-
-const STEP_LABEL: Record<keyof Steps, string> = {
-  push: "Push the branch",
-  open: "Open the pull request",
-};
-
-const STATE_WORDS: Record<Exclude<StepState, "skipped">, string> = {
-  waiting: "waiting",
-  running: "in progress",
-  done: "done",
-  failed: "failed",
-};
-
-/**
- * The two steps with their state; the running one is announced, and a refusal shows under the
- * step it stopped, its commands as code. GitHub's refusals link to the GitHub settings.
- */
-function StepList({
-  steps,
-  failure = null,
-  onClose,
-}: {
-  steps: Steps | null;
-  failure?: StepFailure | null;
-  onClose?: () => void;
-}) {
-  if (!steps) return null;
-  const order = ["push", "open"] as const;
-  const current = order.find((step) => steps[step] === "running");
-  return (
-    <div className="grid gap-1.5">
-      <ol aria-label="Progress" className="grid gap-1.5" data-testid="pull-request-steps">
-        {order.map((step) => {
-          const state = steps[step];
-          return (
-            <li
-              key={step}
-              data-step={step}
-              data-state={state}
-              className={cn(
-                "grid gap-1 text-ui",
-                state === "waiting" && "text-muted-foreground",
-                state === "failed" && "text-danger-foreground",
-              )}
-            >
-              <div className="flex items-center gap-2">
-                <StepIcon state={state} />
-                <span>{STEP_LABEL[step]}</span>
-                {state === "skipped" ? (
-                  <span className="text-meta text-muted-foreground">· already on GitHub</span>
-                ) : (
-                  <span className="sr-only">: {STATE_WORDS[state]}</span>
-                )}
-              </div>
-              {failure?.step === step && (
-                <div role="alert" className="grid gap-1 pl-6 text-ui text-danger-foreground">
-                  <FailureMessage failure={failure.failure} commands />
-                  {step === "open" && (
-                    <Link
-                      to={settingsHref("github")}
-                      onClick={onClose}
-                      className="w-fit text-foreground underline underline-offset-2"
-                    >
-                      GitHub settings
-                    </Link>
-                  )}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-      <p role="status" className="sr-only">
-        {current ? `${STEP_LABEL[current]}…` : ""}
-      </p>
-    </div>
-  );
-}
-
-function StepIcon({ state }: { state: StepState }) {
-  const className = "size-4 shrink-0 stroke-[1.5]";
-  switch (state) {
-    case "running":
-      return (
-        <LoaderCircle aria-hidden className={cn(className, "text-info motion-safe:animate-spin")} />
-      );
-    case "done":
-      return <CheckIcon aria-hidden className={cn(className, "text-success")} />;
-    case "skipped":
-      return <CheckIcon aria-hidden className={cn(className, "text-muted-foreground")} />;
-    case "failed":
-      return <CircleAlertIcon aria-hidden className={cn(className, "text-danger")} />;
-    default:
-      return <CircleIcon aria-hidden className={cn(className, "text-muted-foreground")} />;
-  }
 }

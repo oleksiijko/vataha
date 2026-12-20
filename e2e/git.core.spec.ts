@@ -1,11 +1,11 @@
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import type { SavedMessages } from "../src/shared/composer";
 import type { Agent, Project, Task } from "../src/shared/contracts";
 import { core, shoot } from "./crew";
-import { openApp } from "./support";
+import { git, openApp } from "./support";
 
 /*
  * Commit, push and pull requests against the real core, the fake engine, and the fake GitHub
@@ -35,22 +35,6 @@ async function control(request: APIRequestContext, path: string, data?: unknown)
   expect(response.ok(), path).toBe(true);
   return response.json();
 }
-
-/** Runs git with an identity and without signing. */
-const git = (dir: string, ...args: string[]) =>
-  execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=e2e",
-      "-c",
-      "user.email=e2e@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      ...args,
-    ],
-    { cwd: dir, encoding: "utf8" },
-  ).trim();
 
 const folders: string[] = [];
 const tempDir = (prefix: string) => {
@@ -103,33 +87,21 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
-test("Settings → GitHub saves a token it never shows again", async ({ page }) => {
+test("Git hosting saves a token it never shows again", async ({ page }) => {
   await openApp(page, "/settings?section=github", { sample: false });
-  const source = page.getByTestId("github-source");
-  // This core reaches the fake GitHub, so gh's sign-in is never used.
-  await expect(source).toHaveText("Not signed in");
+  const row = page.locator('[data-focus-row="github.com"]');
+  await row.getByRole("button", { name: "Connect", exact: true }).click();
   const field = page.getByLabel("Token", { exact: true });
   await expect(field).toHaveAttribute("type", "password");
-
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save connection" }).click();
   await expect(page.getByText("Paste a token first.")).toBeVisible();
-  await expect(field).toBeFocused();
-
   await field.fill(TOKEN);
   await field.press("Enter");
-  await expect(source).toHaveText("Using a saved token");
-  await expect(field).toHaveValue("");
-  await expect(page.getByRole("button", { name: "Forget" })).toBeVisible();
-
+  await expect(row.getByRole("button", { name: "Replace token" })).toBeVisible();
   await page.reload();
-  await expect(source).toHaveText("Using a saved token");
-  await expect(page.getByLabel("Token", { exact: true })).toHaveValue("");
-  await expect(
-    page.getByText("When origin is a fork, the pull request opens inside the fork."),
-  ).toBeVisible();
-  // No route answers the token: the page holds it nowhere.
+  await row.getByRole("button", { name: "Replace token" }).click();
+  await expect(field).toHaveValue("");
   expect(await page.content()).not.toContain(TOKEN);
-  await shoot(page, "git-settings-github");
 });
 
 test("commit, push and a pull request from the Git section", async ({ page, request }) => {
@@ -206,15 +178,11 @@ test("commit, push and a pull request from the Git section", async ({ page, requ
   await dialog.getByRole("button", { name: "Open pull request" }).click();
   await expect(dialog.getByText(/cannot merge .* into itself/)).toBeVisible();
   await expect(base).toBeFocused();
-  // The push step ran before the refusal; it shows as done.
-  await expect(dialog.locator("[data-step=push]")).toHaveAttribute("data-state", "done");
 
   await base.fill("main");
-  await dialog.getByRole("button", { name: "Try again" }).click();
+  await dialog.getByRole("button", { name: "Open pull request" }).click();
   await expect(dialog.getByTestId("pull-request-opened")).toBeVisible();
-  await expect(dialog.locator("[data-step=push]")).toHaveAttribute("data-state", "skipped");
-  await expect(dialog.locator("[data-step=open]")).toHaveAttribute("data-state", "done");
-  const view = dialog.getByRole("link", { name: "View on GitHub" });
+  const view = dialog.getByRole("link", { name: "View on the Git host" });
   await expect(view).toHaveAttribute("href", `https://github.com/${REPO}/pull/1`);
   await expect(view).toBeFocused();
   await dialog.getByRole("button", { name: "Done" }).click();
@@ -232,6 +200,129 @@ test("commit, push and a pull request from the Git section", async ({ page, requ
     title: string;
   }[];
   expect(pulls).toMatchObject([{ head: task.branch, base: "main", title: task.title }]);
+});
+
+test("preview selected GitHub feedback, then send it once to the task", async ({
+  page,
+  request,
+}) => {
+  await openApp(page, `/tasks/${task.id}`, { sample: false, theme: "auto" });
+  await section(page).getByRole("button", { name: "PR feedback & checks" }).click();
+  const dialog = page.getByRole("dialog");
+  const preview = dialog.getByRole("button", { name: /Preview message/ });
+  const check = dialog.getByRole("checkbox", { name: /Include API integration tests/ });
+  const line = dialog.getByRole("checkbox", { name: /Include maya · pages.ts:14/ });
+  await expect(dialog.getByText("TypeScript")).toBeVisible();
+  await check.focus();
+  await page.keyboard.press("Space");
+  await expect(check).toBeChecked();
+  await dialog.getByRole("button", { name: "Refresh" }).click();
+  await expect(check).toBeChecked({ checked: false });
+  await check.check();
+  await line.check();
+  await shoot(page, "pr-feedback");
+  await preview.click();
+  const instruction = dialog.getByLabel(/Instructions for/);
+  const note = "Check only the empty cursor case.";
+  await instruction.fill(note);
+  const message = dialog.locator("pre");
+  await expect(message).toContainText("pages.ts:14");
+  await expect(message).toContainText("API integration tests");
+  await expect(message).not.toContainText(/release notes|TypeScript|Please cover empty pages/);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  await expect(line).toBeChecked();
+  await preview.click();
+  await expect(instruction).toHaveValue(note);
+  await shoot(page, "pr-feedback-message");
+  const text = await message.textContent();
+  if (!text) throw new Error("Missing feedback preview");
+  const since = Date.now();
+  await dialog.getByRole("button", { name: "Send to agent" }).click();
+  await expect(dialog).toBeHidden();
+  await core(request).status(task.id, "review", since);
+  const sent = page.locator("[data-item-kind=user_message]").filter({ hasText: note });
+  await expect(sent).toHaveCount(1);
+  await expect(sent).toContainText(text);
+});
+
+test("recover from a failed GitHub read and save without sending", async ({ page, request }) => {
+  await openApp(page, `/tasks/${task.id}`, { sample: false });
+  await page.route(
+    "**/pull-request/feedback",
+    (route) => route.fulfill({ status: 502, json: { error: "Read failed." } }),
+    { times: 1 },
+  );
+  const open = section(page).getByRole("button", { name: "PR feedback & checks" });
+  await open.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await dialog.getByRole("checkbox", { name: /Include noah/ }).check();
+  await dialog.getByRole("button", { name: /Preview message/ }).click();
+  const text = await dialog.locator("pre").textContent();
+  await dialog.getByRole("button", { name: "Save for later" }).click();
+  await expect(dialog).toBeHidden();
+  const saved = await core(request).call<SavedMessages>(
+    "GET",
+    `/api/tasks/${task.id}/saved-messages`,
+  );
+  expect(saved.messages.map((message) => message.text)).toEqual([text]);
+  expect(text).toContain("release notes");
+  await expect(
+    page.locator("[data-item-kind=user_message]").filter({ hasText: "release notes" }),
+  ).toHaveCount(0);
+  await open.click();
+  const reopened = dialog.getByRole("checkbox", { name: /Include noah/ });
+  await expect(reopened).toBeVisible();
+  await expect(reopened).toBeChecked({ checked: false });
+  await reopened.press("Escape");
+  await expect(dialog).toBeHidden();
+});
+
+test("post a reviewed reply on GitHub once, keeping the agent chat untouched", async ({ page }) => {
+  await openApp(page, `/tasks/${task.id}`, { sample: false, theme: "auto" });
+  await section(page).getByRole("button", { name: "PR feedback & checks" }).click();
+  const feedback = page.getByRole("dialog", { name: "PR feedback & checks" });
+  const reply = feedback.getByRole("button", { name: /Reply to maya/ });
+  const editor = page.getByRole("dialog", { name: "Reply on GitHub" });
+  const preview = page.getByRole("dialog", { name: "Preview GitHub reply" });
+  const field = editor.getByRole("textbox", { name: "Your reply" });
+  const review = editor.getByRole("button", { name: "Preview reply" });
+  const post = preview.getByRole("button", { name: "Post on GitHub" });
+  let posts = 0;
+  page.on("request", (req) => {
+    if (req.url().endsWith("/pull-request/reply")) posts++;
+  });
+  await reply.click();
+  await expect(field).toBeFocused();
+  await expect(review).toBeDisabled();
+  const body = "Added a test for the empty page in pages.test.ts.";
+  await field.fill(body);
+  await shoot(page, "pr-reply");
+  await review.dblclick();
+  await expect(post).toBeEnabled();
+  expect(posts).toBe(0);
+  await expect(preview.locator("pre")).toHaveText(body);
+  await preview.getByRole("button", { name: "Edit" }).click();
+  await expect(field).toHaveValue(body);
+  expect(posts).toBe(0);
+  await review.click();
+  await shoot(page, "pr-reply-preview");
+  await post.dblclick();
+  await expect(feedback.getByText(body, { exact: true })).toBeVisible();
+  expect(posts).toBe(1);
+  await feedback.getByRole("button", { name: /Reply to alex/ }).click();
+  await expect(editor.getByRole("listitem")).toHaveCount(2);
+  await expect(editor.getByRole("link")).toHaveAttribute(
+    "href",
+    `https://github.com/${REPO}/pull/1#discussion_r33`,
+  );
+  await field.press("Escape");
+  await expect(feedback).toBeVisible();
+  await feedback.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.locator("[data-item-kind=user_message]").filter({ hasText: body })).toHaveCount(
+    0,
+  );
+  expect(posts).toBe(1);
 });
 
 test("a diverged branch shows the command instead of Push", async ({ page }) => {

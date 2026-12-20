@@ -84,6 +84,8 @@ export function flowAssignments(
         { role: "Author", agentId: block.authorAgentId, access: "write" },
         { role: "Critic", agentId: block.criticAgentId, access: "read" },
       ];
+    case "switch":
+    case "subflow":
     case "gate":
     case "condition":
     case "loop":

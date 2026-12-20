@@ -1,12 +1,13 @@
-import type { Settings } from "@shared/contracts";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "@/lib/api";
 import { SETTINGS_KEY, useAgents, useHealth, useSettings, useStateQuery } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
+import { FONT_SIZES, setFontSize, useFontSize } from "@/lib/font-size";
 import {
   type NotificationPermissionState,
+  setReviewNotifications,
   turnOffNotifications,
   turnOnNotifications,
   useNotifications,
@@ -14,6 +15,7 @@ import {
 import { THEME_LABELS, type ThemePreference, useTheme } from "@/lib/theme";
 import { Button } from "@/ui/button";
 import { CopyButton } from "@/ui/copy-button";
+import { FailureMessage } from "@/ui/failure";
 import { Hint } from "@/ui/help";
 import { AgentAvatar } from "@/ui/identity";
 import { Truncated } from "@/ui/layout";
@@ -21,6 +23,7 @@ import { Segmented } from "@/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/ui/select";
 import { Skeleton } from "@/ui/skeleton";
 import { Switch } from "@/ui/switch";
+import { ProviderResumeRows } from "./ProviderResumeRows";
 import { SectionHeader, SettingGroup, SettingRow } from "./parts";
 import { SETTINGS_SECTIONS } from "./sections";
 
@@ -36,8 +39,11 @@ export function GeneralSection() {
       />
       <SettingGroup>
         <ThemeRow />
+        <FontSizeRow />
         <NotificationsRow />
+        <AutostartRow />
         <DefaultAgentRow />
+        <ProviderResumeRows />
         <DataFolderRow />
         <VersionRow />
       </SettingGroup>
@@ -72,7 +78,8 @@ const BLOCKED: Record<Exclude<NotificationPermissionState, "granted" | "default"
 };
 
 function NotificationsRow() {
-  const { enabled, permission } = useNotifications();
+  const { enabled, reviews, permission } = useNotifications();
+  const active = enabled && permission === "granted";
   const [asking, setAsking] = useState(false);
   const [answer, setAnswer] = useState<string | null>(null);
 
@@ -97,29 +104,43 @@ function NotificationsRow() {
   const blocked = permission === "denied" || permission === "unsupported" ? permission : null;
   const problem = blocked ? BLOCKED[blocked] : answer;
   return (
-    <SettingRow
-      label={<label htmlFor="settings-notifications">Notifications</label>}
-      description="Tell you when a task needs you while Vataha is in the background."
-      below={
-        problem && (
-          <p
-            id="settings-notifications-problem"
-            role="status"
-            className="text-meta text-warning-foreground"
-          >
-            {problem}
-          </p>
-        )
-      }
-    >
-      <Switch
-        id="settings-notifications"
-        checked={enabled && permission === "granted"}
-        aria-describedby={problem ? "settings-notifications-problem" : undefined}
-        disabled={asking || blocked !== null}
-        onCheckedChange={(on) => void change(on)}
-      />
-    </SettingRow>
+    <>
+      <SettingRow
+        label={<label htmlFor="settings-notifications">Notifications</label>}
+        description="Tell you when a task needs you while Vataha is in the background."
+        below={
+          problem && (
+            <p
+              id="settings-notifications-problem"
+              role="status"
+              className="text-meta text-warning-foreground"
+            >
+              {problem}
+            </p>
+          )
+        }
+      >
+        <Switch
+          id="settings-notifications"
+          checked={active}
+          aria-describedby={problem ? "settings-notifications-problem" : undefined}
+          disabled={asking || blocked !== null}
+          onCheckedChange={(on) => void change(on)}
+        />
+      </SettingRow>
+      {active && (
+        <SettingRow
+          label={<label htmlFor="settings-review-alerts">Ready for review</label>}
+          description="Also notify me when a task moves to Review. Skip individual steps."
+        >
+          <Switch
+            id="settings-review-alerts"
+            checked={reviews}
+            onCheckedChange={setReviewNotifications}
+          />
+        </SettingRow>
+      )}
+    </>
   );
 }
 
@@ -131,9 +152,16 @@ function DefaultAgentRow() {
   const agents = useAgents();
   const [saved, setSaved] = useState(false);
   const save = useMutation({
-    mutationFn: (agentId: string | null) => api.settings.set("defaultAgentId", { value: agentId }),
+    mutationFn: (agentId: string | null) =>
+      api.settings.set("defaultAgentId", {
+        value: agentId,
+        expectedRevision: settings.data?.revision ?? 0,
+      }),
     onMutate: () => setSaved(false),
-    onSuccess: (next: Settings) => {
+    onError: () => {
+      void settings.refetch();
+    },
+    onSuccess: (next) => {
       client.setQueryData(SETTINGS_KEY, next);
       setSaved(true);
     },
@@ -263,6 +291,77 @@ function VersionRow() {
       ) : (
         <span className="font-mono text-mono">{health.data.version}</span>
       )}
+    </SettingRow>
+  );
+}
+
+function AutostartRow() {
+  const client = useQueryClient();
+  const key = ["autostart"];
+  const status = useQuery({ queryKey: key, queryFn: ({ signal }) => api.autostart.get(signal) });
+  const save = useMutation({
+    mutationFn: api.autostart.set,
+    onSuccess: (next) => client.setQueryData(key, next),
+  });
+  const error = save.error ?? status.error;
+  return (
+    <SettingRow
+      label={<label htmlFor="settings-autostart">Start at login</label>}
+      description="Run in the background when you sign in to this computer."
+      below={
+        error ? (
+          <div role="alert" className="text-meta text-danger-foreground">
+            <FailureMessage failure={describeFailure(error)} />
+          </div>
+        ) : save.data ? (
+          <div role="status" className="text-meta text-muted-foreground">
+            {save.data.message}
+            {save.data.files.map((file) => (
+              <div key={file} className="break-all font-mono">
+                {file}
+              </div>
+            ))}
+          </div>
+        ) : null
+      }
+    >
+      {status.isPending ? (
+        <Skeleton className="h-5 w-9" />
+      ) : status.isError ? (
+        <Button variant="outline" onClick={() => void status.refetch()}>
+          Try again
+        </Button>
+      ) : (
+        <Switch
+          id="settings-autostart"
+          checked={status.data.enabled}
+          disabled={save.isPending}
+          onCheckedChange={(enabled) => save.mutate(enabled)}
+        />
+      )}
+    </SettingRow>
+  );
+}
+
+function FontSizeRow() {
+  const size = useFontSize();
+  return (
+    <SettingRow
+      label={<label htmlFor="settings-font-size">Font size</label>}
+      description="Cmd/Ctrl +, − or 0. Saved in this browser."
+    >
+      <Select value={String(size)} onValueChange={(value) => setFontSize(Number(value))}>
+        <SelectTrigger id="settings-font-size" className="w-28">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {FONT_SIZES.map((value) => (
+            <SelectItem key={value} value={String(value)}>
+              {value}%
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </SettingRow>
   );
 }

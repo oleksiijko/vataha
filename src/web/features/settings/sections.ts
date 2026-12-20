@@ -14,8 +14,13 @@ export const SETTINGS_SECTIONS = [
   { id: "projects", label: "Projects", description: "Folders where agents work." },
   {
     id: "github",
-    label: "GitHub",
-    description: "How Vataha signs in to open pull requests for your tasks.",
+    label: "Git hosting",
+    description: "Connections for pull requests, merge requests, issues and cloning.",
+  },
+  {
+    id: "maintenance",
+    label: "Maintenance",
+    description: "Archived history and database storage.",
   },
 ] as const;
 

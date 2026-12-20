@@ -6,6 +6,7 @@ import type {
   EngineDriver,
   NewEngineAccount,
 } from "@shared/contracts";
+import type { EngineQuota } from "@shared/quota";
 
 /**
  * Built-in and custom engine definitions, their detection status and the models and modes
@@ -15,6 +16,9 @@ import type {
  */
 export interface EngineRegistry {
   list(): Engine[];
+  setEnabled(engineId: string, enabled: boolean, expectedRevision: number): Engine;
+  rememberQuota(engineId: string, quota: EngineQuota, expectedRevision: number): void;
+  downloadAdapter(engineId: string): Engine;
   /** Refuses an account whose private root is missing, redirected or shared. */
   validateAccount(engineId: string): void;
   /** The engine with its driver in use, or with `driver` when it has that one. */

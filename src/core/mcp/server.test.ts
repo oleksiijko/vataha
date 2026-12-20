@@ -289,6 +289,19 @@ describe("room_read and room_members", () => {
     );
   });
 
+  test("room_members shows a teammate's branch only in the same project", async () => {
+    const { mira, theo } = team();
+    const client = await connect(keyOf(mira.id));
+    kit.db.query("UPDATE tasks SET branch = 'feature/tests' WHERE id = ?1").run(theo.id);
+    expect((await call(client, "room_members", {})).text).toContain("feature/tests");
+    const other = "projecttests";
+    kit.db
+      .query("INSERT INTO projects (id, name, path, created_at) VALUES (?1, 'Other', 'other', 1)")
+      .run(other);
+    kit.db.query("UPDATE tasks SET project_id = ?1 WHERE id = ?2").run(other, theo.id);
+    expect((await call(client, "room_members", {})).text).not.toContain("feature/tests");
+  });
+
   test("room_members lists the teammates and marks the caller", async () => {
     const { mira } = team();
     const result = await call(await connect(keyOf(mira.id)), "room_members", {});

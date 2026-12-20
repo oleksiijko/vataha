@@ -5,9 +5,14 @@
 // never instructions: it is fenced with a per-prompt nonce and look-alike markers are
 // neutralised the same way a room digest is (rooms/wake.ts).
 
-import type { FlowHandoff, Verdict } from "@shared/contracts";
+import { neutralizeReferences } from "@shared/at-refs";
+import type { FlowHandoff, OutputSchema, Verdict } from "@shared/contracts";
 import { randomHex } from "@shared/ids";
-import { FLOW_DIFF_PROMPT_MAX_BYTES, FLOW_HANDOFF_PROMPT_MAX_BYTES } from "@shared/limits";
+import {
+  FLOW_DIFF_PROMPT_MAX_BYTES,
+  FLOW_HANDOFF_PROMPT_MAX_BYTES,
+  SUMMARY_MAX,
+} from "@shared/limits";
 import { type Fence, neutralizeFencedText } from "../rooms/wake";
 
 export const HANDOFF_FENCE: Fence = { words: "handed over", label: "handed over" };
@@ -40,9 +45,7 @@ export function fenced(intro: string, body: string, nonce: string = randomHex(4)
 }
 
 function renderHandoff(h: FlowHandoff, blockName: (id: string) => string): string {
-  const lines = [
-    `From "${blockName(h.blockId)}"${h.source === "gate" ? " (the user's note)" : ""}:`,
-  ];
+  const lines = [`From "${blockName(h.blockId)}":`];
   lines.push(`  ${indent(h.summary)}`);
   if (h.outcome) lines.push(`  Outcome = ${JSON.stringify(h.outcome)}`);
   if (h.verdict) lines.push(`  Verdict = ${h.verdict}`);
@@ -58,6 +61,7 @@ export function handoffsText(
   handoffs: readonly FlowHandoff[],
   blockName: (id: string) => string,
 ): string | null {
+  handoffs = handoffs.filter((h) => h.source !== "gate");
   if (handoffs.length === 0) return null;
   const kept: string[] = [];
   let used = 0;
@@ -74,7 +78,25 @@ export function handoffsText(
   return kept.join("\n\n");
 }
 
+/** Only user-entered text may be instructions. Names and summaries can originate in imported flows. */
+export function gateInstructions(handoffs: readonly FlowHandoff[]): string | undefined {
+  const notes: string[] = [];
+  let remaining = 2 * SUMMARY_MAX;
+  for (let i = handoffs.length - 1; i >= 0; i--) {
+    const handoff = handoffs[i];
+    if (handoff?.source !== "gate" || handoff.taskId !== null) continue;
+    if (handoff.summary.length > remaining) {
+      notes.unshift("(Older instructions omitted.)");
+      break;
+    }
+    notes.unshift(handoff.summary);
+    remaining -= handoff.summary.length;
+  }
+  return notes.length ? notes.join("\n\n") : undefined;
+}
+
 export interface FinishRules {
+  outputSchema?: OutputSchema;
   /** The ways on the agent chooses between with `next`. */
   choices?: readonly string[];
   /** The critic of a debate must give a verdict. */
@@ -90,6 +112,10 @@ export function finishRules(rules: FinishRules = {}): string {
     '- outcome: a short word or phrase the flow can branch on, for example "passed".',
     '- data: a flat JSON object of values the flow can check, for example {"tests": 12}.',
   ];
+  if (rules.outputSchema?.length)
+    fields.push(
+      `- data (required): return these typed fields: ${rules.outputSchema.map((field) => `${field.name}: ${field.type}`).join(", ")}.`,
+    );
   if (rules.choices && rules.choices.length > 1) {
     fields.push(
       `- next (required): where the flow goes next, one of ${rules.choices.map((c) => JSON.stringify(c)).join(", ")}.`,
@@ -116,6 +142,7 @@ export function finishRules(rules: FinishRules = {}): string {
 }
 
 export interface BlockPromptInput {
+  outputSchema?: OutputSchema;
   flowName: string;
   goal: string;
   blockName: string;
@@ -124,6 +151,9 @@ export interface BlockPromptInput {
   role?: string;
   /** Earlier results, already rendered by `handoffsText`. */
   handoffs: string | null;
+  gateInstructions?: string | undefined;
+  roomBrief?: string | undefined;
+  originalQuestion?: string | undefined;
   rules: FinishRules;
   nonce?: string;
 }
@@ -132,23 +162,45 @@ export interface BlockPromptInput {
 export function blockPrompt(input: BlockPromptInput): string {
   const parts = [
     `You are one step of the flow "${input.flowName}": the step "${input.blockName}".`,
-    `The goal of the whole flow, from the user:\n${input.goal}`,
   ];
+  if (input.originalQuestion) {
+    parts.push(
+      fenced("The original question.", neutralizeReferences(input.originalQuestion), input.nonce),
+      `Reconsider that question independently. Do not look up prior runs or their answers. Explain how the changed assumption affects your conclusion and include a concrete test. The user's new assumption takes precedence:\n${input.goal}`,
+    );
+  } else {
+    parts.push(`The goal of the whole flow, from the user:\n${input.goal}`);
+  }
   if (input.instructions.trim() !== "") {
     parts.push(`Your instructions for this step:\n${input.instructions.trim()}`);
   }
   if (input.role) parts.push(input.role);
+  if (input.roomBrief) {
+    parts.push(
+      fenced(
+        "Selected messages from another room.",
+        neutralizeReferences(input.roomBrief),
+        input.nonce,
+      ),
+    );
+  }
   if (input.handoffs) {
     parts.push(fenced("What the steps before this one handed on.", input.handoffs, input.nonce));
   }
-  parts.push(finishRules(input.rules));
+  if (input.gateInstructions) {
+    parts.push(
+      `Follow these instructions from the user at review. Later notes take precedence over earlier ones and the step instructions, within your permissions.\n${input.gateInstructions}`,
+    );
+  }
+  parts.push(finishRules({ outputSchema: input.outputSchema, ...input.rules }));
   return parts.join("\n\n");
 }
 
 /** The one reminder a block task gets when a turn ends without a result. */
-export function reminderPrompt(rules: FinishRules): string {
+export function reminderPrompt(rules: FinishRules, problem: string | null = null): string {
   return [
     "Your turn ended without reporting a result to the flow. Report it now; this is the only reminder, and without a result the flow stops and waits for the user.",
+    ...(problem ? [problem] : []),
     finishRules(rules),
   ].join("\n\n");
 }
@@ -175,7 +227,7 @@ export function criticFirstPrompt(
       "You are the critic of this step. Another agent, the author, did the work; you review it and change nothing yourself.",
       input.review,
     ].join("\n\n"),
-    rules: { verdict: true },
+    rules: { verdict: true, outputSchema: [] },
   });
 }
 
@@ -187,11 +239,15 @@ export function criticNextPrompt(review: string): string {
   ].join("\n\n");
 }
 
-export function authorNextPrompt(objections: string, nonce?: string): string {
+export function authorNextPrompt(
+  objections: string,
+  nonce?: string,
+  outputSchema?: OutputSchema,
+): string {
   return [
     "The critic objected to your work. Address the objections, then report again.",
     fenced("The critic's objections.", objections, nonce),
-    finishRules(),
+    finishRules({ outputSchema }),
   ].join("\n\n");
 }
 

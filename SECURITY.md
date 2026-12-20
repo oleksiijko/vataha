@@ -12,14 +12,20 @@ Only the latest release and `main` receive fixes.
 ## What Vataha protects, and what it does not
 
 - The core listens on `127.0.0.1` only.
-- Every API request and the WebSocket need a per-install token kept in
-  `<data dir>/token` (mode 600). Tokens are compared in constant time.
+- App data and the WebSocket require a bearer token. Health is public.
+  The CLI keeps its token in `<data dir>/token` (mode 600). Automatic browser
+  access uses a separate in-memory token that expires when the core stops.
+  Only the CLI token grants access to runtime identity and shutdown.
+- The browser requests its key from the same origin. Vataha checks the
+  local TCP client's OS account. Processes running as that user are trusted.
+  Do not forward the port or place a proxy in front of it.
 - Requests from other web origins, or addressed to another host name, are
   refused.
 - Each agent session gets its own MCP key, which grants only that session's
   tools.
 
-**Agents are not sandboxed.** An engine runs with your user account's full
-privileges in the task's folder and can read, change or delete anything you
-can. That is by design and is not a vulnerability; run Vataha only with
-engines and projects you trust.
+**Vataha does not sandbox agents itself.** Engines run under your account.
+Codex CLI's **Edit workspace** uses its `workspace-write` sandbox even in
+linked worktrees. Codex enforces those limits according to its configuration
+and platform. This mode allows commands without approval. **Work freely**
+can run with your full privileges. Use only trusted engines and projects.

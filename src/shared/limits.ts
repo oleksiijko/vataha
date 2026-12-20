@@ -12,6 +12,9 @@ export const ROOM_DIGEST_MAX_BYTES = 8 * 1024;
 export const FLOW_DEFAULT_MAX_STEPS = 20;
 export const FLOW_MAX_STEPS_LIMIT = 200;
 export const FLOW_MAX_BLOCKS = 50;
+export const FLOW_OUTPUT_MAX_FIELDS = 32;
+export const FLOW_SWITCH_MAX_CASES = 16;
+export const FLOW_SUBFLOW_MAX_DEPTH = 3;
 export const FLOW_MAX_EDGES = 200;
 export const TEAM_MIN_MEMBERS = 2;
 export const TEAM_MAX_MEMBERS = 5;
@@ -45,6 +48,12 @@ export const CHECK_COMMAND_TIMEOUT_MS = 10 * MINUTE;
 export const CHECK_MAX_ROUNDS = 2;
 export const CHECK_OUTPUT_TAIL_BYTES = 8 * 1024;
 export const HALT_WAIT_MS = 10_000;
+
+// Assemblies (section 22)
+export const ASSEMBLY_PARTS_MAX = 12;
+export const CONTRACT_MAX = 20_000;
+/** Counted landing failures in a row after which a part waits for the user. */
+export const LANDING_ATTEMPTS = 2;
 
 // Advisor (section 16). A rule stays silent below its sample size.
 const HOUR = 60 * MINUTE;
@@ -127,6 +136,7 @@ export const PROMPT_MAX = 100_000;
 export const MESSAGE_MAX = 100_000;
 export const INSTRUCTIONS_MAX = 20_000;
 export const ROOM_MESSAGE_MAX = 4_000;
+export const FLOW_BRIEF_MAX_MESSAGES = 5;
 export const ROOM_POST_RECIPIENTS_MAX = 20;
 export const QUESTION_MAX = 2_000;
 export const QUESTION_OPTIONS_MAX = 10;

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { newId } from "@shared/ids";
+import { sessionPromptSchema } from "@shared/session-prompt";
 import { makeTempDir } from "../testing";
 import {
   type Db,
@@ -70,6 +71,56 @@ describe("migrations", () => {
     );
   });
 
+  test("fresh and step-by-step databases have the same assembly schema without duplicate columns", () => {
+    const migrations = readMigrations(MIGRATIONS_DIR);
+    const incrementalDir = tempDir();
+    const incremental = open(tempDir(), incrementalDir);
+    for (const migration of migrations) {
+      copyFileSync(join(MIGRATIONS_DIR, migration.name), join(incrementalDir, migration.name));
+      expect(migrate(incremental, incrementalDir)).toEqual([migration.name]);
+    }
+    const fresh = open(tempDir());
+    const schema = (db: Db) =>
+      db
+        .query(
+          "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .all();
+    expect(schema(incremental)).toEqual(schema(fresh));
+    expect(
+      migrations
+        .filter((migration) => migration.name.includes("assembly"))
+        .map((migration) => migration.name),
+    ).toEqual([
+      "075_assembly.sql",
+      "076_assembly_recovery.sql",
+      "077_assembly_review.sql",
+      "082_assembly_consent.sql",
+      "116_assembly_git_consent.sql",
+    ]);
+    for (const db of [fresh, incremental]) {
+      for (const table of ["assemblies", "landings"]) {
+        const columns = db
+          .query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?1)")
+          .all(table)
+          .map((row) => row.name);
+        expect(columns.filter((column) => column === "revision")).toHaveLength(1);
+        expect(new Set(columns).size).toBe(columns.length);
+        if (table === "landings")
+          expect(columns).toEqual(
+            expect.arrayContaining([
+              "refusal_reason",
+              "dropped_lines_truncated",
+              "dropped_lines_omitted",
+              "finalized_at",
+            ]),
+          );
+      }
+      expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+    }
+  });
+
   test("065 gives rooms paused before it a pause kind from their reason", () => {
     const before = join(tempDir(), "migrations");
     mkdirSync(before);
@@ -92,13 +143,89 @@ describe("migrations", () => {
     expect(kinds).toEqual(["wake-limit", "wake-limit", "user", null]);
   });
 
+  test("078 preserves existing queued messages in their order without requeueing sent history", () => {
+    const before = tempDir();
+    for (const { name } of readMigrations(MIGRATIONS_DIR).filter(
+      (migration) => migration.name < "078",
+    )) {
+      copyFileSync(join(MIGRATIONS_DIR, name), join(before, name));
+    }
+    const db = open(tempDir(), before);
+    db.query(
+      "INSERT INTO sessions (id,kind,engine_id,cwd,mcp_key,created_at) VALUES (?1,'task','fake',?2,'test-only',0)",
+    ).run("ses000000001", before);
+    const insert = db.query(
+      "INSERT INTO items (id,session_id,seq,kind,data,created_at,updated_at) VALUES (?1,'ses000000001',?2,'user_message',?3,0,0)",
+    );
+    insert.run(
+      "itm000000002",
+      2,
+      JSON.stringify({ text: "Second", queued: true, origin: "landing" }),
+    );
+    insert.run("itm000000000", 0, JSON.stringify({ text: "Sent", queued: false }));
+    insert.run("itm000000001", 1, JSON.stringify({ text: "First", queued: true }));
+    migrate(db, MIGRATIONS_DIR);
+    const queued = db
+      .query<{ item_id: string; input: string }, []>(
+        "SELECT item_id,input FROM session_prompts ORDER BY id",
+      )
+      .all();
+    expect(queued.map((entry) => entry.item_id)).toEqual(["itm000000001", "itm000000002"]);
+    expect(queued.map((entry) => sessionPromptSchema.parse(JSON.parse(entry.input)))).toEqual([
+      { text: "First", origin: "user" },
+      { text: "Second", origin: "landing" },
+    ]);
+    const dispatches = db
+      .query<{ dispatch_id: string; state: string; held: number }, []>(
+        "SELECT dispatch_id,state,held FROM session_prompts ORDER BY id",
+      )
+      .all();
+    expect(new Set(dispatches.map((entry) => entry.dispatch_id)).size).toBe(2);
+    for (const entry of dispatches) {
+      expect(entry.dispatch_id).toMatch(/^[a-f0-9]{12}$/);
+      expect(entry.state).toBe("queued");
+      expect(entry.held).toBe(1);
+    }
+    expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+
+  test("083 marks only persisted dispatch questions as delivery reviews", () => {
+    const before = tempDir();
+    for (const { name } of readMigrations(MIGRATIONS_DIR).filter((m) => m.name < "083")) {
+      copyFileSync(join(MIGRATIONS_DIR, name), join(before, name));
+    }
+    const db = open(tempDir(), before);
+    db.query(
+      "INSERT INTO sessions (id,kind,engine_id,cwd,mcp_key,created_at) VALUES ('ses000000001','task','fake',?1,'test-only',0)",
+    ).run(before);
+    const insert = db.query(
+      "INSERT INTO items (id,session_id,seq,kind,data,created_at,updated_at) VALUES (?1,'ses000000001',?2,'question',?3,0,0)",
+    );
+    const data = JSON.stringify({ text: "Choose", status: "pending" });
+    insert.run("itm000000001", 1, data);
+    insert.run("itm000000002", 2, data);
+    db.query(
+      "INSERT INTO session_prompts (session_id,input,dispatch_id,question_id) VALUES ('ses000000001',?1,'dsp000000001','itm000000002')",
+    ).run(JSON.stringify({ text: "Saved input", origin: "user" }));
+    migrate(db, MIGRATIONS_DIR);
+    expect(
+      db.query("SELECT id,json_extract(data,'$.purpose') AS purpose FROM items ORDER BY seq").all(),
+    ).toEqual([
+      { id: "itm000000001", purpose: null },
+      { id: "itm000000002", purpose: "delivery_review" },
+    ]);
+    expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
   test.each([false, true])(
     "095–097 initialize old conversations and sanitize triage (later migrations applied: %s)",
     (laterMigrationsApplied) => {
       const before = join(tempDir(), "migrations");
       mkdirSync(before);
       for (const { name } of readMigrations(MIGRATIONS_DIR).filter(
-        (migration) => migration.id < 95 || (laterMigrationsApplied && migration.id > 97),
+        // 116 replaces the 096 trigger, so it must follow the missing revision migrations.
+        (migration) =>
+          migration.id < 95 ||
+          (laterMigrationsApplied && migration.id > 97 && migration.id !== 116),
       )) {
         copyFileSync(join(MIGRATIONS_DIR, name), join(before, name));
       }

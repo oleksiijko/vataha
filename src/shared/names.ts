@@ -1,12 +1,11 @@
 import { nameInput } from "./contracts";
+import { graphemes } from "./hidden-chars";
 import { NAME_MAX } from "./limits";
 
 /** Agent and Flow name identity: case conversion can introduce combining sequences. */
 export function nameIdentity(name: string): string {
   return name.trim().toLowerCase().normalize("NFC");
 }
-
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /** `taken` contains nameIdentity keys. Suffixes share the same UTF-16 input limit. */
 export function unusedName(

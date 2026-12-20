@@ -11,6 +11,7 @@ export async function discoverAcpChoices(engine: Engine, dataDir: string): Promi
   let session: AcpSession | undefined;
   let reported: EngineChoices | undefined;
   let problem: string | undefined;
+  let quota: EngineChoices["quota"];
   try {
     const opened = await AcpSession.open({
       launch: engine.launch,
@@ -24,6 +25,7 @@ export async function discoverAcpChoices(engine: Engine, dataDir: string): Promi
       signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
       handlers: {
         onEvent(event) {
+          if (event.type === "quota") quota = event.quota;
           if (event.type === "choices") reported = event.choices;
         },
         onPermission: async () => null,
@@ -34,7 +36,7 @@ export async function discoverAcpChoices(engine: Engine, dataDir: string): Promi
     });
     session = opened.session;
     if (problem) throw new Error(problem);
-    return reported ?? opened.choices;
+    return { ...(reported ?? opened.choices), ...(quota ? { quota } : {}) };
   } finally {
     try {
       await session?.close();

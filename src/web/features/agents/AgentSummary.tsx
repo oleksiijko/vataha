@@ -1,5 +1,6 @@
 import { skillEngine } from "@shared/agent-skills";
 import type { Agent, Engine, LaunchSnapshot } from "@shared/contracts";
+import { autonomyLabel, DRIVER_LABEL } from "@/features/settings/engine-status";
 import { PropertyRow } from "@/ui/layout";
 
 interface AgentSummaryProps {
@@ -34,7 +35,7 @@ export function AgentSummary({ settings, engine }: AgentSummaryProps) {
       </PropertyRow>
       {driver && (
         <PropertyRow wrap label="Driver">
-          {driver === "exec" ? "Command line" : "Agent protocol"}
+          {DRIVER_LABEL[driver]}
         </PropertyRow>
       )}
       <PropertyRow wrap label="Model">
@@ -60,7 +61,7 @@ export function AgentSummary({ settings, engine }: AgentSummaryProps) {
         </PropertyRow>
       )}
       <PropertyRow wrap label="Autonomy">
-        {settings.autonomy === "free" ? "Works freely" : "Asks first"}
+        {autonomyLabel(settings.autonomy, driver)}
       </PropertyRow>
       <details className="mt-3 rounded-lg border border-border p-3">
         <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-ring">

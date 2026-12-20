@@ -59,6 +59,8 @@ import { LiveLine, needsYouEdge, StatusGlyph, statusLabel } from "@/ui/status";
 import { Switch } from "@/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/ui/tabs";
 import { Textarea } from "@/ui/textarea";
+import { CommandPalette } from "../command-palette";
+import { ShortcutsDialog } from "../shortcuts";
 import { Sidebar } from "../sidebar";
 import { SampleData } from "./sample-provider";
 
@@ -70,12 +72,26 @@ const THEME_OPTIONS = [
 
 /** Dev-only catalogue at /__preview: tokens, every primitive, a sidebar with sample tasks. */
 export function PreviewPage() {
-  const [rail, setRail] = useState(false);
+  const [rail, setRail] = useState(() => window.matchMedia("(max-width: 767px)").matches);
+  const [palette, setPalette] = useState(false);
+  const [help, setHelp] = useState(false);
   const { preference, setPreference } = useTheme();
   return (
-    <div className="flex h-svh overflow-hidden bg-background">
+    <div className="flex h-dvh flex-col overflow-hidden bg-background md:flex-row">
       <SampleData>
-        <Sidebar rail={rail} onToggle={() => setRail((r) => !r)} tipCount={3} />
+        <Sidebar
+          rail={rail}
+          onToggle={() => setRail((r) => !r)}
+          tipCount={3}
+          onSearch={() => setPalette(true)}
+          onShortcuts={() => setHelp(true)}
+        />
+        <CommandPalette
+          open={palette}
+          onOpenChange={setPalette}
+          onShowShortcuts={() => setHelp(true)}
+        />
+        <ShortcutsDialog open={help} onOpenChange={setHelp} />
       </SampleData>
       <div className="flex min-w-0 flex-1 py-2 pr-2">
         <InsetPanel>

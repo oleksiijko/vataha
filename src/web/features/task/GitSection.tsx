@@ -1,6 +1,6 @@
 import type { PullRequest, Task } from "@shared/contracts";
 import { ExternalLinkIcon, RefreshCwIcon } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
@@ -50,11 +50,15 @@ export function GitSection({
   task,
   actions,
   onOpenPullRequest,
+  onOpenFeedback,
+  changesFingerprint,
 }: {
   task: Task;
+  changesFingerprint?: string;
   actions: TaskActions;
   /** Opens the page's pull request dialog; `from` gets focus back while it is there. */
   onOpenPullRequest: (from: HTMLElement) => void;
+  onOpenFeedback: () => void;
 }) {
   const headingId = useId();
   const container = useRef<HTMLElement>(null);
@@ -66,6 +70,7 @@ export function GitSection({
   const [outcome, setOutcome] = useState("");
   // Whether a read came back: then no git state means no branch, not "not read yet".
   const [read, setRead] = useState(false);
+  const lastAutomaticRead = useRef<string | null>(null);
 
   const run = async (kind: "commit" | "push" | "refresh", call: () => Promise<Task>) => {
     if (busy) return;
@@ -106,6 +111,16 @@ export function GitSection({
       setOutcome("Git read again.");
     }
   };
+
+  // Read on entry or changed files, deferring through an active write/read. Task frames
+  // from the refresh itself must not trigger another refresh.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh uses the current task; only a new fingerprint requests a read
+  useEffect(() => {
+    const key = JSON.stringify([task.id, changesFingerprint]);
+    if (busy || lastAutomaticRead.current === key) return;
+    lastAutomaticRead.current = key;
+    void refresh();
+  }, [task.id, changesFingerprint, busy]);
 
   const line = gitStatusLine(task);
   const git = task.git;
@@ -152,6 +167,17 @@ export function GitSection({
             <RefreshCwIcon className={cn(busy === "refresh" && "motion-safe:animate-spin")} />
           </IconButton>
         </div>
+        <p className="text-meta text-muted-foreground break-words" data-testid="git-counts">
+          <span className="font-mono">{task.branch}</span>
+          {git && (
+            <>
+              {" "}
+              · {git.ahead ?? "…"} ahead{!git.pushed ? " of base" : ""} · {git.behind} behind ·{" "}
+              {git.untracked === undefined ? "…" : git.uncommitted - git.untracked} uncommitted ·{" "}
+              {git.untracked ?? "…"} untracked
+            </>
+          )}
+        </p>
         <p
           data-testid="git-status"
           className={cn(
@@ -175,6 +201,13 @@ export function GitSection({
           // The status line already names a PR state; otherwise the row says it.
           <PullRequestRow pullRequest={pr} showState={!git?.state.startsWith("pr_")} />
         )}
+        {pr?.provider === "github" &&
+          (pr.host ?? new URL(pr.url).host) === "github.com" &&
+          task.archivedAt === null && (
+            <Button variant="outline" size="sm" className="self-start" onClick={onOpenFeedback}>
+              PR feedback & checks
+            </Button>
+          )}
         {note && <p className="text-meta text-muted-foreground">{note}</p>}
         {available.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -191,7 +224,10 @@ export function GitSection({
                   if (!working) press[action](event.currentTarget);
                 }}
               >
-                {(isBusy(action) && BUSY[action]) || LABEL[action]}
+                {(isBusy(action) && BUSY[action]) ||
+                  (action === "pullRequest" && task.git?.remote?.provider === "gitlab"
+                    ? "Open merge request"
+                    : LABEL[action])}
               </Button>
             ))}
           </div>
@@ -208,7 +244,7 @@ export function GitSection({
         )}
         {githubProblem && (
           <p role="status" className="text-meta text-warning-foreground">
-            GitHub could not be read: <InlineCode text={githubProblem} />
+            Git host could not be read: <InlineCode text={githubProblem} />
           </p>
         )}
         <p role="status" className="sr-only">
@@ -238,7 +274,7 @@ function PullRequestRow({
         <span className="shrink-0 font-medium">#{pr.number}</span>
         <Truncated className="min-w-0">{pr.title}</Truncated>
         <ExternalLinkIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="sr-only">(opens GitHub)</span>
+        <span className="sr-only">(opens {pr.host ?? new URL(pr.url).host})</span>
       </a>
       {showState && (
         <Badge variant={PR_BADGE[pr.state]} className="ml-auto">

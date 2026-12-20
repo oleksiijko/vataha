@@ -227,7 +227,7 @@ export function composeDigest(input: {
       ? [`(${plural(fitted.omitted, "earlier message")} not shown — call room_read to see them.)`]
       : []),
     ...fence(input.nonce, fitted.lines),
-    "Reply with room_post if a reply is needed, then continue your work.",
+    "Answer questions and review requests in the room. Get room_members first and pass its revision to room_post as expectedRevision. Leave `to` empty unless someone must act. Continue working without waiting for a reply.",
   ];
   return {
     text: lines.join("\n"),
@@ -290,6 +290,7 @@ export interface Waker {
   request(roomId: string, taskIds: readonly string[]): Map<string, WakeOutcome>;
   /** Drops waiting wakes of a room that was paused. */
   forgetRoom(roomId: string): void;
+  forgetMember(taskId: string): void;
   dispose(): void;
 }
 
@@ -402,6 +403,9 @@ export function createWaker(deps: WakerDeps): Waker {
         }
       }
       return outcomes;
+    },
+    forgetMember(taskId) {
+      waiting.delete(taskId);
     },
     forgetRoom(roomId) {
       for (const [taskId, waitingRoom] of waiting) {

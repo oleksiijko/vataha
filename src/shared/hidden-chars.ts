@@ -27,6 +27,8 @@
 // model reads the same text without them, and one after any letter or ideograph would be a
 // channel.
 
+export const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 export type HiddenCharKind = "command" | "line" | "text";
 
 export interface HiddenChar {

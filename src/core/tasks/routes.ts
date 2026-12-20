@@ -1,5 +1,10 @@
 // /api/tasks/** (docs/ARCHITECTURE.md, section 12).
 
+import {
+  referenceCheckSchema,
+  savedMessageActionSchema,
+  taskMessageSchema,
+} from "@shared/composer";
 import { continueTaskSchema } from "@shared/config";
 import {
   deleteTaskQuerySchema,
@@ -7,35 +12,93 @@ import {
   itemsQuerySchema,
   newTaskSchema,
   refreshTaskLaunchSchema,
-  sendMessageSchema,
   type Task,
   taskPatchSchema,
   taskSearchQuerySchema,
   taskSeenSchema,
 } from "@shared/contracts";
-import { revisionInputSchema } from "@shared/revision";
+import { revisionHeaderSchema, revisionInputSchema } from "@shared/revision";
+import type { Bus } from "../bus";
 import type { Db } from "../db/db";
+import { requireRevision } from "../db/revision";
 import { getTask, listTaskSessionIds, listTasks } from "../db/rows";
 import { HttpError, json, type RouteModule, readBody, readQuery } from "../http/server";
 import type { ItemPager } from "../sessions/types";
+import { listReferenceFiles, referenceScope, resolveReference } from "../workspaces/references";
 import { searchTaskHistory, taskItemContext } from "./history";
+import { createSavedMessages } from "./saved-messages";
 import type { TaskRuntime } from "./types";
 
 export function taskRoutes(deps: {
   db: Db;
+  bus: Bus;
   tasks: TaskRuntime;
   pageItems: ItemPager;
 }): RouteModule {
   const { db, tasks } = deps;
-  const current = (id: string | undefined): Task => {
+  const saved = createSavedMessages(db, deps.bus, tasks.send);
+  const current = (id: string | undefined, req?: Request): Task => {
     const task = id ? getTask(db, id) : null;
     if (!task) throw new HttpError(404, "No such task.");
+    const expected = req?.headers.get("If-Match");
+    if (expected !== null && expected !== undefined) {
+      const parsed = revisionHeaderSchema.safeParse(expected);
+      if (!parsed.success) throw new HttpError(400, "If-Match must be a revision number.");
+      requireRevision(task.revision, parsed.data);
+    }
     return task;
   };
   // Failures of the start steps are recorded on the task, which is what the UI shows.
   const inBackground = (done: Promise<void>) => done.catch(() => {});
 
   return [
+    {
+      method: "POST",
+      path: "/api/tasks/:id/auto-resume/cancel",
+      handler: async ({ req, params }) => {
+        const { expectedRevision } = await readBody(req, revisionInputSchema);
+        return json(tasks.cancelAutoResume(current(params.id).id, expectedRevision));
+      },
+    },
+    {
+      method: "GET",
+      path: "/api/tasks/:id/saved-messages",
+      handler: ({ params }) => json(saved.read(current(params.id).id)),
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/saved-messages",
+      waits: true,
+      handler: async ({ req, params }) =>
+        json(
+          await saved.write(current(params.id).id, await readBody(req, savedMessageActionSchema)),
+        ),
+    },
+    {
+      method: "GET",
+      path: "/api/tasks/:id/reference-files",
+      handler: async ({ params }) =>
+        json(await listReferenceFiles(await referenceScope(db, current(params.id)))),
+    },
+    {
+      method: "POST",
+      path: "/api/tasks/:id/reference-check",
+      handler: async ({ req, params }) => {
+        const task = current(params.id);
+        const { paths } = await readBody(req, referenceCheckSchema);
+        const scope = await referenceScope(db, task);
+        const listed = scope.ref ? await listReferenceFiles(scope) : null;
+        const valid = paths.filter((path) =>
+          listed
+            ? listed.paths.includes(path) || listed.paths.includes(`${path}/`)
+            : resolveReference(scope.dir, path) !== null,
+        );
+        return json({
+          valid,
+          unresolved: paths.filter((path) => !valid.includes(path) && !listed?.truncated),
+        });
+      },
+    },
     {
       method: "GET",
       path: "/api/tasks/:id/search",
@@ -103,9 +166,9 @@ export function taskRoutes(deps: {
       path: "/api/tasks/:id",
       // Stopping the agent and removing the worktree can take a while.
       waits: true,
-      handler: async ({ params, url }) => {
+      handler: async ({ req, params, url }) => {
         const { force } = readQuery(url, deleteTaskQuerySchema);
-        await tasks.remove(current(params.id).id, { force });
+        await tasks.remove(current(params.id, req).id, { force });
         return new Response(null, { status: 204 });
       },
     },
@@ -120,8 +183,8 @@ export function taskRoutes(deps: {
     {
       method: "POST",
       path: "/api/tasks/:id/start",
-      handler: ({ params }) => {
-        const { task, done } = tasks.begin(current(params.id).id);
+      handler: ({ req, params }) => {
+        const { task, done } = tasks.begin(current(params.id, req).id);
         inBackground(done);
         return json(task, 202);
       },
@@ -136,6 +199,8 @@ export function taskRoutes(deps: {
           (await req.clone().text()).trim() === ""
             ? { overrideBudget: false }
             : await readBody(req, continueTaskSchema);
+        // Check after reading the body, immediately before the synchronous claim.
+        current(id, req);
         const { task, done } = tasks.beginResume(id, { overrideBudget });
         inBackground(done);
         return json(task, 202);
@@ -146,8 +211,8 @@ export function taskRoutes(deps: {
       path: "/api/tasks/:id/send",
       handler: async ({ req, params }) => {
         const id = current(params.id).id;
-        const { text } = await readBody(req, sendMessageSchema);
-        await tasks.send(id, text);
+        const { text, expectedRevision } = await readBody(req, taskMessageSchema);
+        await tasks.send(id, text, expectedRevision);
         return json(current(id));
       },
     },
@@ -155,8 +220,8 @@ export function taskRoutes(deps: {
       method: "POST",
       path: "/api/tasks/:id/stop",
       waits: true,
-      handler: async ({ params }) => {
-        const id = current(params.id).id;
+      handler: async ({ req, params }) => {
+        const id = current(params.id, req).id;
         await tasks.stop(id);
         return json(current(id));
       },
@@ -164,9 +229,11 @@ export function taskRoutes(deps: {
     {
       method: "POST",
       path: "/api/tasks/:id/done",
-      handler: ({ params }) => {
-        const id = current(params.id).id;
-        tasks.markDone(id);
+      waits: true,
+      handler: async ({ req, params }) => {
+        const id = current(params.id, req).id;
+        const { expectedRevision } = await readBody(req, revisionInputSchema);
+        await tasks.markDone(id, expectedRevision);
         return json(current(id));
       },
     },
@@ -174,8 +241,8 @@ export function taskRoutes(deps: {
       method: "POST",
       path: "/api/tasks/:id/archive",
       waits: true,
-      handler: async ({ params }) => {
-        const id = current(params.id).id;
+      handler: async ({ req, params }) => {
+        const id = current(params.id, req).id;
         await tasks.archive(id);
         return json(current(id));
       },

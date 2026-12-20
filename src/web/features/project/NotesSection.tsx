@@ -52,7 +52,7 @@ export function NotesSection({
         />
       ) : query.data.length === 0 ? (
         <EmptyState
-          headline={search ? "No notes match" : "No notes yet. Agents add them as they work."}
+          headline={search ? "No notes match" : "Keep your first project decision"}
           className="py-10"
         />
       ) : (

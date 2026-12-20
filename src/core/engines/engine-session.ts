@@ -1,7 +1,9 @@
 import type { Autonomy, Engine, StopReason, Usage } from "@shared/contracts";
+import { supportsWorkspaceEdits } from "@shared/engine-kind";
 import type { McpServerSpec } from "../sessions/types";
 import { AcpSession, type AcpSessionHandlers, type EngineChoices } from "./acp-session";
 import { EXEC_CATALOGS } from "./catalog";
+import { CLAUDE_CODE_ID } from "./claude-code";
 import { ExecSession } from "./exec/exec-session";
 
 export interface TurnResult {
@@ -12,7 +14,7 @@ export interface TurnResult {
 /** One engine session as the session manager drives it, whichever driver runs it. */
 export interface EngineSession {
   /** Runs one turn; resolves when the engine ends it, rejects with the engine's reason. */
-  prompt(texts: string[]): Promise<TurnResult>;
+  prompt(texts: string[], attachments?: string[]): Promise<TurnResult>;
   /** Ends the running turn; `prompt` then resolves `cancelled`. */
   cancel(): Promise<void>;
   /** False once the session can take no more turns (its process is gone, or it was closed). */
@@ -61,7 +63,10 @@ export interface OpenedEngineSession {
   choices: EngineChoices | null;
 }
 
-/** Gemini CLI turning away an account Google no longer serves through it, with either driver. */
+const CODEX_MODEL_REFUSED =
+  "Codex rejected this model for your account. Choose another model or select Command line in Settings → Engines → Codex and start a new session.";
+const MODEL_UNAVAILABLE =
+  "This model is unavailable for your account. Choose another model in the agent settings and start a new session.";
 const GEMINI_ACCOUNT_REFUSED =
   /IneligibleTierError|no longer supported for Gemini Code Assist|Google no longer serves this account type/i;
 
@@ -70,6 +75,13 @@ const GEMINI_ACCOUNT_REFUSED =
  * says nothing the user can act on; null for any other failure.
  */
 export function plainFailure(message: string): string | null {
+  if (
+    message === CODEX_MODEL_REFUSED ||
+    /model is not supported when using Codex with a ChatGPT account/i.test(message)
+  )
+    return CODEX_MODEL_REFUSED;
+  if (message === MODEL_UNAVAILABLE || /\bmodel_not_found\b/i.test(message))
+    return MODEL_UNAVAILABLE;
   if (GEMINI_ACCOUNT_REFUSED.test(message)) {
     return "Google no longer serves this account type through Gemini CLI, so switch this agent to the Antigravity engine.";
   }
@@ -78,11 +90,15 @@ export function plainFailure(message: string): string | null {
 
 const FAILURE_SUMMARIES: readonly [RegExp, string][] = [
   [
+    /this login reached its time limit and cannot be renewed/i,
+    "Claude Code sign-in expired. Run claude auth login in a terminal, then retry the task.",
+  ],
+  [
     /unauthori[sz]ed|authentication|invalid api.?key|not (?:logged|signed) in|\b401\b/i,
     "The engine could not sign in. Check its account in Settings → Engines, then retry.",
   ],
   [
-    /rate.?limit|too many requests|\b429\b/i,
+    /rate.?limit|usage.?limit|too many requests|\b429\b/i,
     "The engine reached a rate limit. Wait a moment, then retry.",
   ],
   [
@@ -145,6 +161,12 @@ export async function openEngineSession(
   engine: Engine,
   options: OpenEngineOptions,
 ): Promise<OpenedEngineSession> {
+  // A driver can change after the agent was saved or a run was queued.
+  if (options.autonomy === "workspace" && !supportsWorkspaceEdits(engine)) {
+    throw new Error(
+      "Edit workspace requires the Codex command line. Check the driver in Settings → Engines.",
+    );
+  }
   const { autonomy: _autonomy, toolsOff, ...acpOptions } = options;
   if (toolsOff) {
     if (engine.driver !== "acp" || !engine.toolsOff) {
@@ -153,7 +175,13 @@ export async function openEngineSession(
     return AcpSession.open({ ...acpOptions, launch: engine.launch, meta: engine.toolsOff });
   }
   if (engine.driver === "acp") {
-    return AcpSession.open({ ...acpOptions, launch: engine.launch });
+    // Inherited MCP servers can write to a worktree as soon as Claude starts.
+    // Keep its built-in tools and the servers passed for this session.
+    const meta =
+      (engine.account?.engineId ?? engine.id) === CLAUDE_CODE_ID
+        ? { claudeCode: { options: { strictMcpConfig: true } } }
+        : undefined;
+    return AcpSession.open({ ...acpOptions, launch: engine.launch, meta });
   }
   const exec = engine.exec;
   if (!exec) throw new Error(`${engine.label} has no command-line driver`);

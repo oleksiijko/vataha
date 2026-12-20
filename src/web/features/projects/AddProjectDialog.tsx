@@ -1,6 +1,8 @@
-import { newProjectSchema, type Project } from "@shared/contracts";
+import { idSchema, newProjectSchema, type Project } from "@shared/contracts";
 import type * as React from "react";
 import { useState } from "react";
+import { toast } from "sonner";
+import { browserStorage, loadDraft, saveDraft } from "@/features/task/draft";
 import { api } from "@/lib/api";
 import { applyLocally } from "@/lib/data";
 import { type FieldErrors, fieldErrorsFromApi, fieldErrorsFromIssues } from "@/lib/field-errors";
@@ -16,6 +18,7 @@ import {
 import { FailureMessage } from "@/ui/failure";
 import { CommandField, Field, fieldControlProps } from "@/ui/field";
 import { Input } from "@/ui/input";
+import { CloneProjectForm } from "./CloneProjectForm";
 
 type AddProjectDialogProps = {
   open: boolean;
@@ -34,15 +37,56 @@ function pathHint(): string {
 
 /** "Add project": a folder on disk, an optional name, setup and check commands. */
 export function AddProjectDialog({ open, onOpenChange, onCreated }: AddProjectDialogProps) {
+  const [jobId, setJobId] = useState<string | null>(
+    () =>
+      idSchema.safeParse(loadDraft({ tab: browserStorage().tab, shared: null }, "clone-job"))
+        .data ?? null,
+  );
+  const [clone, setClone] = useState(jobId !== null);
+  function rememberJob(id: string | null) {
+    setJobId(id);
+    if (!saveDraft({ tab: browserStorage().tab, shared: null }, "clone-job", id ?? "")) {
+      toast.error(
+        "Clone progress cannot be kept across reloads. Keep this tab open until it finishes.",
+      );
+    }
+  }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg" data-testid="add-project-dialog">
+      <DialogContent
+        className="max-w-lg"
+        data-testid="add-project-dialog"
+        onOpenAutoFocus={(event) => {
+          const field = document.getElementById(clone ? "clone-source" : "project-path");
+          if (!field) return;
+          event.preventDefault();
+          field.focus({ preventScroll: true });
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Add project</DialogTitle>
           <DialogDescription>A folder on this computer where agents work.</DialogDescription>
         </DialogHeader>
         {/* Unmounted on close, so the form starts empty every time. */}
-        {open && <AddProjectForm onCancel={() => onOpenChange(false)} onCreated={onCreated} />}
+        <fieldset className="flex gap-2" aria-label="Project source">
+          <Button variant={clone ? "ghost" : "secondary"} onClick={() => setClone(false)}>
+            Existing folder
+          </Button>
+          <Button variant={clone ? "secondary" : "ghost"} onClick={() => setClone(true)}>
+            Clone repository
+          </Button>
+        </fieldset>
+        {open &&
+          (clone ? (
+            <CloneProjectForm
+              jobId={jobId}
+              onJob={rememberJob}
+              onCreated={onCreated}
+              onClose={() => onOpenChange(false)}
+            />
+          ) : (
+            <AddProjectForm onCancel={() => onOpenChange(false)} onCreated={onCreated} />
+          ))}
       </DialogContent>
     </Dialog>
   );
@@ -134,7 +178,6 @@ function AddProjectForm({
       <Field id="project-path" label="Folder" hint={hint} error={errors.path}>
         <Input
           {...fieldControlProps("project-path", errors.path, hint)}
-          autoFocus
           spellCheck={false}
           autoComplete="off"
           placeholder="/Users/you/code/my-app"

@@ -5,6 +5,7 @@ import { MCP_TOOL_TIMEOUT_MS } from "@shared/limits";
 import { BUILTIN_SERVER_NAME } from "../../mcp/builtin";
 import { isSameOrInside } from "../../platform/paths";
 import { resolveExecutable } from "../../platform/process";
+import { isPackaged } from "../../platform/resources";
 import type { McpServerSpec } from "../../sessions/types";
 import type { ToolEvent } from "../acp-session";
 import {
@@ -95,7 +96,9 @@ export function codexMcp(
       set("command", process.execPath);
       set("args", [
         ...bunArgs,
-        LAUNCH_STDIO,
+        isPackaged() ? "launch-stdio" : LAUNCH_STDIO,
+        // Bun consumes a bare `--` immediately after a script when there are no variables.
+        "--env",
         ...vars.map(([name, variable]) => `${name}=${variable}`),
         "--",
         spec.command,
@@ -129,7 +132,7 @@ export function codexMcp(
       : []),
     ...(withheld.length > 0
       ? [
-          `Under "Ask first", Codex refuses the tools of ${withheld.join(", ")} when it runs from its command line: the agent must work freely to use them on this engine.`,
+          `Under "${autonomy === "workspace" ? "Edit workspace" : "Ask first"}", Codex refuses the tools of ${withheld.join(", ")} when it runs from its command line: the agent must work freely to use them on this engine.`,
         ]
       : []),
   ];
@@ -142,7 +145,7 @@ export function codexArgs(input: TurnInput, metadataOutside: boolean): string[] 
   args.push("--json", "--color", "never", "--skip-git-repo-check");
   if (input.autonomy === "ask") {
     args.push("--sandbox", "read-only");
-  } else if (metadataOutside) {
+  } else if (input.autonomy === "free" && metadataOutside) {
     // Granting the outside `.git` as a writable root is unreliable; run unsandboxed instead,
     // as "Work freely" does for other engines. `never`: a headless turn cannot ask.
     args.push("--sandbox", "danger-full-access", "-c", 'approval_policy="never"');

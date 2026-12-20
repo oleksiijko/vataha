@@ -1,12 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  branchName,
-  checkFixPrompt,
-  commandNotice,
-  crewPreamble,
-  deriveTitle,
-  oneLine,
-} from "./text";
+import { deriveTitle } from "@shared/task-display";
+import { branchName, checkFixPrompt, commandNotice, crewPreamble, oneLine } from "./text";
 
 describe("deriveTitle", () => {
   test("takes the first meaningful line without Markdown markers", () => {
@@ -75,7 +69,30 @@ describe("crewPreamble", () => {
     expect(text).toContain("- @ann: API side");
     expect(text).toContain("room_read");
     expect(text).toContain("room_post");
+    expect(text).toContain("before editing");
+    expect(text).toContain("test results");
+    expect(text).toContain("expectedRevision");
     expect(text.endsWith("Your standing instructions:\nPrefer small commits.")).toBe(true);
+  });
+
+  test("read-only reviewers share findings without promising edits or commits", () => {
+    const text = crewPreamble({ ...base, access: "read", room: { name: "Review", teammates: [] } });
+    expect(text).toContain("room_read");
+    expect(text).toContain("room_post");
+    expect(text).not.toContain("before editing");
+    expect(text).not.toContain("Commit your work");
+  });
+
+  test("workspace editors coordinate changes and leave them uncommitted", () => {
+    const text = crewPreamble({
+      ...base,
+      access: "workspace",
+      room: { name: "Pair", teammates: [] },
+    });
+    expect(text).toContain("room_post");
+    expect(text).toContain("before editing");
+    expect(text).toContain("Do not commit");
+    expect(text).not.toContain("Commit your work");
   });
 });
 

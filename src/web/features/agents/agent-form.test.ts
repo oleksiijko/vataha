@@ -78,6 +78,12 @@ const draft = (patch: Partial<AgentDraft> = {}): AgentDraft => ({
 });
 const context = { engines };
 
+test("switching away from Codex CLI resets Edit workspace to Ask first", () => {
+  const current = draft({ engineId: "codex", autonomy: "workspace" });
+  expect(withEngine(current, engines[0]).autonomy).toBe("ask");
+  expect(validateDraft({ ...current, engineId: "fake" }, context).engineId).toContain("Codex");
+});
+
 describe("validateDraft", () => {
   test("a named agent on a set-up engine is valid", () => {
     expect(validateDraft(draft(), context)).toEqual({});

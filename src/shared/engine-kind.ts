@@ -13,3 +13,9 @@ export function engineKind(engine: Pick<Engine, "id" | "exec" | "account">): str
   const id = engine.account?.engineId ?? engine.id;
   return engine.exec?.adapter ?? (KNOWN_ENGINE_KINDS.has(id) ? id : null);
 }
+
+export function supportsWorkspaceEdits(
+  engine: Pick<Engine, "driver" | "exec"> | null | undefined,
+): boolean {
+  return engine?.driver === "exec" && engine.exec?.adapter === "codex";
+}

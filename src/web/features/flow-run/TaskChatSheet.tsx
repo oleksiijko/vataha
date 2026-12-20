@@ -20,6 +20,7 @@ import { describeFailure } from "@/lib/failure";
 import { useSessionItems } from "@/lib/items";
 import { Button } from "@/ui/button";
 import { fieldClass } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { itemsAt } from "../flows/replay";
@@ -86,7 +87,9 @@ export function TaskChatSheet({
         ) : (
           <>
             <div className="grid gap-2 border-b border-border px-4 pb-3 pr-12">
-              <SheetTitle className="truncate">{block?.name ?? "Task chat"}</SheetTitle>
+              <SheetTitle className="min-w-0">
+                <Truncated>{block?.name ?? "Task chat"}</Truncated>
+              </SheetTitle>
               <SheetDescription>
                 {at === null
                   ? "Task conversation"
@@ -148,9 +151,8 @@ function TaskChat({ task, at }: { task: Task; at: number | null }) {
     [task.id],
   );
   const session = useSessionItems({
-    queryKey: ["items", "task", task.id],
+    taskId: task.id,
     fetchPage,
-    refetchWhileNoSession: task.updatedAt,
   });
   // An earlier moment may be outside the newest page. Load backwards before calling it empty.
   useEffect(() => {

@@ -10,8 +10,9 @@ import type {
   SetupResult,
   Task,
 } from "@shared/contracts";
+import { deriveTitle } from "@shared/task-display";
 import { type Fence, fenceText } from "../rooms/wake";
-import { deriveTitle, oneLine } from "../tasks/text";
+import { oneLine } from "../tasks/text";
 
 /** The fence around text from the user's setup; names, prompts and paths are data, not orders. */
 export const SETUP_FENCE: Fence = { words: "setup data", label: "setup data" };

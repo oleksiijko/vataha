@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { Task } from "@shared/contracts";
-import { boardColumns, isFiltering, matchesFilter, NO_FILTER, taskActions } from "./board-model";
+import {
+  boardColumns,
+  canDropDone,
+  isFiltering,
+  matchesFilter,
+  NO_FILTER,
+  taskActions,
+} from "./board-model";
 
 function task(n: number, patch: Partial<Task> = {}): Task {
   return {
@@ -39,6 +46,19 @@ function task(n: number, patch: Partial<Task> = {}): Task {
 const titles = (list: Task[] | undefined) => (list ?? []).map((t) => t.title);
 
 describe("boardColumns", () => {
+  test("a matching assembly part retains its parent; flow children stay hidden", () => {
+    const card = task(1, { kind: "assembly", agentId: null });
+    const part = task(2, { parentTaskId: card.id, title: "Cursor pagination" });
+    const flow = task(3, { kind: "flow" });
+    const child = task(4, { parentTaskId: flow.id, title: "Cursor pagination" });
+    const filter = { text: "cursor", agentId: part.agentId };
+    expect(boardColumns([card, part, flow, child], filter).get("todo")).toEqual([card]);
+    expect(
+      boardColumns([card, { ...part, archivedAt: 100 }, flow, child], filter).get("todo"),
+    ).toEqual([]);
+    expect(taskActions(card)).toEqual({ run: null, markDone: null });
+  });
+
   test("puts every open task in its status column", () => {
     const columns = boardColumns(
       [
@@ -130,4 +150,22 @@ describe("taskActions", () => {
     expect(taskActions(task(1)).markDone).toBeNull();
     expect(taskActions(task(1, { status: "done" })).markDone).toBeNull();
   });
+});
+
+test("Done drops exclude busy, archived and family tasks", () => {
+  expect(canDropDone(task(1, { status: "review" }))).toBe(true);
+  expect(
+    canDropDone(task(1, { status: "needs_you", attention: { kind: "failed", detail: "Failed" } })),
+  ).toBe(true);
+  for (const patch of [
+    { status: "todo" },
+    { status: "working" },
+    { status: "done" },
+    { status: "needs_you", attention: { kind: "permission", detail: "Waiting" } },
+    { status: "review", archivedAt: 1 },
+    { status: "review", kind: "assembly" },
+    { status: "review", kind: "flow" },
+    { status: "review", parentTaskId: "parent" },
+  ] satisfies Partial<Task>[])
+    expect(canDropDone(task(1, patch))).toBe(false);
 });

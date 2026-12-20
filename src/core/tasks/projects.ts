@@ -13,6 +13,7 @@ import {
 } from "@shared/contracts";
 import { newId } from "@shared/ids";
 import { NAME_MAX } from "@shared/limits";
+import { revisionHeaderSchema } from "@shared/revision";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { requireRevision } from "../db/revision";
@@ -129,8 +130,14 @@ export function projectRoutes(deps: ProjectDeps): RouteModule {
     {
       method: "DELETE",
       path: "/api/projects/:id",
-      handler: ({ params }) => {
+      handler: ({ req, params }) => {
         const project = mustProject(params.id);
+        const expected = req.headers.get("If-Match");
+        if (expected !== null) {
+          const revision = revisionHeaderSchema.safeParse(expected);
+          if (!revision.success) throw new HttpError(400, "If-Match must be a revision number.");
+          requireRevision(getProjectRevision(db, project.id), revision.data);
+        }
         const tasks =
           db
             .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?1")

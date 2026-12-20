@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { PullRequest, State, Task, TaskGit } from "../src/shared/contracts";
 import { shoot } from "./crew";
-import { openApp, SAMPLE } from "./support";
+import { openApp, pressTab, SAMPLE } from "./support";
 import { baseTask, openTask, TASK_ID } from "./task-fixtures";
 
 /*
@@ -107,6 +107,30 @@ test("each state of the Git section offers what moves it on", async ({ page }) =
 
   await reopenTask(page, {
     task: {
+      git: git({ state: "uncommitted", uncommitted: 2, unpushed: 0 }),
+      launch: {
+        sessionId: "ses000000001",
+        agentId: "agt000000000",
+        agentRevision: 1,
+        skillsSupported: true,
+        name: "Editor",
+        color: "blue",
+        engineId: "codex",
+        engineLabel: "Codex",
+        driver: "exec",
+        model: null,
+        engineMode: null,
+        autonomy: "workspace",
+        instructions: "",
+        skills: [],
+      },
+    },
+  });
+  await expect(gitButton(page, "commit")).toHaveCount(0);
+  await expect(section(page)).toContainText("Review and commit changes in the task’s worktree.");
+
+  await reopenTask(page, {
+    task: {
       git: git({ state: "pushed", unpushed: 0, pushed: true, remote: null }),
     },
   });
@@ -169,31 +193,23 @@ async function servePullRequest(
   pushGate: Promise<void> = Promise.resolve(),
 ) {
   await page.route(`**/api/tasks/${TASK_ID}/pull-request/draft`, (route) =>
-    route.fulfill({ json: { title: task.title, body: task.prompt, base: "main" } }),
+    route.fulfill({
+      json: { title: task.title, body: task.prompt, base: "main", target: "github.com/acme/web" },
+    }),
   );
-  await page.route(`**/api/tasks/${TASK_ID}/push`, async (route) => {
+  await page.route(`**/api/tasks/${TASK_ID}/pull-request`, async (route) => {
     await pushGate;
     await route.fulfill({
+      status: 201,
       json: {
         ...task,
         revision: task.revision + 1,
         updatedAt: task.updatedAt + 1,
-        git: git({ state: "pushed", unpushed: 0, pushed: true }),
-      },
-    });
-  });
-  await page.route(`**/api/tasks/${TASK_ID}/pull-request`, (route) =>
-    route.fulfill({
-      status: 201,
-      json: {
-        ...task,
-        revision: task.revision + 2,
-        updatedAt: task.updatedAt + 2,
         git: git({ state: "pr_open", unpushed: 0, pushed: true }),
         pullRequest: pullRequest(7, "open"),
       },
-    }),
-  );
+    });
+  });
 }
 
 /** A promise and the function that settles it: a held answer the test lets go. */
@@ -249,23 +265,21 @@ test("the pull request dialog pushes, opens the pull request, and links to it", 
   // An empty title or base stays in the dialog, under its field.
   await dialog.getByLabel("Merge into").fill("");
   await dialog.getByLabel("Merge into").press("Enter");
-  await expect(dialog.getByText("Name a branch on GitHub, such as main.")).toBeVisible();
+  await expect(dialog.getByText("Name a branch on the Git host, such as main.")).toBeVisible();
   await expect(dialog.getByLabel("Merge into")).toBeFocused();
   await dialog.getByLabel("Merge into").fill("main");
 
   await dialog.getByRole("button", { name: "Open pull request" }).click();
-  await expect(dialog.locator("[data-step=push]")).toHaveAttribute("data-state", "running");
-  await expect(dialog.getByRole("status")).toHaveText("Push the branch…");
+  await expect(dialog.getByRole("status")).toHaveText("Pushing if needed and opening the request…");
+  await expect(dialog.getByText("github.com/acme/web", { exact: true })).toBeVisible();
   // Running: Escape does not close it.
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
-  await expect(dialog.locator("[data-step=push]")).toHaveAttribute("data-state", "running");
+  await expect(dialog.getByRole("status")).toHaveText("Pushing if needed and opening the request…");
   push.release();
 
   await expect(dialog.getByTestId("pull-request-opened")).toBeVisible();
-  await expect(dialog.locator("[data-step=push]")).toHaveAttribute("data-state", "done");
-  await expect(dialog.locator("[data-step=open]")).toHaveAttribute("data-state", "done");
-  const view = dialog.getByRole("link", { name: "View on GitHub" });
+  const view = dialog.getByRole("link", { name: "View on the Git host" });
   await expect(view).toHaveAttribute("href", "https://github.com/acme/web/pull/7");
   await expect(view).toHaveAttribute("target", "_blank");
   await expect(view).toBeFocused();
@@ -298,9 +312,9 @@ test("a draft refused for want of a token says how to sign in", async ({ page })
   await expect(dialog.getByRole("alert").locator("code")).toHaveText("gh auth login");
   // Focus goes to the next step, not the close button it sat on while the draft loaded.
   await expect(dialog.getByRole("button", { name: "Try again" })).toBeFocused();
-  await dialog.getByRole("link", { name: "GitHub settings" }).click();
+  await dialog.getByRole("link", { name: "Git hosting settings" }).click();
   await expect(page).toHaveURL(/\/settings\?section=github$/);
-  await expect(page.getByRole("heading", { name: "GitHub" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Git hosting" })).toBeVisible();
 
   // The draft route stays refused for each reopen.
   await shootAtEachWidth(page, "git-pull-request-no-token", async () => {
@@ -311,34 +325,43 @@ test("a draft refused for want of a token says how to sign in", async ({ page })
   });
 });
 
-test("Settings → GitHub: a failed read is retried; gh's sign-in comes first", async ({ page }) => {
-  // Fails until Try again: a failed read is refetched on window focus too.
+test("Git hosting retries metadata reads and forgets against the shown revision", async ({
+  page,
+}) => {
   let failing = true;
-  await page.route("**/api/github", (route) =>
-    failing
-      ? route.fulfill({ status: 500, body: "boom" })
-      : route.fulfill({ json: { source: "gh", saved: true, ghInstalled: true } }),
-  );
+  let saved = true;
+  await page.route("**/api/git-hosting", async (route) => {
+    if (route.request().method() === "DELETE") {
+      expect(route.request().postDataJSON()).toEqual({ host: "github.com", expectedRevision: 1 });
+      saved = false;
+    }
+    await route.fulfill(
+      failing
+        ? { status: 500, body: "boom" }
+        : {
+            json: [
+              {
+                host: "github.com",
+                provider: "github",
+                saved,
+                revision: saved ? 1 : 2,
+                username: "",
+              },
+            ],
+          },
+    );
+  });
   await openApp(page, "/settings?section=github");
-  await expect(page.getByText("GitHub sign-in could not be read")).toBeVisible();
+  await expect(page.getByRole("alert")).toBeVisible();
   failing = false;
   await page.getByRole("button", { name: "Try again" }).click();
-  await expect(page.getByTestId("github-source")).toHaveText("Using gh's sign-in");
-  await expect(page.getByText("A token is saved; gh's sign-in is used before it.")).toBeVisible();
-
-  // Forget asks first; the field gets focus back once the button is gone.
-  await page.route("**/api/github/token", (route) => route.fulfill({ status: 204 }));
-  await page.unroute("**/api/github");
-  await page.route("**/api/github", (route) =>
-    route.fulfill({ json: { source: "gh", saved: false, ghInstalled: true } }),
-  );
-  await page.getByRole("button", { name: "Forget" }).click();
-  const confirm = page.getByRole("alertdialog", { name: "Forget the saved token?" });
+  await expect(page.getByText("Saved token", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Forget", exact: true }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Forget the token for github.com?" });
   await confirm.getByRole("button", { name: "Forget token" }).click();
   await expect(confirm).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Forget" })).toHaveCount(0);
-  await expect(page.getByLabel("Token", { exact: true })).toBeFocused();
-  await shoot(page, "git-settings-github-gh");
+  await expect(page.getByRole("button", { name: "Forget", exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-focus-row="github.com"]')).toBeFocused();
 });
 
 test("the hover card says where git stands", async ({ page }) => {
@@ -361,6 +384,138 @@ async function liveFrames(page: Page) {
   });
   return box;
 }
+
+test("mobile feedback filters preserve the selection and a task change blocks sending", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const live = await liveFrames(page);
+  const task = await openTask(page, {
+    task: {
+      git: git({ state: "pr_open", unpushed: 0, pushed: true }),
+      pullRequest: pullRequest(7, "open"),
+    },
+  });
+  const snapshot = {
+    repo: "acme/web",
+    number: 7,
+    headSha: "a".repeat(40),
+    entries: [],
+    warnings: [],
+  };
+  const path = `**/api/tasks/${task.id}/pull-request/feedback`;
+  await page.route(path, (route) =>
+    route.fulfill({
+      json: {
+        ...snapshot,
+        warnings: ["Checks unavailable. Check read access or refresh."],
+        entries: [
+          {
+            id: 1,
+            kind: "inline",
+            title: "maya",
+            location: "pages.ts:14",
+            body: "<a href='/private'>plain text</a>",
+          },
+          { id: 2, kind: "comment", title: "noah", body: "release notes" },
+        ],
+      },
+    }),
+  );
+  await page.route(path, (route) => route.fulfill({ json: snapshot }), { times: 1 });
+  await page.keyboard.press("d");
+  await section(page).getByRole("button", { name: "PR feedback & checks" }).click();
+  const dialog = page.getByRole("dialog", { name: "PR feedback & checks" });
+  await expect(dialog.getByText("No feedback or checks yet.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Refresh" }).click();
+  await expect(dialog.getByText(/Checks unavailable/)).toBeVisible();
+  const filter = dialog.getByRole("searchbox");
+  await filter.fill("missing");
+  await expect(dialog.getByText(/No matches/)).toBeVisible();
+  await filter.fill("PAGES.ts");
+  await expect(dialog.getByText("<a href='/private'>plain text</a>")).toBeVisible();
+  await dialog.getByRole("checkbox", { name: /maya/ }).check();
+  await filter.fill("noah");
+  await expect(dialog.getByRole("checkbox", { name: /maya/ })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Preview message (1)" }).click();
+  const preview = page.getByRole("dialog", { name: "Preview message" });
+  await expect(preview.locator("pre")).toContainText("pages.ts:14");
+  await expect(preview.locator("pre")).not.toContainText("release notes");
+  const send = preview.getByRole("button", { name: "Send to agent" });
+  await expect(send).toBeEnabled();
+  await expect.poll(() => live.send !== undefined).toBe(true);
+  live.send?.({
+    t: "task.updated",
+    task: { ...task, revision: task.revision + 1, updatedAt: task.updatedAt + 1000 },
+  });
+  await expect(preview.getByText(/The task changed/)).toBeVisible();
+  await expect(send).toBeDisabled();
+  await expect(preview.getByRole("button", { name: "Save for later" })).toBeDisabled();
+  await preview.getByRole("button", { name: "Back" }).click();
+  await dialog.getByRole("button", { name: "Preview message (1)" }).click();
+  await expect(send).toBeEnabled();
+});
+
+test("a stale review reply keeps its draft on refresh and requires a second preview", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const task = await openTask(page, {
+    task: {
+      git: git({ state: "pr_open", unpushed: 0, pushed: true }),
+      pullRequest: pullRequest(7, "open"),
+    },
+  });
+  let posts = 0;
+  const comment = {
+    id: 4,
+    kind: "inline",
+    title: "amy",
+    location: "api.ts:12",
+    body: "What about pagination?",
+  };
+  const body = "I included the last page.\nI added a test.\nIt passed.";
+  await page.route(`**/api/tasks/${task.id}/pull-request/feedback`, (route) =>
+    route.fulfill({
+      json: {
+        repo: "acme/web",
+        number: 7,
+        headSha: "a".repeat(40),
+        warnings: [],
+        entries: [
+          { ...comment, threadHash: (posts ? "2" : "1").repeat(64) },
+          ...(posts ? [{ ...comment, id: 5, replyTo: 4, body: "Also cover an empty page." }] : []),
+        ],
+      },
+    }),
+  );
+  await page.route(`**/api/tasks/${task.id}/pull-request/reply`, (route) => {
+    posts++;
+    return route.fulfill({ status: 409, json: { error: "The conversation changed." } });
+  });
+  await page.keyboard.press("d");
+  await section(page).getByRole("button", { name: "PR feedback & checks" }).click();
+  await page.getByRole("button", { name: /Reply to amy/ }).click();
+  const field = page.getByRole("textbox", { name: "Your reply" });
+  await field.fill(body);
+  const review = page.getByRole("button", { name: "Preview reply" });
+  await review.dblclick();
+  await expect(page.getByRole("button", { name: "Post on GitHub" })).toBeEnabled();
+  expect(posts).toBe(0);
+  await page.getByRole("button", { name: "Post on GitHub" }).click();
+  await expect(page.getByText("The conversation changed.")).toBeVisible();
+  await page.getByRole("button", { name: "Refresh thread" }).click();
+  await expect(page.getByRole("region", { name: "GitHub thread" })).toContainText(
+    "Also cover an empty page.",
+  );
+  await expect(field).toHaveValue(body);
+  await expect(page.getByRole("button", { name: "Post on GitHub" })).toHaveCount(0);
+  await review.click();
+  await expect(page.getByRole("button", { name: "Post on GitHub" })).toBeEnabled();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "PR feedback & checks" })).toBeVisible();
+  expect(posts).toBe(1);
+});
 
 test.describe("refusals and late changes", () => {
   test("a push git refused (502) shows git's reason and its command", async ({ page }) => {
@@ -400,9 +555,8 @@ test.describe("refusals and late changes", () => {
     const alert = dialog.getByRole("alert");
     await expect(alert).toContainText("GitHub did not accept the token.");
     await expect(alert.locator("code")).toHaveText("gh auth login");
-    await expect(dialog.getByRole("link", { name: "GitHub settings" })).toBeVisible();
-    await expect(dialog.locator("[data-step=push]")).toHaveAttribute("data-state", "skipped");
-    await expect(dialog.locator("[data-step=open]")).toHaveAttribute("data-state", "failed");
+    await expect(dialog.getByRole("link", { name: "Git hosting settings" })).toBeVisible();
+    await expect(dialog.getByRole("alert")).toBeVisible();
     await shootAtEachWidth(page, "git-pull-request-github-refused", async () => {
       await reopenTask(page, {
         task: { git: git({ state: "pushed", unpushed: 0, pushed: true }) },
@@ -410,18 +564,18 @@ test.describe("refusals and late changes", () => {
       if (!(await section(page).isVisible())) await page.keyboard.press("d");
       await gitButton(page, "pullRequest").click();
       await dialog.getByRole("button", { name: "Open pull request" }).click();
-      await expect(dialog.getByRole("link", { name: "GitHub settings" })).toBeVisible();
+      await expect(dialog.getByRole("link", { name: "Git hosting settings" })).toBeVisible();
     });
   });
 
-  test("a push refusal stays with the push step, whatever the branch is called", async ({
+  test("a push refusal preserves the command and does not mark the base invalid", async ({
     page,
   }) => {
     const branch = "vataha/fix-base-url-tsk000";
     const command = `git push --force-with-lease origin ${branch}`;
     const task = await openTask(page, { task: { branch, git: git({ unpushed: 1 }) } });
     await servePullRequest(page, task);
-    await page.route(`**/api/tasks/${TASK_ID}/push`, (route) =>
+    await page.route(`**/api/tasks/${TASK_ID}/pull-request`, (route) =>
       route.fulfill({
         status: 409,
         json: {
@@ -433,7 +587,7 @@ test.describe("refusals and late changes", () => {
     await gitButton(page, "pullRequest").click();
     const dialog = page.getByTestId("pull-request-dialog");
     await dialog.getByRole("button", { name: "Open pull request" }).click();
-    await expect(dialog.locator("[data-step=push]")).toHaveAttribute("data-state", "failed");
+    await expect(dialog.getByRole("alert")).toBeVisible();
     await expect(dialog.getByRole("alert").locator("code")).toHaveText(command);
     const base = dialog.getByLabel("Merge into");
     await expect(base).not.toHaveAttribute("aria-invalid", "true");
@@ -443,11 +597,11 @@ test.describe("refusals and late changes", () => {
       if (!(await section(page).isVisible())) await page.keyboard.press("d");
       await gitButton(page, "pullRequest").click();
       await dialog.getByRole("button", { name: "Open pull request" }).click();
-      await expect(dialog.locator("[data-step=push]")).toHaveAttribute("data-state", "failed");
+      await expect(dialog.getByRole("alert")).toBeVisible();
     });
   });
 
-  test("View on GitHub is focused once; a live frame leaves focus where it is", async ({
+  test("View on the Git host is focused once; a live frame leaves focus where it is", async ({
     page,
   }) => {
     const live = await liveFrames(page);
@@ -467,8 +621,8 @@ test.describe("refusals and late changes", () => {
     await gitButton(page, "pullRequest").click();
     const dialog = page.getByTestId("pull-request-dialog");
     await dialog.getByRole("button", { name: "Open pull request" }).click();
-    await expect(dialog.getByRole("link", { name: "View on GitHub" })).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
+    await expect(dialog.getByRole("link", { name: "View on the Git host" })).toBeFocused();
+    await pressTab(page, true);
     const done = dialog.getByRole("button", { name: "Done" });
     await expect(done).toBeFocused();
     await expect.poll(() => live.send !== undefined).toBe(true);
@@ -490,7 +644,14 @@ test.describe("refusals and late changes", () => {
     await page.route(`**/api/tasks/${TASK_ID}/pull-request/draft`, (route) => {
       drafts += 1;
       return drafts === 1
-        ? route.fulfill({ json: { title: task.title, body: task.prompt, base: "main" } })
+        ? route.fulfill({
+            json: {
+              title: task.title,
+              body: task.prompt,
+              base: "main",
+              target: "github.com/acme/web",
+            },
+          })
         : route.fulfill({
             status: 502,
             json: { error: "GitHub answered 503. Try again in a moment." },
@@ -565,12 +726,12 @@ test.describe("refusals and late changes", () => {
     const read = section(page).getByRole("button", { name: "Read git again" });
     await read.click();
     await expect(section(page).getByTestId("git-status")).toHaveText("No branch to read");
-    await expect(section(page)).toContainText("GitHub could not be read");
+    await expect(section(page)).toContainText("Git host could not be read");
     await shoot(page, "git-section-no-branch");
     answer = "broken";
     await read.click();
     await expect(page.getByTestId("git-error")).toContainText("Could not read git");
-    await expect(section(page)).not.toContainText("GitHub could not be read");
+    await expect(section(page)).not.toContainText("Git host could not be read");
   });
 
   test("while an action runs, Read git again says why it waits", async ({ page }) => {
@@ -651,21 +812,17 @@ test.describe("refusals and late changes", () => {
     expect(calls).toBe(1);
   });
 
-  test("Settings → GitHub at 390: the token form wraps and Forget stays in the card", async ({
-    page,
-  }) => {
+  test("Git hosting at 390 keeps the token form inside the viewport", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.route("**/api/github", (route) =>
-      route.fulfill({ json: { source: "saved", saved: true, ghInstalled: false } }),
+    await page.route("**/api/git-hosting", (route) =>
+      route.fulfill({
+        json: [{ host: "gitlab.com", provider: "gitlab", saved: true, revision: 1, username: "" }],
+      }),
     );
     await openApp(page, "/settings?section=github");
-    const forget = page.getByRole("button", { name: "Forget" });
-    await expect(forget).toBeVisible();
-    const card = page
-      .getByTestId("github-token-form")
-      .locator("xpath=ancestor::*[contains(@class,'rounded-lg')][1]");
-    const [button, box] = [await forget.boundingBox(), await card.boundingBox()];
-    expect(button && box && button.x + button.width <= box.x + box.width).toBe(true);
-    await shoot(page, "git-settings-github-saved");
+    await page.getByRole("button", { name: "Replace token" }).click();
+    await expect(page.getByLabel("Token", { exact: true })).toHaveAttribute("type", "password");
+    const box = await page.getByRole("button", { name: "Save connection" }).boundingBox();
+    expect(box && box.x >= 0 && box.x + box.width <= 390).toBe(true);
   });
 });

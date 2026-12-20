@@ -117,7 +117,6 @@ export function AccountDialog({
             <Field id={`${id}-name`} label="Account name">
               <Input
                 {...fieldControlProps(`${id}-name`)}
-                autoFocus
                 autoComplete="off"
                 value={name}
                 onChange={(event) => setName(event.target.value)}

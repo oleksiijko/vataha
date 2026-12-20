@@ -36,7 +36,11 @@ test.beforeEach(async ({ request }) => {
   const api = core(request);
   const fresh = await api.call<SetupView>("POST", "/api/setup/reset");
   expect(fresh.session?.engineId).toBe("fake");
-  await api.call("PUT", "/api/settings/getStartedDismissed", { value: false });
+  const settings = await api.call<{ revision: number }>("GET", "/api/settings");
+  await api.call("PUT", "/api/settings/getStartedDismissed", {
+    value: false,
+    expectedRevision: settings.revision,
+  });
   const state = await api.call<State>("GET", "/api/state");
   for (const task of state.tasks) await api.call("DELETE", `/api/tasks/${task.id}`);
   for (const project of state.projects) await api.call("DELETE", `/api/projects/${project.id}`);
@@ -126,6 +130,7 @@ test("checked rows create real objects, unchecked rows do not, and results Open"
   expect(posted.url()).toContain(shown.proposalId);
   expect(posted.postDataJSON()).toEqual({
     decision: "apply",
+    expectedRevision: shown.revision,
     items: shown.items.filter((item) => item.ref !== room.ref),
   });
   await expect(plan(page).getByRole("link", { name: /^Open / })).toHaveCount(4);
@@ -161,7 +166,7 @@ test("Not now creates nothing and cannot be answered twice", async ({ page, requ
   ).toBe(false);
   const response = await request.post(`/api/setup/proposals/${shown.proposalId}/answer`, {
     headers: { Authorization: `Bearer ${token()}` },
-    data: { decision: "apply" },
+    data: { decision: "apply", expectedRevision: shown.revision },
   });
   expect(response.status()).toBe(409);
   await shoot(page, "dismissed");
@@ -601,6 +606,7 @@ for (const runInOrder of [true, false]) {
       .click();
     expect((await answer).postDataJSON()).toEqual({
       decision: "apply",
+      expectedRevision: shown.revision,
       items: shown.items.slice(0, 2),
       runInOrder,
     });
@@ -702,6 +708,9 @@ test("review 5: installed engines without setup capabilities leave the composer 
   await expect(input(page)).toBeDisabled();
   await expect(page.getByRole("link", { name: "Set up an engine", exact: true })).toBeVisible();
   await shoot(page, "incapable-engine");
+  await page.getByRole("button", { name: "Start a new task", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "New task", exact: true })).toBeVisible();
+  await expect(page.getByLabel("What should the agent do?")).toBeEditable();
 });
 
 test("review 7: an agent changed after review refuses the whole plan before creation", async ({
@@ -790,4 +799,195 @@ test("review 8: Inbox only opens the full consent card in Home", async ({ page, 
   await expect(plan(page).getByRole("link", { name: "Open Reviewed from Inbox" })).toBeVisible();
   expect(answers).toBe(1);
   expect((await api.call<State>("GET", "/api/state")).projects[0]?.setupCommand).toBe(command);
+});
+
+test("Agent chat keeps the setup draft separate and opens one live task for the selected project", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const project = await api.project();
+  await api.agent(`Another agent ${api.unique()}`);
+  const agent = await api.agent(`Scout ${api.unique()}`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page, "/", { sample: false });
+  await input(page).fill("Keep my setup note");
+  await page.getByRole("radio", { name: "Agent chat" }).click();
+  const box = page.getByRole("textbox", { name: "First message" });
+  await expect(box).toHaveValue("");
+  await box.fill("reply: Working on it");
+  await page.getByRole("radio", { name: "Setup", exact: true }).click();
+  await expect(input(page)).toHaveValue("Keep my setup note");
+  await page.getByRole("radio", { name: "Agent chat" }).click();
+  await expect(box).toHaveValue("reply: Working on it");
+  await page.getByRole("button", { name: "Agent", exact: true }).click();
+  await page.getByRole("textbox", { name: "Find an agent" }).fill(agent.name);
+  await page.getByRole("textbox", { name: "Find an agent" }).press("Enter");
+  await expect(page.getByRole("button", { name: "Agent", exact: true })).toContainText(agent.name);
+  await page.reload();
+  await expect(box).toHaveValue("reply: Working on it");
+  await expect(page.getByRole("button", { name: "Agent", exact: true })).toContainText(agent.name);
+  const start = page.getByRole("button", { name: "Start chat" });
+  await expect(start).toBeEnabled();
+  await shoot(page, "direct-chat");
+  await box.press("Enter");
+  await expect(page).toHaveURL(/\/tasks\//);
+  await expect(conversation(page).locator('[data-item-kind="agent_message"]')).toContainText(
+    "Working on it",
+    { timeout: 15000 },
+  );
+  const state = await api.call<State>("GET", "/api/state");
+  expect(state.tasks).toHaveLength(1);
+  expect(state.tasks[0]).toMatchObject({
+    projectId: project.id,
+    agentId: agent.id,
+    prompt: "reply: Working on it",
+  });
+  await expect(conversation(page).getByText(agent.name, { exact: true })).toBeVisible();
+  await shoot(page, "live-task-chat");
+  await page.goBack();
+  await expect(box).toHaveValue("");
+  await page.goto("/");
+  await expect(box).toBeVisible();
+  await shoot(page, "recent-chats");
+  await page
+    .getByRole("region", { name: "Recent chats" })
+    .getByRole("link", { name: /Working on it/ })
+    .click();
+  await expect(conversation(page).locator('[data-item-kind="agent_message"]')).toContainText(
+    "Working on it",
+  );
+});
+
+test("Agent chat keeps a refused draft and opens the existing task after a launch refusal", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  await api.project();
+  await api.agent(`Pilot ${api.unique()}`);
+  await openApp(page, "/?chat=agent", { sample: false });
+  const box = page.getByRole("textbox", { name: "First message" });
+  await box.fill("reply: Please keep this");
+  await page.route(
+    "**/api/tasks",
+    (route) => route.fulfill({ status: 400, json: { error: "Draft refused" } }),
+    { times: 1 },
+  );
+  await box.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Draft refused");
+  await expect(box).toHaveValue("reply: Please keep this");
+  await page.route("**/api/tasks/*/start", (route) =>
+    route.fulfill({ status: 409, json: { error: "Busy folder" } }),
+  );
+  await page.getByRole("button", { name: "Start chat" }).dblclick();
+  await expect(page).toHaveURL(/\/tasks\//);
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+  expect((await api.call<State>("GET", "/api/state")).tasks).toHaveLength(1);
+});
+
+test("Agent chat locks a pending launch across views and clears only its submitted draft", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  await api.project();
+  await api.agent(`Writer ${api.unique()}`);
+  const held = Promise.withResolvers<void>();
+  const starting = page.waitForRequest("**/api/tasks/*/start");
+  await page.route("**/api/tasks/*/start", async (route) => {
+    await held.promise;
+    await route.continue();
+  });
+  await openApp(page, "/?chat=agent", { sample: false });
+  const box = page.getByRole("textbox", { name: "First message" });
+  await box.fill("reply: Only once");
+  await page.getByRole("button", { name: "Start chat" }).click();
+  try {
+    await starting;
+    await page.getByRole("radio", { name: "Setup", exact: true }).click();
+    await input(page).fill("Keep this setup draft");
+    await page.getByRole("radio", { name: "Agent chat" }).click();
+    await expect(box).not.toBeEditable();
+    await box.press("Enter");
+  } finally {
+    held.resolve();
+  }
+  await expect(box).toBeEditable();
+  await expect(box).toHaveValue("");
+  await expect(page.getByRole("region", { name: "Recent chats" })).toContainText("Only once");
+  expect((await api.call<State>("GET", "/api/state")).tasks).toHaveLength(1);
+  await page.goto("/?describe=Build a flow");
+  await expect(input(page)).toHaveValue("Keep this setup draft\nBuild a flow");
+});
+
+test("Setup stays open when a saved draft is cleared with only a task engine available", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  await api.project();
+  await api.agent(`Task agent ${api.unique()}`);
+  await openApp(page, "/", { sample: false });
+  await input(page).fill("An earlier setup draft");
+  await page.route("**/api/state", async (route) => {
+    const response = await route.fetch();
+    const state: State = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...state,
+        engines: state.engines.map(({ toolsOff: _toolsOff, ...engine }) => engine),
+      },
+    });
+  });
+  await page.reload();
+  await expect(input(page)).toBeDisabled();
+  await page.getByRole("button", { name: "Start over", exact: true }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Start over", exact: true })
+    .click();
+  await expect(input(page)).toHaveValue("");
+  await expect(page.getByRole("radio", { name: "Setup", exact: true })).toBeChecked();
+});
+
+test("Agent chat retries a lost create response after reload without duplicating the task", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  await api.project();
+  await api.agent(`Scout ${api.unique()}`);
+  await openApp(page, "/?chat=agent", { sample: false, theme: "dark" });
+  const box = page.getByRole("textbox", { name: "First message" });
+  const launch = page.getByRole("button", { name: "Start chat" });
+  const prompt = "reply: one launch";
+  await box.fill(prompt);
+  await page.route(
+    "**/api/tasks",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+  await launch.click();
+  await expect(page.getByRole("alert").first()).toBeVisible();
+  const original = (await api.call<State>("GET", "/api/state")).tasks[0];
+  if (!original) throw new Error("Core did not create a task");
+  expect(original.status).toBe("todo");
+  await page.reload();
+  await expect(box).toHaveValue(prompt);
+  await launch.click();
+  await expect(page).toHaveURL(new RegExp(`/tasks/${original.id}$`));
+  await api.status(original.id, "review");
+  expect((await api.call<State>("GET", "/api/state")).tasks).toHaveLength(1);
+  await page.goBack();
+  await expect(box).toHaveValue("");
+  await box.fill(prompt);
+  await launch.click();
+  await expect(page).toHaveURL(/\/tasks\//);
+  expect((await api.call<State>("GET", "/api/state")).tasks).toHaveLength(2);
 });

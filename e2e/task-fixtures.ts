@@ -147,6 +147,7 @@ type Setup = {
   itemsDelayMs?: number;
   /** Answers the items requests instead of `items`. */
   serveItems?: (route: Route) => Promise<void>;
+  serveSavedMessages?: (route: Route) => Promise<void>;
   theme?: "light" | "dark";
 };
 
@@ -184,6 +185,11 @@ export async function openTask(page: Page, setup: Setup = {}): Promise<Task> {
     const pageItems = older.slice(-limit);
     if (setup.itemsDelayMs) await new Promise((resolve) => setTimeout(resolve, setup.itemsDelayMs));
     await route.fulfill({ json: { items: pageItems, hasMore: older.length > pageItems.length } });
+  });
+  await page.route(`**/api/tasks/${task.id}/saved-messages`, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    if (setup.serveSavedMessages) return setup.serveSavedMessages(route);
+    return route.fulfill({ json: { revision: 0, messages: [] } });
   });
   await page.route(`**/api/tasks/${task.id}/changes`, (route) =>
     route.fulfill({ json: setup.changes ?? CHANGES }),

@@ -17,7 +17,15 @@ export default defineConfig({
     port: 5174,
     strictPort: true,
     proxy: {
-      "/api": core,
+      "/api": {
+        target: core,
+        configure(proxy) {
+          // The core also checks the browser side of the dev proxy, never a client-supplied port.
+          proxy.on("proxyReq", (outgoing, incoming) => {
+            outgoing.setHeader("X-Vataha-Dev-Client-Port", String(incoming.socket.remotePort));
+          });
+        },
+      },
       "/ws": { target: core, ws: true },
     },
   },

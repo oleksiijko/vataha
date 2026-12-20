@@ -9,6 +9,7 @@ import {
   type NewAgent,
   newAgentSchema,
 } from "@shared/contracts";
+import { supportsWorkspaceEdits } from "@shared/engine-kind";
 import { newId } from "@shared/ids";
 import { nameIdentity } from "@shared/names";
 import { revisionInputSchema } from "@shared/revision";
@@ -35,11 +36,18 @@ function assertNameFree(db: Db, name: string, exceptId: string | null): void {
   }
 }
 
-function requireEngine(engines: Pick<EngineRegistry, "get"> | undefined, engineId: string): void {
-  if (!engines?.get(engineId)) {
+function requireEngine(engines: Pick<EngineRegistry, "get"> | undefined, agent: Agent): void {
+  const engine = engines?.get(agent.engineId);
+  if (!engine) {
     throw new HttpError(
       400,
       "Choose an available engine or account in Settings → Engines, then try again.",
+    );
+  }
+  if (agent.autonomy === "workspace" && !supportsWorkspaceEdits(engine)) {
+    throw new HttpError(
+      400,
+      "Edit workspace requires the Codex command line. Choose another autonomy setting.",
     );
   }
 }
@@ -55,7 +63,6 @@ export function updateAgent(
     const current = getAgent(db, agent.id);
     if (!current) throw new HttpError(404, "No such agent.");
     requireRevision(current.revision, patch.expectedRevision);
-    if (patch.engineId !== undefined) requireEngine(deps.engines, patch.engineId);
     if (patch.name !== undefined) assertNameFree(db, patch.name, agent.id);
     const { expectedRevision: _revision, ...fields } = patch;
     const updated: Agent = {
@@ -64,6 +71,9 @@ export function updateAgent(
       revision: current.revision + 1,
       updatedAt: Date.now(),
     };
+    if (patch.engineId !== undefined || updated.autonomy === "workspace") {
+      requireEngine(deps.engines, updated);
+    }
     const row = agentToRow(updated);
     db.query<unknown, [Record<string, string | number | null>]>(
       `UPDATE agents SET ${Object.keys(row)
@@ -94,7 +104,7 @@ export function createAgent(
   };
   // No await between validation and the write: account deletion uses the same core/database.
   transaction(db, () => {
-    requireEngine(deps.engines, body.engineId);
+    requireEngine(deps.engines, agent);
     assertNameFree(db, body.name, null);
     insertRow(db, "agents", agentToRow(agent));
   });

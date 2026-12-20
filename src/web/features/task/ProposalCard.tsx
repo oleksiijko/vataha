@@ -1,6 +1,8 @@
 import type { ProposalItem, SetupOperation, SetupView } from "@shared/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowDownIcon,
+  ArrowUpIcon,
   BotIcon,
   CheckIcon,
   CircleAlertIcon,
@@ -13,6 +15,7 @@ import {
 } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { Link } from "react-router";
+import { autonomyLabel } from "@/features/settings/engine-status";
 import { api } from "@/lib/api";
 import {
   readAgain,
@@ -30,10 +33,12 @@ import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
 import { Checkbox } from "@/ui/checkbox";
 import { FailureMessage } from "@/ui/failure";
+import { IconButton } from "@/ui/icon-button";
 import { InlineCode } from "@/ui/inline-code";
 import { Truncated } from "@/ui/layout";
 import { Switch } from "@/ui/switch";
 import { FlowProposalDetails } from "./FlowProposalDetails";
+import { ProposalEditor } from "./ProposalEditor";
 import {
   OP_LABEL,
   PROPOSAL_STATUS,
@@ -62,12 +67,16 @@ export function ProposalCard({
 }) {
   const client = useQueryClient();
   const state = useStateQuery().data;
+  const [draft, setDraft] = useState(item.items);
+  const [draftRevision] = useState(item.revision);
+  const pending = item.status === "pending" && !readOnly;
+  const operations = pending ? draft : item.items;
   const names = new Map([
     ...(state?.projects ?? []).map((project) => [project.id, project.name] as const),
     ...(state?.agents ?? []).map((agent) => [agent.id, agent.name] as const),
     ...(state?.tasks ?? []).map((task) => [task.id, task.title] as const),
     ...Object.values(item.agentSnapshots ?? {}).map((agent) => [agent.id, agent.name] as const),
-    ...item.items.map((operation) => [operation.ref, proposalItemName(operation)] as const),
+    ...operations.map((operation) => [operation.ref, proposalItemName(operation)] as const),
   ]);
   const guard = useGuardedAction();
   const root = useRef<HTMLDivElement>(null);
@@ -76,8 +85,7 @@ export function ProposalCard({
   const [checked, setChecked] = useState(() => new Set(item.items.map((op) => op.ref)));
   const [ordered, setOrdered] = useState(item.breakDown?.runInOrder ?? false);
   const [error, setError] = useState<Failure | null>(null);
-  const chosen = selectedItems(item, checked);
-  const pending = item.status === "pending" && !readOnly;
+  const chosen = selectedItems({ ...item, items: draft }, checked);
   const runInOrder = pending ? ordered : (item.breakDown?.runInOrder ?? false);
   const incomplete = chosen.some((operation) => operation.op === "create_flow" && !operation.graph);
   const flowResult = runInOrder
@@ -92,8 +100,13 @@ export function ProposalCard({
         const { proposal } = await api.requests.answerProposal(
           item.proposalId,
           decision === "apply"
-            ? { decision, items: chosen, ...(item.breakDown ? { runInOrder } : {}) }
-            : { decision },
+            ? {
+                decision,
+                expectedRevision: draftRevision,
+                items: chosen,
+                ...(item.breakDown ? { runInOrder } : {}),
+              }
+            : { decision, expectedRevision: item.revision },
         );
         const frame = { t: "item.upsert" as const, item: proposal };
         client.setQueryData<SetupView>(SETUP_KEY, (view) =>
@@ -108,12 +121,16 @@ export function ProposalCard({
       },
       async (failure) => {
         setError(describeFailure(failure));
-        await reloadAfterConflict(failure, client, {
-          predicate: ({ queryKey }) =>
-            queryKey[0] === SETUP_KEY[0] ||
-            queryKey[0] === SETUP_PROPOSALS_KEY[0] ||
-            queryKey[0] === "items",
-        });
+        try {
+          await reloadAfterConflict(failure, client, {
+            predicate: ({ queryKey }) =>
+              queryKey[0] === SETUP_KEY[0] ||
+              queryKey[0] === SETUP_PROPOSALS_KEY[0] ||
+              queryKey[0] === "items",
+          });
+        } catch (reloadError) {
+          setError(describeFailure(reloadError));
+        }
       },
     );
 
@@ -157,7 +174,7 @@ export function ProposalCard({
         tabIndex={0}
       >
         <ul className="divide-y divide-border">
-          {item.items.map((op) => {
+          {operations.map((op, index) => {
             const Icon = runInOrder ? GitBranchIcon : GLYPH[op.op];
             const name = proposalItemName(op);
             const result = results.get(op.ref);
@@ -199,6 +216,44 @@ export function ProposalCard({
                       {runInOrder ? "Flow step · Write access" : OP_LABEL[op.op]}
                     </span>
                   </div>
+                  {pending && (
+                    <>
+                      <IconButton
+                        label={`Move ${name} up`}
+                        size="icon-sm"
+                        disabledReason={
+                          guard.busy ? "Answering…" : index === 0 ? "Already first" : undefined
+                        }
+                        onClick={() =>
+                          setDraft((items) => {
+                            const previous = items[index - 1];
+                            return previous ? items.toSpliced(index - 1, 2, op, previous) : items;
+                          })
+                        }
+                      >
+                        <ArrowUpIcon />
+                      </IconButton>
+                      <IconButton
+                        label={`Move ${name} down`}
+                        size="icon-sm"
+                        disabledReason={
+                          guard.busy
+                            ? "Answering…"
+                            : index === operations.length - 1
+                              ? "Already last"
+                              : undefined
+                        }
+                        onClick={() =>
+                          setDraft((items) => {
+                            const next = items[index + 1];
+                            return next ? items.toSpliced(index, 2, next, op) : items;
+                          })
+                        }
+                      >
+                        <ArrowDownIcon />
+                      </IconButton>
+                    </>
+                  )}
                   {href && !runInOrder && (
                     <Link
                       to={href}
@@ -220,6 +275,7 @@ export function ProposalCard({
                       op={op}
                       runInOrder={runInOrder}
                       item={item}
+                      operations={operations}
                       names={names}
                       engineName={
                         op.op === "create_agent"
@@ -229,6 +285,24 @@ export function ProposalCard({
                     />
                   </div>
                 </details>
+                {pending && (
+                  <details className="mt-2 pl-6 text-ui">
+                    <summary className="w-fit cursor-pointer rounded-sm">
+                      Edit {OP_LABEL[op.op].toLowerCase()}
+                    </summary>
+                    <fieldset disabled={guard.busy} className="mt-2 grid min-w-0 gap-2">
+                      <ProposalEditor
+                        operation={op}
+                        breakDown={Boolean(item.breakDown)}
+                        onChange={(next) =>
+                          setDraft((items) =>
+                            items.map((entry) => (entry.ref === op.ref ? next : entry)),
+                          )
+                        }
+                      />
+                    </fieldset>
+                  </details>
+                )}
                 {pending && op.op === "create_task" && op.start && !runInOrder && (
                   <p className="mt-1 pl-6 text-meta text-warning-foreground">
                     Starts after confirmation
@@ -290,6 +364,26 @@ export function ProposalCard({
           Open flow
         </Link>
       )}
+      {error && !pending && JSON.stringify(draft) !== JSON.stringify(item.items) && (
+        <details className="text-ui">
+          <summary className="cursor-pointer">Your unapplied edits</summary>
+          <ol className="mt-2 grid gap-3">
+            {draft.map((operation) => (
+              <li key={operation.ref}>
+                <p className="font-medium">{proposalItemName(operation)}</p>
+                <OperationDetails
+                  op={operation}
+                  item={item}
+                  operations={draft}
+                  names={names}
+                  engineName={undefined}
+                  runInOrder={ordered}
+                />
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
       {error && (
         <div role="alert" className="rounded-md bg-danger-tint p-2 text-ui text-danger-foreground">
           <FailureMessage failure={error} />
@@ -302,12 +396,14 @@ export function ProposalCard({
 function OperationDetails({
   op,
   item,
+  operations,
   names,
   engineName,
   runInOrder,
 }: {
   op: SetupOperation;
   item: ProposalItem;
+  operations: SetupOperation[];
   names: ReadonlyMap<string, string>;
   engineName: string | undefined;
   runInOrder: boolean;
@@ -358,7 +454,13 @@ function OperationDetails({
         </>
       );
     case "create_task": {
-      const agent = op.agent ? item.agentSnapshots?.[op.agent] : undefined;
+      const proposed = operations.find((operation) => operation.ref === op.agent);
+      const agent =
+        proposed?.op === "create_agent"
+          ? proposed
+          : op.agent
+            ? item.agentSnapshots?.[op.agent]
+            : undefined;
       return (
         <>
           <p>{op.prompt}</p>
@@ -375,10 +477,9 @@ function OperationDetails({
               </p>
             </>
           )}
-          {item.agents?.[op.ref] && (
+          {agent && (
             <p>
-              {item.agents[op.ref]?.name} ·{" "}
-              {item.agents[op.ref]?.autonomy === "free" ? "Works freely" : "Asks first"}
+              {agent.name} · {autonomyLabel(agent.autonomy ?? "ask")}
             </p>
           )}
           {agent && (

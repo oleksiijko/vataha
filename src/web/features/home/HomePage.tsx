@@ -1,14 +1,23 @@
 import { type SetupView, sendMessageSchema } from "@shared/contracts";
 import { setupEngineAvailability } from "@shared/setup-engine";
 import { useQueryClient } from "@tanstack/react-query";
-import { RotateCcwIcon } from "lucide-react";
+import {
+  FolderPlusIcon,
+  ListChecksIcon,
+  PlusIcon,
+  RotateCcwIcon,
+  WorkflowIcon,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
+import { openNewTask } from "@/app/dialog-store";
+import { engineReadiness } from "@/features/agents/agent-form";
 import { Conversation, type ConversationHandle } from "@/features/task/Conversation";
 import { browserStorage, loadDraft, saveDraft } from "@/features/task/draft";
 import { ConversationSkeleton } from "@/features/task/skeletons";
 import { buildBlocks, lastActivityAt, streamingItemId } from "@/features/task/transcript";
 import { api } from "@/lib/api";
+import { useCurrentProject } from "@/lib/current-project";
 import {
   readAgain,
   SETUP_PROPOSALS_KEY,
@@ -26,12 +35,33 @@ import { ConfirmDialog } from "@/ui/confirm-dialog";
 import { FailureMessage } from "@/ui/failure";
 import { VatahaMark } from "@/ui/identity";
 import { PageHeader } from "@/ui/layout";
+import { Segmented } from "@/ui/segmented";
 import { Skeleton } from "@/ui/skeleton";
 import { ErrorState } from "@/ui/states";
+import { AgentChat } from "./AgentChat";
 import { GetStartedCard } from "./GetStartedCard";
-import { HOME_DRAFT, prefillDraft, SUGGESTIONS } from "./home";
+import { HOME_DRAFT, prefillDraft } from "./home";
 import { SetupComposer } from "./SetupComposer";
 
+const SUGGESTIONS = [
+  {
+    icon: FolderPlusIcon,
+    label: "Set up a project",
+    prompt: "Help me set up a project and choose an agent for it.",
+  },
+  {
+    icon: ListChecksIcon,
+    label: "Break down a goal",
+    prompt: "Help me break down a goal into small, testable tasks.",
+  },
+  {
+    icon: WorkflowIcon,
+    label: "Build a flow",
+    prompt: "Create a flow that plans, builds, and reviews a change.",
+  },
+] as const;
+
+const CHAT_MODE = "vataha.home.chat";
 const SETUP_OFFERS = { continue: false, send: true };
 
 export function HomePage() {
@@ -41,7 +71,25 @@ export function HomePage() {
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const storage = useMemo(browserStorage, []);
+  const [lastMode] = useState(() => {
+    try {
+      return storage.tab?.getItem(CHAT_MODE);
+    } catch {
+      return null;
+    }
+  });
+  const mode = params.get("chat");
+  useEffect(() => {
+    if (mode !== "agent" && mode !== "setup") return;
+    try {
+      storage.tab?.setItem(CHAT_MODE, mode);
+    } catch {
+      // The URL still carries the choice when this tab blocks storage.
+    }
+  }, [mode, storage]);
   const [text, setText] = useState(() => prefillDraft(loadDraft(storage, HOME_DRAFT), params));
+  // Editing or clearing a setup draft must not decide which chat is open.
+  const [openedWithDraft] = useState(() => Boolean(text.trim()));
   const latestText = useRef(text);
   latestText.current = text;
   const [saved, setSaved] = useState(true);
@@ -70,13 +118,25 @@ export function HomePage() {
     const remaining = new URLSearchParams(params);
     remaining.delete("describe");
     remaining.delete("prompt");
+    if ((mode ?? lastMode) === "agent") remaining.set("chat", "setup");
     setParams(remaining, { replace: true });
     input.current?.focus();
-  }, [params, setParams, update]);
+  }, [params, setParams, update, lastMode, mode]);
+
+  const insert = useCallback(
+    (value: string) => {
+      const draft = latestText.current;
+      update(draft ? `${draft}\n\n${value}` : value);
+      input.current?.focus();
+    },
+    [update],
+  );
 
   const view = setup.data;
   const hasEngine =
     state.data?.engines.some((engine) => setupEngineAvailability(engine) === "ready") ?? false;
+  const taskEngine =
+    !hasEngine && state.data?.engines.find((engine) => engineReadiness(engine).kind === "ready");
   const working = view?.turn?.status === "running";
   const hasPlan = active.data?.some((item) => item.status === "pending") ?? false;
   const applying = active.data?.some((item) => item.status === "applying") ?? false;
@@ -145,6 +205,16 @@ export function HomePage() {
   const failed = setup.error ?? state.error ?? active.error;
   const loading = setup.isPending || state.isPending || active.isPending;
   const empty = view?.items.length === 0;
+  const project = useCurrentProject();
+  const requestedChat = mode ?? lastMode;
+  const direct =
+    project &&
+    state.data &&
+    !requestedProposal &&
+    !params.has("describe") &&
+    !params.has("prompt") &&
+    (requestedChat === "agent" ||
+      (!requestedChat && empty && !openedWithDraft && taskEngine && state.data.agents.length > 0));
   const choose = (prompt: string) => {
     update(prefillDraft(latestText.current, new URLSearchParams({ describe: prompt })));
     input.current?.focus();
@@ -155,26 +225,47 @@ export function HomePage() {
       <PageHeader
         title="Home"
         action={
-          view?.items.length || text.trim() ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabledReason={
-                guard.busy
-                  ? "Wait for the current action"
-                  : applying
-                    ? "A plan is being applied"
-                    : undefined
-              }
-              onClick={() => setResetOpen(true)}
-            >
-              <RotateCcwIcon />
-              Start over
-            </Button>
-          ) : undefined
+          <>
+            {project && (
+              <Segmented
+                label="Chat mode"
+                options={[
+                  { value: "agent", label: "Agent chat" },
+                  { value: "setup", label: "Setup" },
+                ]}
+                value={direct ? "agent" : "setup"}
+                onValueChange={(chat) => setParams({ chat }, { replace: true })}
+              />
+            )}
+            {!direct &&
+              (view?.items.length || text.trim() ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabledReason={
+                    guard.busy
+                      ? "Wait for the current action"
+                      : applying
+                        ? "A plan is being applied"
+                        : undefined
+                  }
+                  onClick={() => setResetOpen(true)}
+                >
+                  <RotateCcwIcon />
+                  <span className={project ? "max-sm:sr-only" : undefined}>Start over</span>
+                </Button>
+              ) : hasEngine && state.data?.projects.length ? (
+                <Button onClick={() => openNewTask()}>
+                  <PlusIcon aria-hidden />
+                  <span className="max-sm:sr-only">New task</span>
+                </Button>
+              ) : undefined)}
+          </>
         }
       />
-      {loading ? (
+      {direct && project && state.data ? (
+        <AgentChat key={project.id} project={project} state={state.data} />
+      ) : loading ? (
         <>
           <ConversationSkeleton />
           <div className="mx-auto mt-auto w-full max-w-[720px] px-4 pb-4 md:px-6">
@@ -206,25 +297,39 @@ export function HomePage() {
             </div>
           )}
           {empty ? (
-            <div className="mx-auto flex min-h-0 w-full max-w-[720px] flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-4 py-8 text-center md:px-6">
+            <div className="mx-auto mt-auto flex min-h-0 w-full max-w-[720px] flex-col items-center gap-4 overflow-y-auto px-4 py-4 text-center md:px-6">
               <VatahaMark className="size-12 text-foreground" />
-              <h2 className="text-display">What should the crew do?</h2>
-              <div className="flex flex-wrap justify-center gap-2">
-                {SUGGESTIONS.map((suggestion) => (
-                  <Button
-                    key={suggestion.label}
-                    variant="outline"
-                    size="sm"
-                    disabledReason={!hasEngine ? "Set up an engine first" : undefined}
-                    onClick={() => choose(suggestion.prompt)}
-                  >
-                    {suggestion.label}
-                  </Button>
-                ))}
-              </div>
+              {taskEngine ? (
+                <>
+                  <h2 className="text-display break-words">
+                    {taskEngine.label} is ready for tasks
+                  </h2>
+                  <Button onClick={() => openNewTask()}>Start a new task</Button>
+                </>
+              ) : (
+                <>
+                  <h2 className="text-display">What should the crew do?</h2>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    {SUGGESTIONS.map(({ icon: Icon, label, prompt }) => (
+                      <Button
+                        key={label}
+                        variant="outline"
+                        size="sm"
+                        disabledReason={!hasEngine ? "Set up an engine first" : undefined}
+                        onClick={() => choose(prompt)}
+                      >
+                        <Icon aria-hidden className="text-muted-foreground" />
+                        {label}
+                      </Button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             <Conversation
+              assistant="Setup assistant"
+              onInsert={hasEngine ? insert : undefined}
               key={view.session?.id ?? "notices"}
               handle={conversation}
               working={working && !hasPlan}
@@ -237,7 +342,9 @@ export function HomePage() {
               olderError={olderError}
             />
           )}
-          <div className="mx-auto flex w-full max-w-[720px] shrink-0 flex-col gap-3 px-4 pb-4 pt-3 md:px-6 md:pb-6">
+          <div
+            className={`mx-auto flex w-full max-w-[720px] shrink-0 flex-col gap-3 px-4 pb-4 pt-3 md:px-6 md:pb-6 ${empty ? "mb-auto" : ""}`}
+          >
             <GetStartedCard state={state.data} />
             {error && (
               <div
@@ -258,6 +365,7 @@ export function HomePage() {
               onChange={update}
               onSend={send}
               hasEngine={hasEngine}
+              tasksOnly={Boolean(taskEngine)}
               busy={guard.busy}
               working={working}
               hasPlan={hasPlan}
@@ -267,7 +375,9 @@ export function HomePage() {
                 ? "A plan is ready for your review"
                 : working
                   ? "The assistant is working"
-                  : "Ready for your message"}
+                  : hasEngine
+                    ? "Ready for your message"
+                    : "Setup chat unavailable"}
             </p>
           </div>
         </>

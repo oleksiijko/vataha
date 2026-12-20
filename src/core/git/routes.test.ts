@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type {
@@ -10,11 +10,15 @@ import type {
   Task,
 } from "@shared/contracts";
 import { pullRequestSchema } from "@shared/contracts";
+import type { PullFeedback } from "@shared/pull-feedback";
+import { createApiClient } from "../../cli/client";
+import { isApiCommand, runCommand } from "../../cli/commands";
 import { getTask } from "../db/rows";
 import { createFakeSessions, type FakeSessions } from "../tasks/fake-sessions";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { git, gitOk, resolveCommit } from "../workspaces/git";
 import { commitAll, makeRepo, writeFiles } from "../workspaces/test-repo";
+import { hostingConnections } from "./connections";
 import { type FakeGitHub, startFakeGitHub } from "./fake-github";
 import { COMMIT_INSTRUCTION, commitInstruction, createGitService } from "./service";
 
@@ -76,6 +80,18 @@ async function call<T = unknown>(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; body: T }> {
+  if (path === "/api/github/token" && ["PUT", "DELETE"].includes(method)) {
+    body = {
+      expectedRevision: hostingConnections(core.db).secret("github.com")?.revision ?? 0,
+      ...(typeof body === "object" && body !== null ? body : {}),
+    };
+  }
+  const action = /^\/api\/tasks\/([^/]+)\/pull-request$/.exec(path);
+  if (method === "POST" && action?.[1])
+    body = {
+      expectedRevision: getTask(core.db, action[1])?.revision ?? 0,
+      ...(typeof body === "object" && body !== null ? body : {}),
+    };
   const res = await core.api(path, {
     method,
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
@@ -117,10 +133,19 @@ async function startedTask(
 }
 
 describe("git status and push", () => {
+  test("reading unchanged git metadata preserves the task revision", async () => {
+    const { task } = await startedTask("Read stable git metadata");
+    const before = getTask(core.db, task.id);
+    await core.services.git.refresh(task.id);
+    expect(getTask(core.db, task.id)).toEqual(before);
+  });
+
   test("the status follows the branch, and a push sends it to origin", async () => {
     const { task, worktree } = await startedTask("Add a health check");
     expect(task.git).toEqual({
       state: "no_changes",
+      ahead: 0,
+      untracked: 0,
       uncommitted: 0,
       unpushed: 0,
       behind: 0,
@@ -209,9 +234,20 @@ describe("git status and push", () => {
 });
 
 describe("commit", () => {
+  test("Edit workspace leaves linked worktree changes for manual commit", async () => {
+    const { task } = await startedTask("Workspace editor");
+    core.db.query("UPDATE sessions SET autonomy = 'workspace' WHERE task_id = ?1").run(task.id);
+    const result = await call<{ error: string }>("POST", `/api/tasks/${task.id}/commit`);
+    expect(result.status).toBe(409);
+    expect(result.body.error).toContain("Edit workspace");
+  });
+
   test("sends the fixed instruction through the send path, queued while a turn runs", async () => {
-    const { task, sessionId } = await startedTask("Commit me");
-    await call("POST", `/api/tasks/${task.id}/send`, { text: "keep going" });
+    const { task, sessionId, worktree } = await startedTask("Commit me");
+    await call("POST", `/api/tasks/${task.id}/send`, {
+      text: "keep going",
+      expectedRevision: getTask(core.db, task.id)?.revision,
+    });
     const running = sessions.running(sessionId);
     expect(running).not.toBeNull();
     const res = await call<Task>("POST", `/api/tasks/${task.id}/commit`);
@@ -222,7 +258,13 @@ describe("commit", () => {
     });
     // The running turn goes on; the instruction waits for it.
     expect(sessions.running(sessionId)?.id).toBe(running?.id ?? "");
+    writeFiles(worktree, { "queued-turn.ts": "new file\n" });
     sessions.finish(sessionId, "completed");
+    await until(
+      () => (getTask(core.db, task.id)?.git?.untracked === 1 ? true : null),
+      "git refresh between queued turns",
+    );
+    expect(getTask(core.db, task.id)?.status).toBe("working");
     expect(sessions.running(sessionId)?.id).not.toBe(running?.id ?? "");
     expect(COMMIT_INSTRUCTION.toLowerCase()).not.toContain("vataha");
     expect(COMMIT_INSTRUCTION).toContain("never amend or rebase commits that were already pushed");
@@ -263,6 +305,7 @@ describe("pull requests on GitHub", () => {
     expect(opened.status).toBe(201);
     expect(opened.body.pullRequest).toEqual({
       provider: "github",
+      host: "github.com",
       number: expect.any(Number),
       url: expect.stringMatching(/^https:\/\/github\.com\/acme\/widgets\/pull\/\d+$/),
       repo: "acme/widgets",
@@ -299,6 +342,131 @@ describe("pull requests on GitHub", () => {
     expect(merged?.git?.state).toBe("pr_merged");
     // A merged pull request offers Mark done; the card stays where it is.
     expect(merged?.status).toBe("review");
+  });
+
+  test("pull request feedback is read only, scoped to the linked PR and its exact head", async () => {
+    const { task, worktree } = await startedTask("Collect review notes");
+    const path = `/api/tasks/${task.id}/pull-request/feedback`;
+    expect((await call("GET", path)).status).toBe(409);
+    await commitAll(worktree, "Check the page cursor");
+    await call("PUT", "/api/github/token", { token: fake.token });
+    const opened = await call<Task>("POST", `/api/tasks/${task.id}/pull-request`, {});
+    const number = opened.body.pullRequest?.number;
+    if (!number) throw new Error("PR was not opened");
+    const before = fake.requests.length;
+    const res = await call<PullFeedback>("GET", path);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      repo: "acme/widgets",
+      number,
+      headSha: "a".repeat(40),
+      warnings: [],
+    });
+    expect(res.body.entries.map((entry) => entry.kind).sort()).toEqual([
+      "check",
+      "check",
+      "comment",
+      "inline",
+      "review",
+      "status",
+    ]);
+    expect(res.body.entries.find((entry) => entry.kind === "inline")?.location).toBe("pages.ts:14");
+    expect(JSON.stringify(res.body)).not.toContain("private-run-metadata");
+    expect(JSON.stringify(res.body)).not.toContain(fake.token);
+    expect(fake.requests.slice(before).every((r) => r.method === "GET" && r.authorized)).toBe(true);
+    expect(
+      fake.requests.some((r) =>
+        r.path.startsWith(`/repos/acme/widgets/commits/${res.body.headSha}/check-runs?`),
+      ),
+    ).toBe(true);
+    expect(getTask(core.db, task.id)?.revision).toBe(opened.body.revision);
+    const args = ["feedback", task.id, "--json"];
+    expect(isApiCommand(args)).toBeTrue();
+    const lines: string[] = [];
+    const log = spyOn(console, "log").mockImplementation((line) => {
+      lines.push(String(line));
+    });
+    try {
+      await runCommand(args, createApiClient(core.port, core.token));
+    } finally {
+      log.mockRestore();
+    }
+    expect(JSON.parse(lines.at(-1) ?? "null")).toEqual(res.body);
+    fake.answerNext(200, { number, head: { sha: "../outside" } });
+    const invalid = await call<{ error: string }>("GET", path);
+    expect(invalid.status).toBe(502);
+    expect(invalid.body.error).toContain("head");
+    fake.answerNext(422, { message: "private-run-metadata" });
+    const rejected = await call<{ error: string }>("GET", path);
+    expect(rejected.status).toBe(502);
+    expect(rejected.body.error).not.toContain("private-run-metadata");
+    fake.answerNext(403, { message: "private-run-metadata" });
+    const denied = await call<{ error: string }>("GET", path);
+    expect(denied.status).toBe(502);
+    expect(denied.body.error).not.toContain("private-run-metadata");
+    fake.answerNext(403, { message: "You have exceeded a secondary rate limit." });
+    const limited = await call<{ error: string }>("GET", path);
+    expect(limited.body.error).toContain("rate limit");
+    const afterLimit = fake.requests.length;
+    expect((await call("GET", path)).status).toBe(409);
+    expect(fake.requests.length).toBe(afterLimit);
+    await call("DELETE", "/api/github/token");
+    expect((await call("GET", path)).status).toBe(409);
+  });
+
+  test("a reply is bound to a complete, unchanged GitHub thread and the displayed task and PR", async () => {
+    const { task, worktree } = await startedTask("Review the cursor");
+    await commitAll(worktree, "Handle the empty page");
+    await call("PUT", "/api/github/token", { token: fake.token });
+    const base = `/api/tasks/${task.id}/pull-request`;
+    const opened = await call<Task>("POST", base, {});
+    const feedback = async () => (await call<PullFeedback>("GET", `${base}/feedback`)).body;
+    const snapshot = await feedback();
+    const first = snapshot.entries.find((entry) => entry.kind === "inline");
+    expect(first?.threadHash).toHaveLength(64);
+    const input = {
+      expectedRevision: opened.body.revision,
+      repo: snapshot.repo,
+      number: snapshot.number,
+      headSha: snapshot.headSha,
+      commentId: first?.id,
+      threadHash: first?.threadHash,
+      body: "  Fixed with a regression test.  ",
+    };
+    const post = (patch: Partial<typeof input> = {}) =>
+      call<{ id: number }>("POST", `${base}/reply`, { ...input, ...patch });
+    const writes = () =>
+      fake.requests.filter((r) => r.method === "POST" && r.path.endsWith("/replies"));
+    const before = writes().length;
+    expect((await post({ body: "  " })).status).toBe(400);
+    expect((await post({ body: "x".repeat(20_001) })).status).toBe(400);
+    expect((await post({ expectedRevision: input.expectedRevision + 1 })).status).toBe(409);
+    expect((await post({ repo: "acme/elsewhere" })).status).toBe(409);
+    expect((await post({ number: input.number + 1 })).status).toBe(409);
+    expect((await post({ headSha: "0".repeat(40) })).status).toBe(409);
+    expect((await post({ commentId: 31 })).status).toBe(409);
+    expect((await post({ threadHash: "0".repeat(64) })).status).toBe(409);
+    expect(writes()).toHaveLength(before);
+    const results = await Promise.all([post(), post()]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(writes().at(-1)?.path).toBe(
+      `/repos/acme/widgets/pulls/${snapshot.number}/comments/33/replies`,
+    );
+    const posted = results.find((r) => r.status === 201)?.body;
+    const updated = await feedback();
+    const reply = updated.entries.find((entry) => entry.id === posted?.id);
+    expect(reply).toMatchObject({
+      kind: "inline",
+      replyTo: 33,
+      body: "Fixed with a regression test.",
+    });
+    const root = updated.entries.find((entry) => entry.id === 33);
+    expect(root?.threadHash).not.toBe(input.threadHash);
+    expect((await post()).status).toBe(409);
+    expect((await post({ commentId: posted?.id, threadHash: root?.threadHash })).status).toBe(409);
+    expect(writes()).toHaveLength(before + 1);
+    await call("DELETE", "/api/github/token");
+    expect((await post()).status).toBe(409);
   });
 
   test("edited title and body are used; an existing pull request for the branch is adopted", async () => {
@@ -359,18 +527,18 @@ describe("pull requests on GitHub", () => {
     expect(fake.requests.length).toBeGreaterThan(seen);
   });
 
-  test("other hosts: pull requests come later", async () => {
+  test("GitLab needs its own host token", async () => {
     const elsewhere = realpathSync(await makeRepo());
     cleanups.push(() => rmSync(elsewhere, { recursive: true, force: true }));
     await gitOk(elsewhere, ["remote", "add", "origin", "https://gitlab.com/acme/widgets.git"]);
     const other = (await call<Project>("POST", "/api/projects", { path: elsewhere })).body;
     const { task, worktree } = await startedTask("On GitLab", other.id);
-    expect(task.git?.remote).toEqual({ host: "gitlab.com", provider: null });
+    expect(task.git?.remote).toEqual({ host: "gitlab.com", provider: "gitlab" });
     await commitAll(worktree, `work on ${task.id}`);
     const refused = await call<{ error: string }>("POST", `/api/tasks/${task.id}/pull-request`, {});
     expect([refused.status, refused.body.error]).toEqual([
       409,
-      "Pull requests for gitlab.com come later.",
+      "gitlab.com: save a token in Settings → Git hosting. Merge requests require api scope.",
     ]);
   });
 
@@ -588,7 +756,12 @@ describe("pull request base", () => {
       "GET",
       `/api/tasks/${onDevelop.id}/pull-request/draft`,
     );
-    expect(draft.body).toEqual({ title: "On develop", body: "On develop", base: "develop" });
+    expect(draft.body).toEqual({
+      title: "On develop",
+      body: "On develop",
+      base: "develop",
+      target: "github.com/acme/widgets",
+    });
     const { task: onLocal } = await startedTask("On a local branch", project.id, {
       baseRef: "local-only",
     });
@@ -736,9 +909,14 @@ describe("tokens", () => {
     cleanups.push(() => spied.dispose());
     const { task, worktree } = await startedTask("Spied");
     await commitAll(worktree, `work on ${task.id}`);
-    await spied.saveToken(fake.token);
+    await spied.saveToken(
+      fake.token,
+      hostingConnections(core.db).secret("github.com")?.revision ?? 0,
+    );
     expect((await spied.auth()).source).toBe("saved");
-    await spied.openPullRequest(task.id, {});
+    await spied.openPullRequest(task.id, {
+      expectedRevision: getTask(core.db, task.id)?.revision ?? 0,
+    });
     await spied.refresh(task.id);
     await spied.poll();
     expect(reads).toBe(0);

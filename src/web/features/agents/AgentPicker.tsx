@@ -1,14 +1,17 @@
 import type { Agent } from "@shared/contracts";
-import { Check, ChevronDown, Plus, Search } from "lucide-react";
+import { Check, ChevronDown, Info, Plus, Search } from "lucide-react";
 import { useState } from "react";
+import { autonomyLabel } from "@/features/settings/engine-status";
 import { useAgents, useEngines } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/ui/dialog";
 import { FailureMessage } from "@/ui/failure";
 import { Field } from "@/ui/field";
+import { IconButton } from "@/ui/icon-button";
 import { AgentAvatar } from "@/ui/identity";
 import { Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover";
 import { AgentEditor } from "./AgentEditor";
 import { AgentSummary } from "./AgentSummary";
@@ -80,9 +83,9 @@ export function AgentPicker({
             className="min-w-0 flex-1 justify-start"
           >
             {selected && <AgentAvatar name={selected.name} color={selected.color} size="sm" />}
-            <span className="truncate">
+            <Truncated>
               {selected?.name ?? (value ? "Agent unavailable" : "Choose an agent")}
-            </span>
+            </Truncated>
             <ChevronDown className="ml-auto" />
           </Button>
         </PopoverTrigger>
@@ -126,6 +129,7 @@ export function AgentPicker({
             {matching.map((agent) => {
               const engine = engines.find((item) => item.id === agent.engineId);
               const readiness = engineReadiness(engine);
+              const access = autonomyLabel(agent.autonomy, engine?.driver);
               const model =
                 engine?.models.find((item) => item.id === agent.model)?.name ??
                 agent.model ??
@@ -134,7 +138,7 @@ export function AgentPicker({
                 <li key={agent.id} className="flex items-center gap-1 rounded-md hover:bg-accent">
                   <button
                     type="button"
-                    aria-label={`${agent.name} · ${engine?.label ?? agent.engineId} · ${model} · ${agent.autonomy === "ask" ? "Asks first" : "Works freely"} · ${READINESS[readiness.kind]}`}
+                    aria-label={`${agent.name} · ${engine?.label ?? agent.engineId} · ${model} · ${access} · ${READINESS[readiness.kind]}`}
                     className="flex min-w-0 flex-1 items-start gap-2 rounded-md p-2 text-left"
                     onClick={() => {
                       onChange(agent.id, agent);
@@ -144,13 +148,12 @@ export function AgentPicker({
                   >
                     <AgentAvatar name={agent.name} color={agent.color} size="sm" />
                     <span className="grid min-w-0 gap-0.5">
-                      <span className="truncate font-medium text-ui">{agent.name}</span>
-                      <span className="truncate text-meta text-muted-foreground">
+                      <Truncated className="font-medium text-ui">{agent.name}</Truncated>
+                      <Truncated className="text-meta text-muted-foreground">
                         {engine?.label ?? agent.engineId} · {model}
-                      </span>
+                      </Truncated>
                       <span className="text-meta text-muted-foreground">
-                        {agent.autonomy === "ask" ? "Asks first" : "Works freely"} ·{" "}
-                        {READINESS[readiness.kind]}
+                        {access} · {READINESS[readiness.kind]}
                       </span>
                     </span>
                     {value === agent.id && (
@@ -191,15 +194,14 @@ export function AgentPicker({
         </PopoverContent>
       </Popover>
       {selected && (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={disabled}
-          aria-label={`Details for ${selected.name}`}
+        <IconButton
+          size="icon-sm"
+          disabledReason={disabled ? "Wait for the current change to finish." : undefined}
+          label={`Details for ${selected.name}`}
           onClick={() => setDetails(selected)}
         >
-          Details
-        </Button>
+          <Info />
+        </IconButton>
       )}
     </div>
   );

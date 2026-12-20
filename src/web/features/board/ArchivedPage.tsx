@@ -17,7 +17,7 @@ import { FailureMessage } from "@/ui/failure";
 import { IconButton } from "@/ui/icon-button";
 import { InlineCode } from "@/ui/inline-code";
 import { Input } from "@/ui/input";
-import { PageHeader } from "@/ui/layout";
+import { PageHeader, Truncated } from "@/ui/layout";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { StatusGlyph, statusLabel } from "@/ui/status";
 import { UnreadMarker } from "@/ui/unread";
@@ -135,7 +135,7 @@ function ArchivedRow({ task, reload }: { task: Task; reload: () => void }) {
           className="min-w-0 flex-1 rounded-md font-medium text-ui hover:underline"
           to={`/tasks/${task.id}`}
         >
-          <span className="line-clamp-2 break-words">{task.title}</span>
+          <Truncated className="line-clamp-2 whitespace-normal break-words">{task.title}</Truncated>
           <span className="font-normal text-meta text-muted-foreground">
             {statusLabel(task.status, task.attention)}
           </span>

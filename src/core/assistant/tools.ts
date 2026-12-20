@@ -7,6 +7,7 @@ import type { Connections } from "../connections/connections";
 import type { Db } from "../db/db";
 import {
   getSession,
+  getTask,
   listAgents,
   listFlows,
   listProjects,
@@ -124,7 +125,9 @@ export function registerSetupTools(registry: McpToolRegistry, deps: SetupToolDep
       input: noInput,
       run: () => {
         const tasks = listTasks(db)
-          .filter((t) => t.parentTaskId === null)
+          .filter(
+            (t) => t.parentTaskId === null || getTask(db, t.parentTaskId)?.kind === "assembly",
+          )
           .sort((a, b) => b.createdAt - a.createdAt);
         const shown = tasks.slice(0, LISTED_TASKS_MAX);
         return listing(
@@ -133,6 +136,7 @@ export function registerSetupTools(registry: McpToolRegistry, deps: SetupToolDep
             id: t.id,
             title: t.title,
             kind: t.kind,
+            parentTaskId: t.parentTaskId,
             status: t.status,
             projectId: t.projectId,
             agentId: t.agentId,

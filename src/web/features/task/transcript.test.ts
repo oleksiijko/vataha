@@ -336,6 +336,30 @@ describe("requests and plan", () => {
     expect(latestPlan([first, pending, second])).toBe(second);
   });
 
+  test("delivery review takes precedence over ordinary questions without reordering them", () => {
+    const question = item("question", {
+      requestId: "q1",
+      text: "Agent question",
+      options: [],
+      status: "pending",
+      answer: null,
+      agentWaiting: false,
+    });
+    const delivery = item("question", {
+      requestId: "q2",
+      text: "Saved input",
+      options: ["Resend message", "Discard message"],
+      status: "pending",
+      answer: null,
+      agentWaiting: false,
+      purpose: "delivery_review",
+    });
+    const later = { ...question, id: "itm000000003", requestId: "q3" };
+    const items = [question, delivery, later];
+    expect(pendingRequests(items)).toEqual([delivery, question, later]);
+    expect(items).toEqual([question, delivery, later]);
+  });
+
   test("toolCommand reads a command from the input", () => {
     expect(toolCommand(tool("execute", { input: { command: "bun test" } }))).toBe("bun test");
     expect(toolCommand(tool("execute", { input: { command: ["git", "status"] } }))).toBe(

@@ -25,9 +25,15 @@ export function ExportBundle({ onClose }: { onClose: () => void }) {
   const flows = useFlows().data ?? [];
   const [agentIds, setAgentIds] = useState<string[]>([]);
   const [flowIds, setFlowIds] = useState<string[]>([]);
+  const dependencies = new Set(flowIds);
+  for (const id of dependencies) {
+    for (const block of flows.find((flow) => flow.id === id)?.graph.blocks ?? []) {
+      if (block.type === "subflow") dependencies.add(block.flowId);
+    }
+  }
   const required = new Set(
     flows
-      .filter((flow) => flowIds.includes(flow.id))
+      .filter((flow) => dependencies.has(flow.id))
       .flatMap((flow) => flow.graph.blocks.flatMap(blockAgentIds)),
   );
   const query = useQuery({
@@ -72,8 +78,9 @@ export function ExportBundle({ onClose }: { onClose: () => void }) {
         <span>
           Agents and flows{" "}
           <Hint label="What is exported">
-            Flow dependencies are included. Instructions, skills and extra arguments are exported.
-            Credentials, environment values, tasks and history stay on this computer.
+            Flow dependencies are included. Subflows become standalone steps. Instructions, skills
+            and extra arguments are exported. Credentials, environment values, tasks and history
+            stay on this computer.
           </Hint>
         </span>
         <Button

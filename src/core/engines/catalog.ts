@@ -7,6 +7,7 @@ import type {
   EngineStatus,
   ExecAdapterId,
 } from "@shared/contracts";
+import { codexQuota, type EngineQuota, engineQuotaSchema } from "@shared/quota";
 import pkg from "../../../package.json" with { type: "json" };
 import { isInside } from "../platform/paths";
 import { resolveExecutable, runFor } from "../platform/process";
@@ -309,8 +310,12 @@ export function versionProblem(
 
 // ─── Discovery ───────────────────────────────────────────────────────────────────────────
 
-/** Talks to Codex's app-server: initialize, then every page of `model/list` (as JSON). */
-async function codexAppServer(stdin: Bun.FileSink, stdout: ReadableStream<Uint8Array>) {
+/** Keep optional account reads independent so a usage timeout cannot hide the model list. */
+async function codexAppServer(
+  stdin: Bun.FileSink,
+  stdout: ReadableStream<Uint8Array>,
+  quotaOnly = false,
+) {
   const send = (message: object) => {
     stdin.write(`${JSON.stringify(message)}\n`);
     stdin.flush();
@@ -347,6 +352,16 @@ async function codexAppServer(stdin: Bun.FileSink, stdout: ReadableStream<Uint8A
   });
   if (!(await answer(1))) return null;
   send({ jsonrpc: "2.0", method: "initialized", params: {} });
+  if (quotaOnly) {
+    send({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "account/rateLimits/read",
+      params: { excludeResetCreditDetails: true },
+    });
+    const snapshot = codexQuota(await answer(2), Date.now());
+    return snapshot ? JSON.stringify(snapshot) : null;
+  }
   const data: unknown[] = [];
   let cursor: string | null = null;
   for (let id = 2; id < 12; id++) {
@@ -396,15 +411,16 @@ export async function discoverModels(
   binary: string,
   env: Record<string, string | undefined>,
   timeoutMs = DISCOVERY_TIMEOUT_MS,
+  args: readonly string[] = [],
 ): Promise<CatalogModel[] | null> {
   try {
     if (adapter === "codex") {
-      const run = await runFor([binary, "app-server"], env, timeoutMs, codexAppServer);
+      const run = await runFor([binary, ...args, "app-server"], env, timeoutMs, codexAppServer);
       const models = run ? parseCodexModels(run.out) : [];
       return models.length ? models : null;
     }
     if (adapter === "antigravity") {
-      const run = await runFor([binary, "models"], env, timeoutMs);
+      const run = await runFor([binary, ...args, "models"], env, timeoutMs);
       const models = run?.code === 0 ? parseAntigravityModels(run.out) : [];
       return models.length ? models : null;
     }
@@ -421,21 +437,45 @@ export async function checkLogin(
   binary: string,
   env: Record<string, string | undefined>,
   timeoutMs = DISCOVERY_TIMEOUT_MS,
+  args: readonly string[] = [],
 ): Promise<boolean | null> {
   if (!catalog.loginProbe) return null;
-  const run = await runFor([binary, ...catalog.loginProbe], env, timeoutMs);
+  const run = await runFor([binary, ...args, ...catalog.loginProbe], env, timeoutMs);
   return run ? run.code === 0 : null;
+}
+
+async function readCodexQuota(
+  binary: string,
+  env: Record<string, string | undefined>,
+  args: readonly string[],
+): Promise<EngineQuota | null> {
+  const result = await runFor(
+    [binary, ...args, "app-server"],
+    env,
+    DISCOVERY_TIMEOUT_MS,
+    (stdin, stdout) => codexAppServer(stdin, stdout, true),
+  );
+  return result ? engineQuotaSchema.parse(JSON.parse(result.out)) : null;
 }
 
 /** Sign-in and version-floor problems of a command-line engine, worded with their fix. */
 export async function execReadiness(
   definition: EngineDefinition,
   status: EngineStatus,
-  probe: { checkLogin: typeof checkLogin; discoverModels: typeof discoverModels } = {
+  probe: {
+    checkLogin: typeof checkLogin;
+    discoverModels: typeof discoverModels;
+    readCodexQuota?: typeof readCodexQuota;
+  } = {
     checkLogin,
     discoverModels,
+    readCodexQuota,
   },
-): Promise<{ status: EngineStatus; discovered: CatalogModel[] | null }> {
+): Promise<{
+  status: EngineStatus;
+  discovered: CatalogModel[] | null;
+  quota?: EngineQuota | null;
+}> {
   const exec = definition.exec;
   if (!exec || !status.installed) return { status, discovered: null };
   const catalog = EXEC_CATALOGS[exec.adapter];
@@ -443,10 +483,24 @@ export async function execReadiness(
   const binary = resolveExecutable(exec.command, env);
   if (!binary) return { status, discovered: null };
   const [loggedIn, discovered] = await Promise.all([
-    probe.checkLogin(catalog, binary, env),
-    probe.discoverModels(exec.adapter, binary, env).catch(() => null),
+    probe.checkLogin(catalog, binary, env, DISCOVERY_TIMEOUT_MS, exec.args),
+    probe
+      .discoverModels(exec.adapter, binary, env, DISCOVERY_TIMEOUT_MS, exec.args)
+      .catch(() => null),
   ]);
   const notices: string[] = [];
+  let quota: EngineQuota | null | undefined;
+  if (
+    exec.adapter === "codex" &&
+    probe.readCodexQuota &&
+    (definition.id === "codex" || definition.account)
+  ) {
+    // An optional usage probe must not make a signed-in engine unavailable.
+    quota =
+      loggedIn === true
+        ? await probe.readCodexQuota(binary, env, exec.args).catch(() => null)
+        : null;
+  }
   if (loggedIn === false)
     notices.push(
       definition.account
@@ -463,5 +517,6 @@ export async function execReadiness(
   return {
     status: { ...status, loggedIn, notice: notices.length > 0 ? notices.join(" ") : null },
     discovered,
+    quota,
   };
 }

@@ -1,6 +1,6 @@
 import type { RoomWithMembers } from "@shared/contracts";
 import { PanelRightClose, PanelRightOpen, Pause, Play, Plus, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { CreateRoomDialog } from "@/features/rooms/CreateRoomDialog";
 import { useNewRoomFlag } from "@/features/rooms/RoomsPage";
@@ -17,16 +17,18 @@ import {
 } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
+import { useMediaQuery } from "@/lib/media";
 import { useRoomMessages } from "@/lib/room-messages";
 import { Button } from "@/ui/button";
 import { IconButton } from "@/ui/icon-button";
 import { PageHeader } from "@/ui/layout";
+import { Sheet, SheetContent, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { Channel } from "./Channel";
-import { Composer } from "./Composer";
 import { MembersPanel } from "./MembersPanel";
 import { useDirectory } from "./members";
 import { pausedItself } from "./messages";
+import { useRoomHistory } from "./RoomHistory";
 
 const MEMBERS_KEY = "vataha.room.members";
 
@@ -100,7 +102,14 @@ export function RoomPage() {
           action={<Button onClick={() => void state.refetch()}>Try again</Button>}
         />
       ) : room ? (
-        <RoomView key={room.id} room={room} />
+        <RoomView
+          key={room.id}
+          room={room}
+          goal={
+            state.data?.tasks.find((task) => task.kind === "flow" && task.roomId === room.id)
+              ?.prompt
+          }
+        />
       ) : (
         <div className="flex flex-1 flex-col">
           <PageHeader title="Room" />
@@ -120,14 +129,21 @@ export function RoomPage() {
   );
 }
 
-function RoomView({ room }: { room: RoomWithMembers }) {
+function RoomView({ room, goal }: { room: RoomWithMembers; goal: string | undefined }) {
   const directory = useDirectory(room);
   const feed = useRoomMessages(room.id);
-  const [membersOpen, toggleMembers] = useMembersPanel();
+  const history = useRoomHistory(room.id, feed, directory);
+  const wide = useMediaQuery("(min-width: 1280px)");
+  const [desktopMembersOpen, toggleDesktopMembers] = useMembersPanel();
+  const [mobileMembersOpen, setMobileMembersOpen] = useState(false);
+  const membersOpen = wide ? desktopMembersOpen : mobileMembersOpen;
+  const toggleMembers = wide ? toggleDesktopMembers : () => setMobileMembersOpen((open) => !open);
+  useEffect(() => {
+    if (wide) setMobileMembersOpen(false);
+  }, [wide]);
   const guard = useGuardedAction();
   const busy = guard.busy;
   const [failure, setFailure] = useState<string | null>(null);
-  const [sentId, setSentId] = useState<number | null>(null);
 
   const setPaused = async (paused: boolean) => {
     await guard.run(
@@ -152,6 +168,7 @@ function RoomView({ room }: { room: RoomWithMembers }) {
           title={<span id="room-title">{room.name}</span>}
           action={
             <>
+              {history.controls}
               <IconButton
                 label={room.paused ? "Resume the room" : "Pause the room"}
                 disabledReason={busy ? (room.paused ? "Resuming…" : "Pausing…") : undefined}
@@ -169,6 +186,15 @@ function RoomView({ room }: { room: RoomWithMembers }) {
             </>
           }
         />
+        {goal && (
+          <details className="group/goal max-h-[25dvh] shrink-0 overflow-y-auto border-b border-border bg-surface-2 px-4 text-ui md:px-6">
+            <summary className="cursor-pointer truncate py-2 text-muted-foreground focus-visible:-outline-offset-2">
+              <span className="mr-2 font-medium text-foreground">Flow goal</span>
+              <span className="group-open/goal:hidden">{goal.slice(0, 240)}</span>
+            </summary>
+            <p className="pb-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{goal}</p>
+          </details>
+        )}
         {room.paused && (
           <PauseBanner room={room} resuming={busy} onResume={() => void setPaused(false)} />
         )}
@@ -183,10 +209,25 @@ function RoomView({ room }: { room: RoomWithMembers }) {
             </IconButton>
           </div>
         )}
-        <Channel room={room} directory={directory} feed={feed} sentId={sentId} />
-        <Composer key={room.id} room={room} directory={directory} onSent={setSentId} />
+        <Channel room={room} directory={directory} feed={feed} messageActions={history.actions} />
       </section>
-      {membersOpen && <MembersPanel room={room} directory={directory} />}
+      {wide ? (
+        membersOpen && <MembersPanel room={room} directory={directory} />
+      ) : (
+        <Sheet open={mobileMembersOpen} onOpenChange={setMobileMembersOpen}>
+          <SheetContent
+            className="gap-0 overflow-hidden p-0"
+            aria-describedby={undefined}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
+            }}
+          >
+            <SheetTitle className="sr-only">Room members</SheetTitle>
+            <MembersPanel room={room} directory={directory} />
+          </SheetContent>
+        </Sheet>
+      )}
     </>
   );
 }

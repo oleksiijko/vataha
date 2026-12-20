@@ -126,7 +126,7 @@ export function liveLayout(
   projectId: string,
 ): FloorLayout {
   const projectTasks = tasks.filter(
-    (task) => task.projectId === projectId && task.archivedAt === null && task.kind !== "flow",
+    (task) => task.projectId === projectId && task.archivedAt === null && task.kind === "single",
   );
   const placed = new Set<string>();
   const groups: FloorRoom[] = [];

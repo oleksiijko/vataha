@@ -346,6 +346,9 @@ async function main(): Promise<void> {
     console.log("Logged in");
     return;
   }
+  if (argv[0] === "app-server" || argv[0] === "models") {
+    throw new Error("The fake CLI has no model discovery service.");
+  }
   const dialect = DIALECTS[format];
   if (!dialect) throw new Error(`unknown format "${format}"`);
   const fromStdin = format === "codex" || format === "gemini";
@@ -424,7 +427,12 @@ async function main(): Promise<void> {
             ([name]) => format !== "codex" || !/KEY|SECRET|TOKEN/i.test(name),
           ),
         );
-        const command = [process.execPath, "-e", "console.log(JSON.stringify(process.env))"];
+        const command = [
+          process.execPath,
+          "-e",
+          "delete process.env.BUN_BE_BUN; console.log(JSON.stringify(process.env))",
+        ];
+        env.BUN_BE_BUN = "1";
         replies.push(Bun.spawnSync(command, { env, stdout: "pipe" }).stdout.toString().trim());
         break;
       }
@@ -435,6 +443,7 @@ async function main(): Promise<void> {
       }
       case "leave-child": {
         const helper = Bun.spawn([process.execPath, "-e", `Bun.sleepSync(${Number(rest)})`], {
+          env: { ...process.env, BUN_BE_BUN: "1" },
           stdin: "ignore",
           stdout: "inherit",
           stderr: "inherit",

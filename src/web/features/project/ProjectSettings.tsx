@@ -5,6 +5,7 @@ import { describeFailure } from "@/lib/failure";
 import { useGuardedAction } from "@/lib/guarded-action";
 import { Button } from "@/ui/button";
 import { ErrorState, ListSkeleton } from "@/ui/states";
+import { BranchNaming } from "./BranchNaming";
 import { ProjectFileSection } from "./ProjectFileSection";
 
 export function ProjectSettings({ project }: { project: Project }) {
@@ -37,6 +38,7 @@ export function ProjectSettings({ project }: { project: Project }) {
         actionGuard={guard}
         onConfigSaved={() => void query.refetch()}
       />
+      <BranchNaming config={config} />
       <ProjectFileSection
         actionGuard={guard}
         config={config}

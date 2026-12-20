@@ -3,6 +3,7 @@ import { skillEngine } from "@shared/agent-skills";
 import type { ImportResult } from "@shared/config";
 import type { Engine } from "@shared/contracts";
 import { engineKind, KNOWN_ENGINE_KINDS } from "@shared/engine-kind";
+import { LEGACY_BUNDLE_FORMAT } from "@shared/legacy-bundle";
 import { BUNDLE_MAX_BYTES } from "@shared/limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Upload } from "lucide-react";
@@ -17,6 +18,7 @@ import { describeFailure } from "@/lib/failure";
 import type { GuardedAction } from "@/lib/guarded-action";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
+import { Checkbox } from "@/ui/checkbox";
 import { ConfirmDialog } from "@/ui/confirm-dialog";
 import {
   DialogContent,
@@ -47,6 +49,7 @@ export function ImportBundle({
   const client = useQueryClient();
   const fileInput = useRef<HTMLInputElement>(null);
   const [raw, setRaw] = useState("");
+  const [agentsOnly, setAgentsOnly] = useState(false);
   const [replacement, setReplacement] = useState<string | null>(null);
   const [settledText, setSettledText] = useState("");
   const [mapping, setMapping] = useState<Record<string, string>>({});
@@ -72,21 +75,31 @@ export function ImportBundle({
     } catch {
       return {
         document: undefined,
-        error: "This is not valid JSON yet. Paste a complete Vataha bundle.",
+        error: "This is not valid JSON yet. Paste a complete JSON bundle.",
       };
     }
   }, [settledText]);
+  const legacy =
+    parsed.document &&
+    typeof parsed.document === "object" &&
+    "format" in parsed.document &&
+    parsed.document.format === LEGACY_BUNDLE_FORMAT &&
+    "pipelines" in parsed.document &&
+    Array.isArray(parsed.document.pipelines) &&
+    parsed.document.pipelines.length
+      ? parsed.document
+      : null;
+  const document = agentsOnly && legacy ? { ...legacy, pipelines: [] } : parsed.document;
   const preview = useQuery({
-    queryKey: ["bundle-preview", settledText, mapping],
+    queryKey: ["bundle-preview", settledText, mapping, agentsOnly],
     queryFn: ({ signal }) =>
-      api.sharing.import(
-        { document: parsed.document, dryRun: true, engineMapping: mapping },
-        signal,
-      ),
+      api.sharing.import({ document, dryRun: true, engineMapping: mapping }, signal),
     enabled: parsed.document !== undefined && raw === settledText,
     retry: false,
     placeholderData: (previous, query) =>
-      query?.queryKey[1] === settledText ? previous : undefined,
+      query?.queryKey[1] === settledText && query?.queryKey[3] === agentsOnly
+        ? previous
+        : undefined,
   });
   const acceptText = (text: string) => {
     if (new TextEncoder().encode(text).byteLength > BUNDLE_MAX_BYTES) {
@@ -95,6 +108,7 @@ export function ImportBundle({
       );
       return;
     }
+    setAgentsOnly(false);
     setRaw(text);
     setMapping({});
     setFailure(null);
@@ -133,7 +147,7 @@ export function ImportBundle({
     void guard.run(
       async () => {
         const result = await api.sharing.import({
-          document: parsed.document,
+          document,
           dryRun: false,
           engineMapping: mapping,
           fingerprint: current.fingerprint,
@@ -155,7 +169,7 @@ export function ImportBundle({
         if (!(error instanceof ApiError && error.status >= 400)) {
           setLost({
             request: {
-              document: parsed.document,
+              document,
               engineMapping: mapping,
               fingerprint: current.fingerprint,
             },
@@ -229,7 +243,9 @@ export function ImportBundle({
               <Upload />
               Choose file
             </Button>
-            <span className="text-meta text-muted-foreground">or drop one here · 2 MB max</span>
+            <span className="text-meta text-muted-foreground">
+              Vataha or .agetor.json · 2 MB max
+            </span>
             <input
               ref={fileInput}
               type="file"
@@ -257,6 +273,17 @@ export function ImportBundle({
               spellCheck={false}
             />
           </Field>
+          {legacy && raw === settledText && (
+            <label htmlFor="agents-only" className="flex items-center gap-2 text-ui">
+              <Checkbox
+                id="agents-only"
+                checked={agentsOnly}
+                disabled={Boolean(lost)}
+                onCheckedChange={(checked) => setAgentsOnly(checked === true)}
+              />
+              Import only agents from this file
+            </label>
+          )}
           {(raw !== settledText || preview.isFetching) && raw.trim() && (
             <p role="status" className="text-ui text-muted-foreground">
               Preparing preview…

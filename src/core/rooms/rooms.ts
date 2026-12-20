@@ -70,6 +70,7 @@ export interface Rooms extends RoomService {
     handle?: string,
     expectedRevision?: number,
   ): RoomWithMembers;
+  removeMember(roomId: string, taskId: string, expectedRevision: number): RoomWithMembers;
   messages(roomId: string, page: RoomMessagesQuery): RoomMessagesPage;
   /** A post from the user; "@handle" names a member. */
   postFromUser(roomId: string, text: string, expectedRevision?: number): RoomMessage;
@@ -339,6 +340,26 @@ export function createRoomService(deps: RoomServiceDeps): Rooms {
       return room;
     },
     join,
+    removeMember(roomId, taskId, expectedRevision) {
+      transaction(db, () => {
+        requireRevision(get(roomId).revision, expectedRevision);
+        if (getMembershipOfTask(db, taskId)?.roomId !== roomId) {
+          throw new HttpError(409, "This task is no longer in the room. Reload the room.");
+        }
+        db.query("DELETE FROM room_members WHERE room_id = ?1 AND task_id = ?2").run(
+          roomId,
+          taskId,
+        );
+        db.query("UPDATE tasks SET room_id = NULL, updated_at = ?2 WHERE id = ?1").run(
+          taskId,
+          now(),
+        );
+      });
+      waker.forgetMember(taskId);
+      emitTask(taskId);
+      emitRoom(roomId);
+      return get(roomId);
+    },
     post,
     postAndWake,
     read(roomId, taskId) {

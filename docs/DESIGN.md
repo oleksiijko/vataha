@@ -160,18 +160,22 @@ place of its live line.
 
 ## 4. Shell
 
+- **Local access.** Opening a bookmark, a chat or a new tab connects
+  automatically. Show a loading skeleton while verifying the connection.
+  If access fails, offer **Try again** on the same page and mention
+  `vataha open` as a fallback. Engine logins remain in Settings.
 - **Layout.** The window background holds a sidebar (240 px, collapsible to a
   56 px icon rail, automatic below 1200 px) and one rounded inset content
   panel (`surface`, radius 12, 8 px from the window edges).
-- **Sidebar, top to bottom.** Project switcher (name, chevron; menu lists
-  projects and "Add project"). Navigation: Home, Inbox (count badge, shown
-  only when above zero, in warning), Board, Rooms, Flows. Then "Active": tasks
-  grouped under Needs you / Working / Review, each a 32 px row with status
-  glyph and title; groups with no tasks are not rendered. Bottom: Agents,
-  Advisor (open tip count, muted — never warning — and nothing at zero),
-  Settings, and a connection dot that appears only when the core is
-  unreachable. Inside the rail every row keeps its name as a tooltip with its
-  shortcut; the Inbox count becomes a warning dot.
+- **Desktop sidebar.** The Vataha mark and collapse button sit above the
+  project switcher and Search. Home, Inbox, Board, Worktrees, Rooms and Flows
+  follow. Inbox shows a warning count when attention is needed. Active tasks
+  are grouped by status with counts. Agents, Advisor, Settings and Keyboard
+  shortcuts sit at the bottom. In the rail, tooltips name the destinations
+  and the Inbox count becomes a warning dot.
+- **Phone navigation.** Below 768 px a top bar holds the navigation menu,
+  project switcher, Inbox when attention is needed and Search. The content
+  uses the full remaining width.
 - **Top of the content panel.** Page title on the left; the page's one primary
   action on the right; nothing else. A page with two or three views may use a
   segmented switch as its title ("Board | Floor", "7 days | 30 days"): ink
@@ -183,8 +187,8 @@ place of its live line.
   `⌘\` collapses the sidebar. Single-key shortcuts never fire while typing or
   inside an open dialog, menu or popover. The flow editor and run view show
   the rail even on a wide window.
-- **Minimum window** 1024 × 700. Below 1280 px the inspector overlays the chat
-  instead of sitting beside it.
+- **Window size.** The shell fits the viewport. Below 1280 px the inspector
+  overlays the chat.
 - **Nothing is permanently open** except the sidebar. Forms, pickers and
   editors appear when asked for and leave when done.
 - **Switching never blanks the screen.** Moving between tasks, rooms or flows
@@ -192,16 +196,33 @@ place of its live line.
   shown only on a first load.
 - **Attention reaches the user.** When something starts needing the user and
   the window is not focused, a system notification is shown (permission is
-  requested the first time it would be useful) and the tab title carries the
+  requested only in Settings) and the tab title carries the
   count. Inside the app a toast appears only if the user is on another screen;
   clicking it lands on the exact request.
 
 ## 5. Screens
 
-### Home — setup chat
+### Home — Agent chat and Setup
+
+With a Project selected, the header switches between **Agent chat** and
+**Setup**. The tab remembers the choice. Setup proposals and prefilled setup
+requests always open Setup.
+
+- **Agent chat** shows the selected Agent, Project and whether work happens in
+  a separate Git worktree or directly in the folder. The first message starts
+  a single Task. Enter starts it and Shift+Enter inserts a line. A failed
+  create leaves the draft in place. After a lost response, retrying that draft
+  opens the same Task even after a reload. A failed start opens the Task for retry.
+- Recent chats links to the four most recently updated single Tasks in this
+  Project, excluding To do and archived Tasks. Each row shows status, title,
+  Agent when available and time. All tasks opens the Board.
+
+#### Setup
 
 - A single 720 px column, centred. Empty state: the mark, the headline "What
-  should the crew do?", three suggestion chips, the composer.
+  should the crew do?", three suggestion buttons and the setup composer.
+  With setup chat available and a project selected, the header also offers
+  New task. The first message moves the composer to the bottom.
 - The assistant's proposals render as a **plan card**: one row per item with a
   checkbox and a type glyph, a "Create N items" primary button and a "Not now"
   link. After confirmation each row becomes its result with an Open link.
@@ -231,7 +252,7 @@ As built (home-ui):
   edges. A legacy template without its expanded graph requires a fresh plan.
 - Pending plans come from a separate query, so transcript pagination cannot hide
   consent in Home or Inbox. Home includes an active card missing from its page.
-- Chat availability requires an installed ACP engine that can turn off its own
+- Setup chat availability requires an installed ACP engine that can turn off its own
   tools, using the core's shared capability rule. An incompatible installed
   engine still offers Set up an engine.
 - Get started uses installed-engine, project and task state. Its dismissal is
@@ -285,31 +306,21 @@ As built (ui-board), and why it differs:
 
 ### Board
 
-- Columns: To do, Working, Needs you, Review, Done. Archived tasks are reached
-  from the column menu, not shown.
-- The board never scrolls sideways. Columns share the available width; below
-  1280 px Done collapses to a 48 px rail with a count, and an empty To do does
-  the same. Needs you and Review are always fully visible.
-- A card carries no buttons. Its actions are the click (open), the hover card
-  and the right-click menu. The only filter is search.
-- **Card** (radius 8, padding 12): line 1 — status glyph and title, at most
-  two lines. Line 2 — agent avatar and name · one context chip · relative
-  time. While working, line 2 is the live line instead. Needs you: a 2 px
-  warning border on the left and an "Answer" chip.
-- Hover card after 400 ms: the prompt's first lines, project, branch, usage.
-  Right-click menu: Open, Start or Stop, Mark done, Add to room, Archive,
-  Delete.
-- Drag moves a card between To do and Done only by intent the core accepts
-  (Start by dropping on Working, Mark done by dropping on Done); other drops
-  snap back.
-- **New task** (primary action, also `N`): a small dialog with the prompt and
-  the project. "Options" expands agent, branch to start from, isolation and
-  autonomy. Enter creates and starts; `⌘Enter` creates without starting.
-- Empty state: "No tasks yet" with "New task" and "Describe it in chat".
-- **Break down** (card menu on a To do task, and in the setup chat): the
-  proposal is the same plan card as in the setup chat — rows of small tasks
-  the user can edit, reorder and remove, one switch "Run in order", and
-  Create. Nothing is created before Create.
+- Five columns share the available width. Each has a status glyph, name
+  and count. Below 1280 px Done and an empty To do collapse to rails.
+  Below 1024 px a status selector shows one column at a time. It starts on
+  Needs you if populated, otherwise the first nonempty column. Changing a
+  filter picks a populated column again.
+- A card shows its title, assigned agent, time and status. A separate line
+  holds the live activity or request. Needs you has a warning edge and a
+  label naming the action. Click opens the task. The menu is available by
+  pointer and keyboard.
+- **New task** (primary action, also `N`) starts with the prompt. Prompts,
+  chat import and issue import are alternative ways to fill it in.
+- **Break down** is available through the setup chat. As built (v0.1.0),
+  proposal rows can be selected, with a Run in order switch and a Create
+  action; there is no row editor, reorder control or Board card-menu entry.
+  Ask the assistant to revise the plan. Nothing is created before Create.
 - The page title is a two-way switch, Board | Floor. The choice is remembered
   per project; Board is the default and is never replaced.
 
@@ -318,10 +329,9 @@ As built (ui-board), and why it differs:
 - Filters: search and an agent picker (shown when more than one agent has
   tasks here). Search matches every word in the title or the prompt.
 - The card menu has Open; Start, Stop, Retry or Continue (whichever moves the
-  task on); Mark done; Archive; Delete. Not built: Add to room, drag and drop,
-  while archived tasks now have a separate view (history note below).
-- Unlike "a card carries no buttons", each card has one: a "Task actions" ⋯
-  icon button that opens the same menu, shown on hover and keyboard focus of
+  task on); Mark done; Archive; Delete. Not built: Add to room.
+  Archived tasks have a separate view (history note below).
+- The "Task actions" ⋯ icon is visible on hover and keyboard focus of
   the card and always on devices without hover. It is not a Tab stop (the
   cards move with the arrow keys and "." opens the menu); its tooltip names
   ".". The right-click menu alone was hard to find. An action that cannot run
@@ -350,15 +360,12 @@ As built (ui-board), and why it differs:
 - Delete asks first. When the core refuses because the task's copy holds
   unmerged commits or uncommitted changes, the dialog lists them and offers
   "Delete anyway".
-- Empty board: one next action — "Add a project first" (Add project), then
-  "Create an agent first" (Go to Agents), then "No tasks yet" (New task).
-  "Describe it in chat" is left to Home, so each screen keeps one primary
-  action.
-- New task shows every field at once — prompt, project, agent, "Work in a
-  separate copy" with one sentence, and a "Start now" switch — instead of
-  hiding them under Options. No base branch or autonomy fields: the project's
-  current branch is used and autonomy belongs to the agent. Enter creates as
-  the switch says, ⌘Enter creates without starting, Shift+Enter is a new line.
+- On an empty board, add a project or create the first task. The Agent
+  picker supports inline creation.
+- New task keeps Project, Agent, Work in a separate copy and Start now
+  visible. Linked projects, branch selection and issue fields expand on
+  demand. Validation reveals a hidden field before focusing it. Enter follows
+  Start now, ⌘/Ctrl+Enter creates without starting and Shift+Enter adds a line.
   With no git repository the copy switch is off and says why. Closing it by
   any means keeps the draft (prompt, project, agent, switches) until the task
   is created, including across reloads (history note below). A task created for a project other than the board's shows a
@@ -380,8 +387,8 @@ As built (ui-board), and why it differs:
   why." with the raw text behind Details. A failed action's toast names the
   button pressed ("Could not retry the task"). Shared confirmations keep the
   full failure, including Details and commands as copyable code.
-- At 390 px the shell keeps its 1024 px minimum (section 4), so the page
-  scrolls sideways there; the dialogs fit the window.
+- As built (v0.1.0): at 390 px the Board uses a status selector and one column;
+  the shell and dialogs fit the viewport.
 - A card whose branch is committed, pushed, in an open or merged pull
   request, or diverged carries a git chip on line 2 ("Committed", "PR #12",
   "Merged"…), with the state in a sentence on hover and for screen readers
@@ -401,6 +408,10 @@ As built (ui-board), and why it differs:
   bubbles on `surface-2`; the agent's prose has no bubble. Streaming text shows
   a caret. The view sticks to the bottom unless the user scrolled up, then a
   "Jump to latest" pill appears.
+- **Message actions.** The time and sender stay visible. Hover, keyboard
+  focus or touch reveals Copy and, in an editable chat, Reply with quote on
+  Agent messages or Reuse on the user's own messages. Both append to the draft
+  and leave sending to the user.
 - **Collapsed work.** Consecutive tool calls fold into one line ("Read 6
   files · edited 2 · ran 3 commands ›") that opens to a list of tool rows;
   each row opens to its input and output. Thoughts fold to "Thought for 12s ›".
@@ -411,16 +422,13 @@ As built (ui-board), and why it differs:
   src/api.ts", "Ran bun test"); raw input and output are one click away.
 - **Plan.** When the agent publishes a plan, a compact checklist is pinned
   above the composer ("3 of 7 done ›"), collapsed by default.
-- **Requests.** A permission request or a question is a card docked above the
-  composer: what is asked, the options as buttons, and for questions a text
-  field. The composer's primary button becomes the answer while it is open.
-- **Composer.** Auto-growing textarea (1–8 lines), a plain-text agent · model
-  picker next to send (editable before the first run, read-only after), a
-  round send button. Enter sends, Shift+Enter makes a new line. While the
-  agent works, sending queues the message and the queued message shows a
-  "queued" tag. The composer can always be typed in, whatever the state; the
-  placeholder says what sending will do now ("Message the agent", "Queue a
-  message", "Answer the question above"). An unsent draft is kept per task.
+- **Requests.** The answer controls belong to the request above the
+  composer. Long requests scroll within the card and leave the chat visible.
+- **Composer.** The top row identifies the Agent and explains delivery.
+  Under it are an expanding field (2–8 lines), attachment, prompt, history
+  and skill controls, and the current action. Enter follows the action,
+  Shift+Enter inserts a newline. Each task keeps its own unsent draft.
+  Before launch, Task prompt shows the text Start will send and its recipient.
 - **Inspector** (400 px, closed while working, opens on Changes when the task
   reaches Review). Tabs: **Changes** — file list with added/removed counts and
   the diff; selecting lines opens a comment field; "Send N comments" returns
@@ -446,10 +454,6 @@ December 2026):
   round (command, result, output tail) and has its own "Checks could not run"
   state; Room shows the latest messages and links to the room. Both were asked
   for after this section was written.
-- **No line comments in Changes.** Selecting diff lines and "Send N comments"
-  is not built: the core has no comment route, and a message composed in the
-  inspector would duplicate the composer. Changes shows the file list and a
-  diff per file.
 - **No "Add to room" in the `⋯` menu.** There is no route that adds a running
   task to a room; the menu has Stop the agent, Copy branch name, Archive and
   Delete.
@@ -473,13 +477,6 @@ December 2026):
 - **A queued message cannot be removed.** The core has no route for it. A
   queued message says "Queued"; after a Stop it says "Held" and the composer
   says it goes out first with the next message.
-- **A message sent while the agent starts goes out when the first turn
-  begins.** The core refuses a message until the first prompt has reached the
-  agent, so Enter arms it instead: the composer says "Sends when the task
-  starts" with a Cancel, the text stays editable, and it is sent as it is then.
-  A failed send puts it back with the reason; a start that ends without a turn
-  leaves it unsent in the box. Meanwhile the task's prompt shows as the first
-  message, marked "Waiting for the task to start".
 - **Below 1280 px the inspector is a sheet**, not an overlay on the chat: the
   shared sheet already handles focus, Escape and narrow screens.
 - **The inspector shortcut is D**, not I: G then I already opens the Inbox.
@@ -520,6 +517,24 @@ December 2026):
   another git action runs; its "GitHub could not be read" note lasts until the
   next read comes back. Buttons stay focusable while an action runs, and focus
   stays in the section when the pressed one goes.
+- **PR feedback & checks** appears for an active task with a linked GitHub
+  PR. The task page owns the dialog across inspector layout changes. Show
+  the repository, request number and short head SHA. Group checks separately
+  from reviews and discussion, with state text, author, location and links
+  to GitHub. Display missing sections as warnings and offer retry on failure.
+  Start with no selection. Filtering preserves checked rows. Refresh clears
+  them. **Preview message** shows the exact selected data with editable
+  instructions. Back preserves edits. A changed task requires another preview.
+  **Save for later** stores a message locally. **Send to agent** is the only
+  action that sends it. The task's existing draft stays untouched.
+- **Reply on GitHub** is available beside inline comments in complete threads.
+  Open the full thread even from a filtered result. Show the linked PR, commit,
+  path, author and plain text. Keep the draft separate from the agent message.
+  **Preview reply** shows the exact outgoing text. **Edit** returns to the
+  draft and **Post on GitHub** publishes once. Hold the dialog open during
+  publication. After an error, allow copying the draft or refreshing the
+  thread with the text intact. A new preview is required. A confirmed reply
+  links to GitHub and refreshes the list.
 - **The pull request dialog** starts from the core's draft (title, prompt,
   base) with every field editable; the form is seeded once, so a later re-read
   (a reconnect) never replaces what was typed, and the "could not be
@@ -534,6 +549,105 @@ December 2026):
   links to Settings → GitHub. The task page owns it, so it stays open when the
   inspector turns into a sheet.
 
+### Integration
+
+An assembly is one task card whose parts work in their own branches. Its page
+opens on **Integration**, with **Combined changes** and **Contract** beside it.
+The card itself runs no agent. The UI uses the derived part state supplied by
+the core; a stopped agent does not mean its code has landed.
+
+- **Board.** The card says “N of M landed” and has a warning dot for a conflict
+  or held landing. Its parts sit underneath in a native, keyboard-operable
+  disclosure. Filtering for a part retains its card; flow children stay hidden.
+  The hover card lists every part and its state. Arrow keys skip collapsed parts.
+  The card keeps the git badge after Finish opens a pull request.
+- **Integration.** The verified commit, check result, branch and copyable folder
+  come first. Checks say passed, failed, running or not checked. With checks
+  off, one notice says “No check command — combined code is merged but not
+  verified.” No folder-opening action is offered: there is no route for it.
+- **Parts.** Rows show plain state words with a tooltip and “N commits not
+  landed”. Land now and Exclude are in the row menu. A typed refusal reason
+  offers Re-land for rewritten history or Adopt branch for branch drift.
+  Exclude asks for confirmation and says that what already landed stays.
+  Cancel returns focus to the row menu; a removed row uses `useKeepFocus`.
+  A held resolution shows dropped lines and who landed them before Approve
+  resolution. An incomplete list names the omitted count and requires “I have
+  seen that N lines are not shown”. Approval sends the reviewed landing id and
+  part HEAD. A changed resolution clears that acknowledgement.
+  Blocked rows name the removed dependency and offer Remove
+  dependency or Start anyway. Waiting rows name the parts they need.
+- **Landing log.** A timeline shows status, detail, expandable file/conflict
+  lists and capped check output. Earlier entries load using the last landing
+  id. Refreshing the first page resets paging while retaining newer revisions
+  of matching entries. Loading, empty, read failure and pagination failure have
+  their own states.
+- **Actions.** Finish is the page's primary action, enabled once every remaining
+  part is landed or excluded, including when no parts remain. The finish
+  preview decides whether it can proceed. More contains Pause integration / Resume,
+  Update from the base branch and the combined-check mode. Base-update outcomes
+  appear above the parts and in the log. Update confirms both branches, merging
+  the base and running checks; a paused integration queues the update. Cancel
+  returns focus to More. Pause leaves parts working. Actions guard repeated
+  submissions synchronously. Pending actions and refusals survive tab changes.
+- **Combined changes** reuses the task Changes view on the assembly card:
+  integration branch versus base. **Contract** is plain text, capped at
+  `CONTRACT_MAX`; saving sends the contract and expected revision. Running parts
+  get changes at their next turn. A concurrent edit preserves the draft and offers Reload.
+- **Finish.** Read the preview before offering Local merge or Pull request.
+  Every refusal uses the core's sentence, including commands as copyable code.
+  Local merge confirms the branch names and commit count. Known refusals stay
+  visible as plain sentences with confirmation disabled. A live assembly change
+  refreshes the preview before another submission. The confirmation survives
+  preview refreshes and errors; preview reads pause during a finish request.
+  Both ways send the reviewed verified tip. Pull request title and body are
+  editable. Its Task answer retains the git stream's pull request metadata.
+  Nothing announces success before the action succeeds.
+- **Split into parts…** is in a single task's More menu. The standalone
+  dialog accepts editable initial parts and a contract for the future Break
+  down entry point. Each part has a prompt, optional title, agent and selected
+  dependencies. The shared schema checks the 12-part cap, self-dependencies
+  and cycles. The source task stays as it is. A module store keyed by source
+  task id keeps drafts across closing, unmounts and refetch errors, clearing
+  them only after creation. A refusal preserves the draft and focuses the error.
+- **Inbox.** Landing attention appears under “Integration needs you”, with the
+  reason, Open part and Open integration. An assembly ready to finish has a
+  Finish link that opens its preview. Working and ordinary review states add
+  no integration entry.
+
+Implementation: `src/web/features/assembly/`, API methods in `lib/api.ts`,
+queries in `lib/assemblies.ts`, landing cache merges in `lib/assembly-store.ts`.
+As built: live git counts update through `task.git.updated`, independently of
+assembly consent. They do not reset a reviewed action or Finish confirmation.
+Finish preview reads current git state without changing the assembly revision.
+
+Assembly and landing snapshots use increasing `revision` values, never clocks,
+to reject older copies. The core must stamp each revision in the change's
+transaction and reject stale approval, finish and PATCH preconditions atomically
+with 409 and a sentence explaining what changed. `refusalReason` controls the
+offered recovery; prose is displayed without interpreting it.
+
+As built (assembly consent recovery): Exclude and Update from base retain the
+revision shown when their confirmation opened; Update also retains the verified
+tip. Live frames do not silently refresh that consent. A stale response remains
+in the shared confirmation, and reopening it captures the latest snapshot.
+Dependency removal sends the displayed revision. The existing layout and shared
+controls are unchanged.
+
+As built (assembly correctness re-review): Finish freezes the branch names,
+commit count and tip shown by its confirmation. A live change disables Merge
+and asks the user to close and review again. Adopt branch now reads and shows
+the exact branch name and HEAD in the shared confirmation before submitting
+that snapshot. These confirmations prevent a live update from changing what
+the user approves. Delivery reviews temporarily replace the free-form composer
+with Resend and Discard; they describe a saved delivery decision, not an agent
+question, because arbitrary text cannot answer that decision.
+
+All views use the shared kit, theme tokens and visible keyboard focus. The
+Integration view, log, contract, diffs and dialogs fit at 390 px; the board
+retains its existing horizontal column scrolling. Browser coverage combines
+parsed mock routes and live-frame regressions with a real-core fake-engine
+workflow that checks combined file contents, conflict approval and local finish.
+
 ### Rooms
 
 As built: room writes send the displayed revision. A 409 reloads the room and
@@ -544,8 +658,24 @@ a member out of its current room.
 - **Channel.** Left-aligned rows: avatar tile, name, an "AI" badge for agents,
   time on hover, text. System events are centred muted lines. The user's rows
   carry the brand marker.
-- **Composer** with `@` completion of members; naming an agent wakes it, and
-  the `?` next to the composer says so.
+- **Composer** offers `@` completion and shows the members named in the draft.
+  Reply adds the sender's handle once, preserving the draft and leaving any
+  mentions in the original message behind. Mentions can wake members on Send.
+  The draft survives a reload of this tab. Returning during a post keeps Send
+  disabled until it finishes and preserves any text added meanwhile. Flow
+  replay hides Reply and the composer.
+- **Room history** searches by text or sender, including older pages.
+  Choosing a result scrolls to and focuses the original message. The message
+  menu pins a message in this browser or opens **New task** with an editable
+  title and quoted context. Start now defaults to off. Each message keeps its
+  own Task draft, separate from the one opened with N.
+- **Run flow from message** opens the run dialog for one message. In Room
+  history, **Select messages for a flow** switches rows from navigation to
+  selection. Search and Pinned keep the selection. **Choose flow** shows the
+  count out of five and opens a chronological preview. Cancelling returns to
+  the selection. The same selection mode opens from the Room header.
+  A Flow's Room shows its goal on one line below the header. Expand it
+  to read the whole goal.
 - **Members panel** (right, 280 px, toggle): each member with status glyph and
   live line; clicking opens the task.
 - **Header.** Room name; a pause toggle as an icon button with a tooltip.
@@ -585,9 +715,9 @@ As built (ui-rooms), and why it differs:
   member wakes nobody. The header button only changes its label ("Pause the
   room" / "Resume the room"); it is not also a pressed toggle.
 - Members panel: Add lists open tasks; a task already in another room is
-  shown but cannot be picked (a task joins one room). Remove is shown
-  disabled with "Taking a task out of a room isn't available yet.": the core
-  has no route for it.
+  shown but cannot be picked (a task joins one room). Remove opens a confirmation
+  bound to the displayed room revision. Messages stay and the task continues;
+  a conflict reloads the room and requires opening a fresh confirmation.
 - A long room loads 50 messages at a time; older ones load when you scroll to
   the top or with "Load earlier messages". The view follows new messages only
   while you are at the bottom; otherwise "N new · Jump to latest" appears. A
@@ -620,7 +750,20 @@ As built (ui-rooms), and why it differs:
 - **Blocks** are 240 × 56: a type glyph tile, the name, one summary line (the
   agent's name, "3 agents", "Approval"). Edge labels appear on hover or
   selection. Selection is a 2 px ink outline.
-- **Run dialog.** The goal and the project; Run.
+- **Decision room** assigns Advocate and Skeptic to a parallel Team, then
+  Moderator to the decision. The three roles can reuse an Agent.
+- **What if…** appears in Runs and on an eligible finished run. The dialog
+  keeps the original question visible, locks the Project and asks for the
+  changed assumption. The user can adjust the budgets before starting.
+- **Compare decisions** shows the original question and change above the two
+  decisions. The columns stack on narrow screens. Each has its proposed test,
+  Copy, Draft task, View run and the available Room link. A further What if
+  starts from the original question again. View run keeps the canvas and
+  replay accessible. Compare returns to the answers.
+- **Run dialog.** From a Room, show the quotes and a saved Flow picker above
+  the goal and project. Only Run starts work. Timeline keeps the quoted
+  context and links back to the source Room. The Room tab opens the full
+  conversation even after a run finishes. Replay itself remains read-only.
 - A run that has not started shows one button: Start.
 - **Run view.** The same canvas, read-only, with block states (pending muted,
   active pulsing info, done success check, blocked warning, failed danger).
@@ -672,11 +815,10 @@ editor, run history, live run, race picker and replay are implemented.
   project's check command, falling back to `bun test`; it remains an editable
   `CommandField`. The empty Runs tab offers **Start**, which opens the run
   dialog: the core creates a run only when its goal and project are submitted.
-- The Canvas | Floor switch checks the registered routes. Until `/floor` is
-  present, Floor is disabled with **Floor is not built yet**. **Describe it**
-  navigates to `/?prompt=Create%20a%20flow%20that%20`; Home displays that draft.
-  The setup-chat stream still owns sending and generating a flow; the draft
-  does not claim that chat is available.
+- As built (v0.1.0), the Canvas | Floor switch opens the implemented Floor
+  scoped to the Flow or run. **Describe it** navigates to
+  `/?prompt=Create%20a%20flow%20that%20`; Home displays that draft. The user
+  sends it through the setup chat and reviews the resulting proposal.
 - Consent actions ignore repeated clicks from the same gesture and remain inert
   for 600 ms after a new decision arrives. Pending requests also guard against
   duplicates. Refusals preserve keyboard focus; transitions focus the next action
@@ -783,6 +925,11 @@ As built (floor-ui), and integration details:
   `TaskChatSheet`, preserving task selection and historical conversation views.
   Graph validation, revisions and conflict reload have one implementation.
 
+As built (assembly/main integration): Floor gives assembly parts their agents' desks;
+the sessionless integration card appears in the review stack without an invented
+desk. Its review sheet reuses Integration, and Back closes the sheet and returns
+focus to the card.
+
 ### Project
 
 - Opened from the project switcher ("Project notes") and the palette. One
@@ -852,7 +999,10 @@ As built (advisor-ui):
 - A grid of agent cards: avatar tile, name, engine glyph and model on the
   second line. "New agent" is the primary action.
 - The editor opens as a right sheet: name, colour, engine, model, autonomy
-  ("Ask first" / "Work freely", with a `?`), instructions. Engine-specific
+  ("Ask first" / "Work freely", with a `?`), instructions. Codex on the
+  command line offers a middle option, "Edit workspace". It leaves changes
+  for review. Switching to another engine without that mode restores
+  "Ask first". Engine-specific
   modes sit under "Advanced".
 - The sheet has a Record section: finished tasks, checks passed first time,
   median turn time, tokens per finished task ("—" where the engine reports no
@@ -872,7 +1022,7 @@ As built (ui-rooms), and why it differs:
   (" — not installed") and in a notice under it with the fix and "Check
   again".
 - A card's third line says how freely the agent works ("Asks first" /
-  "Works freely") and how many tasks it has, and warns when its engine is not
+  "Read-only" / "Edits workspace" / "Works freely") and how many tasks it has, and warns when its engine is not
   set up.
 - Model: an engine lists its models after its first task. Until then the
   field reads "The engine's default" and says so. A stored model the engine
@@ -919,12 +1069,24 @@ Where the screen differs from the above, and why:
   About section: the version is a row in General. Project Rules and limits live
   on the Project page, reached from the project switcher, board menu, palette
   and Settings → Projects.
+- As built (install): General also has **Start at login**, using the existing
+  setting row and switch. It reads the OS startup state from the core, shows
+  loading and retry states, and names changed files after saving. It is a
+  machine preference shared with the CLI, so it is not stored in the browser.
 - General shows a **default agent**, not a default engine: the core keeps only
   `defaultAgentId`, and a new task takes the agent of the last task first.
   The data folder row shows the folder the core reports in `GET /api/state`.
 - Notifications are off until turned on, and kept per browser like the theme,
   since the browser's permission is per browser too. A blocked or missing
-  permission disables the switch and says how to fix it.
+  permission disables the switch and says how to fix it. When enabled,
+  a second switch, **Ready for review**, adds background notifications for
+  completed top-level work. It starts off and never adds in-app toasts.
+- As built (install, lazy adapters): Engine details and blocked Tasks share an
+  adapter notice with estimated size, Download, per-file byte progress and Retry.
+  The engine row says Adapter needed / Downloading adapter / Download failed.
+  These states use existing buttons, borders and semantic text tokens; task
+  creation never starts the download. The notice replaces CLI install advice
+  while the adapter is missing, because it needs a different action.
 - As built (accounts, P60/U14/U18): Engines use compact rows containing the
   name, account, status and one Manage/Set up action. Details open in a dialog
   so six default engines and additional accounts can be scanned at 390 px.
@@ -965,12 +1127,12 @@ Where the screen differs from the above, and why:
   when nothing was edited, and named with a Reload offer when something was.
   Remove is in the row menu as specified; the core decides whether the project
   can go, and its refusal shows under the button.
-- Core messages (hints, notices, problems) are rendered through `CommandText`,
+- Core messages (hints, notices, problems) are rendered through `InlineCode`,
   which shows each `` `command` `` as code with a copy button.
 - The off track of a switch has its own token, `--control-off`, at 3:1
   against every surface; `--border` was too faint for a control.
-- At 390 px the shell's 1024 px minimum width applies, so the page scrolls
-  sideways; the dialogs fit.
+- As built (v0.1.0): at 390 px Settings navigation wraps above the section;
+  the shell and dialogs fit the viewport.
 - **GitHub** says where the next pull request takes its token from ("Using
   gh's sign-in", "Using a saved token", "Not signed in", with what to run) and
   takes a token in a write-only field: once saved it is never shown again, and
@@ -1035,16 +1197,36 @@ the raw message available under "Details".
   shown a screenshot of every screen with real-looking data and asked those
   two questions. A screen that fails is reworked, not explained with more
   text.
-- The component preview (`/preview`, development builds only) is a parts
+- The component preview (`/__preview`, development builds only) is a parts
   shelf for contributors. It is not a screen of the product.
 
 ### As built (crew)
 
+- **New task** accepts a single Claude Code or Codex transcript from a file
+  picker. The editable excerpt shows its source and a clipping hint when needed.
+  Remove chat discards it. Duplicate imports offer **Open existing task**.
+  The prompt remains separate and required.
+- **Link other projects** appears for a standalone isolated Task using the
+  current branch. It lists additional Projects up to five total. The primary
+  action shows the count. Each Board card shows the group size. On a Task,
+  **Linked projects** is collapsible and shows completion, attention, status,
+  checks and pull requests. Each link opens that Project's Task.
+- **QuotaNotice** appears under the Task header when a fresh report reaches
+  80%. Show the engine, meter, percentage, report age and available reset time.
+  Dismissal lasts for the reported window in this tab, or just the current report
+  when the reset is unknown. **Change agent** opens the launch dialog with the
+  Agent picker visible. Only an explicit confirmation changes the next run.
+
 - Task Details, the header and composer use retained Session launch settings.
   Before first run they follow the Agent. The launch dialog shows engine,
   driver, requested and negotiated model/mode, effective autonomy, instructions
-  and skills. Unknown effective values say unknown; changed defaults are separate. Its explicit next-run action
+  and skills. A command-line Agent configured to ask first shows **Read-only**
+  on Home, in the picker and on the Task. The Task header shows access and
+  driver first. Unknown effective values in the dialog say unknown; changed defaults are separate. Its explicit next-run action
   previews the new settings, preserves history and starts a new Session.
+  **Handoff context** starts empty. **Use last reply** copies the latest loaded
+  top-level Agent reply for this Session into an editable field. Cancel clears
+  the draft. The confirmation lists what goes to the new Agent.
   Between turns the same dialog offers another Agent without requiring deletion.
 - The header puts the launch chip beside task status instead of repeating
   project and branch metadata. Long chips truncate with the full value on hover;
@@ -1076,15 +1258,15 @@ the raw message available under "Details".
 - Agent edits and deletes are revision checked. A stale save keeps the draft
   and offers Reload; deletion reloads the shown Agent before another attempt.
   These replace the earlier assumption that a partial patch alone protects
-  concurrent edits. New task drafts survive inline creation in memory; durable
-  draft storage is outside this crew change.
+  concurrent edits. New task drafts survive inline creation and reloads in
+  per-tab sessionStorage, as described in the history implementation below.
 ## As built — history
 
 - **Board, sidebar and task hover.** A small ink dot means new agent messages,
   independent of the amber attention edge or status glyph. Opening a visible
   chat clears it; the card menu offers Mark as unread once there is output.
   The shared task hover content contains the same marker and “New messages”
-  label; an actual Floor view is not implemented on this branch. The dot does
+  label; the implemented Floor also uses this shared hover content. The dot does
   not pulse or show a count.
   A cached conversation acknowledges output only after its current HTTP refresh
   succeeds. Live frames keep rendering during a failed refresh, while the refresh
@@ -1117,10 +1299,300 @@ the raw message available under "Details".
   summary so the Checks panel can open and show its recovery alert.
 - **New task draft.** One draft per tab survives reloads in sessionStorage.
   Tabs never seed or overwrite each other's draft; old shared copies are
-  discarded. All fields and both switches are retained; clearing updates all
+  discarded. Chat excerpts and linked Project selections are never saved.
+  Clearing the draft updates all
   copies owned by that tab, and a successful create clears it. If storage is
   unavailable, a single error toast tells the user to
   keep the tab open or copy the prompt. The draft remains in memory.
 
 History views are exercised in both themes at 1440 × 900, 1024 × 700 and
 390 × 844. No additional primary action or new color token was introduced.
+
+## As built — UI audit fixes
+
+- Dialogs constrain their grid track, wrap long text and footer actions, and
+  scroll within the viewport. Long project paths stay complete in confirmations.
+- Below 1280 px, room members use the shared Sheet with Close, Escape and focus
+  return. Room and task desktop panel preferences never open a narrow sheet on
+  resize; narrow panels open only by explicit action or a task Changes link.
+  Room member removal stays hidden until the core supports it.
+- Below 768 px, Board shows a wrapping status selector with counts and one
+  column, initially Needs you. Working and every other status remain reachable
+  without sideways scrolling. Task titles get two lines and Details moves into
+  More actions, leaving the primary action visible. Crew's desktop hierarchy
+  already keeps branch and project metadata out of the header.
+- Connections ask before discarding an edited draft on dismissal. Notes invite
+  the first project decision and show one accessible title in the reader.
+- The shortcut reference includes task details, composing, stopping and answers;
+  its wording distinguishes single-key and contextual shortcuts.
+
+## As built — composer
+
+- When sending is blocked, Enter and **Save for later** save the draft
+  locally. A question has its own answer field. Once delivery is possible,
+  Enter follows **Send** or **Queue** and the bookmark still saves locally.
+  **Saved messages** shows the count and manual delivery controls when a
+  message exists. Launch never sends these messages. Each can be edited,
+  deleted or sent individually. Reordering appears for two or more messages.
+  Delivery review keeps this draft/save path available while blocking sends; its
+  request card offers only Resend and Discard, with no free-text answer.
+  Archived tasks show the saved text without mutation controls.
+- Every saved-message action carries the collection revision. Conflicts reload
+  the current collection and retain the edit; accepting the latest revision is an
+  explicit action. An edit deleted elsewhere can be saved as a new message.
+- The shared reference field is used for messages, saved-message edits and diff
+  feedback. Its combobox supports arrows, Enter, Escape and Tab to descend into
+  folders, including quoted names with spaces. Verified references are highlighted;
+  unresolved references have a quiet advisory and remain sendable as typed.
+- Changes offers Expand diff. It uses the available width on both desktop and
+  phone; each diff scrolls horizontally inside its own bounds. Click or keyboard
+  activate a line to select it; Shift-click extends across files. The inline
+  composer sends or saves labelled, fenced snippets. Separate ranges keep their
+  own old/new line numbers. A changed diff requires selecting again, keeping the
+  typed message, so newly changed code is never silently substituted.
+- This replaces the previously deferred line-comment system with an ordinary
+  message containing selected lines: one send/save path, without a second comment
+  backend. File disclosures still offer the narrow review path.
+- Git beside Changes shows the branch, ahead/behind counts and separate tracked
+  uncommitted/untracked counts in words. Without a remote branch, ahead is labelled
+  "of base". Counts refresh on entry, when the displayed diff changes, and after
+  every completed turn, including turns followed immediately by queued work.
+
+## As built — integration polish
+
+- Flow-template load failures keep Try again visible and focused during a
+  background refresh. A successful read replaces it with the Agent choices.
+- Cut-off names, paths and titles use the shared `Truncated` tooltip, including
+  two-line mobile titles. Settings renders core command spans directly through
+  `InlineCode`, retaining copy controls and punctuation spacing.
+- Task chat subscribes before its initial history read, including before the first
+  Session exists. Reloading still preserves drafts and saved messages. Composer’s
+  Saved for later behavior supersedes the old “send when it starts” backlog item;
+  it does not reintroduce an automatic send.
+- Git refreshes when either the displayed file list or diff changes, including
+  binary-only changes. A refresh requested during another Git action runs after
+  that action settles. Entry refresh and explicit retry remain available.
+
+## As built — browser compatibility
+
+- Shared buttons focus their activating control on browser-generated clicks
+  before changing the UI. Programmatic clicks leave focus to the action so a
+  rejected competing action cannot steal it during refusal recovery. Safari
+  does not focus buttons on mouse clicks, so dialogs and sheets otherwise lose
+  their return target and removed rows cannot preserve the user's place. This
+  keeps the existing focus-return contract consistent across browsers; layout
+  and tokens are unchanged.
+- New task, Add project, Add engine and Account dialogs let Radix focus the
+  first control on opening. React's `autoFocus` runs before Radix can record
+  the opener, losing the return target when the dialog closes.
+- A dialog opened from a dropdown item returns focus to the menu's trigger,
+  since the item disappears when the menu's exit animation finishes.
+
+## As built — composer2
+
+- Composer adds compact Prompts, History and Skills & commands controls. They
+  use existing dialogs and rows, with Send remaining the primary action.
+  Prompts is also available in New task. Saving a reusable prompt is distinct
+  from Save for later. Prompt edit conflicts keep the draft and show the latest
+  saved text before the user explicitly adopts its revision.
+- Slash suggestions share the reference field's keyboard list: arrows select,
+  Enter/Tab insert and Escape dismisses. The capability picker includes discovered
+  skills, supported configured MCP connections and reported plugin commands.
+  It never substitutes a fabricated list when an engine reports nothing.
+- Paste, drop on the message field, or Attach files uploads into the task folder.
+  Chips expose Open, Reveal and Remove; image previews and text/download views
+  share the file dialog. Files remain on disk after removing a draft reference
+  so older conversations keep working. Upload refusals preserve the draft.
+- Transcript file links render compact tiles with Open/Reveal; Markdown file
+  counts and tool-resource cards make delivered files visible. Local raster
+  images render inline. Remote HTTPS images stay behind Load remote image to
+  preserve the existing privacy boundary. HTML/SVG never execute in previews.
+- Selected transcript text offers Quote selection. Quotes, saved prompts,
+  capabilities and earlier messages insert into the draft; Send stays explicit.
+  Sent history contains user wording, without launch instructions or internal
+  preambles. Paged history supports long conversations.
+- Compaction is a quiet Context compacted line with a closed Compaction summary
+  disclosure. In-progress, failed and cancelled events use their actual status.
+  These changes extend the previous task-chat specification using existing
+  tokens and primitives; no new color or primary action was introduced.
+- Build-phase verification used the fake engine in Chrome through native
+  accessibility controls on ports 4872/5372. No Playwright, production build or
+  screenshot set was run. Theme/viewport visual sweeps remain for integration.
+
+## As built — workgit
+
+- New task adds a base-branch picker and a reuse-existing-branch switch under
+  separate-copy isolation. Both use the existing branch endpoint and per-tab draft.
+  An optional GitHub issue number supplies PR closing text without guessing intent.
+- Project settings adds a branch-template field with a live example and a Hint.
+  It uses the existing template rather than introducing a second naming system;
+  revision conflicts retain the edit and require an explicit rebase or reset.
+- Worktrees is a sidebar destination (`G W`). Compact, wrapping rows show the
+  task/project, branch, folder, size and state. Task links, reveal and copy actions
+  reuse the shared kit. Only removable orphaned rows offer a confirmation dialog.
+  Detached or external worktrees are listed but cannot be removed here.
+- Add project offers Existing folder and Clone repository. Clone status and
+  Cancel remain available when the dialog is reopened or the browser reloads.
+  Errors retain partial folders and say how to proceed. Explanation is opt-in.
+- A real plan-approval request shows its text in the existing warning request
+  card, with explicit Approve plan and Reject plan actions. Read-only progress
+  plans keep the existing compact plan presentation.
+- Native subagents appear as underlined task conversation tabs only when reported
+  by the engine. Their conversations are read-only except for pending permission
+  answers; the Main tab keeps the task composer. Metadata updates do not add noise
+  to the main conversation.
+- Build-phase verification used targeted unit tests, typecheck and lint, plus a
+  native Chrome check against the fake engine on ports 5837–5839. No Playwright,
+  screenshot sets, full check or production build were run in this phase.
+
+## As built — app settings and CLI
+
+- General adds Font size with the existing Select and SettingRow. Cmd/Ctrl +, − and 0
+  change/reset the browser-persisted 80–150% type scale; layout dimensions stay fixed.
+- Maintenance is a separate section so retention and compaction are separate from
+  appearance/defaults. Archived history accepts a day count or `off`; its Hint explains
+  the permanent tool-output reduction. Off is the default to avoid surprise data loss.
+  Compact database shows current/reclaimable sizes and a confirmation with estimated
+  final size. It explains the temporary pause and refuses while work is running.
+- Engine details add Enabled for new turns and Account quota. Disabled is a neutral
+  badge, existing turns finish, and disabled engines cannot be selected for a new agent.
+  Quota uses provider labels, reported values/windows/reset timestamps and the last
+  report time. Missing data is stated plainly; no percentages or reset times are inferred.
+- Browser exercise (fake engine, ports 6857/6859): keyboard scale/reset and reload
+  persistence, dark/light selection, retention save, compact preview/execute, engine
+  disable/enable and reported quota. No Playwright or screenshot sets in build phase.
+
+## As built — release gaps
+
+- Board cards for independent, idle single tasks can be dragged to Done, including
+  its collapsed rail. The core's Mark done action checks the displayed revision;
+  a refusal leaves the card in place and reloads state. Other columns are not drop
+  targets: starting work retains the explicit Start action. The existing keyboard
+  menu ("." or Shift+F10) provides Mark done and Archive, including on mobile.
+- Proposal rows retain their compact Review disclosure and add Edit for names,
+  task titles/prompts/base branches/start flags, agent model/mode/instructions/autonomy,
+  project paths/commands, and connection URLs/commands/existing arguments. Captured
+  object references and flow graphs stay in Review. Up/down buttons reorder rows;
+  unchecking removes a row from the applied plan. The core rejects invalid dependency
+  order without creating anything. Draft fields and order stay local until Create,
+  and apply sends the displayed proposal revision. The editor uses existing form
+  controls and design tokens; there is no separate save action.
+
+## As built — issue tasks and provider recovery
+
+New task has an optional GitHub issue URL and secondary Import button. An import
+prefills editable Title, Type and Prompt; importing disables submission and
+prompt editing, errors stay by the URL, and the draft retains provenance across
+closing/reopening. Changing project or URL requires another import. The task
+header offers View issue, and Details includes Type. These additions keep the
+existing dialog, fields and responsive two-column-to-one-column form layout.
+
+A provider-limited task keeps the existing Failed status and Continue action.
+A compact strip below its header shows the resume date, countdown and attempt
+count, with Cancel auto-resume. It says "Configured delay; engine gave no reset
+time" when needed. Persisted status lines explain scheduling, firing,
+cancellation and giving up. Settings → General adds the auto-resume switch and
+an explicit Save for the fallback delay, using existing rows and error/loading
+states. No new status color or page is introduced.
+
+## As built — final integration verification
+
+- New task opens with the prompt focused; the optional issue URL does not take
+  initial focus. Add project opens on Folder (or Repository URL when restoring
+  the clone form). Focusing leaves the dialog title in view on a phone.
+- The first prompt appears before engine launch negotiation finishes. During
+  that interval, Enter saves the draft; queuing becomes available when the
+  negotiated launch is reported. Changing an agent temporarily disables the
+  composer until the selected agent is stored. Existing revision checks remain.
+- Quoting clips the native selection to the conversation. Chromium and WebKit
+  can extend a whole-paragraph selection into the composer; outside text is
+  excluded from the quote.
+- The issue importer and manual PR closing reference have distinct labels:
+  GitHub issue URL and GitHub issue number. Imported issue provenance takes
+  precedence over the manual number when both are present.
+
+## As built — flow extensions (flowsplus)
+
+Subflow and Switch join the existing block palette and use its glyph tiles,
+320 px settings panel and responsive sheet. A subflow picks a saved flow and
+provides an Open flow link. Switch cases reuse the three-picker predicate
+editor, ordered first match followed by `default`. Agent-producing blocks have
+compact named output-field rows with a scalar type picker; critics/judges keep
+their existing completion contracts.
+
+The Run dialog adds optional token and minute limits. Unsupported token usage
+is explained beside its disabled field. Budget holds say **Budget reached** in
+warning styling, with revision-guarded Retry to raise a reached limit and Stop.
+The run's side panel shows reported token totals (marked incomplete when any
+report is missing) and raised limits. These controls extend the original run
+specification to bound unattended work, without adding a new screen.
+
+## As built — Git hosting (stream/providers)
+
+- Settings → Git hosting replaces the GitHub-only section. Compact host rows show
+  saved-token state and Connect/Replace/Forget. Add GitLab host opens the same
+  labelled form for a self-hosted instance. Bitbucket adds Atlassian email; tokens
+  stay write-only. Permission details live in the existing Hint. Existing spacing,
+  design tokens, setting rows and confirmation dialogs are reused.
+- GitLab task actions say Open merge request and status badges say MR. The issue
+  importer now says Issue URL and accepts GitHub and GitLab; retired Bitbucket issue
+  URLs explain the upstream removal. All requests retain the open-in-browser link.
+- The request dialog shows the upstream repository before submission. One guarded
+  core operation pushes if needed and creates the request, replacing the old two
+  separately submitted steps so stale consent is checked before either side effect.
+  Progress stays indeterminate until the result is known. Conflicts keep edited
+  fields and require explicit review of the refreshed destination and revision.
+- Native Chrome accessibility interaction checked host rows, self-hosted GitLab
+  validation and the Bitbucket form with the fake engine on ports 5847/5849. No
+  Playwright or screenshot sets were run; full visual/theme/viewport verification
+  remains for the integration phase.
+
+## As built — terminal UI
+
+The terminal is a keyboard-first companion to the browser. It uses the same
+status labels and glyphs, with `!` for attention, `•` for unread output and an
+inverse row for selection. It inherits terminal foreground/background instead
+of translating CSS colours into a fixed palette; this keeps light and dark
+terminal themes usable without guessing their backgrounds. No animations.
+
+At 90 columns and above, the task list sits beside live output. Below that,
+Tab switches between list and output; Enter opens output or expands a flow's
+steps. Below 24 columns or 10 rows, it asks for a larger terminal and permits
+exit. Long output and help scroll with Page Up/Down; `[` pages older history.
+The footer provides shortcuts and visible loading/errors; `?` opens full help.
+
+`m` opens a draft for the selected task, `g` opens the first loaded pending
+question/permission, and Escape returns to the list/output without losing the
+draft. Arrows choose @/command suggestions; Tab inserts, Enter submits. Permission
+options require a number and Enter, with no preselected approval. Full request
+and plan content can be scrolled before answering. `s` follows Start/Stop, `r`
+continues failed/interrupted work and `x` cancels through the same Stop API as
+the CLI. Flow approvals and retries use the browser or `vataha flows`. Task creation remains
+available through the browser and `vataha add`.
+
+## As built — final extension verification
+
+PR validation keeps focus on the invalid field after the request finishes and the
+fields are enabled again. Form-level failures focus the submit action. This restores
+the established keyboard behavior; Git hosting's labels and revision guards remain.
+
+A closing dialog, sheet or palette preserves focus moved to another control before
+Radix's deferred close callback. With no new focus target, it still returns to its
+opener. The failing-first layer regression covers this in all three browsers.
+
+## Flow review and import
+
+- Home offers **Start a new task** when an enabled engine is ready for tasks
+  but no engine supports setup chat. The assistant stays disabled and links
+  to Engines. Existing setup conversations and drafts stay available.
+- The Flow run footer offers **Pause after step** while a block with successors
+  runs. **Cancel pause** withdraws it. **Resume** appears at the next boundary.
+  A pause retains the active wall-clock budget.
+- At an eligible gate, expand the previous Agent result, enter review instructions
+  and choose **Request changes**. This returns to the same gate after rework.
+  A new decision clears the previous note. **Approve** stays the primary action.
+  Review and Timeline expose structured output fields with **Copy output as JSON**.
+  Approval and rework notes can be reopened in the timeline.
+- The crew import dialog accepts portable v1/v2 files and offers **Import only
+  agents from this file**. Changing the selection invalidates the preview.
+  Nested exports contain standalone steps and include their required Agents.

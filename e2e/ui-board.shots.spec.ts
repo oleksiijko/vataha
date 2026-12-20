@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { Item, ItemOfKind, State } from "../src/shared/contracts";
 import { sampleState } from "../src/web/app/preview/sample-data";
-import { openApp } from "./support";
+import { openApp, pasteText } from "./support";
 
 /**
  * Screenshots of the Board, Inbox and their dialogs, light and dark, at 1440 and 390 px.
@@ -212,11 +212,8 @@ for (const theme of THEMES) {
         await shot(page, "add-project");
         await add.getByRole("button", { name: "Add project" }).click();
         await shot(page, "add-project-error");
-        await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
         await add.getByLabel("Folder").fill("/Users/you/code/my-app");
-        await page.evaluate(() => navigator.clipboard.writeText("bun install\ncp ../.env ."));
-        await add.getByLabel("Setup command").focus();
-        await page.keyboard.press("ControlOrMeta+v");
+        await pasteText(add.getByLabel("Setup command"), "bun install\ncp ../.env .");
         await shot(page, "add-project-paste");
         await page.keyboard.press("Escape");
 
@@ -234,6 +231,7 @@ for (const theme of THEMES) {
             : route.fallback(),
         );
         const card = page.getByTestId("task-card").filter({ hasText: "Write onboarding copy" });
+        if (size.width === 390) await page.getByRole("radio", { name: /^Review/ }).click();
         await card.focus();
         await page.keyboard.press("Delete");
         await shot(page, "delete-confirm");

@@ -93,7 +93,11 @@ export function stateAt(
         break;
       case "blocked":
         state.blocks[id] =
-          event.data.kind === "debate" || event.data.kind === "max_steps" ? "blocked" : "failed";
+          event.data.kind === "debate" ||
+          event.data.kind === "max_steps" ||
+          event.data.kind === "budget"
+            ? "blocked"
+            : "failed";
         break;
       case "retried":
         state.blocks[id] = "active";
@@ -108,6 +112,9 @@ export function stateAt(
         if (event.data.taskId && !state.tasks[id]?.includes(event.data.taskId)) {
           state.tasks[id] = [...(state.tasks[id] ?? []), event.data.taskId];
         }
+        break;
+      case "changes_requested":
+        state.blocks[id] = "pending";
         break;
       case "approved":
         state.blocks[id] = "done";
@@ -170,7 +177,9 @@ export function liveState(
   if (run.state.waiting) state.blocks[run.state.waiting.blockId] = "blocked";
   if (run.state.blocked)
     state.blocks[run.state.blocked.blockId] =
-      run.state.blocked.kind === "debate" || run.state.blocked.kind === "max_steps"
+      run.state.blocked.kind === "debate" ||
+      run.state.blocked.kind === "max_steps" ||
+      run.state.blocked.kind === "budget"
         ? "blocked"
         : "failed";
   // Stopped runs deliberately retain active tasks for inspection. A failed replay fetch
@@ -212,6 +221,8 @@ export function eventSentence(event: FlowEvent, graph: FlowGraph): string {
       return `${name}: ${event.data.label} · ${event.data.detail}`;
     case "picked":
       return `${name}: ${event.data.by === "user" ? "you chose" : "the judge chose"}`;
+    case "changes_requested":
+      return `${name} · Changes requested`;
     case "approved":
       return `${name} approved`;
     case "retried":

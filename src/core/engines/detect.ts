@@ -1,9 +1,11 @@
+import * as acp from "@agentclientprotocol/sdk/unstable";
 import {
   claudeAuthStatusSchema,
   type EngineDefinition,
   type EngineStatus,
 } from "@shared/contracts";
 import { OWN_PROCESS_GROUP, resolveExecutable, runFor, stopProcessTree } from "../platform/process";
+import { acpStdin } from "./acp-session";
 import { engineEnvironment } from "./environment";
 
 export const VERSION_TIMEOUT_MS = 5_000;
@@ -11,12 +13,18 @@ const OUTPUT_CAP = 4_096;
 
 /**
  * Whether an engine can run here: its `requires` binary is on PATH (or is an executable
- * path), its launch command resolves, and its version command answers in time.
+ * path), its version command answers, and its actual launch answers ACP initialize
+ * (or --version for an exec driver). No session or prompt is opened by the launch check.
  */
 export async function detectEngine(
   definition: EngineDefinition,
   versionArgs: readonly string[],
-  options: { timeoutMs?: number; now?: () => number; runAuthStatus?: typeof runFor } = {},
+  options: {
+    timeoutMs?: number;
+    now?: () => number;
+    runAuthStatus?: typeof runFor;
+    driver?: "acp" | "exec";
+  } = {},
 ): Promise<EngineStatus> {
   const now = options.now ?? Date.now;
   const status = (installed: boolean, version: string | null, problem: string | null) => ({
@@ -36,10 +44,18 @@ export async function detectEngine(
   }
 
   const timeoutMs = options.timeoutMs ?? VERSION_TIMEOUT_MS;
-  const shown = [definition.requires, ...versionArgs].join(" ");
+  const versionCommand =
+    options.driver === "exec" || definition.requires === process.execPath
+      ? [
+          resolveExecutable(definition.launch.command, env) ?? definition.launch.command,
+          ...definition.launch.args,
+          ...versionArgs,
+        ]
+      : [binary, ...versionArgs];
+  const shown = versionCommand.join(" ");
   let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
   try {
-    proc = Bun.spawn([binary, ...versionArgs], {
+    proc = Bun.spawn(versionCommand, {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -63,18 +79,49 @@ export async function detectEngine(
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
+    clearTimeout(timer);
     if (timedOut) {
-      return status(true, null, `\`${shown}\` did not answer within ${timeoutMs / 1000} s`);
+      return status(false, null, `\`${shown}\` did not answer within ${timeoutMs / 1000} s`);
     }
     if (code !== 0) {
       const detail = lastLines(stderr || stdout);
       return status(
-        true,
+        false,
         null,
         `\`${shown}\` exited with code ${code}${detail ? `: ${detail}` : ""}`,
       );
     }
     const version = firstLine(stdout) ?? firstLine(stderr);
+    if (options.driver !== "exec") {
+      const launch = await runFor(
+        [
+          resolveExecutable(definition.launch.command, env) ?? definition.launch.command,
+          ...definition.launch.args,
+        ],
+        env,
+        timeoutMs,
+        async (stdin, stdout) => {
+          try {
+            const connection = acp
+              .client({ name: "vataha" })
+              .connect(acp.ndJsonStream(acpStdin(stdin), stdout));
+            const initialized = await connection.agent.request("initialize", {
+              protocolVersion: acp.PROTOCOL_VERSION,
+              clientCapabilities: {},
+            });
+            return initialized.protocolVersion === acp.PROTOCOL_VERSION ? "ready" : null;
+          } catch {
+            return null; // A process that exits or speaks another protocol is not installed for ACP.
+          }
+        },
+      );
+      if (!launch)
+        return status(
+          false,
+          version,
+          "The engine's launch command did not answer the agent protocol. Check its command and try again.",
+        );
+    }
     if ((definition.account?.engineId ?? definition.id) === "claude-code") {
       const auth = await (options.runAuthStatus ?? runFor)(
         [binary, "auth", "status"],

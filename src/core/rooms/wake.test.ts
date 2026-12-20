@@ -132,6 +132,21 @@ describe("finished members", () => {
 });
 
 describe("mid-turn delivery", () => {
+  test("removing and rejoining a member does not retain its queued wake", async () => {
+    const { room, members } = team("Mira");
+    const mira = members[0];
+    if (!mira) throw new Error("fixture");
+    const sessionId = kit.sessionOf(mira.id).session.id;
+    sessions.busy.add(sessionId);
+    rooms.postFromUser(room.id, "@Mira queued work");
+    rooms.removeMember(room.id, mira.id, rooms.get(room.id).revision);
+    rooms.addMember(room.id, mira.id);
+    sessions.busy.delete(sessionId);
+    kit.turn(sessionId, "completed");
+    await flush();
+    expect(tasks.wakes).toEqual([]);
+  });
+
   test("a busy member is woken when its turn completes, with everything unread merged", async () => {
     const { room, members } = team("Mira");
     const mira = members[0];

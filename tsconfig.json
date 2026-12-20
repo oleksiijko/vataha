@@ -21,5 +21,14 @@
       "@shared/*": ["./src/shared/*"]
     }
   },
-  "include": ["src", "e2e", "*.ts"]
+  "include": [
+    "src",
+    "e2e",
+    "*.ts",
+    "scripts/package.ts",
+    "scripts/release.ts",
+    "scripts/smoke-engines.ts",
+    "scripts/smoke-handoff.ts",
+    "scripts/smoke-package.ts"
+  ]
 }

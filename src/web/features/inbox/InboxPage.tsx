@@ -4,6 +4,7 @@ import {
   QUESTION_NOT_WAITING_NOTE,
   type Task,
 } from "@shared/contracts";
+import { Inbox } from "lucide-react";
 import type * as React from "react";
 import { useRef, useState } from "react";
 import { Link } from "react-router";
@@ -22,7 +23,7 @@ import { toastFailure } from "@/ui/failure";
 import { InlineCode } from "@/ui/inline-code";
 import { Input } from "@/ui/input";
 import { PageHeader, Truncated } from "@/ui/layout";
-import { ErrorState, ListSkeleton } from "@/ui/states";
+import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
 import { needsYouEdge, StatusGlyph } from "@/ui/status";
 
 /** Inbox: everything that waits for the user, most urgent first, answerable in place. */
@@ -87,9 +88,18 @@ export function InboxPage() {
     return frame(
       <>
         <PageHeader title="Inbox" />
-        <p className="flex flex-1 items-center justify-center text-body text-muted-foreground">
-          {reviews.error ? "Loaded items need no action." : "Nothing needs you."}
-        </p>
+        <EmptyState
+          headline={
+            reviews.error || setup.error ? "Loaded items need no action." : "Nothing needs you."
+          }
+          visual={<Inbox aria-hidden className="size-7 text-muted-foreground" />}
+          description="Questions, permission requests and decisions appear here."
+          actions={[
+            <Button key="board" asChild variant="outline">
+              <Link to="/board">Open board</Link>
+            </Button>,
+          ]}
+        />
         {setupFailed}
         {reviewsFailed}
       </>,
@@ -100,7 +110,7 @@ export function InboxPage() {
     <>
       <PageHeader title="Inbox" />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto grid max-w-3xl gap-6 px-6 py-6">
+        <div className="mx-auto grid max-w-3xl gap-6 p-4 md:p-6">
           {INBOX_GROUPS.map((group) => {
             const rows = entries.filter((entry) => entry.group === group.id);
             if (rows.length === 0) return null;
@@ -114,7 +124,7 @@ export function InboxPage() {
                   {group.label}
                   <span className="tabular-nums">{rows.length}</span>
                 </h2>
-                <ul className="grid gap-px">
+                <ul className="grid gap-2">
                   {rows.map((entry) => (
                     <li key={entry.key} data-focus-row={entry.key}>
                       <InboxRow entry={entry} />
@@ -134,6 +144,19 @@ export function InboxPage() {
 
 function InboxRow({ entry }: { entry: InboxEntry }) {
   switch (entry.kind) {
+    case "assembly":
+      return (
+        <RowFrame
+          glyph={<StatusGlyph status="review" />}
+          title={<TaskTitle task={entry.task} />}
+          need="Every part has landed or been excluded."
+          since={entry.since}
+        >
+          <Button size="sm" variant="outline" asChild>
+            <Link to={`/tasks/${entry.task.id}?finish=1`}>Finish</Link>
+          </Button>
+        </RowFrame>
+      );
     case "config":
       return <ConfigReviewCard review={entry.review} />;
     case "proposal":
@@ -167,7 +190,10 @@ function RowFrame({
   return (
     <div
       data-testid="inbox-row"
-      className={cn("relative grid gap-2 rounded-lg px-3 py-3 hover:bg-accent/40", needsYouEdge)}
+      className={cn(
+        "relative grid gap-2 rounded-lg border border-border p-3 hover:bg-surface-2",
+        needsYouEdge,
+      )}
     >
       <div className="flex min-w-0 items-start gap-2">
         <span className="mt-0.5 shrink-0">{glyph}</span>
@@ -244,9 +270,8 @@ function pendingRequest(items: readonly Item[]) {
 /** A permission or question, answered here: the agent is blocked until then. */
 function RequestRow({ task }: { task: Task }) {
   const items = useSessionItems({
-    queryKey: ["items", "task", task.id],
+    taskId: task.id,
     fetchPage: (before, signal) => api.tasks.items(task.id, { before }, signal),
-    refetchWhileNoSession: task.status,
   });
   const found = pendingRequest(items.items);
   // The request and the task's status, as the core has them now.
@@ -450,7 +475,7 @@ function TaskRow({ entry }: { entry: Extract<InboxEntry, { kind: "task" }> }) {
     <RowFrame
       glyph={glyph}
       title={<TaskTitle task={task} />}
-      need={task.attention?.detail || fallback}
+      need={<InlineCode text={task.attention?.detail || fallback} />}
       since={entry.since}
     >
       {resume && (
@@ -466,7 +491,16 @@ function TaskRow({ entry }: { entry: Extract<InboxEntry, { kind: "task" }> }) {
           {resume}
         </Button>
       )}
-      <OpenTask task={task} label={kind === "gate" ? "Open to approve" : "Open"} only={!resume} />
+      <OpenTask
+        task={task}
+        label={kind === "gate" ? "Open to approve" : kind === "landing" ? "Open part" : "Open"}
+        only={!resume}
+      />
+      {kind === "landing" && task.parentTaskId && (
+        <Button size="sm" variant="ghost" asChild>
+          <Link to={`/tasks/${task.parentTaskId}`}>Open integration</Link>
+        </Button>
+      )}
     </RowFrame>
   );
 }

@@ -14,6 +14,7 @@ import {
   CommandShortcut,
 } from "@/ui/command";
 import { AgentAvatar } from "@/ui/identity";
+import { Truncated } from "@/ui/layout";
 import { StatusGlyph } from "@/ui/status";
 import { openAddProject, openNewTask } from "./dialog-store";
 import { ALL_NAV, navShortcut, SHORTCUTS } from "./nav";
@@ -128,7 +129,7 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
                   onSelect={() => go(`/tasks/${task.id}`)}
                 >
                   <StatusGlyph status={task.status} attention={task.attention} />
-                  <span className="truncate">{task.title}</span>
+                  <Truncated>{task.title}</Truncated>
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -142,7 +143,7 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
                   onSelect={() => go(`/agents?agent=${agent.id}`)}
                 >
                   <AgentAvatar name={agent.name} color={agent.color} size="sm" />
-                  <span className="truncate">{agent.name}</span>
+                  <Truncated>{agent.name}</Truncated>
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -155,7 +156,7 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
                   value={`flow ${flow.id} ${flow.name}`}
                   onSelect={() => go(`/flows/${flow.id}`)}
                 >
-                  <span className="truncate">{flow.name}</span>
+                  <Truncated>{flow.name}</Truncated>
                 </CommandItem>
               ))}
             </CommandGroup>
@@ -168,7 +169,7 @@ export function CommandPalette({ open, onOpenChange, onShowShortcuts }: CommandP
                   value={`room ${room.id} ${room.name}`}
                   onSelect={() => go(`/rooms/${room.id}`)}
                 >
-                  <span className="truncate">{room.name}</span>
+                  <Truncated>{room.name}</Truncated>
                 </CommandItem>
               ))}
             </CommandGroup>

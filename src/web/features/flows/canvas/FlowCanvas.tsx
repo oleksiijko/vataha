@@ -52,6 +52,8 @@ export const BLOCK_ICONS = {
   condition: GitBranch,
   loop: Repeat2,
   command: Terminal,
+  switch: GitBranch,
+  subflow: Repeat2,
 };
 interface CanvasContext {
   graph: FlowGraph;

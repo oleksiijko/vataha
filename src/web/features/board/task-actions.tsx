@@ -2,7 +2,7 @@ import type { Task, UnsavedWork } from "@shared/contracts";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api, unsavedWorkOf } from "@/lib/api";
-import { applyLocally } from "@/lib/data";
+import { applyLocally, queryClient, reloadAfterConflict, STATE_KEY } from "@/lib/data";
 import { describeFailure, type Failure } from "@/lib/failure";
 import { Button } from "@/ui/button";
 import {
@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/ui/dialog";
 import { FailureMessage, toastFailure } from "@/ui/failure";
+import { Truncated } from "@/ui/layout";
 
 export type TaskCommand = "start" | "stop" | "resume" | "markDone" | "archive";
 
@@ -35,7 +36,10 @@ export async function runTaskCommand(
   failure: string = FAILED[command],
 ): Promise<boolean> {
   try {
-    const next = await api.tasks[command](task.id);
+    const next =
+      command === "markDone"
+        ? await api.tasks.markDone(task.id, task.revision)
+        : await api.tasks[command](task.id);
     applyLocally({ t: "task.updated", task: next });
     if (command === "archive") {
       toast("Task archived", { description: task.title });
@@ -43,6 +47,11 @@ export async function runTaskCommand(
     return true;
   } catch (error) {
     toastFailure(failure, error);
+    try {
+      await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+    } catch (reloadError) {
+      toastFailure("Could not reload the tasks", reloadError);
+    }
     return false;
   }
 }
@@ -210,9 +219,9 @@ function LossList({
       <ul className="grid gap-0.5 rounded-md bg-surface-2 p-2">
         {shown.map((item) => (
           <li key={item.key} className="flex min-w-0 items-baseline gap-2">
-            <span className={mono ? "min-w-0 truncate font-mono text-mono" : "min-w-0 truncate"}>
+            <Truncated className={mono ? "min-w-0 font-mono text-mono" : "min-w-0"}>
               {item.label}
-            </span>
+            </Truncated>
             {item.note && (
               <span className="shrink-0 font-mono text-mono text-muted-foreground">
                 {item.note}

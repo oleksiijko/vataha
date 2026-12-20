@@ -1,10 +1,13 @@
 // Adapted from agetor (MIT). See THIRD_PARTY_NOTICES.md.
 import type { Changes, FlowRun, FlowRunView, PickFlow, Task } from "@shared/contracts";
+import { outgoing, reworkTarget } from "@shared/flow-graph";
+import { decisionResult } from "@shared/flow-outputs";
+import { SUMMARY_MAX } from "@shared/limits";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { ReactFlowProvider, useEdgesState, useNodesState } from "@xyflow/react";
 import { ArrowLeft, PanelRight } from "lucide-react";
 import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { ChangesTab } from "@/features/task/Inspector";
 import { api } from "@/lib/api";
 import {
@@ -38,13 +41,16 @@ import {
   toNodes,
 } from "../flows/canvas/model";
 import { CanvasFloorSwitch, RunStatus } from "../flows/parts";
+import { WhatIfButton } from "../flows/RunFlowDialog";
 import { liveState, stateAt } from "../flows/replay";
+import { DecisionComparison } from "./DecisionComparison";
 import { ReplayControls } from "./ReplayControls";
-import { RunPanel } from "./RunPanel";
+import { ResultFields, RunPanel } from "./RunPanel";
 import { TaskChatSheet } from "./TaskChatSheet";
 
 export function FlowRunPage() {
   const { runId } = useParams();
+  const [search] = useSearchParams();
   const query = useFlowRun(runId);
   if (query.isLoading) return <ListSkeleton className="p-6" />;
   if (!query.data || query.error)
@@ -59,6 +65,11 @@ export function FlowRunPage() {
         }
       />
     );
+  const { run } = query.data;
+  const answer = decisionResult(run);
+  if (!query.isPlaceholderData && run.state.whatIf && answer && search.get("view") !== "run") {
+    return <DecisionComparison run={run} baseline={run.state.whatIf} answer={answer} />;
+  }
   return (
     <ReactFlowProvider key={query.data.run.id}>
       <RunView view={query.data} stale={query.isPlaceholderData} />
@@ -141,6 +152,12 @@ function RunView({ view, stale }: { view: FlowRunView; stale: boolean }) {
         >
           <Truncated>{flow?.name ?? "Flow run"}</Truncated>
         </h1>
+        {!stale && flow && <WhatIfButton flow={flow} run={run} />}
+        {!stale && run.state.whatIf && decisionResult(run) && (
+          <Button asChild size="sm" variant="outline">
+            <Link to={`/flow-runs/${run.id}`}>Compare</Link>
+          </Button>
+        )}
         <CanvasFloorSwitch flowId={run.flowId} runId={run.id} />
         <div className="flex w-full items-center justify-end gap-2 md:w-auto">
           {at !== null && at < run.updatedAt && (
@@ -283,7 +300,7 @@ function useRunActions(run: FlowRun) {
   }, [run.revision]);
   const [failure, setFailure] = useState<unknown>(null);
   async function perform(
-    action: "approve" | "retry" | "skip" | "stop" | "pick",
+    action: "pause" | "resume" | "approve" | "request-changes" | "retry" | "skip" | "stop" | "pick",
     event: MouseEvent<HTMLButtonElement>,
     choice?: Omit<PickFlow, "expectedRevision">,
     note?: string,
@@ -301,6 +318,19 @@ function useRunActions(run: FlowRun) {
           case "pick":
             if (!choice) throw new Error("Choose a contender or a way on first.");
             next = await api.flowRuns.pick(run.id, { ...choice, expectedRevision: run.revision });
+            break;
+          case "pause":
+          case "resume":
+            next = await api.flowRuns.pause(run.id, {
+              paused: action === "pause",
+              expectedRevision: run.revision,
+            });
+            break;
+          case "request-changes":
+            next = await api.flowRuns.requestChanges(run.id, {
+              note: note ?? "",
+              expectedRevision: run.revision,
+            });
             break;
           case "approve":
             next = await api.flowRuns.approve(run.id, { note, expectedRevision: run.revision });
@@ -338,6 +368,13 @@ function RunControls({
   disabled: boolean;
 }) {
   const [note, setNote] = useState("");
+  const target = reworkTarget(run);
+  const active = run.state.active[0];
+  const paused = run.status === "waiting" && run.state.waiting?.kind === "pause";
+  const pauseLabel = run.state.pauseAfterBlock ? "Cancel pause" : "Pause after step";
+  const canPause =
+    run.status === "running" && active && outgoing(run.snapshot, active.blockId).length > 0;
+  const latest = run.state.handoffs.at(-1);
   const waiting = run.state.waiting;
   const gate = run.status === "waiting" && (waiting?.kind ?? "gate") === "gate";
   const busy = actions.busy !== null || disabled || !actions.ready;
@@ -347,7 +384,7 @@ function RunControls({
         aria-label="Decision details"
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the bounded prompt must scroll from the keyboard
         tabIndex={0}
-        className="grid max-h-[min(35dvh,16rem)] gap-3 overflow-y-auto overscroll-contain rounded-sm focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
+        className="grid max-h-[min(46dvh,25rem)] gap-3 overflow-y-auto overscroll-contain rounded-sm focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
       >
         {(run.state.blocked?.reason ?? waiting?.reason) && (
           <p className="text-ui whitespace-pre-wrap break-words">
@@ -363,12 +400,23 @@ function RunControls({
             {text}
           </p>
         ))}
+        {target && latest && (
+          <details className="text-ui">
+            <summary className="cursor-pointer break-words">Review {target.name}</summary>
+            <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">
+              {latest.summary}
+            </p>
+            <ResultFields data={latest.data} />
+          </details>
+        )}
         {gate && (
-          <details className="text-meta text-muted-foreground">
-            <summary className="cursor-pointer">Add a note</summary>
-            <Field id="approval-note" label="Note">
+          <details className="text-meta text-muted-foreground" open={Boolean(target)}>
+            <summary className="cursor-pointer">Review instructions</summary>
+            <Field id="approval-note" label="Instructions for the next step" className="mt-1">
               <Textarea
                 id="approval-note"
+                maxLength={SUMMARY_MAX}
+                placeholder={target ? "What should change?" : "Optional instructions"}
                 value={note}
                 rows={2}
                 onChange={(event) => setNote(event.target.value)}
@@ -389,6 +437,20 @@ function RunControls({
             {actions.busy === "approve" ? "Approving…" : "Approve"}
           </Button>
         )}
+        {target && (
+          <Button
+            variant="outline"
+            data-focus-row="request-changes"
+            disabledReason={!note.trim() ? "Add a note describing what to change" : undefined}
+            aria-disabled={busy || !note.trim()}
+            onClick={(event) => {
+              if (!busy && note.trim())
+                void actions.perform("request-changes", event, undefined, note);
+            }}
+          >
+            {actions.busy === "request-changes" ? "Sending back…" : "Request changes"}
+          </Button>
+        )}
         {run.status === "blocked" && (
           <>
             <Button
@@ -401,6 +463,7 @@ function RunControls({
               {actions.busy === "retry" ? "Retrying…" : "Retry"}
             </Button>
             <Button
+              disabled={run.state.blocked?.kind === "budget"}
               data-focus-row="skip"
               variant="outline"
               aria-disabled={busy}
@@ -427,6 +490,22 @@ function RunControls({
               {branch}
             </Button>
           ))}
+        {(paused || canPause) && (
+          <Button
+            variant={paused ? "default" : "outline"}
+            data-focus-row="pause"
+            aria-disabled={busy}
+            onClick={(event) => {
+              if (!busy)
+                void actions.perform(
+                  paused || run.state.pauseAfterBlock ? "resume" : "pause",
+                  event,
+                );
+            }}
+          >
+            {paused ? "Resume" : pauseLabel}
+          </Button>
+        )}
         <Button
           variant={run.status === "running" ? "default" : "outline"}
           data-focus-row="stop"

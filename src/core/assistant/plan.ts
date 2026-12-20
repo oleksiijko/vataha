@@ -20,6 +20,7 @@ import {
 } from "@shared/contracts";
 import { blockAgentIds, mapAgentIds } from "@shared/flow-graph";
 import {
+  decisionRoom,
   FLOW_TEMPLATES,
   planBuildReview,
   raceTwoModels,
@@ -28,6 +29,7 @@ import {
 import { ID_PATTERN } from "@shared/ids";
 import { FLOW_DEFAULT_MAX_STEPS, NAME_MAX } from "@shared/limits";
 import { nameIdentity } from "@shared/names";
+import { deriveTitle } from "@shared/task-display";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import type { Connections } from "../connections/connections";
@@ -45,7 +47,7 @@ import { HttpError } from "../http/server";
 import type { Rooms } from "../rooms/rooms";
 import { createAgent } from "../tasks/agents";
 import { createProject, projectAt, projectFolder, updateProject } from "../tasks/projects";
-import { deriveTitle, oneLine } from "../tasks/text";
+import { oneLine } from "../tasks/text";
 import type { TaskRuntime } from "../tasks/types";
 
 /** A ready-made flow: a function from the agent chosen for each role to a graph (section 10). */
@@ -66,6 +68,12 @@ const roleOf = (agents: Readonly<Record<string, string>>, role: string) => agent
 export const SETUP_FLOW_TEMPLATES: readonly FlowTemplate[] = FLOW_TEMPLATES.flatMap(
   (t): FlowTemplate[] => {
     const build = {
+      "decision-room": (a: Readonly<Record<string, string>>) =>
+        decisionRoom({
+          advocate: roleOf(a, "advocate"),
+          skeptic: roleOf(a, "skeptic"),
+          moderator: roleOf(a, "moderator"),
+        }),
       "plan-build-review": (a: Readonly<Record<string, string>>) =>
         planBuildReview({
           planner: roleOf(a, "planner"),

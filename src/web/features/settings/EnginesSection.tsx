@@ -32,7 +32,9 @@ import { EngineGlyph } from "@/ui/identity";
 import { codeSpans, InlineCode } from "@/ui/inline-code";
 import { Segmented } from "@/ui/segmented";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
+import { Switch } from "@/ui/switch";
 import { AccountDialog } from "./AccountDialog";
+import { AdapterDownload } from "./AdapterDownload";
 import { AddEngineDialog } from "./AddEngineDialog";
 import { argsWarning } from "./engine-form";
 import {
@@ -44,7 +46,7 @@ import {
   WORK_FREELY_SENTENCE,
 } from "./engine-status";
 import { ModelDiscovery } from "./ModelDiscovery";
-import { Callout, CommandText, SectionHeader } from "./parts";
+import { Callout, SectionHeader } from "./parts";
 import { SETTINGS_SECTIONS } from "./sections";
 
 const SECTION = SETTINGS_SECTIONS[1];
@@ -231,10 +233,42 @@ function EngineDetails({
             <RefreshCwIcon /> Check again
           </Button>
         </div>
-        {status && !status.installed ? (
+        <div className="flex items-center justify-between gap-3">
+          <label htmlFor={`enabled-${engine.id}`} className="text-ui">
+            Enabled for new turns
+          </label>
+          <Switch
+            id={`enabled-${engine.id}`}
+            checked={engine.enabled !== false}
+            disabled={action.busy}
+            onCheckedChange={(enabled) =>
+              void action.run(
+                async () => {
+                  store([await api.engines.setEnabled(engine.id, enabled, engine.revision)]);
+                },
+                async (error) => {
+                  toastFailure("Couldn't change engine availability", error);
+                  if (error instanceof ApiError && error.status === 409) {
+                    try {
+                      store(await api.engines.list());
+                    } catch (reloadError) {
+                      toastFailure("Couldn't reload engines", reloadError);
+                    }
+                  }
+                },
+              )
+            }
+          />
+        </div>
+        <QuotaDetails engine={engine} />
+        {engine.adapter && engine.adapter.state !== "ready" ? (
+          <AdapterDownload engine={engine} />
+        ) : status && !status.installed ? (
           <Callout tone="neutral">
             {status.problem && (
-              <CommandText text={`${status.problem}.`} className="text-muted-foreground" />
+              <p className="min-w-0 break-words text-ui leading-6 text-muted-foreground">
+                <InlineCode text={`${status.problem}.`} copy />
+              </p>
             )}
             <EngineFix engine={engine} />
           </Callout>
@@ -274,9 +308,12 @@ function EngineDetails({
         )}
         {status?.installed && status.problem && (
           <Callout tone="warning">
-            <CommandText
-              text={`Vataha found ${engine.label} but it didn't answer: ${status.problem}.`}
-            />
+            <p className="min-w-0 break-words text-ui leading-6">
+              <InlineCode
+                text={`Vataha found ${engine.label} but it didn't answer: ${status.problem}.`}
+                copy
+              />
+            </p>
             <EngineFix engine={engine} />
           </Callout>
         )}
@@ -564,5 +601,60 @@ function CustomEngineMenu({ engine, action }: { engine: Engine; action: GuardedA
         </p>
       </ConfirmDialog>
     </>
+  );
+}
+
+function QuotaDetails({ engine }: { engine: Engine }) {
+  const quota = engine.quota;
+  return (
+    <div className="grid min-w-0 gap-2 break-words border-t border-border pt-3 text-meta">
+      <h3 className="font-medium text-ui">Account quota</h3>
+      {!quota?.pools.length ? (
+        <span className="text-muted-foreground">Not reported by this engine.</span>
+      ) : (
+        <>
+          <span className="text-muted-foreground">
+            Last reported {new Date(quota.checkedAt).toLocaleString()}
+          </span>
+          {quota.pools.map((pool) => (
+            <div key={pool.poolId} className="grid gap-1">
+              <span className="font-medium">
+                {pool.label ?? pool.poolId}
+                {pool.state ? ` · ${pool.state}` : ""}
+              </span>
+              {pool.description && <span>{pool.description}</span>}
+              {pool.meters.map((meter) => (
+                <div
+                  key={meter.meterId}
+                  className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground"
+                >
+                  <span>{meter.label ?? meter.meterId}</span>
+                  {meter.usedPercent != null && <span>{meter.usedPercent}% used</span>}
+                  {meter.used != null && (
+                    <span>
+                      Used {meter.used} {meter.unit ?? ""}
+                    </span>
+                  )}
+                  {meter.limit != null && (
+                    <span>
+                      Limit {meter.limit} {meter.unit ?? ""}
+                    </span>
+                  )}
+                  {meter.remaining != null && (
+                    <span>
+                      Remaining {meter.remaining} {meter.unit ?? ""}
+                    </span>
+                  )}
+                  {meter.window && <span>Window {meter.window}</span>}
+                  <span>
+                    {meter.resetsAt ? `Resets ${meter.resetsAt}` : "Reset time not reported"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ))}
+        </>
+      )}
+    </div>
   );
 }

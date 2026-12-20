@@ -49,9 +49,15 @@ export function bearerToken(req: Request): string | null {
   return /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1] ?? null;
 }
 
-export function hasValidToken(req: Request, token: string): boolean {
+export function matchesAppToken(given: string, token: string, browserToken?: string): boolean {
+  return (
+    tokensEqual(given, token) || (browserToken !== undefined && tokensEqual(given, browserToken))
+  );
+}
+
+export function hasValidToken(req: Request, token: string, browserToken?: string): boolean {
   const given = bearerToken(req);
-  return given !== null && tokensEqual(given, token);
+  return given !== null && matchesAppToken(given, token, browserToken);
 }
 
 /** Origins and Host headers the core answers to. */

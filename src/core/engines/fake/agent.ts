@@ -28,6 +28,8 @@
  *   usage: <in> <out>    reports this token usage for the turn
  *   stop: <reason>       ends the turn with this stop reason (max_tokens, refusal, …)
  *   fail: <message>      fails the prompt with this error message
+ *   git-script: <path>   reads a validated JSON git script on this and subsequent turns;
+ *                        commits the named files, or merges and resolves a real conflict
  *   crash                exits the process in the middle of the turn
  *   echo-prompt          replies with every text block of the prompt, joined by " | "
  *   echo-session         replies with the session's cwd, MCP servers, model and mode as JSON
@@ -42,8 +44,10 @@
  * fake-small and fake-large and the modes default and plan. Environment:
  * VATAHA_FAKE_NO_HTTP_MCP=1 declares no HTTP MCP support (so the core uses the stdio shim);
  * VATAHA_FAKE_NO_LOAD=1 declares no session loading. Loading replays one history message.
+ * VATAHA_FAKE_PROMPT_LOG records received text blocks for process-crash tests.
  * Only protocol messages go to stdout; diagnostics go to stderr.
  */
+import { appendFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -52,9 +56,10 @@ import {
   StdioClientTransport,
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-
 import { revisionSchema } from "@shared/revision";
+import { z } from "zod";
 import { exitWithParent } from "../../platform/process";
+import { runGitScript } from "./git-script";
 
 exitWithParent();
 
@@ -77,6 +82,7 @@ interface FakeSession {
   model: string;
   mode: string;
   abort: AbortController | null;
+  gitScript: string | null;
 }
 
 const sessions = new Map<string, FakeSession>();
@@ -88,6 +94,10 @@ const BUILTIN_TOOL_MARKERS = new Set<string | undefined>([
   "permission",
   "permission-run",
   "permission-search",
+  "plan-review",
+  "plan-review-update",
+  "subagent",
+  "git-script",
 ]);
 
 /** What the registry's `toolsOff` for this engine sends. */
@@ -465,6 +475,35 @@ async function runPrompt(
         continue;
       }
       switch (name) {
+        case "git-script":
+          session.gitScript = arg;
+          break;
+        case "commands":
+          await update({
+            sessionUpdate: "available_commands_update",
+            availableCommands: arg
+              .split(";")
+              .map((name) => ({ name: name.trim(), description: `Run ${name.trim()}` })),
+          });
+          break;
+        case "compact":
+          await update({
+            sessionUpdate: "compaction_summary_chunk",
+            compactionId: "fixture-compaction",
+            content: { type: "text", text: arg },
+          });
+          await update({
+            sessionUpdate: "compaction_update",
+            compactionId: "fixture-compaction",
+            status: "completed",
+          });
+          break;
+        case "images":
+          await stream(
+            "agent_message_chunk",
+            `images: ${prompt.filter((block) => block.type === "image").length}`,
+          );
+          break;
         case "reply":
           await stream("agent_message_chunk", arg);
           break;
@@ -480,6 +519,101 @@ async function runPrompt(
         case "tool-fail":
           await tool(arg, "failed", `failed: ${arg}`, "execute");
           break;
+        case "subagent": {
+          const childId = nextId("native");
+          await update({
+            sessionUpdate: "subagent_update",
+            sessionId: childId,
+            title: "Researcher",
+            state: { state: "running" },
+          });
+          await client.notify("session/update", {
+            sessionId: childId,
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [{ name: "child-only", description: "Child command" }],
+            },
+          });
+          await client.notify("session/update", {
+            sessionId: childId,
+            update: {
+              sessionUpdate: "compaction_summary_chunk",
+              compactionId: "fixture-compaction",
+              content: { type: "text", text: "Child summary" },
+            },
+          });
+          await client.notify("session/update", {
+            sessionId: childId,
+            update: {
+              sessionUpdate: "compaction_update",
+              compactionId: "fixture-compaction",
+              status: "completed",
+            },
+          });
+          await client.notify("session/update", {
+            sessionId: childId,
+            update: {
+              sessionUpdate: "user_message_chunk",
+              content: { type: "text", text: "Inspect the repository" },
+            },
+          });
+          await client.notify("session/update", {
+            sessionId: childId,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: arg } },
+          });
+          await client.notify("session/update", {
+            sessionId: childId,
+            update: {
+              sessionUpdate: "session_message",
+              messageId: "delegation",
+              content: [{ type: "text", text: "Report to parent" }],
+            },
+          });
+          await update({
+            sessionUpdate: "subagent_update",
+            sessionId: childId,
+            state: { state: "idle", stopReason: "end_turn" },
+          });
+          break;
+        }
+        case "plan-review":
+        case "plan-review-update": {
+          const toolCallId = nextId("plan");
+          const toolCall: acp.ToolCall = {
+            toolCallId,
+            title: "Approve Plan",
+            rawInput: { plan: arg },
+            _meta: { claudeCode: { toolName: "ExitPlanMode" } },
+          };
+          await update({
+            sessionUpdate: "tool_call",
+            ...toolCall,
+            title: "Approve Plan",
+            kind: "switch_mode",
+            status: "pending",
+          });
+          const answer = client.request("session/request_permission", {
+            sessionId,
+            toolCall,
+            options: [
+              { optionId: "approve", name: "Approve", kind: "allow_once" },
+              { optionId: "reject", name: "Reject", kind: "reject_once" },
+            ],
+          });
+          if (name === "plan-review-update") {
+            await update({
+              sessionUpdate: "tool_call_update",
+              toolCallId,
+              rawInput: { plan: `${arg} (revised)` },
+            });
+          }
+          const result = await answer;
+          await stream(
+            "agent_message_chunk",
+            result.outcome.outcome === "selected" ? result.outcome.optionId : "cancelled",
+          );
+          break;
+        }
         case "plan":
           await update({ sessionUpdate: "plan", entries: planEntries(arg) });
           break;
@@ -573,6 +707,13 @@ async function runPrompt(
           acted = false;
       }
     }
+    if (session.gitScript && !session.toolsOff) {
+      acted = true;
+      await stream(
+        "agent_message_chunk",
+        await runGitScript(session.cwd, session.gitScript, signal),
+      );
+    }
     if (!acted) await stream("agent_message_chunk", "ok");
   } catch (error) {
     if (error instanceof Cancelled) return { stopReason: "cancelled", usage };
@@ -598,9 +739,27 @@ function main(): void {
       agentCapabilities: {
         loadSession: process.env.VATAHA_FAKE_NO_LOAD !== "1",
         mcpCapabilities: { http: process.env.VATAHA_FAKE_NO_HTTP_MCP !== "1" },
-        promptCapabilities: {},
+        promptCapabilities: { image: true },
+        ...(process.env.VATAHA_FAKE_QUOTA === "1" ? { quota: {} } : {}),
       },
       agentInfo: { name: "vataha-fake-engine", version: "1.0.0" },
+    }))
+    .onRequest("quota/status", () => ({
+      pools: [
+        {
+          poolId: "fixture",
+          label: "Test allowance",
+          meters: [
+            {
+              meterId: "window",
+              label: "5-hour limit",
+              usedPercent: 25,
+              window: "PT5H",
+              resetsAt: "2030-01-01T12:00:00Z",
+            },
+          ],
+        },
+      ],
     }))
     .onRequest("session/new", ({ params }) => {
       const sessionId = `fake-${crypto.randomUUID()}`;
@@ -611,6 +770,7 @@ function main(): void {
         model: MODELS[0] ?? "",
         mode: MODES[0] ?? "",
         abort: null,
+        gitScript: null,
       };
       sessions.set(sessionId, session);
       return { sessionId, configOptions: configOptions(session) };
@@ -625,6 +785,7 @@ function main(): void {
         model: MODELS[0] ?? "",
         mode: MODES[0] ?? "",
         abort: null,
+        gitScript: null,
       };
       sessions.set(params.sessionId, session);
       const replay = (sessionUpdate: "user_message_chunk" | "agent_message_chunk", text: string) =>
@@ -653,6 +814,12 @@ function main(): void {
       return { configOptions: configOptions(session) };
     })
     .onRequest("session/prompt", async ({ params, client }) => {
+      const receipt = z.string().min(1).optional().parse(process.env.VATAHA_FAKE_PROMPT_LOG);
+      if (receipt)
+        appendFileSync(
+          receipt,
+          `${JSON.stringify(params.prompt.flatMap((block) => (block.type === "text" ? [block.text] : [])))}\n`,
+        );
       const session = requireSession(params.sessionId);
       if (session.abort)
         throw acp.RequestError.invalidRequest(undefined, "A prompt is already running");

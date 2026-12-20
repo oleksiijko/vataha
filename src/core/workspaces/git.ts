@@ -60,6 +60,7 @@ export async function git(
   env: Record<string, string> = {},
   signal?: AbortSignal,
   timeoutMs = GIT_TIMEOUT_MS,
+  onProgress?: (text: string) => void,
 ): Promise<GitResult> {
   const binary = resolveExecutable("git");
   if (!binary) throw new GitError("Could not find git. Install git and make sure it is on PATH.");
@@ -92,10 +93,21 @@ export async function git(
   }, timeoutMs);
   const onAbort = () => stop(0);
   signal?.addEventListener("abort", onAbort, { once: true });
+  async function stderrText(): Promise<string> {
+    if (!onProgress) return new Response(proc.stderr).text();
+    const decoder = new TextDecoder();
+    let tail = "";
+    for await (const chunk of proc.stderr) {
+      const text = decoder.decode(chunk, { stream: true });
+      tail = (tail + text).slice(-16_000);
+      onProgress(text);
+    }
+    return tail;
+  }
   try {
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
+      stderrText(),
       proc.exited,
     ]);
     if (signal?.aborted) throw new GitError(`git ${args[0]} was stopped.`);
@@ -134,6 +146,11 @@ export async function repoOf(path: string): Promise<{ root: string; prefix: stri
   return root ? { root: resolve(root), prefix } : null;
 }
 
+/** Linked worktrees share this directory even though their working roots differ. */
+export async function commonGitDirectory(folder: string): Promise<string> {
+  return realPath(resolve(folder, (await gitOk(folder, ["rev-parse", "--git-common-dir"])).trim()));
+}
+
 /** The commit `ref` names, or null when it names none. */
 export async function resolveCommit(repo: string, ref: string): Promise<string | null> {
   if (ref.startsWith("-")) return null;
@@ -148,16 +165,45 @@ export interface WorktreeInfo {
 }
 
 export async function listWorktrees(repo: string): Promise<WorktreeInfo[]> {
-  const out = await gitOk(repo, ["worktree", "list", "--porcelain"]);
+  const out = await gitOk(repo, ["worktree", "list", "--porcelain", "-z"]);
   const worktrees: WorktreeInfo[] = [];
-  for (const block of out.split("\n\n")) {
-    const lines = block.split("\n");
+  for (const block of out.split("\0\0")) {
+    const lines = block.split("\0");
     const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
     if (!path) continue;
     const ref = lines.find((l) => l.startsWith("branch "))?.slice("branch ".length) ?? null;
     worktrees.push({ path, branch: ref?.replace(/^refs\/heads\//, "") ?? null });
   }
   return worktrees;
+}
+
+/** A reused worktree can have moved to another branch since the last turn. Never check it out for the user. */
+export async function verifyTaskWorktree(
+  task: Task,
+  projectPath: string,
+  cwd: string,
+): Promise<void> {
+  if (task.isolation !== "worktree" || task.kind !== "single" || !task.worktreePath) return;
+  const path = task.worktreePath;
+  const [project, checkout] = await Promise.all([repoOf(projectPath), repoOf(cwd)]);
+  if (
+    !project ||
+    !checkout ||
+    !samePath(checkout.root, path) ||
+    !samePath(cwd, join(path, project.prefix)) ||
+    !samePath(await commonGitDirectory(project.root), await commonGitDirectory(checkout.root))
+  ) {
+    throw new GitError(
+      "This task’s working folder changed. Restore the original repository and worktree, then retry.",
+    );
+  }
+  const current = (await listWorktrees(project.root)).find((item) => samePath(item.path, path));
+  if (!current || !task.branch || current.branch !== task.branch) {
+    const actual = current ? (current.branch ?? "detached HEAD") : "unregistered worktree";
+    throw new GitError(
+      `Expected branch "${task.branch ?? "unknown"}", found "${actual}". Save your changes and restore the task branch before retrying.`,
+    );
+  }
 }
 
 async function branchExists(repo: string, branch: string): Promise<boolean> {
@@ -176,6 +222,7 @@ export async function ensureWorktree(
   path: string,
   branch: string,
   baseSha: string,
+  detached = false,
 ): Promise<boolean> {
   const registered = (await listWorktrees(repo)).find((w) => samePath(w.path, path));
   if (registered && existsSync(path)) return false;
@@ -185,6 +232,14 @@ export async function ensureWorktree(
     throw new GitError(`${path} exists but is not a worktree of ${repo}. Move it away and retry.`);
   }
   mkdirSync(dirname(path), { recursive: true });
+  if (detached) {
+    // The integration branch is advanced only by CAS; its folder never checks it out.
+    const config = ["-c", `core.hooksPath=${join(path, ".git", "no-hooks")}`];
+    if (!(await branchExists(repo, branch)))
+      await gitOk(repo, [...config, "branch", branch, baseSha]);
+    await gitOk(repo, [...config, "worktree", "add", "--detach", path, baseSha]);
+    return true;
+  }
   const args = (await branchExists(repo, branch))
     ? ["worktree", "add", path, branch]
     : ["worktree", "add", "-b", branch, path, baseSha];
@@ -197,10 +252,16 @@ export async function reattachWorktree(
   repo: string,
   path: string,
   branch: string,
+  detachedHead?: string,
 ): Promise<boolean> {
   if (!(await branchExists(repo, branch))) {
     throw new GitError(
       "The task's branch is gone. Recover that branch before restoring the task; its conversation is still available.",
+    );
+  }
+  if (detachedHead && (await resolveCommit(repo, `refs/heads/${branch}`)) !== detachedHead) {
+    throw new GitError(
+      "The integration branch changed. Recover its verified commit before restoring the assembly.",
     );
   }
   const worktrees = await listWorktrees(repo);
@@ -211,13 +272,12 @@ export async function reattachWorktree(
     const unowned =
       "The saved folder is no longer this task's worktree. Restore its original folder and branch, then try again.";
     if (!existsSync(join(path, ".git"))) throw new GitError(occupied);
-    if (!registered || registered.branch !== branch) throw new GitError(unowned);
-    const commonDir = async (folder: string) =>
-      resolve(folder, (await gitOk(folder, ["rev-parse", "--git-common-dir"])).trim());
-    const repositoryDir = await commonDir(repo);
+    if (!registered || registered.branch !== (detachedHead ? null : branch))
+      throw new GitError(unowned);
+    const repositoryDir = await commonGitDirectory(repo);
     let savedCommonDir: string;
     try {
-      savedCommonDir = await commonDir(path);
+      savedCommonDir = await commonGitDirectory(path);
     } catch (error) {
       throw new GitError(occupied, { cause: error });
     }
@@ -231,11 +291,13 @@ export async function reattachWorktree(
       const gitDir = (await gitOk(path, ["rev-parse", "--absolute-git-dir"])).trim();
       if (!samePath(dirname(gitDir), join(repositoryDir, "worktrees"))) throw new GitError(unowned);
       const backReference = resolve(gitDir, (await Bun.file(join(gitDir, "gitdir")).text()).trim());
-      const head = (await gitOk(path, ["symbolic-ref", "--quiet", "HEAD"])).trim();
+      const head = detachedHead
+        ? await headOf(path)
+        : (await gitOk(path, ["symbolic-ref", "--quiet", "HEAD"])).trim();
       if (
         basename(backReference) !== ".git" ||
         !samePath(dirname(backReference), path) ||
-        head !== `refs/heads/${branch}`
+        head !== (detachedHead ?? `refs/heads/${branch}`)
       )
         throw new GitError(unowned);
     } catch (error) {
@@ -251,7 +313,7 @@ export async function reattachWorktree(
   if (registered) await gitOk(repo, ["worktree", "remove", registered.path]);
   mkdirSync(dirname(path), { recursive: true });
   // No -b: a branch deleted during validation must fail rather than start from the old base.
-  await gitOk(repo, ["worktree", "add", path, branch]);
+  await gitOk(repo, ["worktree", "add", ...(detachedHead ? ["--detach"] : []), path, branch]);
   return true;
 }
 
@@ -294,16 +356,16 @@ export async function defaultBranches(repo: string): Promise<Set<string>> {
 
 /**
  * Commits reachable from `tips` that no local branch, remote-tracking branch or tag holds,
- * newest first. `dropping` is a branch about to be deleted, so it does not count as holding.
+ * newest first. `dropping` are branches about to be deleted, so they do not count as holding.
  */
 export async function commitsOnlyIn(
   repo: string,
   tips: string[],
-  dropping: string | null,
+  dropping: readonly string[],
 ): Promise<CommitSummary[]> {
   if (tips.length === 0) return [];
   // For --branches the pattern is the name without refs/heads/ (git rev-parse --help).
-  const exclude = dropping ? [`--exclude=${dropping}`] : [];
+  const exclude = dropping.map((branch) => `--exclude=${branch}`);
   const out = await gitOk(repo, [
     "log",
     "--no-decorate",
@@ -349,6 +411,16 @@ export async function uncommittedFiles(worktree: string): Promise<string[]> {
 export async function headOf(worktree: string): Promise<string | null> {
   const result = await git(worktree, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   return result.exitCode === 0 ? result.stdout.trim() : null;
+}
+
+/** A part's diff starts at its actual shared history with the current verified tip. */
+export async function mergeBase(
+  repo: string,
+  a: string,
+  b: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  return (await gitOk(repo, ["merge-base", a, b], {}, signal)).trim();
 }
 
 /** Why deleting its task leaves `branch` alone, or null when the branch goes with the task. */
@@ -492,12 +564,15 @@ export async function changedNames(
  * conflict in the making). Empty when the task has no worktree to compare. Writes nothing.
  */
 export async function taskChangedPaths(
-  task: Pick<Task, "isolation" | "baseSha" | "worktreePath">,
+  task: Pick<Task, "isolation" | "baseSha" | "worktreePath"> & { verifiedTip?: string | null },
   signal?: AbortSignal,
 ): Promise<string[]> {
   if (task.isolation === "none" || task.baseSha === null || task.worktreePath === null) return [];
   if (!existsSync(task.worktreePath)) return [];
-  return changedNames(task.worktreePath, task.baseSha, signal);
+  const base = task.verifiedTip
+    ? await mergeBase(task.worktreePath, "HEAD", task.verifiedTip, signal)
+    : task.baseSha;
+  return changedNames(task.worktreePath, base, signal);
 }
 
 /** Joins `--name-status -z` and `--numstat -z` output (same diff) into one list. */

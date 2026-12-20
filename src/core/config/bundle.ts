@@ -25,11 +25,17 @@ import {
   nameInput,
   visibleAs,
 } from "@shared/contracts";
-import { engineKind, KNOWN_ENGINE_KINDS } from "@shared/engine-kind";
+import { engineKind, KNOWN_ENGINE_KINDS, supportsWorkspaceEdits } from "@shared/engine-kind";
 import { blockAgentIds, graphProblems, mapAgentIds } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
+import {
+  convertLegacyBundle,
+  LEGACY_BUNDLE_FORMAT,
+  legacyBundleSchema,
+} from "@shared/legacy-bundle";
 import * as L from "@shared/limits";
 import { nameIdentity, unusedName } from "@shared/names";
+import { expandSubflows } from "@shared/subflows";
 import { z } from "zod";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
@@ -72,7 +78,24 @@ export function exportDocument(deps: BundleDeps, selection?: ExportSelection): E
   const allFlows = deps.flows.list();
   const selectedAgents = new Set(selection?.agentIds ?? allAgents.map((agent) => agent.id));
   const selectedFlows = new Set(selection?.flowIds ?? allFlows.map((flow) => flow.id));
-  const flows = allFlows.filter((flow) => selectedFlows.has(flow.id));
+  const flows = allFlows
+    .filter((flow) => selectedFlows.has(flow.id))
+    .map((flow) => {
+      if (!flow.graph.blocks.some((block) => block.type === "subflow")) return flow;
+      try {
+        const graph = expandSubflows(
+          flow.id,
+          flow.graph,
+          (id) => allFlows.find((entry) => entry.id === id)?.graph,
+        );
+        return { ...flow, graph };
+      } catch (error) {
+        throw new HttpError(
+          400,
+          `Cannot export "${flow.name}". ${error instanceof Error ? error.message : "Check the nested flows."}`,
+        );
+      }
+    });
   if (flows.length !== selectedFlows.size)
     throw new HttpError(409, "A selected flow was deleted. Reload the list.");
   for (const flow of flows) for (const id of agentRefs(flow.graph)) selectedAgents.add(id);
@@ -191,6 +214,8 @@ const SKIPS_PROMPTS =
   /bypass|yolo|full[-_ ]?access|danger|skip[-_ ]?permission|dont[-_]?ask|--force/i;
 function actsWithoutAsking(name: string, agent: ImportedAgent): string[] {
   const warnings: string[] = [];
+  if (agent.autonomy === "workspace")
+    warnings.push(`"${name}" edits workspace files and runs commands without asking.`);
   if (agent.autonomy === "free")
     warnings.push(`"${name}" works freely: it runs commands and changes files without asking.`);
   if (agent.engineMode && SKIPS_PROMPTS.test(agent.engineMode))
@@ -211,6 +236,13 @@ function prepare(
   mapping: Record<string, string>,
 ): Prepared {
   checkSize(raw);
+  const plan: ImportPlan = { engines: [], agents: [], flows: [], problems: [], warnings: [] };
+  if (raw && typeof raw === "object" && "format" in raw && raw.format === LEGACY_BUNDLE_FORMAT) {
+    const legacy = legacyBundleSchema.safeParse(raw);
+    if (!legacy.success)
+      throw new HttpError(400, `Choose a valid v1 or v2 bundle. ${firstIssue(legacy.error)}`);
+    raw = convertLegacyBundle(legacy.data, plan);
+  }
   const envelope = envelopeSchema.safeParse(raw);
   if (!envelope.success)
     throw new HttpError(400, `This is not a Vataha export: ${firstIssue(envelope.error)}`);
@@ -219,7 +251,6 @@ function prepare(
       400,
       "This file comes from a newer version of Vataha. Update Vataha to import it.",
     );
-  const plan: ImportPlan = { engines: [], agents: [], flows: [], problems: [], warnings: [] };
   const prepared: Prepared = {
     plan,
     fingerprint: "",
@@ -303,6 +334,12 @@ function prepare(
       continue;
     }
     const { engine, reset } = resolveEngine(source.engineId);
+    if (source.autonomy === "workspace" && !supportsWorkspaceEdits(engine)) {
+      plan.problems.push(
+        `${label} ("${source.name}") was left out. Edit workspace requires the Codex command line.`,
+      );
+      continue;
+    }
     const agent = {
       ...source,
       engineId: engine?.id ?? source.engineId,
@@ -345,7 +382,9 @@ function prepare(
       continue;
     }
     const { name, graph } = parsed.data;
-    const problem = graphProblems(graph)[0];
+    const problem = graph.blocks.some((block) => block.type === "subflow")
+      ? "Subflow references cannot be imported. Import the flows separately and reconnect them in the editor."
+      : graphProblems(graph)[0];
     if (problem) {
       plan.problems.push(`${label} ("${name}") was left out: ${problem}`);
       continue;
@@ -383,6 +422,8 @@ function prepare(
       ? [
           {
             id: engine.id,
+            revision: engine.revision,
+            enabled: engine.enabled !== false,
             driver: engine.driver,
             launch: engine.launch,
             exec: engine.exec,

@@ -1,0 +1,7 @@
+ALTER TABLE tasks ADD COLUMN issue_url TEXT;
+ALTER TABLE tasks ADD COLUMN task_type TEXT NOT NULL DEFAULT 'task';
+CREATE TABLE issue_imports (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  data TEXT NOT NULL
+);

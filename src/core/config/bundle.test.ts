@@ -270,6 +270,394 @@ describe("the import preview (review items 6 and 11)", () => {
     flows,
   });
 
+  const externalAgent = {
+    key: "builder",
+    name: "Imported builder",
+    harness: { id: "fake", kind: "fake", label: "Fake" },
+    model: "fake-small",
+    mode: "bypassPermissions",
+    effort: "high",
+    fast: true,
+    maxMode: false,
+    instructions: "Run checks.",
+    skills: [],
+    autonomy: "free",
+    args: ["--unexpected"],
+    env: { SECRET: "sensitive" },
+  };
+  const step = {
+    id: "do",
+    name: "Implement",
+    position: { x: 0, y: 0 },
+    instructions: "Build it.",
+    agent: "builder",
+    subagents: { agents: [], cap: null },
+    transition: "choose",
+    join: "any",
+  };
+
+  for (const version of [1, 2]) {
+    test(`portable v${version} converts via preview, keeps dependencies and requires consent`, async () => {
+      const document = {
+        format: "agetor-bundle",
+        version,
+        agents: [externalAgent],
+        pipelines: [
+          {
+            name: `External flow ${version}`,
+            description: "",
+            maxSteps: 12,
+            graph: {
+              steps: [
+                step,
+                {
+                  ...step,
+                  id: "review",
+                  name: "Confirm",
+                  kind: "approval",
+                  agent: null,
+                  instructions: "",
+                  approval: { prompt: "Looks good?" },
+                },
+              ],
+              startStepId: null,
+              edges: [{ id: "path", from: "do", to: "review", label: "" }],
+              ...(version === 2 ? { limits: { maxParallel: 2, oneWriter: true } } : {}),
+            },
+          },
+        ],
+      };
+      const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+      expect(preview.plan.problems).toEqual([]);
+      expect(preview.plan.agents[0]).toMatchObject({
+        autonomy: "ask",
+        engineMode: null,
+        args: [],
+        instructions: "Run checks.",
+      });
+      expect(JSON.stringify(preview)).not.toContain("sensitive");
+      expect(preview.plan.warnings.join(" ")).toContain("Ask first");
+      expect(preview.plan.flows[0]?.graph.startBlockId).toBe("do");
+      await api.refused("POST", "/api/import", { document, fingerprint: "1".repeat(64) }, 409);
+      const result = await api.post<ImportResult>(
+        "/api/import",
+        { document, fingerprint: preview.fingerprint },
+        201,
+      );
+      const saved = listFlows(core.db).find((flow) => flow.id === result.flowIds[0]);
+      expect(saved?.graph.blocks[0]).toMatchObject({
+        type: "agent",
+        agentId: result.agentIds.builder,
+      });
+      expect(saved?.graph.blocks[1]).toMatchObject({ type: "gate", prompt: "Looks good?" });
+    });
+  }
+
+  test("v2 human review steps keep their instructions at the gate between Agents", async () => {
+    const review = {
+      ...step,
+      type: "human",
+      id: "review",
+      name: "Review",
+      instructions: "Check the plan.",
+      agent: null,
+    };
+    const graph = {
+      steps: [step, review, { ...step, id: "last", name: "Finish" }],
+      edges: [
+        { id: "one", from: "do", to: "review", label: "" },
+        { id: "two", from: "review", to: "last", label: "" },
+      ],
+      startStepId: "do",
+    };
+    const document = {
+      format: "agetor-bundle",
+      version: 2,
+      agents: [externalAgent],
+      pipelines: [{ name: "Human review", graph, maxSteps: 10 }],
+    };
+    const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    expect(preview.plan.problems).toEqual([]);
+    const result = await api.post<ImportResult>(
+      "/api/import",
+      { document, fingerprint: preview.fingerprint },
+      201,
+    );
+    const saved = listFlows(core.db).find((flow) => flow.id === result.flowIds[0]);
+    expect(saved?.graph.blocks[1]).toMatchObject({ type: "gate", prompt: review.instructions });
+    expect(saved?.graph.edges.map(({ from, to }) => [from, to])).toEqual([
+      ["do", "review"],
+      ["review", "last"],
+    ]);
+    for (const invalid of [
+      { ...document, version: 1 },
+      {
+        ...document,
+        pipelines: [
+          { name: "Invalid start", graph: { ...graph, startStepId: "review" }, maxSteps: 10 },
+        ],
+      },
+      {
+        ...document,
+        pipelines: [
+          {
+            name: "Invalid Agent",
+            graph: { ...graph, steps: [step, { ...review, agent: "builder" }, graph.steps[2]] },
+            maxSteps: 10,
+          },
+        ],
+      },
+    ]) {
+      const refused = await api.post<ImportResult>("/api/import", {
+        document: invalid,
+        dryRun: true,
+      });
+      expect(refused.plan.problems.length).toBeGreaterThan(0);
+    }
+  });
+
+  test("portable research records become explicit run outputs, with limits shown in preview", async () => {
+    const research = {
+      ...step,
+      access: "read",
+      recordKinds: ["fact", "hypothesis", "open-question"],
+    };
+    const report = {
+      ...step,
+      id: "report",
+      name: "Report",
+      access: "read",
+      recordKinds: ["report"],
+    };
+    const graph = {
+      steps: [research, report],
+      edges: [{ id: "report-edge", from: "do", to: "report", label: "" }],
+      startStepId: "do",
+    };
+    const document = {
+      format: "agetor-bundle",
+      version: 2,
+      agents: [externalAgent],
+      pipelines: [{ name: "Portable research", graph, maxSteps: 10 }],
+    };
+    const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    expect(preview.plan.problems).toEqual([]);
+    expect(preview.plan.warnings.join(" ")).toContain("no cross-run lookup");
+    const result = await api.post<ImportResult>(
+      "/api/import",
+      { document, fingerprint: preview.fingerprint },
+      201,
+    );
+    const saved = listFlows(core.db).find((flow) => flow.id === result.flowIds[0]);
+    expect(saved?.graph.blocks[0]).toMatchObject({
+      type: "agent",
+      access: "read",
+      outputSchema: [
+        { name: "record_fact", type: "string" },
+        { name: "record_hypothesis", type: "string" },
+        { name: "record_open_question", type: "string" },
+      ],
+    });
+    expect(saved?.graph.blocks[1]).toMatchObject({
+      outputSchema: [{ name: "record_report", type: "string" }],
+    });
+    graph.steps[0] = { ...research, recordKinds: ["unknown"] };
+    const invalid = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    expect(invalid.plan.problems[0]).toContain("recordKinds");
+  });
+
+  test("portable conditions preserve required outputs and both routes", async () => {
+    const outputSchema = { properties: { ok: { type: "boolean" } }, required: ["ok"] };
+    const condition = {
+      op: "eq",
+      left: { ref: { source: "input", path: ["ok"] } },
+      right: { value: true },
+    };
+    const document = {
+      format: "agetor-bundle",
+      version: 2,
+      agents: [externalAgent],
+      pipelines: [
+        {
+          name: "Conditional",
+          maxSteps: 7,
+          graph: {
+            steps: [
+              { ...step, outputSchema },
+              {
+                ...step,
+                id: "if",
+                name: "Check",
+                agent: null,
+                instructions: "",
+                kind: "condition",
+                condition,
+              },
+              { ...step, id: "ship", name: "Ship" },
+              { ...step, id: "retry", name: "Retry" },
+            ],
+            edges: [
+              { id: "link", from: "do", to: "if", label: "" },
+              { id: "ok", from: "if", to: "ship", label: "true" },
+              { id: "fail", from: "if", to: "retry", label: "false" },
+            ],
+            startStepId: "do",
+          },
+        },
+      ],
+    };
+    const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    expect(preview.plan.problems).toEqual([]);
+    const graph = preview.plan.flows[0]?.graph;
+    expect(graph?.blocks[0]).toMatchObject({ outputSchema: [{ name: "ok", type: "boolean" }] });
+    expect(graph?.blocks[1]).toMatchObject({
+      type: "condition",
+      when: { field: "data.ok", op: "==", value: true },
+    });
+    expect(graph?.edges.map((edge) => edge.label)).toEqual(["", "yes", "no"]);
+  });
+
+  test("unsupported routing and execution limits cannot silently disappear", async () => {
+    const document = {
+      format: "agetor-bundle",
+      version: 2,
+      agents: [{ ...externalAgent, name: "Must not persist" }],
+      pipelines: [
+        {
+          name: "Unsupported",
+          maxSteps: 15,
+          graph: {
+            steps: [{ ...step, kind: "parallel" }],
+            edges: [],
+            startStepId: "do",
+            limits: { maxTokens: 1000 },
+          },
+        },
+      ],
+    };
+    const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    expect(preview.plan.problems.join(" ")).toContain("parallel");
+    expect(preview.plan.problems.join(" ")).toContain("maxTokens");
+    await api.refused("POST", "/api/import", { document, fingerprint: preview.fingerprint }, 400);
+    expect((await api.get<Agent[]>("/api/agents")).some((a) => a.name === "Must not persist")).toBe(
+      false,
+    );
+    await api.refused(
+      "POST",
+      "/api/import",
+      { document: { ...document, version: 3 }, dryRun: true },
+      400,
+    );
+  });
+
+  test("selected export flattens nested flows and carries their agents to a clean core", async () => {
+    const writer = await api.post<Agent>(
+      "/api/agents",
+      { name: "Nested writer", engineId: "fake" },
+      201,
+    );
+    const inner = await api.post<Flow>(
+      "/api/flows",
+      {
+        name: "Inner",
+        graph: {
+          blocks: [
+            {
+              id: "act",
+              type: "agent",
+              name: "Act",
+              position: { x: 0, y: 0 },
+              agentId: writer.id,
+              instructions: "Work",
+              access: "write",
+            },
+          ],
+          startBlockId: "act",
+          edges: [],
+          maxSteps: 12,
+        },
+      },
+      201,
+    );
+    const outer = await api.post<Flow>(
+      "/api/flows",
+      {
+        name: "Outer",
+        graph: {
+          blocks: [
+            {
+              id: "inner",
+              name: "Part",
+              type: "subflow",
+              position: { x: 0, y: 0 },
+              flowId: inner.id,
+            },
+            {
+              id: "check",
+              name: "Check",
+              type: "gate",
+              prompt: "Approve?",
+              position: { x: 0, y: 0 },
+            },
+          ],
+          startBlockId: "inner",
+          edges: [{ id: "outer-edge", from: "inner", to: "check" }],
+          maxSteps: 10,
+        },
+      },
+      201,
+    );
+    const document = await api.post<ExportDocument>("/api/export", {
+      agentIds: [],
+      flowIds: [outer.id],
+    });
+    expect(document.agents.map((a) => a.name)).toEqual([writer.name]);
+    const [act, check] = document.flows[0]?.graph.blocks ?? [];
+    expect(act).toMatchObject({ type: "agent", name: "Part › Act" });
+    expect(check).toMatchObject({ type: "gate", name: "Check" });
+    expect(check?.position).not.toEqual(act?.position);
+    expect(document.flows[0]?.graph.edges[0]).toMatchObject({ from: act?.id, to: check?.id });
+    const clean = await startTestCore();
+    try {
+      const saved = await apiOf(clean).post<ImportResult>("/api/import", { document }, 201);
+      expect(saved.applied).toBe(true);
+      expect(listFlows(clean.db)[0]?.graph.blocks[0]).toMatchObject({
+        agentId: Object.values(saved.agentIds)[0],
+      });
+    } finally {
+      await clean.dispose();
+    }
+  });
+
+  test("import clearly refuses subflow references without writing", async () => {
+    const document = doc(
+      [],
+      [
+        {
+          name: "Nested",
+          graph: {
+            blocks: [
+              {
+                id: "nested",
+                name: "Nested",
+                position: { x: 0, y: 0 },
+                type: "subflow",
+                flowId: "missing",
+              },
+            ],
+            edges: [],
+            startBlockId: "nested",
+            maxSteps: 20,
+          },
+        },
+      ],
+    );
+    const preview = await api.post<ImportResult>("/api/import", { document, dryRun: true });
+    expect(preview.plan.problems[0]).toContain("Subflow references cannot be imported");
+    await api.refused("POST", "/api/import", { document, fingerprint: preview.fingerprint }, 400);
+    expect(listFlows(core.db).some((flow) => flow.name === "Nested")).toBe(false);
+  });
+
   test("shows what an agent may do and warns about one that would not ask", async () => {
     const preview = await api.post<ImportResult>("/api/import", {
       document: doc([
@@ -500,6 +888,19 @@ describe("bundle consent and engine mapping", () => {
     expect((await preview(bundle, { "remote-fake": "fake" })).plan.problems.join("\n")).toContain(
       "kind codex",
     );
+  });
+
+  test("workspace imports require the Codex command line and warn before edits", async () => {
+    const bundle = document("Workspace editor");
+    const first = bundle.agents[0];
+    if (!first) throw new Error("Missing fixture agent");
+    first.autonomy = "workspace";
+    expect((await preview(bundle)).plan.problems.join("\n")).toContain("Codex command line");
+    first.engineId = "fake-two-drivers";
+    bundle.engines = [{ id: first.engineId, kind: "codex", label: "Fake two drivers" }];
+    const { plan } = await preview(bundle);
+    expect(plan.problems).toEqual([]);
+    expect(plan.warnings.join("\n")).toContain("edits workspace files");
   });
 
   test("engine driver changes invalidate an otherwise unchanged preview", async () => {

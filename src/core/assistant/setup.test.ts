@@ -191,11 +191,11 @@ describe("the setup chat", () => {
   const view = () => call<SetupView>("GET", "/api/setup");
   const say = (...lines: string[]) =>
     call<SetupView>("POST", "/api/setup/send", { text: lines.join("\n") });
-  const answer = (proposal: ProposalItem, body: unknown, status = 200) =>
+  const answer = (proposal: ProposalItem, body: Record<string, unknown>, status = 200) =>
     call<ProposalOutcome>(
       "POST",
       `/api/setup/proposals/${proposal.proposalId}/answer`,
-      body,
+      { expectedRevision: proposal.revision, ...body },
       status,
     );
 
@@ -251,7 +251,11 @@ describe("the setup chat", () => {
     const response = await core.api(`/api/setup/proposals/${shown.proposalId}/answer`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ decision: "apply", items: shown.items }),
+      body: JSON.stringify({
+        decision: "apply",
+        expectedRevision: shown.revision,
+        items: shown.items,
+      }),
     });
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({
@@ -425,7 +429,11 @@ describe("the setup chat", () => {
     const refused = await core.api(`/api/setup/proposals/${proposal.proposalId}/answer`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ decision: "apply", items: [writer, proposal.items[2]] }),
+      body: JSON.stringify({
+        decision: "apply",
+        expectedRevision: proposal.revision,
+        items: [writer, proposal.items[2]],
+      }),
     });
     expect(refused.status).toBe(400);
     expect(((await refused.json()) as { error: string }).error).toContain(
@@ -481,7 +489,7 @@ describe("the setup chat", () => {
     expect(await agentSaid((t) => t.includes("Name the agent for item 1 (t)"))).toStartWith(
       "mcp:propose_setup error ->",
     );
-    await call("PUT", "/api/settings/defaultAgentId", { value: careful.id });
+    await call("PUT", "/api/settings/defaultAgentId", { value: careful.id, expectedRevision: 0 });
     try {
       await say(plan);
       const card = await pendingProposal();
@@ -490,7 +498,7 @@ describe("the setup chat", () => {
       const outcome = await answer(card, { decision: "apply" });
       expect(getTask(core.db, outcome.proposal.results?.[0]?.id ?? "")?.agentId).toBe(careful.id);
     } finally {
-      await call("PUT", "/api/settings/defaultAgentId", { value: null });
+      await call("PUT", "/api/settings/defaultAgentId", { value: null, expectedRevision: 1 });
     }
   });
 
@@ -740,6 +748,40 @@ describe("the setup chat", () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  test("stale and missing proposal revisions cannot apply edited fields", async () => {
+    await say(
+      propose({
+        summary: "Revision test",
+        items: [{ op: "create_room", ref: "room", name: "Original", tasks: [] }],
+      }),
+    );
+    const proposal = await pendingProposal();
+    const before = await snapshot();
+    const missing = await core.api(`/api/setup/proposals/${proposal.proposalId}/answer`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ decision: "apply" }),
+    });
+    expect(missing.status).toBe(400);
+    await answer(
+      proposal,
+      {
+        decision: "apply",
+        expectedRevision: proposal.revision + 1,
+        items: [{ ...proposal.items[0], name: "Edited" }],
+      },
+      409,
+    );
+    expect(await snapshot()).toEqual(before);
+    expect((await pendingProposal()).revision).toBe(proposal.revision);
+    const result = await answer(proposal, {
+      decision: "apply",
+      items: [{ ...proposal.items[0], name: "Edited" }],
+    });
+    expect(result.proposal.revision).toBeGreaterThan(proposal.revision);
+    expect(result.proposal.items[0]).toMatchObject({ name: "Edited" });
+  });
+
   test("a plan is applied at most once", async () => {
     await say(
       propose({
@@ -752,7 +794,7 @@ describe("the setup chat", () => {
     const again = await core.api(`/api/setup/proposals/${proposal.proposalId}/answer`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ decision: "apply" }),
+      body: JSON.stringify({ decision: "apply", expectedRevision: proposal.revision }),
     });
     expect(again.status).toBe(409);
     expect(await again.text()).toContain("applied already");
@@ -1344,6 +1386,7 @@ describe("without flows or engines", () => {
     holdFlows();
     const applying = firstCall("POST", `/api/setup/proposals/${proposal.proposalId}/answer`, {
       decision: "apply",
+      expectedRevision: proposal.revision,
     }).catch(() => undefined);
     const written = await eventually(() => {
       const row = first.db
@@ -1372,7 +1415,7 @@ describe("without flows or engines", () => {
       const again = await second.api(`/api/setup/proposals/${proposal.proposalId}/answer`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ decision: "apply" }),
+        body: JSON.stringify({ decision: "apply", expectedRevision: proposal.revision }),
       });
       expect(again.status).toBe(409);
       expect(await again.text()).toContain(
@@ -1417,9 +1460,10 @@ describe("without flows or engines", () => {
       const call = clientOf(core);
       await call("POST", "/api/setup/send", { text: "echo-session" });
       const echoed = await eventually(async () => {
-        const found = (await call<SetupView>("GET", "/api/setup")).items.find(
-          (i) => i.kind === "agent_message" && i.text.startsWith("{"),
-        );
+        const view = await call<SetupView>("GET", "/api/setup");
+        // echo-session streams JSON in chunks; only a completed turn owns a full record.
+        if (view.turn?.status !== "completed") return undefined;
+        const found = view.items.find((i) => i.kind === "agent_message" && i.text.startsWith("{"));
         return found?.kind === "agent_message" ? found.text : undefined;
       });
       expect((JSON.parse(echoed) as { toolsOff: boolean }).toolsOff).toBe(true);
@@ -1500,9 +1544,12 @@ describe("without flows or engines", () => {
               ...fake.definition,
               id: "leaky",
               label: "Leaky",
-              launch: { ...fake.definition.launch, env: { MY_ENGINE_KEY: "sk-live-SECRET-42" } },
+              launch: {
+                command: process.execPath,
+                args: [script],
+                env: { MY_ENGINE_KEY: "sk-live-SECRET-42" },
+              },
             },
-            versionArgs: [script],
           },
         ],
       },
@@ -1517,8 +1564,14 @@ describe("without flows or engines", () => {
         );
         return found?.kind === "agent_message" ? found.text : undefined;
       });
+      const leaky = (await call<Engine[]>("GET", "/api/engines")).find(
+        (engine) => engine.id === "leaky",
+      );
+      expect(leaky?.status?.installed).toBe(false);
+      expect(leaky?.status?.problem).toContain("exited with code 3");
+      expect(leaky?.status?.problem).toContain("SECRET");
       expect(listed.split("\n").find((l) => l.includes('"id":"leaky"'))).toContain(
-        '"state":"failed to start"',
+        '"state":"not installed"',
       );
       expect(listed).not.toContain("SECRET");
     } finally {
@@ -1597,7 +1650,7 @@ describe("without flows or engines", () => {
     const outcome = await call<ProposalOutcome>(
       "POST",
       `/api/setup/proposals/${proposal.proposalId}/answer`,
-      { decision: "apply" },
+      { decision: "apply", expectedRevision: proposal.revision },
     );
     expect(outcome.proposal.status).toBe("applied");
     const flows = await call<Flow[]>("GET", "/api/flows");
@@ -1665,7 +1718,7 @@ describe("without flows or engines", () => {
     const outcome = await call<ProposalOutcome>(
       "POST",
       `/api/setup/proposals/${proposal.proposalId}/answer`,
-      { decision: "apply" },
+      { decision: "apply", expectedRevision: proposal.revision },
     );
     expect(outcome.proposal.status).toBe("applied");
     const rival = outcome.proposal.results?.[0]?.id;

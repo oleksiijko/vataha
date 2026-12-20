@@ -9,7 +9,7 @@ import { describeFailure } from "@/lib/failure";
 import { useKeepFocus } from "@/lib/keep-focus";
 import { Button } from "@/ui/button";
 import { Hint } from "@/ui/help";
-import { PageHeader } from "@/ui/layout";
+import { PageHeader, Truncated } from "@/ui/layout";
 import { Segmented } from "@/ui/segmented";
 import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState, ListSkeleton } from "@/ui/states";
@@ -72,7 +72,9 @@ export function AdvisorPage() {
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="min-w-0 truncate text-ui text-muted-foreground">{project.name}</p>
+                <Truncated className="min-w-0 text-ui text-muted-foreground">
+                  {project.name}
+                </Truncated>
                 <Segmented
                   label="Period"
                   options={[

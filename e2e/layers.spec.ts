@@ -16,7 +16,7 @@ test.describe("layers", () => {
 
     const hint = dialog.getByRole("button", { name: "About shortcuts" });
     await hint.click();
-    const popover = page.getByText("Shortcuts work anywhere", { exact: false });
+    const popover = page.getByText("Single-key shortcuts pause", { exact: false });
     await expect(popover).toBeVisible();
 
     await page.keyboard.press("Escape");
@@ -51,4 +51,34 @@ test.describe("layers", () => {
     await expect(page).toHaveURL("/board");
     await expect(dialog).toBeVisible();
   });
+});
+
+test("closing a dialog preserves focus moved to a task after its removal", async ({ page }) => {
+  await openApp(page, "/board");
+  await page.getByRole("button", { name: /^Project:/ }).click();
+  await page.getByRole("menuitem", { name: "Add project" }).click();
+  const dialog = page.getByTestId("add-project-dialog");
+  const card = page.getByTestId("task-card").filter({ hasText: "Write onboarding copy" });
+  await expect(dialog).toBeVisible();
+  // Move focus at DOM removal, before Radix's deferred close callback. This makes
+  // the user selecting another control during close deterministic in every browser.
+  await page.evaluate(() => {
+    const closing = document.querySelector('[data-testid="add-project-dialog"]');
+    const next = [...document.querySelectorAll<HTMLElement>('[data-testid="task-card"]')].find(
+      (element) => element.textContent?.includes("Write onboarding copy"),
+    );
+    if (!closing || !next) throw new Error("Missing dialog or task fixture");
+    const observer = new MutationObserver(() => {
+      if (closing.isConnected) return;
+      observer.disconnect();
+      next.focus();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  await expect(card).toBeFocused();
+  await page.keyboard.press("Delete");
+  await expect(page.getByTestId("delete-task-dialog")).toBeVisible();
 });

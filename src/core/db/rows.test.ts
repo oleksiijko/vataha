@@ -108,6 +108,9 @@ const room: Room = {
 };
 
 const task: Task = {
+  autoResume: null,
+  issueUrl: null,
+  taskType: "task",
   id: newId(),
   kind: "single",
   parentTaskId: null,
@@ -208,6 +211,7 @@ const items: Item[] = [
   {
     ...base(4),
     kind: "proposal",
+    revision: 0,
     proposalId: newId(),
     summary: "One project",
     items: [{ op: "add_project", ref: "shop", path: "/work/shop" }],
@@ -320,7 +324,13 @@ describe("rows round-trip", () => {
   test("rooms and tasks", () => {
     insertRow(db, "rooms", roomToRow(room));
     insertRow(db, "tasks", taskToRow(task));
-    expect(getTask(db, task.id)).toEqual({ ...task, launch: null, refreshLaunch: false });
+    expect(getTask(db, task.id)).toEqual({
+      ...task,
+      launch: null,
+      refreshLaunch: false,
+      existingBranch: null,
+      issueNumber: null,
+    });
   });
 
   test("sessions and their MCP key", () => {

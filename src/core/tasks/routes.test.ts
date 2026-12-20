@@ -3,6 +3,7 @@ import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Agent, newProjectSchema, type Project, type Task } from "@shared/contracts";
 import { newId } from "@shared/ids";
+import { getTask } from "../db/rows";
 import { makeTempDir, startTestCore, type TestCore } from "../testing";
 import { makeRepo } from "../workspaces/test-repo";
 import { createFakeSessions, type FakeSessions } from "./fake-sessions";
@@ -192,7 +193,7 @@ describe("agents and settings", () => {
   });
 
   test("only allow-listed settings, with valid values", async () => {
-    expect((await call("GET", "/api/settings")).body).toEqual({});
+    expect((await call("GET", "/api/settings")).body).toEqual({ revision: 0 });
     expect((await call("PUT", "/api/settings/theme", { value: "dark" })).status).toBe(404);
     expect((await call("PUT", "/api/settings/defaultAgentId", { value: 3 })).status).toBe(400);
     expect((await call("PUT", "/api/settings/defaultAgentId", { value: newId() })).status).toBe(
@@ -201,10 +202,17 @@ describe("agents and settings", () => {
     expect((await call("PUT", "/api/settings/defaultAgentId", {})).status).toBe(400);
     const agents = (await call<Agent[]>("GET", "/api/agents")).body;
     const id = agents[0]?.id;
-    expect((await call("PUT", "/api/settings/defaultAgentId", { value: id })).body).toEqual({
+    expect(
+      (await call("PUT", "/api/settings/defaultAgentId", { value: id, expectedRevision: 0 })).body,
+    ).toEqual({
+      revision: 1,
       defaultAgentId: id,
     });
-    expect((await call("PUT", "/api/settings/defaultAgentId", { value: null })).body).toEqual({
+    expect(
+      (await call("PUT", "/api/settings/defaultAgentId", { value: null, expectedRevision: 1 }))
+        .body,
+    ).toEqual({
+      revision: 2,
       defaultAgentId: null,
     });
   });
@@ -251,9 +259,24 @@ describe("tasks", () => {
     }
     expect(session).not.toBe("");
 
-    expect((await call<Task>("POST", `/api/tasks/${id}/send`, { text: "and docs" })).status).toBe(
-      200,
-    );
+    const sendRevision = getTask(core.db, id)?.revision;
+    expect((await call("POST", `/api/tasks/${id}/send`, { text: "no revision" })).status).toBe(400);
+    expect(
+      (
+        await call<Task>("POST", `/api/tasks/${id}/send`, {
+          text: "and docs",
+          expectedRevision: sendRevision,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call("POST", `/api/tasks/${id}/send`, {
+          text: "duplicate",
+          expectedRevision: sendRevision,
+        })
+      ).status,
+    ).toBe(409);
     const page = await call<{ items: unknown[]; hasMore: boolean }>(
       "GET",
       `/api/tasks/${id}/items`,
@@ -266,10 +289,35 @@ describe("tasks", () => {
     expect((await call<Task>("POST", `/api/tasks/${id}/stop`)).body.status).toBe("review");
     expect(sessions.running(session)).toBeNull();
     expect((await call<Task>("GET", "/api/tasks")).body).toBeArray();
-    expect((await call<Task>("POST", `/api/tasks/${id}/done`)).body.status).toBe("done");
+    expect(
+      (
+        await call<Task>("POST", `/api/tasks/${id}/done`, {
+          expectedRevision: getTask(core.db, id)?.revision,
+        })
+      ).body.status,
+    ).toBe("done");
     expect((await call<Task>("POST", `/api/tasks/${id}/archive`)).body.archivedAt).not.toBeNull();
     expect((await call("DELETE", `/api/tasks/${id}`)).status).toBe(204);
     expect((await call("GET", `/api/tasks/${id}/items`)).status).toBe(404);
+  });
+
+  test("continue refuses a stale displayed revision before resuming", async () => {
+    const { body: task } = await call<Task>("POST", "/api/tasks", {
+      projectId: project.id,
+      agentId: agent.id,
+      prompt: "Resume revision",
+      isolation: "none",
+    });
+    const response = await core.api(`/api/tasks/${task.id}/continue`, {
+      method: "POST",
+      headers: { "If-Match": String(task.revision + 1) },
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: "This changed since you opened it. Reload to see the latest.",
+    });
+    expect(getTask(core.db, task.id)?.status).toBe("todo");
+    expect((await call("DELETE", `/api/tasks/${task.id}`)).status).toBe(204);
   });
 
   test("validation and state errors", async () => {
@@ -317,10 +365,49 @@ describe("tasks", () => {
     });
     expect(hidden.status).toBe(400);
     expect(hidden.body.error).toContain("Remove the invisible character U+202E");
-    expect((await call("POST", `/api/tasks/${task.id}/send`, { text: "hi" })).status).toBe(409);
+    expect(
+      (
+        await call("POST", `/api/tasks/${task.id}/send`, {
+          text: "hi",
+          expectedRevision: task.revision,
+        })
+      ).status,
+    ).toBe(409);
     expect((await call("POST", `/api/tasks/${task.id}/stop`)).status).toBe(409);
     expect((await call("POST", `/api/tasks/${task.id}/continue`)).status).toBe(409);
     expect((await call("GET", `/api/tasks/${task.id}/items?limit=0`)).status).toBe(400);
     expect((await call("DELETE", `/api/projects/${project.id}`)).status).toBe(409);
   });
+});
+
+test("provider recovery settings reject stale or missing revisions without overwriting", async () => {
+  const { body: current } = await call<{ revision: number }>("GET", "/api/settings");
+  const value = { enabled: false, delaySeconds: 45, revision: 0 };
+  expect((await call("PUT", "/api/settings/providerResume", { value })).status).toBe(400);
+  expect(
+    (
+      await call("PUT", "/api/settings/providerResume", {
+        value,
+        expectedRevision: current.revision,
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await call("PUT", "/api/settings/providerResume", {
+        value: { ...value, enabled: true },
+        expectedRevision: current.revision,
+      })
+    ).status,
+  ).toBe(409);
+  const settings = await call<{ providerResume: typeof value }>("GET", "/api/settings");
+  expect(settings.body.providerResume).toEqual({ ...value, revision: current.revision + 1 });
+  expect(
+    (
+      await call("PUT", "/api/settings/providerResume", {
+        value: { ...value, delaySeconds: 0 },
+        expectedRevision: current.revision + 1,
+      })
+    ).status,
+  ).toBe(400);
 });

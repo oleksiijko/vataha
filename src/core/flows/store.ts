@@ -6,6 +6,7 @@ import { graphProblems } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import { NAME_MAX } from "@shared/limits";
 import { nameIdentity } from "@shared/names";
+import { expandSubflows } from "@shared/subflows";
 import type { Bus } from "../bus";
 import { type Db, transaction } from "../db/db";
 import { requireRevision } from "../db/revision";
@@ -60,6 +61,13 @@ export function createFlowStore(deps: { db: Db; bus: Bus }): FlowStore {
       )
     )
       throw new HttpError(409, `A flow named "${flow.name}" already exists.`);
+    try {
+      expandSubflows(flow.id, flow.graph, (id) =>
+        id === flow.id ? flow.graph : getFlow(db, id)?.graph,
+      );
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : String(error));
+    }
     const row = flowToRow(flow);
     try {
       if (insert) insertRow(db, "flows", row);

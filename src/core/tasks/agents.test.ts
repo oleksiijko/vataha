@@ -3,7 +3,28 @@ import type { Agent } from "@shared/contracts";
 import { REVISION_CONFLICT } from "@shared/revision";
 import { apiOf } from "../config/test-api";
 import { getAgent } from "../db/rows";
+import { fakeEngine, fakeExecEngine } from "../engines/registry";
 import { startTestCore } from "../testing";
+
+test("Edit workspace is restricted to Codex CLI on create and update", async () => {
+  const core = await startTestCore({}, { engines: [fakeEngine(), fakeExecEngine("codex")] });
+  const api = apiOf(core);
+  try {
+    const fields = { name: "Builder", autonomy: "workspace" };
+    expect(
+      await api.refused("POST", "/api/agents", { ...fields, engineId: "fake" }, 400),
+    ).toContain("Codex");
+    const agent = await api.post<Agent>("/api/agents", { ...fields, engineId: "fake-codex" }, 201);
+    expect(agent.autonomy).toBe("workspace");
+    const path = `/api/agents/${agent.id}`;
+    expect(await api.refused("PATCH", path, { engineId: "fake" }, 400)).toContain("Codex");
+    expect((await api.patch<Agent>(path, { engineId: "fake", autonomy: "ask" })).autonomy).toBe(
+      "ask",
+    );
+  } finally {
+    await core.dispose();
+  }
+});
 
 test("agent revisions bind every write, including same-time edits and deletion", async () => {
   const core = await startTestCore();

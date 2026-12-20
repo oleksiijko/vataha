@@ -151,6 +151,133 @@ test("create from a template, edit, save, reload, and inspect runs", async ({ pa
   expect(failures).toEqual([]);
 });
 
+test("What if keeps the original decision, compares the new one and separates task drafts", async ({
+  page,
+  request,
+}) => {
+  const failures = errors(page);
+  const decision = "Reserve the completed state for finished tasks.";
+  const acceptanceTest = "Verify 199 of 200 using @report.ts and ```markers```.";
+  const { flow, run } = await saveAndRun(request, {
+    startBlockId: "review",
+    maxSteps: 2,
+    edges: [],
+    blocks: [
+      {
+        id: "review",
+        name: "Release decision",
+        type: "agent",
+        access: "read",
+        position: { x: 0, y: 0 },
+        agentId: agent.id,
+        instructions: `mcp:finish ${JSON.stringify({ summary: "Reviewed", data: { decision, acceptanceTest } })}`,
+      },
+    ],
+  });
+  await runState(request, run.id, "completed");
+  await openApp(page, `/flows/${flow.id}?tab=runs`, { sample: false });
+  const challenge = page.getByRole("button", { name: "What if…" });
+  await challenge.click();
+  const dialog = page.getByRole("dialog", { name: "What if…" });
+  const submit = dialog.getByRole("button", { name: "Run", exact: true });
+  await expect(submit).toBeDisabled();
+  await expect(dialog.getByLabel("Project", { exact: true })).toBeDisabled();
+  await expect(dialog.getByLabel("Project", { exact: true })).toHaveValue(project.id);
+  await expect(dialog).toContainText("Prepare the release");
+  await expect(dialog).not.toContainText(decision);
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: /Prepare the release/ }).click();
+  await challenge.click();
+  const change = "A legacy client still expects an integer.";
+  await dialog.getByLabel("What changes?").fill(change);
+  await shoot(page, "what-if");
+  await submit.click();
+  const comparison = page.getByRole("heading", { name: "Compare decisions" });
+  await expect(comparison).toBeVisible();
+  const url = page.url();
+  expect(url).not.toContain(run.id);
+  const variationRun = await runState(
+    request,
+    new URL(url).pathname.split("/").pop() ?? "",
+    "completed",
+  );
+  const api = core(request);
+  const firstCard = await api.getTask(run.taskId);
+  const nextCard = await api.getTask(variationRun.taskId);
+  expect(firstCard.roomId).not.toBe(nextCard.roomId);
+  const original = page.getByRole("article", { name: "Original" });
+  const variation = page.getByRole("article", { name: "What if" });
+  const firstRoom = original.getByRole("link", { name: "Room" });
+  const nextRoom = variation.getByRole("link", { name: "Room" });
+  await expect(firstRoom).toHaveAttribute("href", `/rooms/${firstCard.roomId}`);
+  await expect(nextRoom).toHaveAttribute("href", `/rooms/${nextCard.roomId}`);
+  const sourceUrl = `**/api/flow-runs/${run.id}`;
+  await page.route(sourceUrl, (route) =>
+    route.fulfill({ status: 503, json: { error: "Run temporarily unavailable." } }),
+  );
+  await page.reload();
+  await expect(page.getByText(change, { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await expect(page.getByRole("alert")).toContainText("Showing its saved decision");
+  await expect(firstRoom).toHaveCount(0);
+  await expect(nextRoom).toHaveAttribute("href", `/rooms/${nextCard.roomId}`);
+  await expect(original).toContainText(decision);
+  await expect(challenge).toHaveCount(0);
+  await page.unroute(sourceUrl);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(original.getByRole("link", { name: "View run" })).toBeVisible();
+  await expect(firstRoom).toHaveAttribute("href", `/rooms/${firstCard.roomId}`);
+  await expect(nextRoom).toHaveAttribute("href", `/rooms/${nextCard.roomId}`);
+  await expect(original).toContainText(decision);
+  await expect(variation).toContainText(acceptanceTest);
+  await expect(variation.getByRole("link", { name: "Room" })).toBeVisible();
+  await challenge.click();
+  await expect(dialog).toContainText("Prepare the release");
+  await expect(dialog.getByLabel("What changes?")).toHaveValue("");
+  await page.keyboard.press("Escape");
+  await shoot(page, "decision-comparison");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await variation.getByRole("button", { name: "Draft task" }).click();
+  const prompt = page.getByLabel("What should the agent do?");
+  await expect(prompt).toHaveValue(/\x60{4}text[\s\S]*＠report.ts/);
+  await expect(prompt).toHaveValue(/A legacy client/);
+  await expect(page.getByRole("switch", { name: "Start now" })).not.toBeChecked();
+  await prompt.fill("Edited variation draft");
+  await page.keyboard.press("Escape");
+  await original.getByRole("button", { name: "Draft task" }).click();
+  await expect(prompt).toHaveValue(/Reserve the completed state/);
+  await expect(prompt).not.toHaveValue(/A legacy client/);
+  await page.keyboard.press("Escape");
+  await variation.getByRole("link", { name: "View run", exact: true }).click();
+  await expect(page.getByTestId("flow-block")).toHaveCount(1);
+  await page.getByRole("link", { name: "Compare", exact: true }).click();
+  await expect(comparison).toBeVisible();
+  await original.getByRole("link", { name: "View run" }).click();
+  await expect(page).toHaveURL(new RegExp(run.id));
+  expect(failures).toEqual([]);
+});
+
+test("Decision room assigns three roles across two read-only steps", async ({ page }) => {
+  await openApp(page, "/flows", { sample: false });
+  await page.getByRole("button", { name: /Add first block|New flow/, exact: true }).click();
+  await page.getByRole("button", { name: "Decision room", exact: true }).click();
+  const create = page.getByRole("button", { name: "Create flow", exact: true });
+  for (const label of ["Advocate", "Skeptic", "Moderator"]) {
+    await expect(create).toBeDisabled();
+    await page.getByLabel(label, { exact: true }).click();
+    await page.getByRole("button", { name: new RegExp(`^${agent.name}`) }).click();
+  }
+  await shoot(page, "decision-roles");
+  await create.click();
+  await expect(page.getByTestId("flow-block")).toHaveCount(2);
+  await expect(
+    page.getByTestId("flow-block").filter({ hasText: "Two perspectives" }),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("flow-block").filter({ hasText: "Decision and test" }),
+  ).toBeVisible();
+});
+
 test("keyboard-only add, connect, undo, delete, and guard unsaved changes", async ({
   page,
   request,
@@ -227,6 +354,8 @@ test("approval, task chat, room and finished replay scrubbing", async ({ page, r
   await shoot(page, "09-task-chat");
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("tab", { name: "Room", exact: true }).click();
+  const messageBox = page.getByRole("combobox", { name: /^Message / });
+  await expect(messageBox).toBeEditable();
   await shoot(page, "10-run-room");
   await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -242,6 +371,11 @@ test("approval, task chat, room and finished replay scrubbing", async ({ page, r
   await slider.focus();
   await page.keyboard.press("End");
   await expect(page.locator('[data-block-id="Approval"]')).toHaveAttribute("data-state", "done");
+  await page.getByRole("tab", { name: "Room", exact: true }).click();
+  await expect(page.getByRole("region", { name: /^Messages in / })).toBeVisible();
+  await expect(messageBox).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Reply to @/ })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Timeline", exact: true }).click();
   await page.getByLabel("Replay speed").selectOption("16");
   await page.getByRole("button", { name: "Play replay", exact: true }).click();
   await expect(page.getByRole("button", { name: "Play replay", exact: true })).toBeVisible({
@@ -379,15 +513,32 @@ test("Describe it opens the Home draft and template agent failures can be retrie
     "Create a flow that ",
   );
   await shoot(page, "29-describe-draft");
-  await page.route("**/api/state", (route) =>
-    route.fulfill({ status: 503, json: { error: "Agents could not be loaded. Try again." } }),
-  );
+  let holdRefresh = false;
+  const refreshing = Promise.withResolvers<void>();
+  const releaseRefresh = Promise.withResolvers<void>();
+  await page.route("**/api/state", async (route) => {
+    if (holdRefresh) {
+      refreshing.resolve();
+      await releaseRefresh.promise;
+    }
+    await route.fulfill({ status: 503, json: { error: "Agents could not be loaded. Try again." } });
+  });
   await page.goto("/flows?new=1");
   await page.getByRole("button", { name: "Plan, build, review", exact: true }).click();
   await expect(page.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
   await shoot(page, "30-template-error");
-  await page.getByRole("button", { name: "Try again", exact: true }).focus();
-  await page.unroute("**/api/state");
+  const retry = page.getByRole("button", { name: "Try again", exact: true });
+  await retry.focus();
+  holdRefresh = true;
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await refreshing.promise;
+    await expect(retry).toBeFocused();
+  } finally {
+    releaseRefresh.resolve();
+  }
+  await page.unrouteAll({ behavior: "wait" });
+  await expect(retry).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByLabel("Planner", { exact: true })).toBeVisible();
 });
@@ -585,4 +736,96 @@ test("race Pick refuses a commit added after Changes, refreshes the review, and 
   await shoot(page, "36-race-refreshed-review");
   await pick.click();
   await expect(page.getByRole("slider", { name: "Replay time" })).toBeVisible();
+});
+
+test("a reviewer sends work back from the gate and approves only the new attempt", async ({
+  page,
+  request,
+}) => {
+  const { run } = await saveAndRun(request, approvalGraph());
+  await runState(request, run.id, "waiting");
+  await openApp(page, `/flow-runs/${run.id}`, { sample: false, theme: "auto" });
+  const changes = page.getByRole("button", { name: "Request changes" });
+  await expect(changes).toBeDisabled();
+  await page.getByText("Review Build", { exact: true }).click();
+  await expect(
+    page.getByText("Updated the implementation and checked the result.", { exact: true }).first(),
+  ).toBeVisible();
+  const note = page.getByLabel("Instructions for the next step");
+  await note.fill("Cover the empty state too.");
+  await expect(changes).toBeEnabled();
+  await shoot(page, "flow-send-back", changes);
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await changes.focus();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(
+      async () =>
+        (await core(request).call<FlowRunView>("GET", `/api/flow-runs/${run.id}`)).run.state.steps,
+    )
+    .toBe(4);
+  await expect(note).toHaveValue("");
+  await expect(changes).toBeDisabled();
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await runState(request, run.id, "completed");
+});
+
+test("reviewers can copy structured output and revisit their note after approval", async ({
+  page,
+  request,
+}) => {
+  const graph = approvalGraph();
+  const build = graph.blocks[0];
+  if (build?.type !== "agent") throw new Error("Missing Build block");
+  const data = { record_fact: "Check <script> as text", passed: false, count: 0, missing: null };
+  build.instructions = `mcp:finish ${JSON.stringify({ summary: "Report ready.", data })}`;
+  const { run } = await saveAndRun(request, graph);
+  await runState(request, run.id, "waiting");
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (text: string) => sessionStorage.setItem("test-copy", text) },
+    });
+  });
+  await openApp(page, `/flow-runs/${run.id}`, { sample: false, theme: "auto" });
+  const review = page.getByRole("region", { name: "Decision details" });
+  await review.getByText("Review Build", { exact: true }).click();
+  await expect(review.getByText(data.record_fact, { exact: true })).toBeVisible();
+  const copy = review.getByRole("button", { name: "Copy output as JSON" });
+  await shoot(page, "flow-output", copy);
+  await copy.click();
+  expect(
+    JSON.parse(await page.evaluate(() => sessionStorage.getItem("test-copy") ?? "null")),
+  ).toEqual(data);
+  const note = "Check contrast before merging.";
+  await page.getByLabel("Instructions for the next step").fill(note);
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await runState(request, run.id, "completed");
+  const panel = page.getByRole("complementary", { name: "Run details" });
+  await panel.getByText("Review note", { exact: true }).click();
+  await expect(panel.getByText(note, { exact: true })).toBeVisible();
+  await panel.getByText("Summary", { exact: true }).click();
+  await expect(panel.getByText(data.record_fact, { exact: true })).toBeVisible();
+});
+
+test("pause before the next block survives reload without consuming the approval", async ({
+  page,
+  request,
+}) => {
+  const graph = approvalGraph();
+  const build = graph.blocks[0];
+  if (build?.type !== "agent") throw new Error("Missing Build block");
+  build.instructions = `delay: 5000\n${finish}`;
+  const { run } = await saveAndRun(request, graph);
+  await openApp(page, `/flow-runs/${run.id}`, { sample: false, theme: "dark" });
+  await page.getByRole("button", { name: "Pause after step" }).click();
+  await expect(page.getByRole("button", { name: "Cancel pause" })).toBeVisible();
+  await expect(page.getByText('Paused before "Approval".', { exact: true }).first()).toBeVisible({
+    timeout: 15000,
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await runState(request, run.id, "completed");
 });

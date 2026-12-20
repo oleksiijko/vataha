@@ -1,9 +1,11 @@
 import type { Element, ElementContent } from "hast";
+import type { Nodes, Root } from "mdast";
 import { memo } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
 import { CopyButton } from "@/ui/copy-button";
+import { FileTile, isLocalFile, TaskImage } from "./TaskFiles";
 
 /** The text of a hast node, for the copy button of a code block. */
 function textOf(node: Element | ElementContent): string {
@@ -16,23 +18,63 @@ function textOf(node: Element | ElementContent): string {
 // Keep prose cheap when a page of old messages is mounted; everything else uses the parser.
 const PLAIN_PROSE = /^[\p{L}][\p{L}\p{N} ,;:!?"'()-]*[.!?]?$/u;
 
+function fileCount() {
+  return (tree: Root) => {
+    const definitions = new Map(
+      tree.children.flatMap((node) =>
+        node.type === "definition" ? [[node.identifier, node.url] as const] : [],
+      ),
+    );
+    const paths = new Set<string>();
+    function visit(node: Nodes) {
+      const url =
+        node.type === "image" || node.type === "link"
+          ? node.url
+          : node.type === "imageReference" || node.type === "linkReference"
+            ? definitions.get(node.identifier)
+            : undefined;
+      if (url && isLocalFile(markdownUrl(url))) paths.add(markdownUrl(url));
+      if ("children" in node) node.children.forEach(visit);
+    }
+    visit(tree);
+    if (paths.size)
+      tree.children.push({
+        type: "paragraph",
+        data: { hProperties: { className: ["text-meta", "text-muted-foreground"] } },
+        children: [{ type: "text", value: `${paths.size} ${paths.size === 1 ? "file" : "files"}` }],
+      });
+  };
+}
+
+function markdownUrl(url: string): string {
+  if (!isLocalFile(url)) return defaultUrlTransform(url);
+  if (url.startsWith("file:")) return url;
+  try {
+    const decoded = decodeURIComponent(url);
+    return isLocalFile(decoded) ? decoded : defaultUrlTransform(decoded);
+  } catch {
+    return url;
+  }
+}
+
 const COMPONENTS: Components = {
   p: ({ node: _, ...props }) => <p {...props} />,
-  a: ({ node: _, ...props }) => (
-    <a
-      {...props}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="text-foreground underline decoration-muted-foreground underline-offset-2 hover:decoration-foreground"
-    />
-  ),
-  // Remote images are blocked by the content policy; show where the image points instead.
-  img: ({ alt, src }) => (
-    <span className="text-muted-foreground">
-      [image{alt ? `: ${alt}` : ""}
-      {typeof src === "string" && src !== "" ? ` — ${src}` : ""}]
-    </span>
-  ),
+  a: ({ node: _, href, children, ...props }) =>
+    href && isLocalFile(href) ? (
+      <FileTile path={href} />
+    ) : (
+      <a
+        {...props}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-foreground underline decoration-muted-foreground underline-offset-2 hover:decoration-foreground"
+      >
+        {children}
+      </a>
+    ),
+  img: ({ alt, src }) =>
+    typeof src === "string" ? <TaskImage key={src} src={src} alt={alt ?? ""} /> : null,
   pre: ({ node, children }) => {
     const code = node?.children[0];
     const language =
@@ -98,7 +140,11 @@ export const Markdown = memo(function Markdown({
   }
   return (
     <div className={cn("flex flex-col gap-3 text-body break-words", className)}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, fileCount]}
+        components={COMPONENTS}
+        urlTransform={markdownUrl}
+      >
         {text}
       </ReactMarkdown>
     </div>

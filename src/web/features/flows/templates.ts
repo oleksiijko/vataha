@@ -1,6 +1,7 @@
 import type { FlowGraph } from "@shared/contracts";
 import {
   buildCheckApprove,
+  decisionRoom,
   FLOW_TEMPLATES,
   planBuildReview,
   raceTwoModels,
@@ -13,6 +14,12 @@ export function templateGraph(
   checkCommand: string,
 ): FlowGraph {
   switch (id) {
+    case "decision-room":
+      return decisionRoom({
+        advocate: roles.advocate ?? "",
+        skeptic: roles.skeptic ?? "",
+        moderator: roles.moderator ?? "",
+      });
     case "plan-build-review":
       return planBuildReview({
         planner: roles.planner ?? "",

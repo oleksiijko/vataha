@@ -15,7 +15,7 @@ export function isTyping(target: EventTarget | null): boolean {
 export const insideLayer = (target: EventTarget | null) =>
   target instanceof Element &&
   target.closest(
-    '[role="dialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]',
+    '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]',
   ) !== null;
 
 type GlobalShortcutHandlers = {
@@ -119,14 +119,27 @@ export function ShortcutsDialog({
           <DialogTitle className="flex items-center gap-2">
             Keyboard shortcuts
             <Hint label="About shortcuts">
-              Shortcuts work anywhere except while you type in a field. Press Esc first to leave the
-              field.
+              Single-key shortcuts pause while you type or use a dialog. Task shortcuts apply in a
+              task; numbered options apply to its current request.
             </Hint>
           </DialogTitle>
-          <DialogDescription className="sr-only">Every shortcut in Vataha.</DialogDescription>
+          <DialogDescription className="sr-only">
+            General, navigation, board and task shortcuts.
+          </DialogDescription>
         </DialogHeader>
         <ShortcutList title="General" rows={GENERAL} />
         <ShortcutList title="Board" rows={BOARD} />
+        <ShortcutList
+          title="Task"
+          rows={[
+            ["Show or hide task details", SHORTCUTS.inspector],
+            ["Write a message", SHORTCUTS.compose],
+            ["Stop the agent", SHORTCUTS.stop],
+            ["Send a message or answer", "Enter"],
+            ["New line in a message", "Shift Enter"],
+            ["Choose a request option (outside fields)", "1–9"],
+          ]}
+        />
         <ShortcutList
           title="Go to"
           rows={ALL_NAV.map((entry) => [entry.label, navShortcut(entry)] as [string, string])}
@@ -142,9 +155,9 @@ function ShortcutList({ title, rows }: { title: string; rows: readonly [string, 
       <h3 className="pb-1 text-label text-muted-foreground">{title}</h3>
       <dl>
         {rows.map(([label, keys]) => (
-          <div key={label} className="flex h-8 items-center justify-between gap-4 text-ui">
+          <div key={label} className="flex min-h-8 items-center justify-between gap-4 py-1 text-ui">
             <dt>{label}</dt>
-            <dd>
+            <dd className="shrink-0">
               <Kbd>{keys}</Kbd>
             </dd>
           </div>

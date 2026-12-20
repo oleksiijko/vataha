@@ -2,12 +2,6 @@ import type { State } from "@shared/contracts";
 
 export const HOME_DRAFT = "setup";
 export const GET_STARTED_SETTING = "getStartedDismissed";
-export const SUGGESTIONS = [
-  { label: "Set up a project", prompt: "Help me set up a project and choose an agent for it." },
-  { label: "Break down a goal", prompt: "Help me break down a goal into small, testable tasks." },
-  { label: "Build a flow", prompt: "Create a flow that plans, builds, and reviews a change." },
-] as const;
-
 export function getStartedProgress(state: Pick<State, "engines" | "projects" | "tasks">) {
   return [
     {

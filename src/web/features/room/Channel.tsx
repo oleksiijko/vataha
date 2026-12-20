@@ -1,15 +1,18 @@
 import type { RoomMessage, RoomWithMembers } from "@shared/contracts";
-import { ArrowDown, Check } from "lucide-react";
+import { ArrowDown, Check, ReplyIcon } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { useRoomMessages } from "@/lib/room-messages";
-import { useNow } from "@/lib/time";
+import { clock, useNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/ui/badge";
 import { Button } from "@/ui/button";
+import { IconButton } from "@/ui/icon-button";
+import { Truncated } from "@/ui/layout";
 import { Skeleton } from "@/ui/skeleton";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { MemberAvatar, UserMark } from "./avatars";
+import { Composer } from "./Composer";
 import { type Directory, senderName } from "./members";
 import { mentionSegments } from "./mentions";
 import { groupMessages, namedMembers } from "./messages";
@@ -23,21 +26,55 @@ type ChannelProps = {
   room: RoomWithMembers;
   directory: Directory;
   feed: ReturnType<typeof useRoomMessages>;
+  messageActions?: (message: RoomMessage) => ReactNode;
+};
+
+export function Channel({
+  room,
+  directory,
+  feed,
+  readOnly,
+  messageActions,
+}: ChannelProps & { readOnly?: boolean }) {
+  const reply = useRef<((taskId: string) => void) | null>(null);
+  const [sentId, setSentId] = useState<number | null>(null);
+  return (
+    <>
+      <MessageFeed
+        room={room}
+        directory={directory}
+        feed={feed}
+        messageActions={readOnly ? undefined : messageActions}
+        sentId={sentId}
+        onReply={readOnly ? undefined : (id) => reply.current?.(id)}
+      />
+      {!readOnly && (
+        <Composer
+          key={room.id}
+          room={room}
+          directory={directory}
+          reply={reply}
+          onSent={setSentId}
+        />
+      )}
+    </>
+  );
+}
+
+type FeedProps = ChannelProps & {
   /** The message this window last posted; posting takes the reader to the bottom. */
   sentId: number | null;
+  onReply?: (taskId: string) => void;
 };
 
 const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-const clock = (at: number) =>
-  new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
 /**
  * The conversation. Stays pinned to the bottom while the user is there; otherwise new
  * messages wait behind a "Jump to latest" pill. Scrolling near the top loads older pages
  * and keeps the view where it was. New messages are read out politely.
  */
-export function Channel({ room, directory, feed, sentId }: ChannelProps) {
+function MessageFeed({ room, directory, feed, sentId, onReply, messageActions }: FeedProps) {
   const now = useNow(60_000);
   const scroller = useRef<HTMLElement>(null);
   const atBottom = useRef(true);
@@ -193,6 +230,8 @@ export function Channel({ room, directory, feed, sentId }: ChannelProps) {
                 <MessageGroup
                   key={block.key}
                   messages={block.messages}
+                  onReply={onReply}
+                  messageActions={messageActions}
                   room={room}
                   directory={directory}
                 />
@@ -283,7 +322,12 @@ function MessageText({ text, directory }: { text: string; directory: Directory }
 /** A core notice (not woken, paused, could not be woken): centred and quiet. */
 function SystemLine({ message, directory }: { message: RoomMessage; directory: Directory }) {
   return (
-    <div className="flex justify-center px-6 py-1.5" data-sender="system">
+    <div
+      className="flex justify-center px-6 py-1.5 focus:bg-surface-2"
+      data-sender="system"
+      data-message-id={message.id}
+      tabIndex={-1}
+    >
       <p className="max-w-xl text-center text-ui text-muted-foreground">
         <MessageText text={message.text} directory={directory} />
         <time dateTime={new Date(message.createdAt).toISOString()} className="sr-only">
@@ -297,10 +341,14 @@ function SystemLine({ message, directory }: { message: RoomMessage; directory: D
 
 function MessageGroup({
   messages,
+  messageActions,
+  onReply,
   room,
   directory,
 }: {
   messages: RoomMessage[];
+  onReply: FeedProps["onReply"];
+  messageActions: ChannelProps["messageActions"];
   room: RoomWithMembers;
   directory: Directory;
 }) {
@@ -313,8 +361,9 @@ function MessageGroup({
       {messages.map((message, index) => (
         <div
           key={message.id}
+          tabIndex={-1}
           data-message-id={message.id}
-          className="group/msg relative flex gap-3 px-6 py-0.5 hover:bg-surface-2"
+          className="group/msg relative flex gap-2 px-3 py-0.5 hover:bg-surface-2 focus:bg-surface-2 focus-visible:-outline-offset-2 md:gap-3 md:px-6"
         >
           <div className="flex w-6 shrink-0 justify-center pt-0.5">
             {index === 0 &&
@@ -329,17 +378,17 @@ function MessageGroup({
           {index > 0 && (
             <time
               dateTime={new Date(message.createdAt).toISOString()}
-              className="absolute top-1 right-4 rounded-sm bg-surface-2 px-1 text-meta text-muted-foreground tabular-nums opacity-0 group-focus-within/msg:opacity-100 group-hover/msg:opacity-100"
+              className="absolute top-1 right-12 rounded-sm bg-surface-2 px-1 text-meta text-muted-foreground tabular-nums opacity-0 group-focus-within/msg:opacity-100 group-hover/msg:opacity-100"
             >
               {clock(message.createdAt)}
             </time>
           )}
           <div className="min-w-0 flex-1">
             {index === 0 && (
-              <div className="flex min-w-0 items-baseline gap-2">
-                <span className="shrink-0 font-semibold text-ui">
+              <div className="flex min-w-0 items-baseline gap-1.5 sm:gap-2">
+                <Truncated className="max-w-[36%] shrink-0 font-semibold text-ui">
                   {senderName(head, directory)}
-                </span>
+                </Truncated>
                 {head.sender === "agent" && (
                   <Badge
                     variant="outline"
@@ -353,15 +402,25 @@ function MessageGroup({
                     to={`/tasks/${member.task.id}`}
                     className="min-w-0 truncate text-meta text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                   >
-                    {member.task.title}
+                    <Truncated>{member.task.title}</Truncated>
                   </Link>
                 )}
                 <time
                   dateTime={new Date(message.createdAt).toISOString()}
-                  className="shrink-0 text-meta text-muted-foreground tabular-nums opacity-0 group-focus-within/msg:opacity-100 group-hover/msg:opacity-100"
+                  className="shrink-0 text-meta text-muted-foreground tabular-nums"
                 >
                   {clock(message.createdAt)}
                 </time>
+                {onReply && member && head.sender === "agent" && (
+                  <IconButton
+                    label={`Reply to @${member.handle}`}
+                    size="icon-sm"
+                    className="ml-auto self-center"
+                    onClick={() => onReply(member.taskId)}
+                  >
+                    <ReplyIcon />
+                  </IconButton>
+                )}
               </div>
             )}
             <p className="text-body break-words whitespace-pre-wrap">
@@ -369,6 +428,7 @@ function MessageGroup({
             </p>
             <NamedLine message={message} room={room} />
           </div>
+          {messageActions?.(message)}
         </div>
       ))}
     </div>

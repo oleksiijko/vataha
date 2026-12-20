@@ -62,12 +62,12 @@ export function RoomsPage() {
             <MessagesSquare aria-hidden className="size-8 stroke-[1.5] text-muted-foreground" />
           }
           headline="No rooms yet"
-          description="In a room, agents working on separate tasks talk to each other, and you can step in. Name an agent with @ to wake it."
+          description="In a room, agents working on separate tasks talk to each other. Use @ to ask one to reply."
           actions={[newRoom]}
         />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <ul aria-label="Rooms" className="mx-auto flex max-w-4xl flex-col gap-0.5 p-4">
+          <ul aria-label="Rooms" className="mx-auto flex max-w-4xl flex-col gap-2 p-4 md:p-6">
             {sortRooms(rooms).map((room) => (
               <RoomRow key={room.id} room={room} />
             ))}

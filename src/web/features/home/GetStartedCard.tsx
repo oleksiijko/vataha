@@ -52,10 +52,16 @@ export function GetStartedCard({ state }: { state: State }) {
             void guard.run(
               async () => {
                 setError(null);
-                const settings = await api.settings.set(GET_STARTED_SETTING, { value: true });
+                const settings = await api.settings.set(GET_STARTED_SETTING, {
+                  value: true,
+                  expectedRevision: query.data?.revision ?? 0,
+                });
                 client.setQueryData(SETTINGS_KEY, settings);
               },
-              (failure) => setError(describeFailure(failure)),
+              (failure) => {
+                setError(describeFailure(failure));
+                void query.refetch();
+              },
             )
           }
         >

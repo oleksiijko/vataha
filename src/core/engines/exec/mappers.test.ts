@@ -46,6 +46,15 @@ describe("a prompt that starts with -", () => {
 });
 
 describe("codex", () => {
+  test("Edit workspace stays sandboxed in linked worktrees and on resume", () => {
+    for (const resume of [false, true]) {
+      const args = codexArgs(input({ autonomy: "workspace", sessionId: "t-1", resume }), true);
+      expect(args[args.indexOf("--sandbox") + 1]).toBe("workspace-write");
+      expect(args).not.toContain("danger-full-access");
+      expect(args).not.toContain('approval_policy="never"');
+    }
+  });
+
   test("maps messages, reasoning and the thread id", () => {
     expect(mapCodexEvent({ type: "thread.started", thread_id: "t-1" })).toEqual([
       { type: "session", id: "t-1" },
@@ -226,6 +235,9 @@ describe("codex", () => {
     expect(ask.problem).toBe(
       'Under "Ask first", Codex refuses the tools of github, db when it runs from its command line: the agent must work freely to use them on this engine.',
     );
+    const workspace = codexMcp(scope, "workspace", BUN_ARGS);
+    expect(approved(workspace.args)).toEqual(approved(ask.args));
+    expect(workspace.problem).toContain("Edit workspace");
     const free = codexMcp(scope, "free", BUN_ARGS);
     expect(approved(free.args)).toHaveLength(3);
     expect(free.problem).toBeUndefined();
@@ -266,6 +278,7 @@ describe("codex", () => {
     expect(launcher.slice(0, BUN_ARGS.length)).toEqual(BUN_ARGS);
     expect(launcher[BUN_ARGS.length]).toEndWith("launch-stdio.ts");
     expect(launcher.slice(BUN_ARGS.length + 1)).toEqual([
+      "--env",
       "PGPASSWORD=VATAHA_MCP_TOKEN_2_0",
       "PATH=VATAHA_MCP_TOKEN_2_1",
       "--",

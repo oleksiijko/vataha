@@ -37,8 +37,7 @@ Goals for v0.1:
     (section 21).
 
 Not in v0.1 (see section 14): desktop wrapper, sessions that survive an app
-restart mid-turn, pull requests on GitLab and Bitbucket, issue trackers,
-provider fallback, condition/command blocks.
+restart mid-turn, other issue trackers, provider fallback.
 
 ## 2. Vocabulary
 
@@ -46,7 +45,7 @@ Use these words everywhere — code, API, UI, docs. Do not introduce synonyms.
 
 | Word           | Meaning                                                                                                                             |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| **Engine**     | An installed agent CLI that Vataha drives (Claude Code, Codex, Gemini CLI, Antigravity, Grok Build, or a custom command).           |
+| **Engine**     | An installed agent CLI that Vataha drives (Claude Code, Codex, Gemini CLI, Cursor, Antigravity, Grok Build, or a custom command).   |
 | **Agent**      | A named crew member: engine + model + autonomy + instructions + colour.                                                             |
 | **Project**    | A folder on disk, normally a git repository.                                                                                        |
 | **Task**       | One piece of work: title, prompt, project, agent. Shown as a card.                                                                  |
@@ -55,7 +54,7 @@ Use these words everywhere — code, API, UI, docs. Do not introduce synonyms.
 | **Item**       | One entry in a session: a message, a tool call, a plan, a permission request, a notice.                                             |
 | **Room**       | A shared channel where the user and agents post messages.                                                                           |
 | **Flow**       | A graph of blocks. Running a flow creates tasks and a room.                                                                         |
-| **Block**      | A node in a flow: `agent`, `team`, `race`, `debate`, `gate`, `condition`, `loop` or `command`.                                      |
+| **Block**      | A node in a flow: `agent`, `team`, `race`, `debate`, `gate`, `condition`, `loop`, `command`, `switch` or `subflow`.                 |
 | **Connection** | An external MCP server the user attaches to agents.                                                                                 |
 | **Floor**      | A top-down live view of a project: rooms, desks and agents as dots. A second view of tasks and flows; it stores nothing of its own. |
 | **Advisor**    | The part of the core that measures how work went and lists tips. Rules over stored data; it never calls a model.                    |
@@ -84,7 +83,7 @@ Use these words everywhere — code, API, UI, docs. Do not introduce synonyms.
 
 | Area      | Choice                                                                        |
 | --------- | ----------------------------------------------------------------------------- |
-| Runtime   | Bun ≥ 1.3, TypeScript strict, single package                                  |
+| Runtime   | Bun ≥ 1.4.3, TypeScript strict, single package                                |
 | Core      | `Bun.serve` (HTTP + WebSocket), `bun:sqlite`, `Bun.spawn`                     |
 | Contracts | `zod` schemas in `src/shared`, types inferred from them                       |
 | Engines   | `@agentclientprotocol/sdk` (client side)                                      |
@@ -101,17 +100,18 @@ shapes. Read their types and docs; never write protocol shapes from memory.
 
 ```
 src/
-  shared/        contracts.ts  limits.ts  ids.ts  flow-graph.ts  flow-templates.ts (no core/web imports)
+  shared/        contracts.ts  limits.ts  ids.ts  cli-chat.ts  quota.ts  flow-graph.ts  flow-layout.ts  flow-templates.ts (no core/web imports)
   core/
     main.ts      boot: open db, migrate, start services, serve
     bus.ts       typed in-process event bus
     db/          migrations/*.sql  db.ts (typed queries)
     http/        server.ts (routes)  ws.ts (hub)  auth.ts  meta.ts (health, state)
     testing.ts   test helpers: temp data dir, a real core on a free port
-    engines/     registry.ts  accounts.ts  environment.ts  model-discovery.ts  detect.ts  acp-session.ts  fake/  types.ts
+    engines/     registry.ts  catalog.ts  accounts.ts  environment.ts  model-discovery.ts  detect.ts  acp-session.ts  fake/  types.ts
     sessions/    session-manager.ts  items.ts  types.ts
     tasks/       tasks.ts  projects.ts  agents.ts  types.ts
     workspaces/  git.ts
+    assembly/    service.ts  create.ts  store.ts  git.ts  text.ts  view.ts  routes.ts
     git/         service.ts  branch.ts  github.ts  remote.ts  routes.ts
     rooms/       rooms.ts  wake.ts  types.ts
     mcp/         server.ts  tools-crew.ts  tools-setup.ts  shim.ts
@@ -120,10 +120,10 @@ src/
     connections/ connections.ts
   web/
     app/         shell, routes, providers
-    features/    home  board  task  rooms  flows  flow  flow-run  agents  settings
+    features/    home  board  task  assembly  rooms  flows  flow  flow-run  agents  settings
     ui/          shadcn primitives + Vataha primitives (Hint, StatusDot, …)
     lib/         api.ts  live.ts  format.ts
-  cli/           index.ts (start, open, status, mcp-shim)
+  cli/           index.ts (start/background, stop, open, status, logs, autostart, mcp-shim)
 e2e/             Playwright specs (always against the fake engine)
 docs/            ARCHITECTURE.md  DESIGN.md  research/
 assets/          logo
@@ -134,35 +134,95 @@ only through `src/web/lib/api.ts` and `src/web/lib/live.ts`. Core services talk
 to each other through the interfaces in section 6 and the bus, not by reaching
 into each other's tables.
 
+The Integration UI is in `web/features/assembly/`. `lib/assemblies.ts` reads its
+detail and landing pages; `lib/assembly-store.ts` keeps newer landing revisions,
+and the state store orders assembly snapshots by revision. `split-drafts.ts`
+keeps creation drafts by source task, while the page's `part-actions.ts` keeps
+pending actions and refusals above the tabs. Shared assembly schemas describe
+approval, finish and PATCH preconditions. Migration 077 and `core/db/rows.ts`
+persist the revision, typed refusal and dropped-line review metadata. The
+core landing engine and routes enforce those preconditions atomically. The
+UI uses `lib/data.ts:reloadAfterConflict` to reload refused writes while
+retaining the unsaved draft and showing the refusal.
+
 ## 4. Data model
 
 SQLite at `$VATAHA_DATA_DIR/vataha.sqlite` (default `~/.vataha`; `bun run dev`
 defaults to `~/.vataha-dev`), WAL, foreign keys on. Migrations are numbered `.sql` files applied in order and
 recorded in `_migrations`; an applied migration is never edited.
 
-| Table             | Columns (keys first)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `projects`        | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                                                                                                                                                         |
-| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `revision`, `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                           |
-| `tasks`           | `id`, `kind` (`single`\|`flow`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `activity_at`, `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at`, `revision`, `last_output_seq`, `last_seen_seq`, `read_revision`, `last_output_item_seq`, `last_output_fingerprint` |
-| `sessions`        | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                                                                                                                                                         |
-| `turns`           | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`\|`outcome`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                                                                                                                                               |
-| `items`           | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `task_events`     | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                                                                                                                                                            |
-| `notes`           | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked, CRLF read as LF                                                                                                                                                                                    |
-| `rooms`           | `id`, `name`, `revision`, `paused`, `pause_reason`, `pause_kind` (`user`, `wake-limit` or `other`; the UI reads it, never the reason's words), `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                                                                                                                                                 |
-| `room_members`    | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `room_messages`   | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                                                                                                                                                             |
-| `room_wakes`      | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `flows`           | `id`, `name` (unique), `graph` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `flow_runs`       | `id`, `flow_id`, `task_id` (the flow card), `snapshot` (JSON graph frozen at start), `state` (JSON), `status`, `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                                           |
-| `flow_events`     | `id`, `flow_run_id`, `kind`, `data` (JSON), `created_at`                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `connections`     | `id`, `name`, `transport` (`stdio`\|`http`), `config` (JSON), `enabled`, `created_at`                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `setup_proposals` | `id`, `session_id` (null once the chat is reset), `item_id`, `source_task_id` (the task a break down splits), `status` (`pending`\|`applying`\|`applied`\|`failed`\|`dismissed`\|`cancelled`\|`interrupted`), `results` (JSON, written item by item), `created_at`, `answered_at` — section 11                                                                                                                                                                                                      |
-| `settings`        | `key`, `value`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Table             | Columns (keys first)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `projects`        | `id`, `name`, `path` (unique), `setup_command` (text or null), `check_command` (text or null), `created_at`                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `agents`          | `id`, `name` (unique, case-insensitive), `engine_id`, `model`, `engine_mode`, `autonomy` (`ask`\|`free`), `instructions`, `color`, `revision`, `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                       |
+| `tasks`           | `id`, `kind` (`single`\|`flow`\|`assembly`), `parent_task_id`, `project_id`, `agent_id`, `title`, `prompt`, `status`, `attention` (JSON or null), `activity` (text or null), `activity_at`, `checks` (JSON or null), `position`, `isolation` (`worktree`\|`none`), `base_ref`, `base_sha`, `branch`, `worktree_path`, `room_id`, `flow_block_id`, `created_at`, `updated_at`, `archived_at`, `revision`, `last_output_seq`, `last_seen_seq`, `read_revision`, `last_output_item_seq`, `last_output_fingerprint` |
+| `sessions`        | `id`, `kind` (`task`\|`setup`), `task_id`, `engine_id`, `engine_session_id`, `cwd`, `mcp_key` (unique secret), `created_at`                                                                                                                                                                                                                                                                                                                                                                                     |
+| `turns`           | `id`, `session_id`, `origin` (`user`\|`wake`\|`flow`\|`reminder`\|`check`\|`outcome`\|`landing`), `status` (`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`), `stop_reason`, `wake_depth`, `usage` (JSON), `started_at`, `ended_at`                                                                                                                                                                                                                                                                |
+| `items`           | `id`, `session_id`, `turn_id`, `seq`, `kind`, `data` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `task_events`     | `id` (integer, monotonic), `task_id`, `kind` (`status`\|`check`), `data` (JSON), `created_at` — the history the advisor and the replay read (section 16)                                                                                                                                                                                                                                                                                                                                                        |
+| `notes`           | `id`, `project_id`, `kind` (`fact`\|`decision`\|`caution`\|`module`), `title`, `body`, `refs` (JSON `{ path, line? }[]`), `author` (`agent`\|`user`), `source_task_id`, `created_at`, `updated_at` — section 20; each ref also stores `hash`, the sha-256 of the file when the note was checked, CRLF read as LF                                                                                                                                                                                                |
+| `rooms`           | `id`, `name`, `revision`, `paused`, `pause_reason`, `pause_kind` (`user`, `wake-limit` or `other`; the UI reads it, never the reason's words), `resumed_after` (newest message id at the last resume), `created_at`                                                                                                                                                                                                                                                                                             |
+| `room_members`    | (`room_id`, `task_id`), `handle`, `joined_at`, `last_read_message_id`                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `room_messages`   | `id` (integer, monotonic), `room_id`, `sender` (`user`\|`agent`\|`system`), `sender_task_id`, `text`, `mentions` (JSON task ids), `depth`, `created_at`                                                                                                                                                                                                                                                                                                                                                         |
+| `room_wakes`      | `id`, `room_id`, `task_id`, `woken_at` — one row per wake, for the per-hour cap; cleared on resume                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `flows`           | `id`, `name` (unique), `graph` (JSON), `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `flow_runs`       | `id`, `flow_id`, `task_id` (the flow card), `snapshot` (JSON graph frozen at start), `state` (JSON), `status`, `created_at`, `updated_at`                                                                                                                                                                                                                                                                                                                                                                       |
+| `flow_run_agents` | `run_id`, `agent_id` (composite key), `agent` and `launch_extras` (private JSON for unfinished runs)                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `flow_events`     | `id`, `flow_run_id`, `kind`, `data` (JSON), `created_at`                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `connections`     | `id`, `name`, `transport` (`stdio`\|`http`), `config` (JSON), `enabled`, `created_at`                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `setup_proposals` | `id`, `session_id` (null once the chat is reset), `item_id`, `source_task_id` (the task a break down splits), `status` (`pending`\|`applying`\|`applied`\|`failed`\|`dismissed`\|`cancelled`\|`interrupted`), `results` (JSON, written item by item), `created_at`, `answered_at` — section 11                                                                                                                                                                                                                  |
+| `settings`        | `key`, `value`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 `tasks` also holds `git` and `pull_request` (JSON or null): the branch's git
 status and the pull request opened from the task (section 21).
+
+`shared/task-display.ts:deriveTitle` builds the same title for a Task and a
+Room message draft. It respects grapheme boundaries near the 60-code-point
+target and applies the single-line invisible-character rules to the result.
+`shared/hidden-chars.ts` provides the grapheme segmenter for names and titles.
+
+### Retrying Task creation
+
+`POST /api/tasks` accepts an optional `creationKey`. Migration
+`164_task_creation_keys.sql` stores the key, a SHA-256 digest of the parsed
+request and the Task ID in the same transaction as the Task. Repeating the
+same request returns the current Task even after a core restart. Changed
+input with that key returns 409. Deleting the Task removes its key.
+
+### Linked Projects, imported chats and worktree checks
+
+Migration `163_linked_tasks.sql` supports two optional, mutually exclusive
+inputs on `POST /api/tasks`. The return shape remains a Task.
+
+- `additionalProjectIds` identifies one to four more Projects. The Task
+  service checks distinct common Git directories, pins each HEAD and checks
+  Project revisions before inserting all standalone Tasks in one transaction.
+  Each row stores the other ids as `tasks.linked_task_ids`, parsed as
+  `linkedTaskIds`. Deleting a Task unlinks it from its siblings. The dialog
+  starts each Task with its own start request. Setup, slots, checks, retries,
+  permissions, branches and pull requests follow each Project's normal rules.
+  A failed start leaves the other Tasks in place. Explicit base refs, branch
+  reuse and issue metadata are unavailable for linked Tasks.
+- `importedChat` carries `{source, sessionId, context}`. The source is
+  `claude-code` or `codex`, the Session id is a UUID and the excerpt is
+  1–8,000 characters. `shared/cli-chat.ts` parses a user-selected JSONL file
+  locally in the browser. Only conversational text enters the editor.
+  `task_chat_imports` holds the reviewed excerpt and recipient id/revision
+  outside the public Task. A repeat within the same Project returns HTTP 409
+  with `existingTaskId`. On first prompt acceptance the Task service clears
+  the pending excerpt, retaining the identity for duplicate detection. The
+  recipient receives it as a fenced handoff with file references disabled.
+  If the Agent or revision changed, the chat reports that the excerpt was
+  withheld. Deleting the Task removes the import record.
+
+`workspaces/git.ts:verifyTaskWorktree` compares the Project's common Git
+directory, registered worktree, subdirectory and branch for isolated single
+Tasks. The Task service checks reused copies, idle sends and check commands.
+The Session manager checks again before dispatch, including queued Turns.
+A mismatch stops the operation without changing branches or discarding edits.
+Setup and check commands get the owner's Task id as `VATAHA_WORKSPACE_ID`.
+Each Task check gets a new `VATAHA_TEST_DIR` under the OS temporary folder,
+removed in a finally block. Scripts must opt in to using it for test state.
 
 ### Agent revisions, skills and retained launch settings
 
@@ -193,13 +253,19 @@ Older sessions retain recorded fields and mark unavailable identity/skills as
 unknown. Editing or deleting an Agent never rewrites this snapshot.
 
 `POST /api/tasks/:id/launch` takes `{ expectedSessionId, agentId,
-expectedRevision }` to select current settings, or another Agent, for the next
+expectedRevision, handoff? }` to select current settings, or another Agent, for the next
 run. It refuses running turns/checks, archived tasks, Flow children and stale
 consent. Next-run approval is stored in `task_start_agents` and its revision is
 checked before and after stopping the previous engine. A conflict returns 409
 and leaves the selection pending for explicit reapproval. The next user message or Continue creates a new Session in the same
 workspace, retaining previous chat and handing over held messages only after
 successful delivery. The earlier Session's snapshot remains unchanged.
+
+An optional `handoff` (1–8,000 characters after trimming) is saved with that
+approval in `task_start_agents.handoff_context`. The public Task omits it.
+The first prompt includes it as fenced reference text before the user's
+messages. Reapproval replaces the excerpt, including clearing it if omitted.
+Successful delivery consumes the approval. No transcript is added automatically.
 
 `GET /api/engines/:id/skills?projectId=…` discovers bounded SKILL.md headers
 from user and optional project directories for Claude Code, Codex and Cursor;
@@ -225,6 +291,9 @@ use `reloadAfterConflict`; no conflict retries silently.
 ### Task status
 
 `todo → working → review → done`, with `needs_you` reachable from `working`.
+An assembly part can also go from `review` to `needs_you` with attention
+`landing`. An assembly card has no session: the assembly service alone derives
+its status from its parts, checks and landings (section 22).
 
 | Status      | Meaning                                             | Set when                                                                                                            |
 | ----------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -242,7 +311,7 @@ the prompt reached the agent takes the task back to `todo`; a turn that ends
 stops the work, and these same rules apply.
 
 `attention` says why a task needs the user:
-`{ kind: "permission" | "question" | "failed" | "interrupted" | "room_paused" | "gate", detail }`.
+`{ kind: "permission" | "question" | "failed" | "interrupted" | "room_paused" | "gate" | "budget" | "landing", detail }`.
 `activity` is one short live line for the card ("Editing src/api.ts"); it is the
 latest in-progress tool call title or the text of the agent's last `set_status`
 call, and is cleared when the turn ends.
@@ -368,15 +437,21 @@ Built-in engines and how they are launched. Each launch line must be verified
 against the installed CLI or adapter before it ships; an engine that could not
 be verified on the build machine is listed as "experimental" in the UI.
 
-| Engine                       | Launch                                                                                 | Notes                                                           |
-| ---------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Gemini CLI                   | `gemini --acp`                                                                         | native ACP                                                      |
-| Antigravity                  | `agy acp`                                                                              | native ACP                                                      |
-| Claude Code                  | the `claude-agent-acp` bin from `@agentclientprotocol/claude-agent-acp` (a dependency) | adapter over the Claude Agent SDK; uses the user's Claude login |
-| Codex                        | the binary from `@zed-industries/codex-acp-<platform>-<arch>` (a dependency)           | adapter over Codex; uses the user's Codex login                 |
-| Grok Build (formerly Cursor) | `grok agent stdio` (version: `grok version`)                                           | from its docs; not installed on the build machine: experimental |
-| Custom                       | user-defined command and args (Settings → Engines)                                     | any ACP agent                                                   |
-| Fake                         | `bun src/core/engines/fake/agent.ts`                                                   | tests only, enabled by `VATAHA_FAKE_ENGINE=1`                   |
+| Engine      | Launch                                                                                 | Notes                                                           |
+| ----------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Gemini CLI  | `gemini --acp`                                                                         | native ACP                                                      |
+| Antigravity | `agy acp`                                                                              | native ACP                                                      |
+| Claude Code | the `claude-agent-acp` bin from `@agentclientprotocol/claude-agent-acp` (a dependency) | adapter over the Claude Agent SDK; uses the user's Claude login |
+| Codex       | the binary from `@zed-industries/codex-acp-<platform>-<arch>` (a dependency)           | adapter over Codex; uses the user's Codex login                 |
+| Grok Build  | `grok agent stdio` (version: `grok version`)                                           | from its docs; not installed on the build machine: experimental |
+| Custom      | user-defined command and args (Settings → Engines)                                     | any ACP agent                                                   |
+| Fake        | `bun src/core/engines/fake/agent.ts`                                                   | tests only, enabled by `VATAHA_FAKE_ENGINE=1`                   |
+
+For Claude Code Tasks, `engines/engine-session.ts:openEngineSession` passes
+`strictMcpConfig: true` on ACP open and resume, including for named accounts.
+This keeps inherited MCP servers from starting in the workspace and writing
+unrequested files. The Agent retains Claude's native tools and the MCP servers
+passed by Vataha. Setup also disables native tools (section 11).
 
 Claude Code runs through the ACP adapter `@agentclientprotocol/claude-agent-acp`
 (pinned; the renamed `@zed-industries/claude-agent-acp`), which drives the Claude
@@ -562,6 +637,16 @@ second failure is reported as usual.
 | cursor      | `-p --output-format stream-json --model M-E [--force --sandbox disabled] [--resume ID] -- PROMPT`                     | argv   | `session_id` on every event |
 | antigravity | `--output-format stream-json --model M (--dangerously-skip-permissions \| --mode plan) [--conversation ID] -p PROMPT` | argv   | `conversation_id`           |
 
+Codex CLI also supports the opt-in `workspace` autonomy, shown as **Edit
+workspace**. `shared/engine-kind.ts` exposes `supportsWorkspaceEdits` to the
+Agent form, Agent routes, import planner and session launcher. The driver
+must be `exec` with the Codex adapter. `engines/exec/codex.ts` selects
+`workspace-write` on first and resumed turns, including linked worktrees.
+The agent leaves edits for review. Git metadata can live outside the
+workspace, so agent commit requests, Assembly parts and Race contenders
+require another mode. Read-only blocks still force `ask`. With Codex ACP they also request
+the adapter's `read-only` mode even when the agent normally uses `auto`.
+
 An exec engine never stops to ask for permission, so autonomy maps to the CLI's
 own modes: "Work freely" is its write mode, "Ask first" its most restrictive
 non-interactive mode (Codex `--sandbox read-only`, Gemini `--approval-mode
@@ -605,7 +690,7 @@ commands its agent runs. (Overriding `shell_environment_policy.exclude` instead
 would replace the user's own list and clash with a `filters` table.) Vataha's
 own server is approved (`default_tools_approval_mode="approve"`; Vataha gates
 its tools); a connection is approved only when the agent works freely, and under
-"Ask first" the session's first turn says that Codex refuses its tools from the
+"Ask first" or "Edit workspace" the session's first turn says that Codex refuses its tools from the
 command line. Gemini gets a private system-settings
 file through `GEMINI_CLI_SYSTEM_SETTINGS_PATH` that keeps the machine's own
 system settings and refers to the secrets as `$VAR`; Gemini does not keep those
@@ -647,8 +732,10 @@ without HTTP MCP support gets each HTTP server as the stdio shim
 `[bun, --no-env-file, --config=<empty>, src/cli/index.ts, "mcp-shim", url]`
 (section 12, Security), with the headers as JSON in
 `VATAHA_MCP_HEADERS`; for Vataha's own server the shim's URL is the key-less
-`/mcp` and the key is a Bearer header there, never an argument. An engine that
-takes HTTP servers gets the `/mcp/<key>` URL over its stdio connection. MCP URLs, headers and env values are redacted from error
+`/mcp` and the key is a Bearer header there, never an argument. Claude Code also uses
+the shim for the built-in server so the HTTP version follows the local SDK's
+negotiation. Other HTTP-capable engines get the `/mcp/<key>` URL over stdio.
+External HTTP Connections keep the transport advertised by the engine. MCP URLs, headers and env values are redacted from error
 text, which reaches logs and the chat.
 
 Lifecycle: the child is started on the first prompt and stopped after 15 idle
@@ -681,7 +768,9 @@ with `VATAHA_FAKE_ENGINE=1`), driven by the same kind of prompt markers.
 `engines/fake/agent.ts` is a small ACP agent driven by markers in the prompt
 (reply text, a tool call, a plan, a permission request, a delay, a failure, an
 MCP tool call such as `room_post`). Every automated test and every Playwright
-spec uses it. Real engines are exercised only by an opt-in smoke script.
+spec uses it. Real engines are exercised only by the opt-in scripts
+`scripts/smoke-engines.ts` (one prompt per engine) and
+`scripts/smoke-handoff.ts --live` (Claude Code → Codex → Claude Code via the task API).
 
 ## 6. Core services
 
@@ -708,6 +797,7 @@ interface SessionManager {
       origin: TurnOrigin;
       wakeDepth?: number;
       digest?: { roomId: string; messageIds: number[] }; // shown as one room_digest item
+      shown?: string | null; // display text; null adds no user message
     },
   ): Promise<{ turnId: string } | { queued: true }>;
   cancel(sessionId: string): Promise<void>;
@@ -729,7 +819,7 @@ interface TaskService {
   resume(taskId: string): Promise<void>; // POST /tasks/:id/continue after a failed or interrupted turn
   setStatus(taskId: string, text: string): void; // set_status
   stop(taskId: string): Promise<void>; // ends the turn, holds the queue
-  markDone(taskId: string): void;
+  markDone(taskId: string): Promise<void>; // checks a part's unlanded work first
   archive(taskId: string): Promise<void>;
   remove(taskId: string): Promise<void>;
 }
@@ -765,10 +855,40 @@ The exact interfaces, with their contracts documented, live in
 Rules that keep the system predictable:
 
 - **One turn at a time per session.** A prompt sent while a turn runs is queued
-  (shown as "queued" in the chat) and sent when the turn ends — however it ends,
-  cancelled and failed included. The queue is first-in, first-out; wake digests
+  (shown as "queued" in the chat) and sent when the turn ends, including an
+  acknowledged failure or cancellation. Uncertain delivery holds the queue
+  for a Resend message or Discard message decision. The queue is first-in, first-out; wake digests
   for the same room waiting in the queue are merged into one. `stop` holds the
   queue: held prompts are sent first when the next prompt arrives.
+  `beforeTurn(session, fresh, replay)` runs while the prompt is still queued. Assembly
+  landings hold it through this hook, then sync the part before dispatch. Stop
+  during the wait keeps the prompt queued; preparing it never consumes the
+  assembly's pending context. A replay waits for workspace operations but skips
+  sync and context preparation: it sends the saved blocks and leaves new notices
+  for the next prompt. A hook error produces a notice.
+  Migration 078 stores queued engine input in `session_prompts`, separately
+  from its optional chat item. The input is validated by
+  `shared/session-prompt.ts`; handoff context is never displayed as the user's
+  message, and hidden prompts survive a restart too. Enqueue and dispatch
+  update the queue and chat/turn rows in the same transaction. The migration
+  imports existing queued user messages in their original order.
+  Core shutdown preserves unacknowledged input even after sending starts; only
+  an engine acknowledgement or explicit user/task cancel authorizes removal.
+  Resend uses every saved text block unchanged, including preamble and context.
+  Migration 083 tags journal-owned questions as delivery reviews; their UI offers
+  only Resend and Discard, ahead of ordinary agent questions.
+  Migration 081 gives each input a stable dispatch id and records `queued`,
+  `prepared` (turn created, input not sent) and `sending` states. Full input,
+  composed text blocks and the chat/turn links survive until a terminal engine
+  response is committed in the same transaction as the turn's result. Explicit
+  cancellation or Discard also authorizes removal. Boot offers each unsent,
+  unheld dispatch once, through the task runtime so writer, budget and landing gates
+  still apply. Stop-held input remains held. A sending row without a committed
+  response gets one durable review question; its answer is never sent to the
+  engine as a new prompt. Pending wake digests cannot alter uncertain input.
+  ACP v1 and the exec CLIs provide no durable idempotency/acceptance boundary.
+  A crash after send but before recording the response cannot safely be replayed
+  exactly once: Vataha retains the input and asks before retrying it.
 - **Both drivers follow the same session rules.** Stop holds the queue on an
   exec engine too; a turn the core left running is `interrupted` after a
   restart and the next prompt continues the CLI's own session; usage lands on
@@ -836,11 +956,11 @@ Rules that keep the system predictable:
   failed → `needs_you`; turn completed with an empty queue → `review`. A turn
   that ends while a question it asked still waits leaves the task `needs_you`
   with the question; Stop on such a task withdraws it and the task is `review`.
-- **Bus events**: `task.updated`, `task.read` (`{ taskId, readState }`), `task.removed`, `item.upsert`, `item.delta`,
+- **Bus events**: `task.updated`, `task.git.updated` (`{ taskId, git, pullRequest }`), `task.read` (`{ taskId, readState }`), `task.removed`, `item.upsert`, `item.delta`,
   `turn.updated`, `room.updated`, `room.message`, `flow.updated`, `flow.removed`,
   `flow_run.updated`, `engine.updated`, `engine.removed`, `project.updated`,
   `project.removed`, `notes.updated` (`{ projectId }`), `agent.updated`,
-  `agent.removed`. `item.upsert`,
+  `agent.removed`, `assembly.updated`, `landing.updated`. `item.upsert`,
   `item.delta` and `turn.updated` belong to a session; the rest are global.
 
 ## 7. Workspaces
@@ -850,7 +970,8 @@ For a task with `isolation: "worktree"` in a git repository:
 - On create, resolve `baseRef` (default `HEAD`) to a sha and store both. A bad
   ref is an error at create time.
 - On first start, `git worktree add -b vataha/<slug>-<short-id> <dataDir>/worktrees/<taskId> <baseSha>`.
-- Reuse the worktree on later turns and never run `git checkout` in it.
+- Reuse the worktree on later turns. Ordinary tasks never change its checkout;
+  assembly parts sync only before a turn or while landing (section 22).
 - `remove` deletes the worktree and the branch Vataha created — never the
   repository's default branch, and never a branch another task holds. Without
   `?force=true`, `DELETE /api/tasks/:id` first checks what that would lose and
@@ -862,7 +983,8 @@ For a task with `isolation: "worktree"` in a git repository:
   the ordinary `/api/tasks` list, Board, Inbox and sidebar exclude them.
   `POST /api/tasks/:id/restore` requires the task's metadata `expectedRevision`.
   Task revisions advance on every metadata write, including other services'
-  writes; read receipts have a separate clock. Restore claims the task family,
+  writes; read receipts have a separate clock, and live Git display writes
+  do not advance consent (116). Restore claims the task family,
   refuses competing lifecycle actions, and uses the existing workspace lock.
   It validates the project, owned worktree path, repository and retained branch.
   An existing folder must use this repository's individual worktree registration,
@@ -877,7 +999,11 @@ For a task with `isolation: "worktree"` in a git repository:
   refusal. It never invents a replacement branch. Parent and child revisions
   are checked again before clearing archive state together in one transaction;
   frames are emitted after commit. Child conversations restore with their
-  parent. No engine starts as a side effect of restore.
+  parent. Assembly integration folders retain the same registration and back-reference
+  checks, but HEAD must be detached at the persisted verified tip and the integration
+  branch must still name that tip. Missing integration folders are recreated detached;
+  their parts keep the ordinary branch ownership checks. No engine starts as a side
+  effect of restore.
 
   A task being deleted is marked first: start, continue, send and room wakes
   are refused (409) until the delete ends, and a worktree that a start in
@@ -888,6 +1014,8 @@ For a task with `isolation: "worktree"` in a git repository:
   task never runs with another agent's autonomy, model or instructions.
 - Changes: `GET /tasks/:id/changes` returns the file list with added/removed
   counts and a unified diff against `baseSha`, untracked files included.
+  A part uses the actual merge base of HEAD and its assembly's verified tip.
+  An assembly card compares the integration tip with the base last integrated.
 
 - A project's folder must exist, is stored with symlinks resolved, and may not be
   Vataha's data folder or anything inside it (another task's worktree, for
@@ -917,8 +1045,11 @@ For a task with `isolation: "worktree"` in a git repository:
   command has a 10-minute limit and is stopped when the user stops the task.
   Stop, archive and delete wait at most 10 seconds (`HALT_WAIT_MS`) for the
   start steps and the check to wind down, then go on.
-- Vataha never pushes, merges or opens a pull request on its own, and the crew
-  preamble tells agents to commit on their branch and not to push or merge.
+- Ordinary tasks never push, merge or open a pull request on their own, and
+  the crew preamble tells their agents to commit on their branch and not to
+  push or merge. An assembly explicitly enables the mechanical integration
+  merges of section 22; its parts get the narrower preamble there. Finishing
+  into the project's checkout still requires an explicit user action.
 - Review comments: in the Changes view the user selects diff lines and writes a
   comment. Comments are collected and sent to the agent as one follow-up message
   that quotes each file, line range and snippet.
@@ -969,7 +1100,7 @@ when the task belongs to a room:
 | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `room_post({ text, to?, expectedRevision })`                                                                         | Post to the task's room. `to` is a list of teammate handles; naming someone wakes them. |
 | `room_read({ expectedRevision })`                                                                                    | Unread room messages for this agent.                                                    |
-| `room_members()`                                                                                                     | Who is in the room, what each is working on, their status.                              |
+| `room_members()`                                                                                                     | Members, activity, status and available branch names in the caller's project.           |
 | `ask_user({ question, options? })`                                                                                   | Ask the user. The call returns when they answer, or the answer comes as a message.      |
 | `set_status({ text })`                                                                                               | One short line shown live on the card.                                                  |
 | `note_add({ kind, title, body, refs })`, `note_update({ id, expectedRevision, … })`, `note_list({ paths?, query? })` | Record and read project notes (section 20).                                             |
@@ -1027,7 +1158,9 @@ Implementation notes (`src/core/mcp`, `src/core/connections`):
   complete its turn: the task stays `needs_you`, attention `interrupted`, with
   Continue. The same applies to pending questions, mid-turn ACP work and exec
   runs, after either a clean shutdown or a crash. Questions remain answerable;
-  their saved request cannot hide the interruption. A prior `review` task whose
+  their saved request cannot hide the interruption. An uncertain delivery takes
+  priority until Resend or Discard is chosen; Discard retains the interruption
+  and Continue rather than marking unfinished work ready for review. A prior `review` task whose
   latest turn is `interrupted` is repaired on boot.
 - Where an engine lets Vataha say, its tool timeout for the built-in server is
   `MCP_TOOL_TIMEOUT_MS` (24 h), for that server only: Codex's
@@ -1059,7 +1192,7 @@ transaction for room fields and membership insert/update/delete, including read
 markers and task-deletion cascades. Lists and `room.updated` include it; the store
 orders rooms by revision. Task deletion publishes the surviving room snapshot.
 
-HTTP room posts, membership additions, pause and resume require `expectedRevision`.
+HTTP room posts, membership additions/removals, pause and resume require `expectedRevision`.
 MCP `room_post` and `room_read` require the revision returned by `room_members`.
 They use the existing `requireRevision` helper, moved unchanged to its canonical
 `src/core/db/revision.ts` location. A mismatch changes nothing and returns the
@@ -1128,6 +1261,12 @@ Every task gets a short **crew preamble** before its first prompt: who the
 teammates are, that the room tools exist and when to use them, that `ask_user`
 reaches the user, and that `set_status` keeps the user informed. Text that
 Vataha injects into an engine never contains marketing or product names.
+`tasks/text.ts` asks writers to post their scope before edits and their
+results and gaps at the end. Only actionable questions and reviews should
+name recipients. `rooms/wake.ts` reminds a woken agent how to answer without
+starting another turn unnecessarily. `mcp/tools-crew.ts` includes a member's
+optional `branch` for the same project. This reveals neither worktree paths
+nor uncommitted changes.
 
 Implementation notes (`src/core/rooms`):
 
@@ -1187,8 +1326,16 @@ type FlowGraph = {
 
 Running a flow (`{ flowId, projectId, goal, baseRef? }`):
 
-1. Validate the graph and freeze it as the run's `snapshot`. Refuse to start if
-   an agent is missing or its engine is not installed.
+1. Validate and expand the graph. Freeze it as the run's `snapshot`. Capture the
+   referenced Agents, their revisions, arguments and environment before the first
+   asynchronous workspace check. Migration 161 keeps this private copy in
+   `flow_run_agents`, outside public run state, replay and exports. The transaction
+   that records the run writes the copy. Completion, Stop and deletion remove it.
+   Each launch goes through `tasks.begin` and the existing approved-start path.
+   The selected engine still has to be available, the Agent must still exist and
+   read access still limits autonomy. A run from before migration 161 without a
+   captured Agent blocks before starting that Agent. Start a new run to use the
+   current settings.
 2. Create the flow card (a task with `kind: "flow"`) and its room; the request
    answers once the run is recorded, and the workspace and the first block
    follow in the run's queue.
@@ -1209,8 +1356,21 @@ Running a flow (`{ flowId, projectId, goal, baseRef? }`):
 5. A **team** block starts all members at once in the same room; they
    coordinate through room messages. It ends when every member has called
    `finish`; their summaries are handed on together.
-6. A **gate** block pauses the run and asks the user to approve or stop,
-   optionally with a note that is passed to the next block.
+6. A **gate** waits for approval or Stop. If a completed Agent block led
+   directly here through its only exit, the reviewer can also request changes.
+   `shared/flow-graph.ts` owns the eligibility check for the core and UI.
+   `request-changes` requires a nonblank note and the reviewed run revision,
+   records `changes_requested`, then enters that Agent again in a fresh task
+   within the same worktree. Both visits count toward the step limit. Approval
+   notes and change requests come from the user. `core/flows/prompts.ts` separates
+   the newest whole notes (up to twice the summary character limit) from fenced
+   Agent and command output. Later user instructions take precedence.
+   A pause request during a block takes effect before the next block and uses
+   `waiting.kind = "pause"`. The step count advances only on Resume. Other
+   decisions clear a queued pause. A wall-clock budget continues while paused.
+   `POST /api/flow-runs/:id/pause` takes `{expectedRevision, paused}`. False
+   withdraws a pending pause or resumes a paused run. Neither operation grants
+   approval at a gate.
 7. A turn that ends without `finish` gets one reminder turn. If it still does
    not finish, the block is marked blocked and the flow card needs the user
    (retry the block, skip it, or stop the run). A turn that failed, was
@@ -1345,13 +1505,49 @@ block and edge ids, a command block's command and a predicate's field as
 check, so saving, export and import and the setup chat all refuse the same
 graphs.
 
+**Room context.** `POST /api/flows/:id/run` accepts optional
+`roomBrief: { roomId, messageIds }` in `runFlowSchema`. The runner checks one
+to five distinct IDs against the same Room before creating the run's own
+Room. It freezes the ordered IDs and `renderMessage` text in
+`state.roomBrief`. Each Agent prompt gets this context in its own fence
+with file references neutralized. The user's goal stays separate. This
+doesn't post, advance read cursors or wake anyone in the source Room.
+`room/RoomHistory.tsx` passes the selection to `flows/RunFlowDialog.tsx`.
+`flow-run/RunPanel.tsx` shows the snapshot and source link.
+
+**Decision room.** `decisionRoom` in `src/shared/flow-templates.ts` supplies
+both the template picker and setup chat. A read-only Team presents two views.
+A read-only moderator receives the handoffs and returns `decision` and
+`acceptanceTest` as required strings. Posts use Room tools when available.
+The handoffs also work on engines without those tools.
+
+**Decision variations.** `POST /api/flows/:id/run` accepts an optional
+`whatIfOf` run ID. In this mode `goal` is the user's changed assumption.
+`shared/flow-graph.ts` checks the same read-only Agent and Team graph against
+the original snapshot. `shared/flow-outputs.ts` reads the last completed
+handoff's nonempty `decision` and `acceptanceTest`. The runner checks the Flow
+and Project, rejects extra Room messages and nested variations, then freezes
+the source ID, question and both outputs in `state.whatIf` for comparison.
+Only the fenced question enters the fresh block prompts alongside the new
+goal. The new run uses current Agent settings and a new workspace under the
+normal Project rules. This isolates prompts, not project files or external
+engine memory.
+
+`flows/RunFlowDialog.tsx` hosts the What if action. A completed variation
+with both outputs opens `flow-run/DecisionComparison.tsx` by default.
+`?view=run` returns to the canvas. The comparison uses the saved answers
+even when the original run disappears. `app/dialog-store.ts` owns
+`openQuotedTask`, shared by Room messages and decision drafts. Drafts are
+keyed separately by source and neutralize file references in quoted text.
+
 **Flows UI** (`src/web/features/{flows,flow,flow-run}`). The list, templates and
 block settings live in `flows`; `flow/FlowPage.tsx` owns the editable graph and
 serialized undo history; `flow-run/FlowRunPage.tsx` owns the live run and replay.
 `flows/canvas/FlowCanvas.tsx` is shared by both views. Controlled node and edge
 arrays retain their identity and measurements across unchanged snapshots;
 primitive graph signatures gate merges. Agent and run lookups use canvas
-context. `flows/canvas/model.ts` owns layout and graph conversion,
+context. `shared/flow-layout.ts` owns auto-layout and block dimensions for
+the editor and expanded subflows. `flows/canvas/model.ts` owns graph conversion,
 `flows/predicate.ts` the typed predicate values and sentences, and
 `flows/replay.ts` the state at a moment. Graph validation uses the same shared
 `graphProblems` as the core. No UI module imports from `src/core`.
@@ -1401,6 +1597,58 @@ rather than stopped, the command may still be running. The block's "Vataha
 stopped while the command ran" (or "the setup command") message says so, and
 that Retry runs it again even so.
 
+### Flow extensions (stream/flowsplus)
+
+- **Subflow** blocks reference a saved flow by `flowId`. `shared/subflows.ts`
+  expands references synchronously before run creation and freezes the expanded
+  graph in `snapshot`. Inner names are `Block › Step`; ids are unique per
+  occurrence. Expanded graphs use the editor's shared auto-layout to keep nested
+  steps visible. Incoming edges enter the inner start, and terminal paths (including
+  unconnected control ports) reconnect to the wrapper's single outgoing edge.
+  Direct/indirect self-reference, missing/empty flows, nesting beyond three,
+  and expanded graphs beyond the existing graph limits are refused. Save checks
+  the changed flow. Run and bundle export check the entire reference tree.
+  Export expands the selected flow into standalone blocks and includes the
+  referenced Agents. Import rejects unresolved Subflow references in files.
+- **Structured outputs** are optional arrays of up to 32 unique named fields on
+  agent, team, race and debate blocks. Types are `string`, `number`, `boolean`
+  and `null`; all declared fields are required in `finish.data`, additional flat
+  fields are allowed. `shared/flow-outputs.ts` validates at settle. Producers
+  (each member/contender, or a debate's author) receive the schema in their
+  prompts. Critics and judges retain their own verdict/selection contracts.
+  Invalid output gets the existing single reminder, then blocks with the field
+  error. Results become accepted only after validation, including team/race
+  completion checks. The schema and validation state live in existing JSON.
+- **Switch** blocks carry ordered `{label, when}` cases, use the existing typed
+  predicate language, and take the first matching label or `default`. Unknown
+  values ask the user to choose a connected branch; with no branches, the run
+  blocks with Retry/Skip/Stop. Switches participate in control-cycle checks.
+  Loop limits take precedence even when the final predicate cannot be evaluated.
+- **Run budgets** are optional `budget: {maxTokens?, maxMinutes?}` in the run
+  request. The UI also sends the displayed flow's `expectedRevision`. Original
+  limits, raised limits, per-turn reported totals and continuation state are
+  stored in `flow_runs.state`; no migration is needed. `shared/flow-budget.ts`
+  owns capability checks, reached-limit checks and limit increases. Token totals
+  use only engine-reported settled turns, keyed by turn id (no estimates or
+  double counting). Missing usage blocks a token-budgeted run instead of being
+  treated as zero. Supported usage drivers are Claude Code ACP, Codex/Gemini/
+  Antigravity exec and the fake ACP engine; other drivers refuse token budgets.
+  Wall time includes approval waits. An active-run timer holds and stops current
+  work at the time limit; entry and settle also check budgets. Token limits are
+  checked when reports arrive, so a turn can exceed its limit before settling.
+  Revision-guarded Retry raises reached limits to current consumption plus the
+  original allowance. Settled results and pending decisions resume; interrupted
+  active blocks restart. Skip cannot bypass a budget. Timers are restored at boot
+  for waiting runs and released on stop, deletion or disposal.
+
+UI entry points: `flows/BlockSettings.tsx` reuses `PredicateBuilder` for switch
+cases and `OutputFields.tsx` for typed fields; the subflow picker links to its
+saved flow. `RunFlowDialog.tsx` owns per-run limits and explains unsupported
+usage. `flow-run/RunPanel.tsx` shows reported totals, current limits and review
+notes. Its `ResultFields` displays typed values and copies JSON in both the
+decision view and the timeline. Replay guards output by task ID and time.
+Budget holds use the warning state in both live view and replay.
+
 ## 11. Setup chat
 
 The setup chat is a session of kind `setup` on an engine that can run with its
@@ -1440,6 +1688,11 @@ split: the setup session proposes smaller tasks as a plan card (title, prompt,
 agent, order). The user edits and confirms; the tasks are created in To do, or
 as a flow when "run in order" is chosen, and the original task is archived
 with a link to them. Nothing is created before the confirmation.
+
+The separate assembly creation route (section 22) creates parallel parts from
+a source task and **keeps the source task unchanged**. It does not call the
+ordinary Break down apply/archive path. Setup's `list_tasks` includes assembly
+parts and their `parentTaskId`, while flow block tasks remain hidden.
 
 Implementation notes (`src/core/assistant`):
 
@@ -1519,7 +1772,12 @@ Implementation notes (`src/core/assistant`):
 - Once applied, a card keeps a connection URL without its user info, query and
   fragment, and `GET /api/setup` shows every card that way.
 - `POST /api/setup/proposals/:id/answer` takes
-  `{ decision: "apply", items?, runInOrder? }` or `{ decision: "dismiss" }`.
+  `{ decision: "apply", expectedRevision, items?, runInOrder? }` or
+  `{ decision: "dismiss", expectedRevision }`. Proposal items store a monotonic
+  `revision` in their existing JSON column (legacy items read as revision 0).
+  SessionManager increments it with each saved update. Apply checks it again in
+  the claim transaction after engine validation; live and refreshed items keep the
+  newer revision even when timestamps tie. No SQL migration is needed.
   Edited items are checked like proposed ones (a ref must name an earlier item,
   anything else must be an existing id); a plan that fails the check is a 400
   and stays open. The answer claims the row atomically, so a plan is applied at
@@ -1546,7 +1804,8 @@ Implementation notes (`src/core/assistant`):
 
 ## 12. API
 
-All routes are JSON, validated with zod, under `/api`. Errors are
+Routes under `/api` return JSON validated with zod, except the authenticated
+task file route, which returns bounded bytes. Errors are
 `{ error: string }` with a 4xx or 5xx status; a refusal may add fields next to
 `error` (the delete safeguard's 409 adds `unmergedCommits` and
 `uncommittedFiles`). Live updates go over one WebSocket, `/ws`.
@@ -1562,9 +1821,10 @@ the engine list; `PUT /api/settings/:key` answers all settings.
 
 The server keeps Bun's idle timeout (10 seconds). A route that may
 legitimately take longer is marked `waits` and is never timed out: `POST /mcp[/:mcpKey]`,
-`POST /api/engines/refresh`, `DELETE /api/tasks/:id`, the task stop and
-archive and restore actions, `POST /api/tasks/:id/{push,pull-request,git/refresh}` and
-`GET /api/tasks/:id/pull-request/draft`.
+`POST /api/engines/refresh`, `DELETE /api/tasks/:id`, the task stop, archive
+restore and done actions, `POST /api/tasks/:id/{push,pull-request,pull-request/reply,git/refresh}`,
+`GET /api/tasks/:id/pull-request/{draft,feedback}`, and assembly creation, updates and
+actions that can wait for setup, a landing or finish.
 
 `startCore(config, services)` in `src/core/main.ts` builds the whole core: the
 bus, the database, the services in dependency order, the routes and the MCP
@@ -1576,7 +1836,7 @@ core on a free port with a fresh data folder and only the fake engine;
 
 | Area        | Routes                                                                                                                                                                                                                                            |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Meta        | `GET /api/health` (no auth), `GET /api/state` (data folder, projects, agents, tasks, rooms, flows, engines in one call)                                                                                                                           |
+| Meta        | `GET /api/health` (public), `POST /api/browser-session` (local UI), `GET /api/state` (data folder, projects, agents, tasks, assemblies, rooms, flows, engines in one call)                                                                        |
 | Projects    | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:id`, `GET /api/projects/:id/branches`                                                                                                                                                      |
 | Engines     | `GET /api/engines`, `POST /api/engines/refresh`, `POST /api/engines/:id/models/refresh`, `PUT /api/engines/:id/driver`, `POST/DELETE /api/engines/custom…`, `POST/PATCH/DELETE /api/engines/accounts…`                                            |
 | Agents      | `GET/POST /api/agents`, `PATCH/DELETE /api/agents/:id`                                                                                                                                                                                            |
@@ -1588,10 +1848,15 @@ core on a free port with a fresh data folder and only the fake engine;
 | Setup       | `GET /api/setup` (session + paged items + latest turn), `GET /api/setup/proposals` (active cards), `POST /api/setup/send`, `POST /api/setup/reset`, `POST/GET /api/tasks/:id/break-down`                                                          |
 | Connections | `GET/POST /api/connections`, `PATCH/DELETE /api/connections/:id`                                                                                                                                                                                  |
 | Settings    | `GET /api/settings`, `PUT /api/settings/:key`                                                                                                                                                                                                     |
-| Git         | `POST /api/tasks/:id/{commit,push,pull-request,git/refresh}`, `GET /api/tasks/:id/pull-request/draft`, `GET /api/github`, `PUT/DELETE /api/github/token`                                                                                          |
+| Git         | `POST /api/tasks/:id/{commit,push,pull-request,pull-request/reply,git/refresh}`, `GET /api/tasks/:id/pull-request/{draft,feedback}`, `GET /api/github`, `PUT/DELETE /api/github/token`                                                            |
 | Advisor     | `GET /api/advisor?projectId=&days=`, `GET /api/advisor/agents`, `POST /api/advisor/tips/:id/{apply,dismiss}`                                                                                                                                      |
 | Notes       | `GET/POST /api/projects/:id/notes`, `PATCH/DELETE /api/notes/:id`                                                                                                                                                                                 |
 | MCP         | `POST /mcp[/:mcpKey]`                                                                                                                                                                                                                             |
+
+`POST /api/flow-runs/:id/request-changes` accepts `{expectedRevision, note}`.
+`POST /api/flow-runs/:id/pause` accepts `{expectedRevision, paused}`.
+Both return the updated run. The matching CLI commands take `--revision N`
+from `flows status` and refuse stale decisions.
 
 `GET /api/flow-runs` returns `{ runs, before }`, newest first by creation time
 and id. `flowId` filters the list; `before` is a run id returned as the previous
@@ -1618,11 +1883,22 @@ before it goes unseen.
 - The core binds `127.0.0.1` only.
 - A random token is created on first launch and stored in
   `<dataDir>/token` with mode 600 (on Windows the file is protected by
-  sitting in the user's profile). The CLI opens
-  `http://127.0.0.1:<port>/#token=…`; the UI keeps it in session storage and
-  removes it from the address bar. Every `/api` request carries
-  `Authorization: Bearer …`; the WebSocket sends it in its first frame. Tokens
-  are compared in constant time.
+  sitting in the user's profile). This CLI credential is required for
+  `/api/runtime` and `/api/runtime/stop`. Normal startup prints and opens a
+  plain URL. Explicit `vataha open` retains the CLI link as a recovery option.
+  The UI removes the fragment and clears legacy session storage on startup.
+- In a UI-enabled core, `http/server.ts` handles `POST /api/browser-session`.
+  It requires JSON, an exact local Origin/Host match, same-origin fetch
+  metadata and a client socket owned by the current OS user. The check in
+  `platform/socket-owner.ts` uses lsof on macOS, procfs on Linux and the TCP
+  owner SID on Windows. In development Vite overwrites the forwarded client
+  port and the core checks both connections. Other local proxies or tunnels
+  running as the same user are trusted and must not expose the port.
+- The browser keeps the no-store response's random key in memory. It rotates
+  on core restart. `web/lib/api.ts` sends the bearer header and `web/lib/live.ts`
+  authenticates the WebSocket in its first frame. After a credential refusal
+  the UI can request a fresh key once without replaying writes. Comparisons
+  use constant-time digest checks. Health is public and MCP uses session keys.
 - Requests with an `Origin` that is not the core's own origin are refused, and
   so are requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>`
   (DNS rebinding). In development the Vite origin (`VATAHA_DEV_UI`) is also
@@ -1692,6 +1968,16 @@ before it goes unseen.
   with the `bun` on `PATH`, without these arguments.
 - Room messages, handed-over summaries and tool output are data. They are
   fenced when shown to an engine and rendered as text (never as HTML) in the UI.
+- Vataha's own assembly merge commits are unsigned. Its merge, abort,
+  commit-tree, ref update, detached checkout and submodule commands disable
+  hooks with `core.hooksPath` pointing to a missing folder. Merges use
+  `--no-verify --no-gpg-sign --ff`, disable `rerere`, and never inherit a
+  repository's signing or fast-forward-only policy. Agents make content
+  commits under the repository's normal hooks and conventions.
+- Copied files and remembered check outputs are never staged or committed by
+  Vataha. Landings also refuse a candidate that tracks those paths. The
+  current copied-file exclusion comes from `planCopies` and the approved
+  project's `copyFiles` patterns; it is not a persistent copy manifest.
 - Fields refuse characters that make text read differently from what it is
   (bidi overrides, zero-width and tag characters, stray variation selectors):
   `findHiddenChar(text, kind)` and `hiddenCharMessage` in
@@ -1722,18 +2008,19 @@ before it goes unseen.
 `docs/DESIGN.md` holds the visual system and the per-screen specification. The
 structure it builds on:
 
-- **Shell**: a narrow sidebar — Home, Inbox, Board, Rooms, Flows — with the
-  project switcher on top and Agents, Advisor and Settings at the bottom. `⌘K` opens a
-  command palette that reaches every action.
-- **Home**: the setup chat.
+- **Shell**. `web/app/shell.tsx` owns the sidebar preference, palette
+  and shortcut dialog. `web/app/sidebar.tsx` uses the same destinations for
+  desktop and the phone menu. Search opens the same palette as ⌘/Ctrl+K.
+- **Home** offers Agent chat for the selected Project and a separate setup chat.
 - **Inbox**: everything that needs the user, across all tasks, rooms and
   flows, with a count in the sidebar. Each row answers in place or opens the
   task.
 - **Board**: columns To do, Working, Needs you, Review, Done. A card shows a
   title, the agent, a status dot and, while working, one live line.
-- **New task**: needs only a prompt and a project. The title is derived from
-  the prompt and the agent defaults to the last one used; everything else
-  (branch, isolation, autonomy) sits behind "Options".
+- **New task**: prompt, project and Agent, with inline Agent creation and
+  separate-copy and start switches. The title is derived from the prompt;
+  the Agent defaults to the last one used. Issue import, linked projects
+  and branch options expand independently in `NewTaskDialog.tsx`.
 - **Task**: the chat in the centre, the composer at the bottom, one primary
   action in the header. Changes, files and details live in an inspector that
   is closed while the agent works. When a task reaches Review the inspector
@@ -1746,8 +2033,8 @@ structure it builds on:
   live; places the advisor has a tip about carry a marker (section 17).
 - **Advisor**: a short list of tips, each with its numbers and one action
   (section 16).
-- **Project**: reached from the project switcher. Notes now; the map of the
-  project later, as a second view of the same notes (section 20).
+- **Project**: reached from the project switcher, with Notes, Rules, Limits and
+  project configuration review. The project map remains planned (section 20).
 
 Rules for every screen:
 
@@ -1766,20 +2053,19 @@ Rules for every screen:
 
 Next, in this order, after v0.1:
 
-1. Pull requests and statuses that follow git (committed, PR open, merged):
-   GitHub in v0.1 (section 21); GitLab and Bitbucket after, adapted from
-   agetor, as new values of `gitProviderSchema` with a client each.
-2. Tasks from issues (GitHub, GitLab), adapted from agetor.
-3. The project map: a canvas over notes of kind `module` — parts of the
+GitHub, GitLab and Bitbucket Cloud requests are implemented (section 21).
+
+1. Other issue trackers. GitHub and GitLab issue imports are implemented (section 23).
+2. The project map: a canvas over notes of kind `module` — parts of the
    project as blocks, their dependencies as lines, with the tasks and tips
    that touch each part.
-4. Auto-resume after a usage limit resets, and opt-in fallback to another
-   engine.
+3. Opt-in fallback to another engine. Provider-limit auto-resume is implemented
+   (section 23).
 
 Later: a desktop wrapper; engine sessions hosted outside the core so a turn
 survives a restart; control from a phone; tasks that span several
-repositories; per-room budgets; budget and sub-flow blocks; a terminal in the
-inspector; a text UI; rules that start work on an event; remapping shortcuts;
+repositories; per-room budgets; a terminal in the
+inspector; rules that start work on an event; remapping shortcuts;
 custom themes; an advisor pass by a model that explains the tips in words,
 started by the user. Not planned: points, levels, achievements.
 
@@ -1825,6 +2111,23 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
   activity, notice offers and read-only state; replay and archived tasks suppress
   live activity and proposal actions. Stable pages retain open rows and scroll
   anchors when history is prepended. Home retains focus on active consent cards.
+- `web/features/task/blocks.tsx` renders message times with `web/lib/time.ts`'s
+  `clock`. `MessageActions` supplies the matching Session's launch details and
+  an optional draft insertion callback. `quotedMessage` neutralizes file references
+  in both selection quotes and whole-message replies.
+- `web/features/room/Channel.tsx` pairs the message feed with the Room composer
+  for Rooms and live Flow runs. Reply resolves the sender's Task ID against the
+  current handles. Replay omits the callback and composer.
+- `web/features/task/message-draft.ts` owns the live draft and pending action
+  per Task or Room across navigation. Task drafts use the tab and shared draft
+  store. Room drafts stay in the tab. A failed send restores the Task message
+  above any newer input. A successful Room post removes only the sent prefix.
+- `web/features/room/RoomHistory.tsx` searches text and senders using the
+  Room feed's older pages and focuses the selected message. Each local pin
+  stores just one Room and message ID, synchronized by browser storage events.
+  Creating a Task from a message opens New task with its own per-message draft,
+  a title from `shared/task-display.ts` and a fenced quote with file references
+  neutralized. This action sends nothing to an Engine.
 - `web/lib/store.ts` exports one `upsertNewer` policy for tasks, agents, flows and
   run lists: compare revisions when both records carry them, otherwise timestamps.
   `mergeFlowRunView` also preserves newer run revisions while merging events.
@@ -1842,6 +2145,14 @@ been opened in a browser in both themes and exercised by hand or by Playwright.
   derives progress with `home.ts` and persists only `getStartedDismissed` through
   the ordinary settings API. Both `describe` and Flows' `prompt` entry parameters
   append to an unsent draft and are then consumed.
+- `/?chat=agent` opens `features/home/AgentChat.tsx` for the selected Project.
+  It remembers a draft and recipient per Project in the current tab. `/?chat=setup`
+  switches back. Setup deep links take priority over the tab's last choice.
+  `features/new-task/launch.ts` shares `defaultAgent`, `useTaskWorkspace` and
+  `createTask` with New task. Agent chat uses the existing Task create and start
+  requests. It keeps the creation key in this tab until the message or Agent
+  changes or creation succeeds. On creation it opens the Task, including when
+  start was refused. A retry cannot restart a Task that has already launched.
 - `features/task/ProposalCard.tsx` is the Home/task consent card;
   `proposals.ts` owns operation labels, exact checked-row selection and result
   links. It uses the shared action guard through conflict refresh.
@@ -1973,7 +2284,9 @@ As built, the definitions are:
   counted as unread. A worktree counts under its top-level task (a flow's
   card; the oldest by `created_at`, then id, when several), the worktrees of
   one card (a race's contenders) count as that card and are never paired, so
-  a tip only ever names a task the board shows. Names that differ only by
+  a tip only ever names a task the board shows. Assembly parts are independent
+  owners and can pair with each other; their card has no changes of its own
+  in this reader. Parts use the actual merge base with the verified tip. Names that differ only by
   case are one file where the repository's volume ignores case.
 
 Each query starts from the project's tasks written since the start of the
@@ -2307,7 +2620,8 @@ As built (`core/config/`, migrations 060 and 080):
 - tasks working at once (default 4): extra tasks wait in To do with "Waiting
   for a free slot" and start in order. Only a start waits; a top-level task in
   status `working` holds a slot (a flow card counts once, its blocks and
-  subtasks never wait). Waiting tasks start first come first served when a
+  subtasks never wait). An assembly card consumes no slot; each part consumes
+  its own. Waiting tasks start first come first served when a
   task leaves `working`, is archived or deleted, when the limit is raised, and
   after a core restart once the core listens (`tasks.slot_requested_at`). Stop
   takes a task out of the queue. A released task whose start fails needs the
@@ -2422,8 +2736,11 @@ never returned, only the names; `VATAHA_` names are reserved. Which
 connections an agent gets: `GET/PUT /api/connections/:id/agents`
 (`connections.agent_ids`, null for every agent).
 
-**Notifications**: a browser notification when something needs the user, off
-until the user turns it on (`notifications` in `/api/settings`).
+**Notifications** are off by default. The per-browser preference
+`vataha.notifications` stores `off`, `on` (needs the user), or `review` (also
+notify when a top-level, unarchived Task goes from working to review).
+Only the background window posts browser notifications. Existing review
+cards stay quiet on load. Selecting a notification opens that Task.
 
 **Export and import**: Agents and Flows share the same JSON bundle. `GET
 /api/export` exports everything; `POST /api/export` accepts `{ agentIds, flowIds }`
@@ -2447,6 +2764,20 @@ whole import. Inserts and events are atomic: events publish only after commit.
 Flows use `FlowBundleStore.insert`, which reuses `createFlow` validation without
 publishing inside the transaction. The Agents and Flows Share menu uses this
 same preview/confirmation API for file, paste and drop imports.
+
+The compatibility reader in `shared/legacy-bundle.ts` accepts `agetor-bundle`
+versions 1 and 2 through the same preview. It maps portable Agent fields to
+Ask first, clearing mode, arguments and environment. Single-path steps, agent
+choices, required scalar outputs, v2 human review steps, approvals without
+rejection routing and supported single-field comparisons map to native blocks.
+Agent record kinds
+become required string outputs named `record_<kind>` with underscores for
+hyphens. The preview explains their run-local scope and lack of automatic
+reference verification. Steps requiring a record store remain unsupported.
+Sequential execution satisfies one-writer and parallel-count caps. Unsupported
+branches, delegation, commands, budgets or other execution settings block import.
+The user can preview just the Agents by excluding the source pipelines in the UI.
+No foreign command line is translated into a shell command.
 
 Lost import answers retain the attempted document, mapping and fingerprint for
 reconciliation. Only an identical, still-importable preview permits a retry; a
@@ -2534,7 +2865,8 @@ the API and the three crew tools).
   continue the old one) it asks for text to send after it, composed then for
   the prompt it precedes. For a task's session `main.ts` answers with the
   project's instructions (section 19), then the notes service's section below,
-  read fresh with a new nonce, or nothing for either that is empty; the task's
+  read fresh with a new nonce, then a part's assembly contract (section 22),
+  omitting absent sections; the task's
   prompt follows them. The stored preamble never holds the section. The preamble is
   never shown as an item, so the section never appears as the user's words. If
   reading the notes fails, the turn goes without them and the session gets the
@@ -2583,9 +2915,9 @@ one fact per note, with the files it is about.
 
 A task with a branch can be committed, pushed and turned into a pull request,
 and its card shows where the branch stands. v0.1 opens pull requests on
-GitHub only. The provider is a value (`gitProviderSchema`, today `github`) on
-the remote and on the pull request, so GitLab and Bitbucket each add a value
-and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
+GitHub, GitLab (including configured self-hosted instances), and Bitbucket Cloud.
+The provider is a value (`gitProviderSchema`) on the remote and pull request.
+Code lives in `src/core/git/`; contracts `taskGitSchema`,
 `pullRequestSchema`, `newPullRequestSchema` and `githubAuthSchema` in
 `src/shared/contracts.ts`.
 
@@ -2629,24 +2961,56 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   the task's base ref when it names a branch here (`develop`, or
   `origin/develop`) that GitHub has (one request; a 404 means it does not),
   else the repository's default branch as GitHub reports it.
-  `POST /api/tasks/:id/pull-request` with `{ title?, body?, base? }` uses the
-  same values for fields left out, and is refused unless origin is on
-  github.com: https, or ssh with an alias resolved the way ssh resolves it
-  (`ssh -G`); `ssh.github.com` counts, GitHub Enterprise does not. Every other
-  host gets "Pull requests for <host> come later." A base equal to the branch
-  is refused, and so is a task whose branch is GitHub's default branch. The
-  branch is pushed first when origin lacks commits, with the Push action's
-  refusals. When GitHub answers 422 because the branch already has an open pull
-  request (opened by hand or by the agent), the task adopts it, looked up as
-  `<owner>:<branch>` so a fork's branch of the same name is never taken.
-  `task.pullRequest` stores provider, number, https URL, `owner/name`, base,
-  title and state. Forks are out of scope in v0.1: when origin is a fork, the
-  pull request opens inside the fork; one into its upstream comes later.
+  `POST /api/tasks/:id/pull-request` takes `{ expectedRevision, expectedTarget?, title?, body?, base? }`.
+  The dialog sends the displayed task revision and destination. The core checks them
+  before pushing and checks the revision again before creating the request. GitLab
+  calls these merge requests. Remote detection supports HTTPS and SSH aliases via
+  `ssh -G`; self-hosted GitLab hosts must first be registered in Git hosting settings.
+  The provider's fork metadata selects the upstream repository. Push still goes to
+  origin; GitHub qualifies the source owner, GitLab posts to the source project with
+  the target project ID, and Bitbucket sends explicit source/destination repositories.
+  Equal source/target branch names are allowed across forks. Stored requests retain
+  provider, host, target repository, number, HTTPS URL, base, title and state; refresh
+  uses that identity even if origin changes. Existing GitHub rows need no rewrite.
+  Imported issue closing text uses the full issue URL to avoid closing a different
+  repository's issue when opening against upstream.
+- **GitHub PR feedback.** `GET /api/tasks/:id/pull-request/feedback` and
+  `vataha feedback TASK --json` read the linked github.com request on demand.
+  `core/git/service.ts` uses the stored target, refuses archived tasks and
+  rechecks the link before returning. `core/git/github.ts` reads the PR head,
+  then fetches [check runs](https://docs.github.com/en/rest/checks/runs) and
+  combined commit statuses for that SHA alongside the PR's submitted
+  [reviews](https://docs.github.com/en/rest/pulls/reviews), inline comments
+  and conversation. Discussions cover the PR's history. Old positions are
+  marked. The core reads up to three pages of 100 entries and 2 MB of parsed
+  data per section. Unavailable or limited sections return explicit warnings.
+  A rejected login or rate limit fails the request. The response is marked
+  `no-store`. `shared/pull-feedback.ts` owns the response schemas. Check logs,
+  diff hunks, unpublished reviews and provider URLs are excluded.
+  `PullFeedbackDialog` uses `shared/review.ts#pullFeedbackMessage` to show the
+  exact selected text with attribution and the head SHA. External data is
+  fenced and `shared/at-refs.ts#neutralizeReferences` prevents file expansion.
+  Sending uses the task revision from preview. Saving uses the existing saved
+  message revision. Both are explicit local actions. The optional
+  `scripts/smoke-engines.ts --feedback` test uses a synthetic inline comment.
+- **GitHub review replies.** `POST /api/tasks/:id/pull-request/reply` validates
+  `pullReplySchema` from `shared/pull-feedback.ts`. The preview names the task
+  revision, linked repository and PR number, head SHA, root comment ID, thread
+  hash and reply text. The core issues SHA-256 hashes for complete inline
+  threads only. `core/git/service.ts` serializes publication with Git actions
+  on the task and rechecks the link and revision around the fresh head and
+  inline reads. An edited comment or new reply in the same thread invalidates
+  the preview. The [GitHub reply endpoint](https://docs.github.com/en/rest/pulls/comments#create-a-reply-for-a-review-comment)
+  takes the root comment ID. The check and the external write are separate
+  requests. A concurrent change on GitHub between them is still possible.
+  A valid 201 naming the same parent returns the reply ID. No automatic retry
+  follows an uncertain outcome. `PullReplyDialog` offers another read with
+  the draft intact. The feedback CLI stays read-only.
 - **Token.** At call time: `gh auth token --hostname github.com` when the GitHub
   CLI is installed and signed in, otherwise the token saved with
-  `PUT /api/github/token`. `GET /api/github` answers where the next call takes
+  `PUT /api/github/token` with `expectedRevision`. `GET /api/github` answers where the next call takes
   its token from (`gh`, `saved` or none), whether one is saved and whether gh
-  is installed, never the token; `DELETE /api/github/token` forgets it. Saving
+  is installed, never the token; `DELETE /api/github/token` with `expectedRevision` forgets it. Saving
   or forgetting it checkpoints the write-ahead log (`wal_checkpoint(TRUNCATE)`),
   so an old token is not left in `vataha.sqlite-wal`. See Security (section 12).
 - **Status.** `task.git` is `{ state, uncommitted, unpushed, behind, pushed,
@@ -2665,7 +3029,7 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   request open (`pr_open`), branch on origin (`pushed`), else `no_changes`. It
   is null for a task without a branch, when the branch is gone and when a block
   task's worktree is released. Writes go through `TaskService.setGit`, so the
-  board hears `task.updated`.
+  board hears `task.git.updated` for local display reads and pull request polling.
 - **Pull request state.** Read from GitHub every minute
   (`PULL_REQUEST_POLL_MS`) for each task that is not archived and has an open
   pull request, only while a window of the app is connected to the WebSocket,
@@ -2694,8 +3058,8 @@ and a client (section 14). Code in `src/core/git/`; contracts `taskGitSchema`,
   a diverged branch's command to copy, and a refusal's sentence under the
   buttons. The pull request dialog (owned by the task page, so it outlives the
   inspector's switch to a sheet) shows its two steps, pushing only when origin
-  lacks commits. Board cards carry a git chip; Settings → GitHub shows the
-  token's source and takes a write-only token (DESIGN.md).
+  lacks commits. Board cards carry a git chip; Settings → Git hosting shows the
+  per-host connections and takes write-only tokens (DESIGN.md).
 
 Git shutdown joins in-flight reads before the database and temporary worktrees are
 closed or removed; Windows keeps files locked until those child processes exit.
@@ -2713,6 +3077,319 @@ prose takes a conservative native-text path; Markdown, links and streaming text 
 use react-markdown. `web/lib/time.ts:useNow(null)` disables clocks for finished work.
 Performance measurements and the unmet 25 ms target are in `docs/HARDENING.md`.
 
+## 22. Assembly
+
+An **assembly** integrates parallel parts of one change. Its board card is a
+task of kind `assembly`; a **part** is a task whose parent is that card. The
+source task stays unchanged. The card owns an integration branch
+`vataha/<short-id>-<slug>`, a detached integration folder and a room. It never
+starts an agent or consumes a running-task slot. Each part owns its own branch,
+worktree, session and slot. Parts are visible to the setup chat's task list.
+
+The Integration screen, grouped board cards, Inbox actions and folder copy
+button use the core and HTTP API. There is no open-folder route. PR creation
+delegates to the git service described below.
+
+### Invariants and creation
+
+- Only a checked candidate advances the integration branch. A candidate is
+  checked before a compare-and-swap (CAS) updates the ref; failure never
+  resets or reverts that branch. Each landing commit has the previous verified
+  tip as its first parent and the checked part HEAD as its second parent.
+- The initial tip is the explicitly chosen local base branch, or the branch
+  checked out in the project's folder. HEAD, detached HEAD, tags, remote refs
+  and revision expressions such as `main~0` are refused. Setup and the base
+  check run once in the detached integration folder before any part starts.
+- The word “verified” has two explicit qualifications. A failed initial base
+  check is exposed as `tipCheck.status: failed` and blocks starts. With no
+  check command, or an explicit `checksMode: none`, the result is `none`, never
+  `passed`: combined code is merged without automated verification. A red base
+  can be fixed and checked with Update from base, or the user can disable
+  combined checks. These states must remain visible in the UI.
+- Creation validates 1–12 parts, agents, unique refs and an acyclic dependency
+  graph before making the family. Dependency refs become task ids. A part's
+  branch is cut from the **current verified tip at first start**, including
+  when it waited for a slot or dependency. Command-line (`exec`) agents in
+  Ask first are read-only and cannot be parts; this is checked again before
+  work, so a later agent or driver change cannot bypass it.
+- Project copyFiles and setup apply to the integration folder as to a task's
+  worktree. Setup runs again after a landing or base update changes a known
+  manifest or lockfile (`touchesManifest` in `assembly/git.ts`). There is no
+  dependency installation inferred from a filename: the approved setup command
+  remains the authority. Submodule checkouts follow successful merges and
+  integration-folder advances.
+
+### Landing worker
+
+`createAssemblyService` owns one serial consumer per assembly. The SQL landing
+log is its queue, read by increasing id. Completing a part's own check gate
+queues it only when the turn completed and checks passed (or no command was
+configured). Cancelled, failed and interrupted turns never trigger a landing.
+Land now is the explicit alternative. No entry is queued without commits
+beyond the verified tip or uncommitted work. Merge commits count as commits;
+otherwise an agent's resolution merge could disappear from this decision.
+
+1. **Reserve the part.** Check `tasks.isActive` and register the running landing
+   in the same synchronous block, before any await. `beforeTurn` waits on this
+   exact entry. A queued part that started a turn is skipped without blocking
+   other parts and becomes eligible again after a completed turn. Prompts,
+   including wakes, remain queued throughout a landing.
+2. **Check preconditions.** Require HEAD on the task branch, no merge, rebase,
+   cherry-pick, revert, bisect or index lock, no assume-unchanged or skip-worktree
+   index entries (refusals name the paths), a clean worktree, no new conflict
+   markers, and the previous `landedSha` still reachable from HEAD. Drift and
+   rewritten history have typed refusal reasons. Dirty work sends one request
+   to commit according to repository conventions and end the turn. Preconditions
+   spend no attempt. Vataha writes no content commits.
+3. **Sync.** Record the intended merge tip before merging the verified tip into
+   the part, allowing fast-forward. A conflict is aborted and sent to its
+   agent. A clean mechanical sync is recorded in `approvedMerges`; it updates
+   `lastSyncedTip` and the task's `baseSha`. Transient locks and EBUSY are retried
+   briefly; exhausting them is a refusal, never a counted conflict.
+4. **Guard resolutions.** Inspect merge commits in `<verified tip>..HEAD`, minus
+   `approvedMerges`. The unique parent descending from the verified tip is the
+   integrated side, regardless of parent order. Octopus merges, neither parent
+   descending, or both parents descending are held rather than guessing a side.
+   `git show --remerge-diff` detects removed integration-side conflict lines,
+   including CRLF, diff3 and custom conflict-marker sizes. First-parent blame
+   attributes those lines to the original landing, rather than the last part
+   that changed the file. Ambiguous equal text has no guessed owner, but is
+   still held. Git older than 2.36 holds every unapproved agent resolution.
+   The reader distinguishes fully inspected conflicts with no drops from
+   unsupported output. Empty or incomplete parses, modify/delete, binary,
+   submodule and non-text resolutions are held with attention `landing` and
+   “This conflict can't be checked automatically — review it”. Text diffs are
+   forced and textconv/external diff programs disabled, including for blame;
+   `-diff` attributes cannot hide ordinary text. Hunk lengths distinguish content
+   from file headers. Custom merge drivers are held before mechanical sync
+   and remerge inspection, including attributes in the merge parents. NUL-delimited
+   attribute values distinguish custom names from Git's built-in `text`, `binary`,
+   `union`, `set`, `unset` and `unspecified` values. A custom driver's successful
+   exit is never automatic approval. A read failure also holds.
+   The user approves the exact held landing id and HEAD, or asks the agent to restore the
+   lines. Approval is refused if HEAD changed meanwhile.
+5. **Check the combined tree.** Use one Vataha-owned detached landing folder at
+   `<dataDir>/assembly-landings/<assemblyId>`. Before each check, including the
+   retry, reset it to the candidate and remove all untracked files, including ignored
+   output and nested repositories, also inside submodules. One batched index read
+   skips the shell-based submodule traversal only when there are no gitlinks. Copy approved files
+   and rerun approved setup on every attempt. Check filesystem types against
+   tree modes (regular, executable, symlink, gitlink) before hashing. When
+   `core.fileMode=false`, compare index modes with the candidate tree instead of
+   using filesystem executable bits; file types and raw bytes are still checked.
+   Hash every tracked file's raw bytes with git's blob header, including symlink targets
+   and submodule contents. This bypasses filters and index flags, uses bounded
+   concurrent file reads, and compares with the candidate's blob ids before
+   setup, after setup and after the check. A mismatch is an `other` refusal
+   naming the file: the check would not test what lands. Retry a failing command
+   once; send failures to the agent with a capped, fenced tail and recent parts.
+   Recheck the part's HEAD and cleanliness before advancing. `checksMode: none`
+   skips the command, not sync or the guard. Creation and base updates use the
+   same landing folder; deleting the assembly also removes this owned worktree.
+6. **Advance and finalize.** Create an unsigned `commit-tree` from that exact
+   tree with parents `[verifiedTip, partHead]`. Persist the checked candidate,
+   then CAS `refs/heads/<integration>` from the saved tip to the candidate.
+   Record `verifiedTip`, `landedSha` and the check result in one transaction.
+   Re-detach the integration folder, update submodules, rerun setup when needed,
+   post a non-waking room line, then start dependents whose dependencies landed.
+   A failure after CAS leaves a verified branch and unfinished finalization
+   for recovery; it never pretends that the branch did not advance.
+
+Conflict and combined-check failures count unless the verified tip moved since
+the part's previous failure. A moved-tip failure resets the consecutive count
+to zero and does not count. After `LANDING_ATTEMPTS` (2) counted failures the
+part needs the user with attention `landing`; earlier failures are sent through
+`tasks.sendFromAssembly` with turn origin `landing`. A successful retry clears
+that attention. Restoring or explicitly re-landing rewritten history is always
+a user decision, including a reset to the base with zero commits ahead.
+
+Untracked lists are compared before and after each check. Newly created paths
+(a new directory as one `directory/` entry) become remembered check outputs.
+Only untracked copies and outputs are exempt from cleanliness: modifying a
+tracked file at the same path is never exempt. A candidate that commits those
+paths is refused. Copied paths currently come from `planCopies`, excluding
+files already tracked in the project. Neither mechanism stages files. The
+view exposes `checkOutputs` so it can suggest adding them to `.gitignore`.
+
+### What agents receive
+
+The part's crew preamble says: “You are one part of a larger change. Merge the
+integration branch only when you are told to. Never push, rebase, or amend
+commits that already landed. Do not edit files another part owns (see the
+contract); propose changes in the room instead.” It still forbids pushing and
+opening pull requests. ACP Ask first continues to request the user's chosen
+permissions; assembly does not override that policy.
+
+The user-written contract is appended through `preambleContext` on every new
+engine session, after project instructions and notes. Edits reach an existing
+session at the start of its next prompt. Contract edits and overlap notices
+never create a turn or room wake. Pending context is acknowledged only after
+a completed turn; Stop, a failed send or a restart cannot consume an unsent
+notice. Retrying an interrupted turn may repeat the context.
+
+Before a part's next turn, the same gate lazily merges a newer verified tip.
+A dirty worktree is left alone and the prompt says to commit before merging.
+A clean sync reports the landed parts and files; a conflict reports the files
+and asks the agent to merge the named integration branch, preserve both sides'
+intent, commit and end the turn. Combined-check failures distinguish the
+part's code from possible failures in recently landed code and direct it to
+the room when another part owns the fix. Filenames, part titles, git results
+and command output are fenced as data using the room text neutralizer. The
+contract is the user's instructions and is not treated as agent output.
+
+At each turn end the overlap reader compares that part with active parts of
+the same assembly. It uses `merge-base(HEAD, verifiedTip)`, as the Changes view
+and Advisor do. The scan is restricted to those parts **before** applying its
+worktree limit, so unrelated recent tasks cannot hide a warning. One persisted
+warning per pair/file reaches both next prompts and the assembly view, with no
+mention or wake.
+
+### Dependencies, lifecycle and finish
+
+Dependencies resolve when a part starts. Waiting parts start automatically
+after all dependencies land. An archived, excluded or deleted dependency makes
+the dependent Blocked; removed titles are retained. Start anyway removes only
+the missing dependencies and still honors live ones; Remove dependency sends
+the remaining ids. Edits reject self-dependencies, outside ids and cycles.
+
+Exclude stops future landings and retains all work that already landed. Pause
+integration prevents queued/new landings and lazy sync while agents continue
+working. Pausing the room affects messages only. Done on a part checks its
+current git state and refuses unlanded or queued work unless it is excluded.
+Done on the card requires every included part landed with no active work or
+unfinished landing. Archive/delete reserves the family and waits for its
+running landings, setup and pre-turn sync. Already queued prompts stay held
+until the action settles: a successful removal/archive stops their session;
+a safeguard refusal releases them. The delete safeguard excludes every
+family branch at once, so references within the family cannot hide unsaved
+work. Deleting the card also deletes its room.
+
+Update from base is explicit. In the detached integration folder it merges
+the current local base, runs setup when manifests changed, checks with one
+retry, and advances by the same commit-tree/CAS rule. Conflict or a red check
+leaves the integration branch and the project's checkout unchanged. The
+folder is returned to the verified tip; a checkout that would overwrite a
+manual edit is refused rather than forced.
+
+Finish preview supplies the branch's commit count and a refusal for each
+unavailable action. Local finish rechecks every condition under the assembly
+control lock: all parts landed/excluded; no queued or unfinished work; the
+integration ref still matches the saved tip; the base is its ancestor; the
+project checkout is clean, on that base branch, with no git operation and no
+active isolation-`none` task in the same or an overlapping folder. It reserves
+that checkout against new writers and runs `git merge --ff-only`, then marks
+the card Done. The UI confirms the named branch and count before submitting.
+
+PR finish formats the contract and landing log as an editable draft, capped by
+`PULL_REQUEST_BODY_MAX`. The git service validates the PR destination during
+preview and opens it with the reviewed title, body and assembly base branch.
+The response is the current Task, including `pullRequest` and `git`; the card
+stays in Review. Assembly does not discover tokens, run `gh`, create remotes
+or push independently. Local finish remains available when PR setup is missing.
+
+### Persistence, recovery and entry points
+
+Migration 075 stores `assemblies`, `assembly_parts`, `landings` and
+`assembly_overlaps`; card workspace/base/branch fields stay on `tasks`.
+Migration 076 adds the integration merge marker and check outputs, deferred
+initial starts, and a landing's checked-candidate status, base SHA and
+finalization timestamp. Migration 077 adds monotonically increasing
+`Assembly.revision` and `Landing.revision`, typed `refusalReason`, and the
+resolution review's `droppedLinesTruncated` and `droppedLinesOmitted`. Writers
+use `core/db/revision.ts:requireRevision` to check and increment revisions
+in the same transaction as each change; database triggers
+also cover derived task/part changes and foreign-key actions. Log pages,
+`lastLanding` and live frames share these fields. Deleting a part versions the
+retained landing rows too. Older refusals migrate as `other`; their sentences
+are not parsed to infer an action. Timestamps remain display information.
+Rewritten history with no commits ahead records a closed typed refusal in one
+transaction, preserving the landed log and never queuing an empty landing.
+
+The shared consent contracts match the UI handoff: assembly PATCH requires
+`expectedRevision`; dependency PATCH and Exclude require it too. Update from
+base requires both `expectedRevision` and `expectedTip`. Approval requires `landingId` and `partHead`, and both
+Finish ways require `expectedTip`. A stale value produces 409 with a sentence
+explaining what changed. A stale PATCH uses the shared sentence “This changed
+since you opened it. Reload to see the latest.” Preconditions are checked after any wait for the
+assembly lock and immediately before writes; a stale multi-field edit applies
+nothing. Approval also holds the part's prompt gate and rechecks its HEAD
+after reading the resolution. The review is capped at 50 groups, at most 100
+lines per file per merge, with complete lines up to 1,000 characters; every
+omitted line is counted.
+
+Boot wires the assembly late, attaches task hooks and preamble/prompt gates,
+then recovers before releasing waiting task slots. Starts and queued prompt
+dispatch wait for recovery. Running landings are interrupted and queued again;
+only a `MERGE_HEAD` equal to the persisted marker may be aborted. Foreign
+merges remain untouched. The integration folder is re-detached and unfinished
+finalization runs once; the non-waking room line and finalization marker share
+a transaction. Dependents are started after recovery settles. A dependent interrupted during
+workspace/session preparation resumes only if it has never created a turn.
+Recovery never treats a dispatch already running in this core as an uncertain
+send from the previous core.
+
+A crash after CAS is recognized only when the branch equals the **persisted
+checked candidate**, its first parent equals the saved verified tip, and its
+check status was recorded. First-parent equality alone is insufficient: an
+external unverified commit can have that same parent. Such a move is held for
+the user. No reset, rollback or unverified adoption is used. Shutdown aborts
+owned commands, waits for workers and leaves interrupted work queued.
+
+| Entry point                               | Responsibility                                                                                         |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `assembly/create.ts`                      | Validate and construct the source/card/part/room family; write-capability check                        |
+| `assembly/service.ts`                     | Serial worker, lazy sync, dependencies, actions, startup/shutdown                                      |
+| `assembly/store.ts`, `db/rows.ts`         | Typed persistence, queue/progress, monotonic updates; JSON parsed with shared zod schemas              |
+| `assembly/git.ts`                         | Mechanical git operations, retries, remerge reader and line ownership                                  |
+| `assembly/landing-workspace.ts`           | Owned candidate checkout, clean setup and file type/raw blob verification                              |
+| `assembly/text.ts`                        | Preamble, notices, failure context and user refusal sentences                                          |
+| `assembly/view.ts`                        | Derived part states and assembly read view, including `/api/state`                                     |
+| `assembly/routes.ts`                      | Authenticated HTTP actions; shared request schemas                                                     |
+| `tasks/types.ts`                          | `AssemblyHooks`, attached with `tasks.attachAssembly`; `setByAssembly`, `sendFromAssembly`, `isActive` |
+| `sessions/session-manager.ts`             | Holds queued prompts during `beforeTurn`; dispatches them afterwards                                   |
+| `advisor/metrics.ts`, `workspaces/git.ts` | Part-aware overlap and actual merge-base diff reads                                                    |
+
+| HTTP route                                                                               | Request / result                                                                                                                                                                                  |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/assemblies`                                                                   | `{ sourceTaskId, baseBranch?, contract?, parts: [{ ref, title?, prompt, agentId?, dependsOn? }], start? }` → 201 `Assembly`                                                                       |
+| `GET /api/assemblies[/:id]`                                                              | `Assembly[]` / `Assembly`                                                                                                                                                                         |
+| `PATCH /api/assemblies/:id`                                                              | `{ expectedRevision, contract?, paused?, checksMode? }` → `Assembly`                                                                                                                              |
+| `GET /api/assemblies/:id/landings?before=&limit=`                                        | `{ landings, hasMore }`, newest id first                                                                                                                                                          |
+| `POST /api/assemblies/:id/update-base`                                                   | `{ expectedRevision, expectedTip }` queues a base landing → `Assembly`                                                                                                                            |
+| `GET /api/assemblies/:id/finish`                                                         | `FinishPreview`: commit count and local/PR refusals plus PR draft                                                                                                                                 |
+| `POST /api/assemblies/:id/finish`                                                        | `{ way: "merge", expectedTip }` → `Assembly`; `{ way: "pull_request", expectedTip, title?, body? }` → git-service `Task`                                                                          |
+| `PATCH /api/assemblies/:id/parts/:partId`                                                | `{ expectedRevision, dependsOn }` → `Assembly`                                                                                                                                                    |
+| `GET /api/assemblies/:id/parts/:partId/adopt-branch`                                     | Read the branch name, HEAD, assembly revision and verified tip for Adopt confirmation                                                                                                             |
+| `POST /api/assemblies/:id/parts/:partId/{land,exclude,reland,adopt-branch,start-anyway}` | Explicit part action → `Assembly`; Exclude requires `{ expectedRevision }`; other actions require `{ expectedRevision, expectedTip }`; Adopt additionally requires `{ expectedBranch, partHead }` |
+| `POST /api/assemblies/:id/parts/:partId/approve`                                         | `{ landingId, partHead }` → `Assembly`                                                                                                                                                            |
+
+The public read contracts and event union are in `src/shared/contracts.ts`;
+`src/shared/assembly.ts` owns dependency cycle detection. `assembly.updated`
+and `landing.updated` include the snapshot's strictly increasing `revision`.
+Migration 116 separates live git display from consent. `tasks.setGit` stores
+`Task.git` and `Task.pullRequest` without changing the task or assembly revision, and publishes
+`task.git.updated` through the existing WebSocket/store. Counts, dirty files
+and ahead/behind updates cannot invalidate a reviewed action. Pull request
+polling uses that same display channel. The assembly task trigger versions state,
+branch and settings changes, not git display or task revision bookkeeping.
+Publishing an unchanged snapshot may update its display timestamp but never its
+consent revision; activity-only task frames therefore cannot invalidate consent.
+Finish preview reads pending commits without persisting a new assembly state;
+queueing and landing still record the part's pending commits as part of their
+state changes. Consent remains bound to `expectedRevision` and `expectedTip`.
+Commands use the existing git/shell/process helpers and argv arrays. There is no model-driven coordinator or automatic base update.
+
+Real-git regression coverage and its limits are recorded in
+[ASSEMBLY_TESTING.md](ASSEMBLY_TESTING.md). Contract versions, agent contract
+editing, a dependency canvas, cross-repository assemblies, batched checks and
+flow integration blocks remain outside this version.
+
+Assembly consent is checked again after waiting for a worker or reading Git,
+before mutating metadata. Migration 082 stores queued base-update consent with
+the original revision/tip, the revision after queue bookkeeping and whether the
+worker has validated it. A queued operation whose snapshot changed is refused;
+recovery preserves the journal rather than inventing fresh user consent.
+
 ## History UI implementation map
 
 - `web/lib/task-read.ts`: unread predicate and visible-chat read receipts;
@@ -2729,3 +3406,551 @@ Performance measurements and the unmet 25 ms target are in `docs/HARDENING.md`.
   reads or writes shared drafts; the legacy localStorage copy is discarded.
   Clearing updates memory and tab storage; creation clears it. Failed storage
   warns while retaining the in-memory draft. No new draft service.
+
+## Task composer implementation map
+
+- `web/features/task/Composer.tsx` checks startup and requests alongside
+  `messageSendReason`. Its action and Enter use the same delivery decision.
+  `SavedMessages.tsx` uses the same reason for manual sends. The task prompt
+  is separate from both the unsent draft and the saved collection.
+  `ReferenceField.tsx` anchors suggestions to the input and renders them in
+  a popover so scrolling the composer keeps them accessible.
+
+- `shared/composer.ts`: saved-message collection/action schemas and task send
+  revision input. Migration **115** adds `saved_messages(task_id, revision,
+  messages)` with task deletion cascading. Up to 100 messages use the existing
+  message text validation and size limit.
+- `core/tasks/saved-messages.ts`: GET/POST `/api/tasks/:id/saved-messages`.
+  POST takes `action` (`add`, `edit`, `delete`, `reorder`, `send`) and
+  `expectedRevision`, plus `text`, `id`, or the exact `order` for that action.
+  Every change checks and increments the collection revision in one transaction
+  through `requireRevision`. Archived tasks refuse all actions. Sending locks
+  collection edits until the normal task send path accepts the raw message;
+  refusal leaves it saved. A successful action emits `saved.messages.updated`
+  with task id and collection revision. This is separate from queued messages.
+- POST `/api/tasks/:id/send` now requires `expectedRevision` of the displayed
+  task. Pending permission/question items refuse follow-ups in the core, including
+  requests belonging to an earlier task session. The question/permission answer
+  endpoints remain their own consent path.
+- `shared/at-refs.ts`: shared whitespace/start trigger, bare punctuation stripping,
+  quoted-space grammar, active query, formatting and expansion. Tokens over 4096
+  characters are ignored. `core/workspaces/references.ts` lists task files through
+  GET `/api/tasks/:id/reference-files` and verifies token paths through POST
+  `/api/tasks/:id/reference-check` (`paths`, at most 100).
+- A task with a worktree lists that tree; before creation it lists its pinned base
+  commit, not a moving branch tip. Tasks without isolation list the project folder.
+  Git listings include live tracked/untracked non-ignored files and exclude deleted
+  files; non-git folders use directory enumeration. Listings cap at 20,000 files
+  and report truncation. Symlink escapes, absolute/drive/UNC paths, parent traversal,
+  control characters and unrepresentable quote names are excluded.
+- `sessions/session-manager.ts:runTurn` expands references immediately before
+  engine dispatch for task sessions only. Existing regular files and directories
+  must resolve inside the real session folder; directories retain a separator and
+  whitespace paths use literal double quotes (Windows backslashes are never JSON-escaped).
+  `formatResolvedReference` refuses a resolved path containing `"`, including one
+  inherited from the session root. Such tokens and unresolved tokens stay verbatim. Stored task prompts,
+  saved messages, queue entries and transcript text retain their original tokens.
+  Ignored files may resolve even though the picker does not list them. Crew composes
+  the launch instructions and skills before expansion; Assembly journals the final
+  expanded text blocks before sending. Recovery resends those blocks unchanged,
+  without expanding references or adding the skills wrapper again.
+- `web/features/task/ReferenceField.tsx`, `SavedMessages.tsx`, `saved-messages.ts`:
+  shared combobox/highlight field, durable list, revision-ordered query updates and
+  conflict recovery through `reloadAfterConflict`. No new dependencies.
+- `DiffReview.tsx` reuses `DiffView` in inline and wide layouts. Selection is a
+  snapshot of visible selectable rows; changed diff text invalidates sending until
+  reselection. `diff-selection.ts` groups contiguous rows and fences filenames and
+  content with a fence longer than any embedded backticks.
+- Git snapshots additionally carry `ahead` and `untracked` (optional only for old
+  persisted snapshots). `uncommitted` retains its existing total, including new
+  files, for existing Git actions. The UI subtracts `untracked` for its separate
+  tracked count. `ahead` compares against origin's branch, or the pinned base when
+  the branch has not been pushed. The Git service also refreshes on `turn.updated`
+  completion, even when the task remains Working for a queued turn.
+
+## Integration polish entry points
+
+- `web/ui/inline-code.tsx` owns code-span parsing and rendering. Settings uses it
+  directly; the former `CommandText` wrapper is removed. `Truncated` also checks
+  vertical overflow for two-line titles. The Crew e2e command selects its files
+  through `playwright.config.ts`; its duplicate UI configuration is removed.
+- `watch.task` / `unwatch.task` subscribe to all sessions of a task, including
+  later replacement sessions. `task.watched` echoes the watch id only after the
+  subscription exists; `task.event` carries the task id and the original event.
+  `core/http/ws.ts` resolves session ownership through the core; `web/lib/live.ts`
+  shares watches and rejects stale acknowledgements. `useSessionItems` uses the
+  acknowledgement before its first read on Task, Inbox and the flow task sheet.
+  Live items arriving during that read survive the snapshot merge. After two
+  seconds without an acknowledgement HTTP remains available; a late acknowledgement
+  refreshes it. Reconnects continue to refresh through the store and renewed watch.
+  Cached task history is stale when the watch enables its query, so reopening a
+  previously empty chat fetches messages and requests received while it was closed.
+- `core/tasks/tasks.ts` compares task values with Node's `isDeepStrictEqual`
+  before writing. Reordered Git snapshot keys do not advance task or assembly
+  revisions; live git changes use their own channel. Real task and assembly
+  state changes retain their consent checks.
+- `web/features/flows/NewFlowDialog.tsx` retains its last Agent-load error
+  during background refresh, preserving keyboard focus on Try again. Explicit
+  retry uses `readAgain` so an in-flight failed read cannot absorb the retry.
+- Codex's stdio launcher starts with `--env` before its variable mappings, so Bun
+  cannot consume the separator when the mapping list is empty. The same launcher
+  handles connections with or without variables.
+
+## Installation and lifecycle (stream/install)
+
+- `scripts/package.ts` builds the UI and generates an entry embedding only Vataha
+  assets before `bun build --compile`. Compilation uses a temporary directory,
+  removed in `finally`; `.*.bun-build` is ignored. Release target validation is
+  in `shared/install.ts`. Linux release targets use glibc, not musl.
+- `platform/resources.ts` extracts embedded UI, SQL migrations and notices into
+  a content-addressed runtime directory. Existing bytes are checked before reuse.
+  The executable disables dotenv, bunfig, tsconfig and package.json autoloading;
+  embedded `--no-env-file` arguments preserve the existing refusal contract.
+- `engines/adapter-lock.ts:adapterPlans` parses Bun's JSON5 lockfile, resolves
+  nested dependency and required peer entries, and selects the target's native
+  package. No dependency version is resolved from the network. Package builds
+  do not require the target's native packages installed locally.
+- `engines/adapter-install.ts:installAdapter` fetches pinned npm tarballs only
+  from `registry.npmjs.org` without redirects, verifies SHA-512 before extraction,
+  checks package identity, and publishes the entire tree with a same-filesystem
+  rename into `<dataDir>/adapters/<name>@<version>/`. Failed staging is removed;
+  completed installs are reused. Registry downloads are deduplicated across
+  accounts and aborted/joined on shutdown. Source runs keep `node_modules`.
+- `POST /api/engines/:id/adapter` explicitly starts a download and returns 202.
+  `Engine.adapter` carries missing/downloading/ready/error, received/total bytes
+  and plain text through the existing `engine.updated` event. GET, detection and
+  task starts never download. Missing adapters block sessions and offer Download
+  in Settings and on the task; failures offer Retry. Codex exec needs no adapter.
+- The npm archive root is `package/`: Claude platform packages contain `claude`
+  (`claude.exe` on Windows); Codex packages contain `bin/codex-acp` (`.exe` on
+  Windows). Claude ACP contains `dist/index.js` and needs its pinned dependency
+  tree, including the SDK and platform package. The SDK resolves its native
+  Claude from that tree. Archive headers were checked for all five release targets.
+- Claude ACP runs as external JS using the executable with `BUN_BE_BUN=1`, Bun's
+  supported runtime mode. `adapter-entry.mjs` clears the flag before importing
+  the adapter, so native Claude and MCP children do not enter runtime mode.
+  `bunChildArgs(dataDir, true)` keeps dotenv and project bunfig loading disabled.
+  There is no second compiled Bun executable and no runtime npm install/scripts.
+- `platform/embedded-scripts.ts` routes fake-engine, fake-cli, launch-stdio and
+  mcp-shim before CLI argument parsing. Source launches retain script paths.
+  `detectEngine` checks the actual ACP initialize response (without opening a
+  session) or exec launch/version, not just whether the host runtime exists.
+  Exec login/model probes retain script arguments too.
+- `platform/runtime-state.ts` owns `<dataDir>/runtime.json`: PID, port, random
+  instance ID. Complete validated JSON is published exclusively. A live owner
+  prevents a second core for that data folder. Dead records can be reclaimed;
+  malformed records fail closed. No saved PID is used to terminate a process.
+- `serveUntilSignal` supplies authenticated `GET /api/runtime` and
+  `POST /api/runtime/stop` (body `{ instanceId }`). Stop shares signal shutdown,
+  disposes services, and removes only its own record. `startCore` in tests does
+  not install process lifecycle routes or write PID files.
+- `cli/index.ts` handles detached launch with `node:child_process.spawn`, ignored
+  stdin, append-only log descriptors, `detached`, and `unref` on each OS. It
+  waits for authenticated readiness. Status/open/stop use the recorded port;
+  logs reads only the last 64 KiB and prints the last 50 lines.
+- `platform/autostart.ts` owns pure per-OS startup file generation and opt-in
+  installation/removal. `GET /api/autostart` and `PUT /api/autostart` (body
+  `{ enabled }`) share the CLI service; output names changed files. General's
+  switch uses `web/lib/api.ts`, shared Zod contracts and existing setting parts.
+  A systemd unit plus its enable symlink, or the fallback desktop file, is
+  removed explicitly; no glob deletes other startup entries. Off leaves the
+  current process running. Login retains data directory, port and PATH.
+- Installer scripts download only published release assets and verify their
+  per-asset SHA-256 before replacement. Release automation runs only for `v*`
+  tags and creates drafts. Build-phase verification covers typecheck, lint and
+  relevant unit tests. macOS ARM packaged fake ACP tasks and MCP shim calls were
+  verified outside the repo on port 4773. Real engine sessions and native login
+  behavior, and execution on the other four targets, remain unverified.
+
+### Release integration verification
+
+- `e2e/install.spec.ts` exercises adapter Download, live byte progress, integrity
+  failure, keyboard Retry and ready state in Settings and Tasks, in both themes
+  at 1440 and 390 px. It reuses the task fixtures and task-watch handshake.
+- Test harnesses that own an engine registry dispose it before closing SQLite.
+  Detection now includes launch probes, which can outlive short test actions.
+  Account-folder removal tests finish background probes before removing the
+  folder so the runtime's cache cannot recreate it during the assertion.
+- Release integration verifies the host executable's background start, status,
+  embedded UI, logs and stop in a temporary data directory with fake engines.
+  Packaged Codex stdio dispatch is checked with empty and nonempty variable
+  mappings, preserving the `--env` sentinel and embedded helper selection.
+
+### Browser compatibility verification
+
+- `playwright.config.ts` runs the injected-state UI specs in `chromium`,
+  `firefox`, and `webkit`. Chromium retains every `core-*` project. Firefox and
+  WebKit also run separate `*-board`, `*-task` (including composer), and
+  `*-settings` (including accounts) projects against the real core and fake engines.
+- Every project has its own temporary data folder and port, spaced by 100 from
+  `VATAHA_E2E_PORT`; browser-refused ports are reserved. Base ports ending in
+  00, 60 or 61 are rejected. `src/web/e2e-config.test.ts` verifies isolation,
+  spec selection and port allocation. CI splits the browsers into separate jobs.
+  Run the full new-browser scope with
+  `bunx playwright test --project='firefox*' --project='webkit*'`.
+- `e2e/support.ts` provides native `pasteText` with user activation and `pressTab`
+  with macOS WebKit's Option modifier. `ui/button.tsx` focuses buttons on
+  browser-generated clicks before their action so `ui/layer.ts:useReturnFocus`
+  and `lib/keep-focus.ts` also work in Safari. Programmatic clicks leave focus
+  to the action's guard. `ui/button.test.tsx` and `e2e/button.spec.ts` cover
+  click focus ownership and dialog focus return across browsers.
+  `ui/layer.ts:useReturnFocus` resolves a dropdown item's return target through
+  Radix's menu-to-trigger `aria-labelledby` relationship before the menu unmounts.
+
+## Composer and conversation tools (stream/composer2)
+
+- Migration **130** adds `saved_prompts` and `session_commands`. Prompts are
+  reusable across tasks; they are separate from task-specific Saved for later.
+  `core/tasks/composer-tools.ts` serves `GET/POST /api/prompts`, guarded
+  `PATCH/DELETE /api/prompts/:id`, and task `GET /commands` and `/sent-history`.
+  Prompt creates never overwrite. Edits/deletes use `requireRevision`; the UI
+  reloads conflicts while keeping its draft and requires an explicit choice
+  before adopting the latest revision. DELETE returns 204.
+- `shared/composer-tools.ts` owns those boundary schemas and attachment limits.
+  Sent history pages all Task Sessions by item sequence, excludes unsent and
+  internal-origin messages, and uses `splitLaunchPrompt` to return only the
+  user's task text. Insertion never sends; the normal revision-checked send
+  path performs delivery.
+- ACP `available_commands_update` replaces that Session's persisted command
+  list, including notifications during opening/loading. Only reported commands
+  appear. Invalid discovery clears the list and adds a warning. The focused
+  reference field refreshes commands every five seconds. Skill browsing reuses
+  `engines/skills.ts`; supported configured MCP connections come from the
+  existing public connection API. Reported command names retain their namespaces, including plugin commands. The ACP v1 SDK has no separate plugin inventory; none is invented.
+- Task `POST /attachments` creates a unique file under
+  `.vataha-attachments/<id>/` in the active task folder, checking the shown Task
+  revision before writing. Files are limited to 5 MiB; the returned relative
+  `@` reference lives in the ordinary draft, saved message and sent history.
+  Isolated tasks need their worktree before uploading. Removing a chip removes
+  the reference, not the file; files remain available to earlier messages.
+- Task `GET /file?path=` and `POST /reveal-file` share
+  `core/workspaces/task-files.ts`: canonical containment within the Project or
+  Task worktree, regular files only, bounded reads through a verified open
+  handle, and no symlink escape. File responses are authenticated, no-store,
+  nosniff downloads with `Content-Security-Policy: sandbox; default-src 'none'`
+  (plus frame/base/form restrictions). Only PNG/JPEG/GIF/WebP signatures receive
+  an image MIME type. The web API fetches bytes with Authorization and creates
+  revocable blob URLs; credentials never enter image URLs. Reveal uses an argv
+  array through `resolveExecutable`; Windows/Linux open the containing folder.
+- `EngineSession.prompt` accepts optional attachment references alongside its
+  durable text input. ACP revalidates uploaded references and adds raster image
+  blocks only when `promptCapabilities.image` is advertised. Other drivers
+  retain file references as text; their native image flags are not used here.
+- ACP clients advertise compaction support. Updates and summary chunks upsert
+  one ordinary notice per Session/compaction id, preserving patch/append
+  semantics. Its optional `compaction` data persists summary, status and error;
+  the notice line and collapsed summary use the existing transcript path.
+  History search includes that summary. No compaction is inferred from prose.
+- Web entry points: `PromptLibrary`, `ComposerTools`, `Attachments`, `TaskFiles`,
+  and the extended `ReferenceField`, `Markdown`, `Conversation` and `Composer`.
+  Markdown counts actual parsed file links/images, excluding code examples.
+  Local links open file tiles; local images fetch through the safe file route.
+  HTTPS images require an explicit Load action and use no referrer. The app CSP
+  permits HTTPS image loads; raw HTML and unsafe URL schemes remain blocked.
+
+## Workgit implementation map
+
+- P02 already persists the New task draft per browser tab and supports creating a
+  `todo` task without starting it. New branch and issue fields use that same draft.
+- Migration 135 adds nullable `tasks.existing_branch` and `tasks.issue_number`.
+  `tasks/tasks.ts` validates local branch reuse, reserves it across projects of the
+  same repository, and reattaches without recreating a deleted branch. Reused
+  branches survive task deletion. Base-branch choices use the existing `baseRef`.
+- `web/features/project/BranchNaming.tsx` edits the existing validated
+  `branchTemplate` through the revision-guarded configuration API. `{slug}` uses
+  the title; a literal type such as `fix` can replace it. `{id}` stays required.
+- `shared/pull-request.ts` appends `Closes #N` only for explicit issue metadata,
+  never by guessing from prompt text. The existing PR dialog keeps editable
+  title/body/base prefill and its existing push/create error paths.
+- `core/workspaces/inventory.ts`, `shared/worktrees.ts`, and
+  `web/features/worktrees/WorktreesPage.tsx` own `GET /api/worktrees` and
+  `POST /api/worktrees/{remove,reveal}`. The inventory covers registered worktrees
+  of known git projects, deduplicated by repository. Sizes exclude `.git` and do
+  not follow symlinks. Removal requires the displayed project revision, branch and HEAD,
+  refuses task-owned, external, detached, dirty, ignored-file and missing folders,
+  and uses git's non-forced removal while retaining the branch.
+- `core/workspaces/clone.ts`, `shared/clone.ts`, and `CloneProjectForm.tsx` own
+  `POST /api/clones`, `GET /api/clones/:id`, and revision-guarded
+  `POST /api/clones/:id/cancel`. Jobs are bounded and live in the core process;
+  shutdown cancels them. The browser retains its job ID across reloads, but jobs
+  cannot resume after a core restart. Existing destinations are refused. Partial
+  folders are retained for inspection on failure/cancel. Progress exposes only
+  recognised git stages and percentages. An optional read-access explanation task
+  starts after the repository becomes a Project; its failure preserves the Project.
+- Plan approval uses a real pending Claude ACP `ExitPlanMode` permission whose
+  input contains the plan. Its review card sends the exact text and tool revision;
+  the core synchronously checks both before releasing the callback. Tool content
+  changes advance that revision; a conflict reloads the latest plan for a fresh decision.
+  Free autonomy and allow rules cannot auto-approve a plan; deny rules still deny it.
+  Unreadable requests are rejected. Progress-only plans have no invented approval.
+- ACP advertises `subagents`, tracks announced child IDs, and routes their text,
+  tool calls, plans, inter-session messages and permissions into separate streams.
+  Items retain `nativeSessionId` in their validated JSON. Metadata notices retain
+  child associations and titles; TaskPage builds read-only native conversation tabs
+  from loaded history (Load earlier reveals older native conversations). Child prompts
+  and replies stay separate from the main transcript. Child permissions remain answerable
+  one at a time. No child mutation
+  capabilities are assumed and no private CLI transcript files are scraped.
+
+- Combined-stream behavior: native subagent compactions are keyed by Session,
+  native session and compaction id. Child command lists cannot replace the main
+  composer commands, and child prompts are excluded from sent-message history.
+  Native conversation tabs expose no quote action without a composer.
+
+## App settings and command API (stream/cli)
+
+- `src/cli/commands.ts` exposes task list/filter/show/add/start/send/answer/cancel,
+  item logs with polling follow, diff, archive/restore/delete; project list/add/remove;
+  agent list/show/duplicate; bundle export/import; flow list/run/status; config get/set;
+  info and database compaction. `src/cli/client.ts` validates HTTP answers with shared
+  schemas and authenticates using the existing lifecycle instance/token resolution.
+  Every command accepts `--json`; follow emits JSON lines. Lifecycle `start` and
+  background `logs` keep their original meaning when no task argument is supplied.
+  Run `vataha --help` for exact arguments. Removal needs confirmation or `--yes`.
+  Plan permission answers require `--plan-revision` and `--plan-text` from the
+  reviewed log item; the existing consent schema and core checks reject stale plans.
+- Existing task action and project removal routes accept `If-Match: <revision>`;
+  the CLI sends the revision it read before confirmation. Flow run accepts the same
+  precondition and runs the captured graph. Existing body-based send/restore guards
+  remain authoritative. The older callers without these optional headers retain their
+  existing state checks; this stream does not claim to guard those older callers.
+- Agent duplication reuses selected export and fingerprint-guarded import, preserving
+  public arguments, skills and instructions. Private environment variables are not
+  exported or copied. A conflicting name is refused rather than silently renamed.
+  Import always previews, then applies that fingerprint; `--dry-run` never applies.
+  Export can print the bundle or create a new file, with no overwrite.
+- `GET /api/settings` now includes `revision`. `PUT /api/settings/:key` requires
+  `{ value, expectedRevision }`; `tasks/settings.ts` uses `db/revision.ts` in the same
+  transaction as the write. `settingsViewSchema` is the public response contract.
+- `archivedHistoryRetentionDays` accepts `"off"` (default) or an integer 1–3650.
+  `db/maintenance.ts` checks it 90 seconds after boot and daily. It pages through
+  archived sessions using the existing session/sequence index, yielding between pages
+  and rechecking eligibility/settings. Completed/failed tool output larger than 4 KiB
+  is replaced by an explicit retention notice. Messages, input, IDs, locations and
+  engine session continuity are preserved. This is irreversible and opt-in.
+- `GET /api/db/stats` reports SQLite page bytes, free-page bytes, estimated compacted
+  bytes, settings revision, busy state and a retention failure if one occurred.
+  `POST /api/db/compact { expectedRevision }` refuses running/queued task work, running
+  turns and retention, consumes the settings revision and executes VACUUM plus WAL
+  truncation. It is manual and blocks the core while SQLite works. Estimates exclude
+  WAL/SHM files and do not promise exact recovered space.
+- `PUT /api/engines/:id/enabled { enabled, expectedRevision }` uses the existing engine
+  revision. The setting is per default engine/custom engine/named account, persisted
+  under `engines.disabled`. It stops new turns, not an already running turn, and never
+  deletes configuration. Disabled entries remain visible in settings.
+- `shared/quota.ts` accepts non-secret fields of the installed ACP SDK's quota snapshot.
+  `acp-session.ts` requests `quota/status` only when advertised and accepts complete
+  `quota/status_update` snapshots. Discovery and active sessions publish these through
+  the registry's existing engine frames, guarded against stale engine configuration.
+  Quota is memory-only and timestamped; absent amounts/windows/resets stay absent.
+  For signed-in Codex CLI accounts, `engines/catalog.ts` separately queries
+  `account/rateLimits/read` on the CLI app-server. `codexQuota` selects public
+  meters from the default bucket. A failed read leaves login and models intact.
+  `quotaWarning` picks the highest reported percentage at or above 80%, including
+  percentages computed from reported usage and a positive limit. It ignores
+  expired windows and reports older than 30 minutes. No Task token counts enter it.
+- `web/lib/font-size.ts` owns browser-local 80–150% text scaling and Cmd/Ctrl +, −, 0.
+  It changes typography tokens, handles storage refusal, follows other tabs and is
+  applied before first paint in `assets/theme.js`. No new database migration was needed.
+
+## Release gap entry points
+
+- `web/features/board/board-model.ts:canDropDone` restricts drag targets to idle,
+  independent single tasks. Board uses `runTaskCommand`, the same action as its
+  keyboard menu. `POST /api/tasks/:id/done` requires `expectedRevision`; the task
+  service checks it immediately before the status write, including after any
+  asynchronous assembly checks. Failed drops never update the local status.
+- `DELETE /api/rooms/:id/members/:taskId` takes `{ expectedRevision }` and returns
+  the updated room. `Rooms.removeMember` checks the revision, removes membership
+  and clears `tasks.room_id` in one transaction; existing triggers advance both
+  revisions. It clears the member's queued wake and emits both snapshots, retaining
+  messages and the running task. `MembersPanel` uses `ConfirmDialog` and
+  `reloadAfterConflict`, preserving the original confirmation revision.
+- `web/features/task/ProposalEditor.tsx` edits local operation drafts inside the
+  shared `ProposalCard`; the card submits checked rows in their edited order.
+  Existing `checkPlan`, agent snapshots and project revisions still validate the
+  final plan before the atomic claim. Object bindings and graph review remain fixed.
+- `scripts/release.ts` verifies the exact tag against package.json, verifies each
+  executable checksum, and smoke-tests `--version`, background fake-engine startup,
+  health version and authenticated CLI stop with a temporary data folder. Each
+  matching runner executes it before uploading. The draft job rechecks all five
+  downloaded executables and their filenames before creating or changing a release
+  and writes `SHA256SUMS` from the verified sidecars. The workflow is still tag-only.
+
+## 23. Issue tasks and provider-limit recovery (stream/issues)
+
+**GitHub issues.** `POST /api/issues/import` accepts a GitHub issue URL,
+`projectId` and the displayed project configuration's `expectedRevision`.
+`core/git/service.ts` uses the existing GitHub connection, or an anonymous
+request when none is available. `core/git/github.ts` validates the issue and
+pages its comments. A pull request, moved issue, wrong origin repository,
+failed comments page, or thread over 2 MB / 10,000 comments is refused rather
+than saved as a complete thread. Only github.com is supported.
+
+Migration 150 adds create-only `issue_imports` plus `tasks.issue_url` and
+`tasks.task_type`. The imported preview freezes the complete thread and the
+project revision. Task creation consumes `issueImportId` once, rechecks the
+project revision and origin, and writes a private Markdown snapshot at
+`<dataDir>/issue-threads/<taskId>.md`. The prompt names the snapshot and carries
+an untrusted-content warning above a fence longer than any fence in the issue.
+The snapshot carries the same warning. Full comments stay in the snapshot;
+the preview inlines at most 16,000 characters of the issue body. Snapshot
+creation failures prevent task creation. Archive and restart retain the file.
+
+`shared/issue.ts` owns URL validation, label inference and quoting. Bug labels
+win over spike/research labels; other issues use `task`. Type is separate from
+Task kind and does not override the project's branch template.
+`NewTaskDialog` imports and retains the preview in its local draft; the task
+header links to the issue and Details shows Type. `shared/pull-request.ts`
+appends `Closes #N` once, using the imported URL or the manually supplied issue number. The CLI's
+`vataha add --issue <url> [--project <id>] [--agent <id>]` uses these same API
+paths against the running core, choosing the current project folder or the
+only project when `--project` is absent. It creates a To do task.
+
+**Provider limits.** `shared/provider-limit.ts` recognizes explicit rate/usage
+limit errors. ACP failures retain typed reset metadata; command-line failures
+use their error text. Only timezone-qualified reset timestamps and explicit
+retry durations are used. Missing or ambiguous times use the configured delay,
+with that fact stated in the task's status line and countdown.
+`sessions/session-manager.ts` persists the typed notice and holds queued
+messages on a limit so they cannot bypass the delay. Existing uncertain-delivery
+consent and budget gates still apply when continuing.
+
+Migration 151 adds `tasks.auto_resume` (validated JSON): scheduled time, number
+of fired attempts, time source and stop reason. `tasks/tasks.ts` owns the timer
+and claims each firing synchronously before starting. No more than three
+automatic attempts occur in a chain; manual continuation or a new message resets
+the chain. Success clears it. Cancel, Stop, archive, agent refresh and completion
+remove pending timers. Every schedule, firing, cancellation and exhausted or
+failed recovery writes a persisted notice. `main.ts` rearms saved schedules only
+after the core starts listening; disposal clears timers without losing pending
+state. Due timers revalidate the saved schedule, task status and current setting.
+
+Settings → General exposes `providerResume`, on by default with a 120-second
+fallback delay (10–3600 seconds). PUT uses the shared settings `expectedRevision`
+and atomically advances it with `advanceSettingsRevision`; the value mirrors the
+revision of its last save. The CLI reuses `commands.ts` and `client.ts` for issue imports.
+Turning it off immediately cancels pending schedules. The task countdown's
+`POST /api/tasks/:id/auto-resume/cancel` requires the task revision; stale writes
+return 409, and the UI reloads while retaining drafts. These controls reuse
+`useSettings`, `useNow`, settings rows, buttons and failure UI.
+
+Build-phase verification uses focused unit tests and a native Chrome fake-engine
+check on ports 54381–54383. Live GitHub/provider behavior, other OS/browser
+engines, responsive pixel layouts, full check/build and Playwright remain for
+combined-branch verification.
+
+### Final integration browser coverage
+
+The final test-and-fix phase adds small main-path specs without new production
+API abstractions. `e2e/composer-tools.spec.ts` covers prompt libraries, commands,
+skills, files, quotes, sent history, images, compaction, plan consent, native
+subagent tabs, and rejected-send draft retention. `e2e/settings-tools.spec.ts`
+covers font scale, retention/compact, engine availability and quota display.
+`e2e/gaps.spec.ts` covers board movement, room member removal and proposal
+editing/reordering. `e2e/workspaces.spec.ts` covers Worktrees and PR drafts.
+`e2e/release.core.spec.ts` covers issue-prefilled tasks, timed provider recovery,
+base branches, branch templates and local cloning. It shares the isolated,
+serial task group in each browser, so its real-core writes cannot reach the
+injected-state projects.
+
+## Git hosting implementation map (stream/providers)
+
+- `shared/git-hosting.ts` owns host, credential metadata and provider response schemas.
+  `core/git/connections.ts` uses the existing SQLite secret-storage protections
+  (`secure_delete`, private data directory, WAL truncation). Migration **160** adds
+  per-host credential records with revision tombstones; forgetting never resets a
+  revision. GitHub continues using its original private settings key. No public
+  response returns a token. `GET/PUT/DELETE /api/git-hosting` lists, saves and forgets
+  connections; all mutations require `expectedRevision`.
+- `core/git/providers.ts` adapts GitLab v4 and Bitbucket Cloud v2 to the existing Git
+  service. HTTPS only, manual redirect refusal, timeouts, shared zod parsing and
+  host-specific permission errors apply to every call. GitLab nested namespaces,
+  fork targets, merge-request state and full issue-thread snapshots are supported.
+  `github.ts` also resolves fork targets. `remote.ts` keeps SSH-alias resolution and
+  recognizes configured self-hosted GitLab hosts without probing arbitrary APIs.
+- `core/git/clone-auth.ts` supplies URL-scoped Basic auth through process environment
+  Git configuration for HTTPS cloning. Credentials never enter argv or the saved
+  remote. Redirects, credential helpers and trace output are disabled for this
+  authenticated operation; certificate verification stays enabled. SSH cloning
+  keeps the existing noninteractive SSH-key path. The original clone job, exclusive
+  destination creation, cancellation and project registration are reused.
+- `web/features/settings/HostingForm.tsx` manages hosts using existing setting rows,
+  password fields and confirmation dialogs. Conflicts reload metadata, preserve the
+  draft and require explicit adoption of the latest revision. `PullRequestDialog`
+  shows the destination and uses one guarded push/open request, with conflict
+  recovery preserving the edited title, body and base.
+- Bitbucket uses an Atlassian email and API token. Native Bitbucket issues were
+  [removed on 20 August 2026](https://developer.atlassian.com/cloud/bitbucket/changelog/),
+  and [app passwords were retired](https://community.atlassian.com/forums/discussion/3237429/deprecation-notice-bitbucket-cloud-app-password-brownout-schedule-and-next-steps).
+  Neither is advertised as supported. Old Bitbucket issue URLs get an actionable
+  refusal without an external call. GitHub and GitLab issue imports use the existing
+  revision-bound snapshot and single-consumption task creation path.
+- Build-phase verification uses focused unit tests, typecheck, lint and native
+  Chrome interaction with the fake engine. Live credentials, real hosted repositories,
+  Playwright, production builds and platform/browser matrices remain integration work.
+
+### Shared client state
+
+`shared/live-state.ts` owns revision-aware state reconciliation and snapshot/live
+replay. `shared/item-state.ts` owns item ordering, streaming deltas and history
+page merging. `shared/task-display.ts` owns the status wording. The web modules
+re-export these entry points for existing callers; the terminal UI uses the same
+implementations without importing browser hooks.
+
+### Terminal UI (stream/tui)
+
+`vataha tui [--project ID|NAME] [--no-open]` is a second client of the running
+core. The CLI's existing instance/token lookup and `cli/client.ts` authenticate
+it; no core or database service is called by the terminal components. Ink 7.1.1
+reuses React 19 and provides input, bracketed paste, resize and alternate-screen
+cleanup. `wrap-ansi`, already in Ink's tree, provides Unicode-aware scroll lines.
+React and the existing Query dependency are runtime dependencies because the
+shared item reducer uses Query's structural sharing.
+
+- `cli/tui/index.tsx` mounts lazily, refuses pipes, aborts pending HTTP requests
+  on exit and disposes live subscriptions on q, Ctrl+C, SIGHUP and SIGTERM.
+- `cli/tui/live.ts` authenticates `/ws`, waits for `watch.task` acknowledgement,
+  reads history and reconnects with fresh snapshots. Selection generations reject
+  old responses; in-flight item upserts survive a late history page. Only a
+  successfully loaded, visible tail acknowledges the displayed read revision.
+- `cli/tui/dashboard.tsx` owns project filtering, selection, flow task expansion,
+  scroll and help. Flow details show the frozen block graph and handoffs; flow
+  approval/retry controls remain in the browser.
+- `cli/tui/editor.tsx` discovers commands and reference files through the existing
+  endpoints. Messages freeze the displayed task revision, permissions freeze the
+  displayed plan revision/text, and question/permission IDs bind immutable requests.
+  Rejected writes reload snapshots and retain drafts; the user closes, reviews and
+  reopens the editor before retrying. No write retries automatically.
+- Start/Stop/Continue send `If-Match`; Continue now checks it after parsing its
+  optional body, immediately before claiming work. `x` uses Stop, matching CLI
+  cancel: it ends running work and holds queued messages. No new cancel semantics.
+- `cli/tui/model.ts` strips terminal escape/control sequences from remote text,
+  reuses the shared @ grammar and builds project-filtered rows. No migrations.
+
+Branch-handoff checks covered typecheck, lint, targeted unit tests, a fake-engine
+native Chrome check and terminal interactions. Final integration verification
+is recorded below; Windows/Linux terminals and real engines remain unverified.
+
+## Final extension integration
+
+- `e2e/extensions.core.spec.ts` drives subflows, output-field editing, token-budget
+  Retry and time-budget Stop through the real UI and fake engine in all browsers.
+- `e2e/hosting.core.spec.ts` covers credential settings, GitLab merge requests,
+  Bitbucket pull requests and upstream fork targets. Each browser's
+  `e2e/hosting-server.ts` redirects the existing provider transport to a loopback
+  fake host; pushes reach temporary bare repositories. `CoreServices.hostingRequest`
+  forwards that test transport to the existing Git service. Production uses HTTPS.
+- `src/cli/tui/terminal.test.ts` uses Bun's POSIX PTY to list, open, compose and quit
+  through the actual CLI. Windows keeps the editor/live unit coverage; PTY coverage
+  requires a Windows terminal harness. `scripts/smoke-package.ts` copies the host
+  executable outside the repository and checks health, fake task, TUI and stop.
+  Packaging preserves Ink's guarded optional devtools import as external so Bun
+  does not bundle its absent development-only dependency.
+- Playwright retries are disabled in every environment. New extension and hosting
+  projects have isolated cores in Chromium, Firefox and WebKit.
+- Final validation: `check` passed 1,573 tests (one skipped); production build and
+  macOS arm64 package smoke passed. The full Playwright pass had 1,334 passes and
+  one Firefox dialog-focus failure, fixed in the shared layer with a failing-first
+  regression; all 207 affected browser checks then passed. The 2,000-item chat
+  passed five runs at 4× CPU throttling; all 101 assembly crash checkpoints recovered.

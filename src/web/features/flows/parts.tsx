@@ -16,6 +16,8 @@ export function RunStatus({ run, attention }: { run: FlowRun; attention?: Attent
     case "stopped":
       return <Badge variant="outline">Stopped</Badge>;
     case "blocked":
+      if (run.state.blocked?.kind === "budget")
+        return <Badge variant="warning">Budget reached</Badge>;
       if (run.state.blocked?.kind === "debate")
         return <Badge variant="warning">Review objections</Badge>;
       if (run.state.blocked?.kind === "max_steps")
@@ -24,6 +26,7 @@ export function RunStatus({ run, attention }: { run: FlowRun; attention?: Attent
     case "waiting": {
       const labels = {
         gate: "Waiting for approval",
+        pause: "Paused",
         pick: "Pick a winner",
         branch: "Choose the way on",
       };

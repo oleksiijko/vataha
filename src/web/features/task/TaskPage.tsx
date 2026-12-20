@@ -19,8 +19,10 @@ import {
 } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
+import { SHORTCUTS } from "@/app/nav";
 import { type PageCommand, usePageCommands } from "@/app/page-commands";
 import { insideLayer, isTyping } from "@/app/shortcuts";
+import { AssemblyPage } from "@/features/assembly/AssemblyPage";
 import { api } from "@/lib/api";
 import { useAgent, useAgents, useEngines, useProjects, useTask } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
@@ -31,17 +33,23 @@ import { useMarkTaskSeen } from "@/lib/task-read";
 import { Button } from "@/ui/button";
 import { copyText } from "@/ui/copy-button";
 import { InlineCode } from "@/ui/inline-code";
-import { PageHeader } from "@/ui/layout";
+import { PageHeader, Truncated } from "@/ui/layout";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/ui/sheet";
 import { EmptyState, ErrorState } from "@/ui/states";
 import { statusLabel } from "@/ui/status";
+import { Tabs, TabsList, TabsTrigger } from "@/ui/tabs";
+import { AdapterDownload } from "../settings/AdapterDownload";
+import { AutoResumeNotice } from "./AutoResumeNotice";
 import { useTaskActions } from "./actions";
 import { WaitingPrompt } from "./blocks";
-import { Composer, type ComposerHandle } from "./Composer";
+import { Composer, type ComposerHandle, RequestCard } from "./Composer";
 import { Conversation, type ConversationHandle } from "./Conversation";
 import { HistorySearch } from "./HistorySearch";
 import { Inspector, type InspectorTab } from "./Inspector";
+import { LinkedProjects } from "./LinkedProjects";
+import { PullFeedbackDialog } from "./PullFeedbackDialog";
 import { PullRequestDialog } from "./PullRequestDialog";
+import { QuotaNotice } from "./QuotaNotice";
 import { ConversationSkeleton, TaskSkeleton } from "./skeletons";
 import { INSPECTOR_SHORTCUT, STOP_SHORTCUT, TaskHeader } from "./TaskHeader";
 import {
@@ -113,6 +121,7 @@ export function TaskChat({
     );
   }
   // A new task is a new page: drafts, scroll and requests never carry over.
+  if (task.kind === "assembly") return <AssemblyPage key={task.id} task={task} onClose={onClose} />;
   return <TaskView key={task.id} task={task} onClose={onClose} />;
 }
 
@@ -139,29 +148,42 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
     [task.id],
   );
   const session = useSessionItems({
-    queryKey: ["items", "task", task.id],
+    taskId: task.id,
     fetchPage,
-    // Any write: the first turn starting is one (its activity clears).
-    refetchWhileNoSession: task.updatedAt,
   });
-  const items = session.items;
+  const [nativeTab, setNativeTab] = useState("main");
+  const nativeTabs = useMemo(() => {
+    const tabs = new Map<string, string>();
+    for (const item of session.items) {
+      if (item.nativeSessionId) {
+        const key = `${item.sessionId}/${item.nativeSessionId}`;
+        if (!tabs.has(key)) tabs.set(key, `Subagent ${tabs.size + 1}`);
+      }
+      if (item.kind === "notice" && item.subagent) {
+        const key = `${item.sessionId}/${item.subagent.id}`;
+        tabs.set(key, item.subagent.title ?? tabs.get(key) ?? `Subagent ${tabs.size + 1}`);
+      }
+    }
+    return tabs;
+  }, [session.items]);
+  const selectedNative = nativeTabs.has(nativeTab) ? nativeTab : "main";
+  const items = useMemo(
+    () =>
+      session.items.filter((item) =>
+        selectedNative === "main"
+          ? !item.nativeSessionId && !(item.kind === "notice" && item.subagent)
+          : `${item.sessionId}/${item.nativeSessionId}` === selectedNative,
+      ),
+    [session.items, selectedNative],
+  );
   useMarkTaskSeen(
     task,
     !searchOpen && session.hasLoaded && !session.isPlaceholder && !session.error,
   );
-  // A turn may start in a session the chat does not watch yet (a new agent took over the
-  // task): fetch the newest page again when the task starts working.
-  const working = task.status === "working";
-  const wasWorking = useRef(working);
-  const refetchItems = session.refetch;
-  useEffect(() => {
-    if (working && !wasWorking.current) void refetchItems();
-    wasWorking.current = working;
-  }, [working, refetchItems]);
   // Rendering a page of older items can take a moment; it never blocks typing or scrolling.
   const shown = useDeferredValue(items);
   const attentionKind = task.attention?.kind ?? null;
-  const status = task.status;
+  const status = selectedNative === "main" ? task.status : "review";
   const streamingId = useMemo(
     () =>
       streamingItemId(shown, {
@@ -196,9 +218,16 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
   // ─── Inspector: beside the chat when wide, a sheet otherwise ────────────────────────────
   const windowWide = useMediaQuery(WIDE);
   const wide = windowWide && !onClose;
-  const [inspectorOpen, setInspectorOpen] = useState(
-    () => openChanges || (wide && task.status === "review"),
+  const [desktopInspectorOpen, setDesktopInspectorOpen] = useState(
+    () => openChanges || task.status === "review",
   );
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(() => !wide && openChanges);
+  const inspectorOpen = wide ? desktopInspectorOpen : mobileInspectorOpen;
+  const setInspectorOpen = wide ? setDesktopInspectorOpen : setMobileInspectorOpen;
+  // A desktop panel is a preference; a phone sheet is an explicit action for this visit.
+  useEffect(() => {
+    if (wide) setMobileInspectorOpen(false);
+  }, [wide]);
   const [tab, setTab] = useState<InspectorTab>(() =>
     !openChanges && checksCouldNotRun(task) ? "checks" : "changes",
   );
@@ -217,10 +246,11 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
       setTab("checks");
       if (wide) setInspectorOpen(true);
     }
-  }, [statusKey, task, wide]);
-  const toggleInspector = useCallback(() => setInspectorOpen((open) => !open), []);
+  }, [statusKey, task, wide, setInspectorOpen]);
+  const toggleInspector = useCallback(() => setInspectorOpen((open) => !open), [setInspectorOpen]);
   // The pull request dialog lives here: the inspector remounts when the window crosses WIDE.
   const [pullRequestFrom, setPullRequestFrom] = useState<HTMLElement | null>(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [pullRequestOpen, setPullRequestOpen] = useState(false);
   const openPullRequest = useCallback((from: HTMLElement) => {
     setPullRequestFrom(from);
@@ -229,6 +259,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
 
   // ─── Keyboard ───────────────────────────────────────────────────────────────────────────
   const composer = useRef<ComposerHandle>(null);
+  const insert = useCallback((text: string) => composer.current?.insert(text), []);
   const conversation = useRef<ConversationHandle>(null);
   const canStop = task.archivedAt === null && turnRunning(task);
   const stop = actions.stop;
@@ -246,7 +277,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
       if (key === INSPECTOR_SHORTCUT.toLowerCase()) {
         event.preventDefault();
         toggleInspector();
-      } else if (key === "c" && task.archivedAt === null) {
+      } else if (key === SHORTCUTS.compose.toLowerCase() && task.archivedAt === null) {
         event.preventDefault();
         composer.current?.focus();
       }
@@ -300,7 +331,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
         group,
         label: "Write a message",
         icon: MessageSquareIcon,
-        shortcut: "C",
+        shortcut: SHORTCUTS.compose,
         // The palette returns focus to its opener as it closes; focus after that.
         run: () => setTimeout(() => composer.current?.focus(), 0),
       });
@@ -357,6 +388,7 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
       onTabChange={setTab}
       actions={actions}
       onOpenPullRequest={openPullRequest}
+      onOpenFeedback={() => setFeedbackOpen(true)}
     />
   );
 
@@ -382,10 +414,14 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
   } else {
     body = (
       <Conversation
+        taskId={task.id}
+        onInsert={selectedNative === "main" ? insert : undefined}
+        launch={selectedNative === "main" ? task.launch : undefined}
+        assistant={nativeTabs.get(selectedNative)}
         handle={conversation}
-        working={task.status === "working"}
-        activity={task.activity}
-        readOnly={task.archivedAt !== null}
+        working={selectedNative === "main" && task.status === "working"}
+        activity={selectedNative === "main" ? task.activity : null}
+        readOnly={task.archivedAt !== null || selectedNative !== "main"}
         offers={noticeOffers(task)}
         blocks={blocks}
         lastEventAt={lastEventAt}
@@ -394,7 +430,11 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
         loadingOlder={session.loadingOlder}
         olderError={session.olderError}
         header={
-          failedStart ? (
+          selectedNative !== "main" ? (
+            <p className="px-4 py-2 text-meta text-muted-foreground">
+              Native subagent conversation · read only
+            </p>
+          ) : failedStart ? (
             <StartFailed task={task} engine={engine} />
           ) : items.length === 0 && task.status === "todo" ? (
             <FirstPrompt task={task} agentName={agent?.name ?? null} />
@@ -420,6 +460,31 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
         onToggleInspector={toggleInspector}
         onSearch={openSearch}
       />
+      {nativeTabs.size > 0 && (
+        <Tabs value={selectedNative} onValueChange={setNativeTab} className="min-w-0 px-4">
+          <TabsList aria-label="Agent conversations" className="overflow-x-auto">
+            <TabsTrigger value="main">Main</TabsTrigger>
+            {[...nativeTabs].map(([id, title]) => (
+              <TabsTrigger key={id} value={id} className="max-w-64 shrink-0 truncate">
+                {title}
+                {session.items.some(
+                  (item) =>
+                    item.kind === "permission" &&
+                    item.status === "pending" &&
+                    `${item.sessionId}/${item.nativeSessionId}` === id,
+                )
+                  ? " · Needs you"
+                  : ""}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+      )}
+      {task.linkedTaskIds?.length ? <LinkedProjects task={task} /> : null}
+      {!task.refreshLaunch && task.archivedAt === null && task.status !== "done" && (
+        <QuotaNotice task={task} agent={agent} />
+      )}
+      <AutoResumeNotice key={task.id} task={task} />
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           {searchOpen ? (
@@ -443,9 +508,9 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
           {session.error && items.length > 0 && (
             <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
               <p role="alert" className="flex items-center gap-2 text-meta text-danger-foreground">
-                <span className="min-w-0 truncate">
+                <Truncated className="min-w-0">
                   Could not refresh the chat: {describeFailure(session.error).message}
-                </span>
+                </Truncated>
                 <Button variant="ghost" size="sm" onClick={() => void session.refetch()}>
                   Try again
                 </Button>
@@ -456,25 +521,38 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
             !failedStart &&
             engineProblem(engine) &&
             task.status !== "done" && <EngineProblem engine={engine as Engine} />}
-          <Composer
-            handle={composer}
-            task={task}
-            agent={agent}
-            engine={engine}
-            items={items}
-            requests={requests}
-            plan={plan && task.status !== "done" ? plan : null}
-            heldCount={heldCount}
-            actions={actions}
-            onSent={() => {
-              conversation.current?.jumpToLatest();
-              announce(
-                task.status === "working"
-                  ? "Message queued. It goes out when the turn ends."
-                  : "Message sent.",
-              );
-            }}
-          />
+          {selectedNative === "main" ? (
+            <Composer
+              handle={composer}
+              task={task}
+              agent={agent}
+              engine={engine}
+              items={items}
+              requests={requests}
+              plan={plan && task.status !== "done" ? plan : null}
+              heldCount={heldCount}
+              actions={actions}
+              onSent={() => {
+                conversation.current?.jumpToLatest();
+                announce(
+                  task.status === "working"
+                    ? "Message queued. It goes out when the turn ends."
+                    : "Message sent.",
+                );
+              }}
+            />
+          ) : (
+            <div className="grid gap-2 p-3">
+              {requests.slice(0, 1).map((request) => (
+                <RequestCard
+                  key={request.id}
+                  request={request}
+                  items={items}
+                  position={requests.length > 1 ? `1 of ${requests.length}` : null}
+                />
+              ))}
+            </div>
+          )}
         </div>
         {wide && inspectorOpen && (
           <aside
@@ -496,6 +574,14 @@ function TaskView({ task, onClose }: { task: Task; onClose?: () => void }) {
             <div className="flex min-h-0 flex-1 flex-col pr-10">{inspector}</div>
           </SheetContent>
         </Sheet>
+      )}
+      {feedbackOpen && task.pullRequest && (
+        <PullFeedbackDialog
+          task={task}
+          pull={task.pullRequest}
+          agentName={task.refreshLaunch ? agent?.name : (task.launch?.name ?? agent?.name)}
+          onClose={() => setFeedbackOpen(false)}
+        />
       )}
       {task.branch && (
         <PullRequestDialog
@@ -525,10 +611,15 @@ const FORWARD_COMMAND = {
 function FirstPrompt({ task, agentName }: { task: Task; agentName: string | null }) {
   const anyAgent = (useAgents().data ?? []).length > 0;
   return (
-    <div className="flex flex-col items-end gap-2 pt-6" data-testid="first-prompt">
-      <div className="max-w-full rounded-xl rounded-br-sm border border-dashed border-border bg-surface-2 px-3.5 py-2 text-body whitespace-pre-wrap break-words">
-        {task.prompt}
-      </div>
+    <section
+      aria-label="Task prompt"
+      className="mt-3 rounded-xl border border-border bg-surface-2 p-4 [overflow-wrap:anywhere]"
+      data-testid="first-prompt"
+    >
+      <h2 className="flex items-center gap-2 font-medium text-ui">
+        <MessageSquareIcon aria-hidden className="size-4 text-muted-foreground" /> Task prompt
+      </h2>
+      <div className="my-2 text-body whitespace-pre-wrap">{task.prompt}</div>
       <p className="text-meta text-muted-foreground">
         {agentName ? (
           `Start sends this to ${agentName}.`
@@ -546,7 +637,7 @@ function FirstPrompt({ task, agentName }: { task: Task; agentName: string | null
           </>
         )}
       </p>
-    </div>
+    </section>
   );
 }
 
@@ -561,18 +652,22 @@ function StartFailed({ task, engine }: { task: Task; engine: Engine | null }) {
     >
       <p className="text-title-sm text-danger-foreground">The task could not start</p>
       <pre className="font-mono text-mono whitespace-pre-wrap">{task.attention?.detail}</pre>
-      <p className="text-ui">
-        {problem && engine ? (
-          <InlineCode
-            text={`${engine.label}: ${problem} ${engine.installHint} Then press Continue.`}
-          />
-        ) : (
-          "Fix what the message names, then press Continue to try again."
-        )}{" "}
-        <Link to="/settings?section=engines" className="underline underline-offset-2">
-          Engine settings
-        </Link>
-      </p>
+      {engine?.adapter && engine.adapter.state !== "ready" ? (
+        <AdapterDownload engine={engine} />
+      ) : (
+        <p className="text-ui">
+          {problem && engine ? (
+            <InlineCode
+              text={`${engine.label}: ${problem} ${engine.installHint} Then press Continue.`}
+            />
+          ) : (
+            "Fix what the message names, then press Continue to try again."
+          )}{" "}
+          <Link to="/settings?section=engines" className="underline underline-offset-2">
+            Engine settings
+          </Link>
+        </p>
+      )}
     </div>
   );
 }
@@ -586,6 +681,12 @@ function engineProblem(engine: Engine | null): string | null {
 }
 
 function EngineProblem({ engine }: { engine: Engine }) {
+  if (engine.adapter && engine.adapter.state !== "ready")
+    return (
+      <div className="mx-auto w-full max-w-[720px] px-4 md:px-6">
+        <AdapterDownload engine={engine} />
+      </div>
+    );
   const notice = engine.status?.installed === true && !engine.status.problem;
   return (
     <div className="mx-auto w-full max-w-[720px] px-4 md:px-6" data-testid="engine-problem">

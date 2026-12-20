@@ -330,6 +330,9 @@ export function createSetupService(deps: SetupDeps): SetupService {
     );
     const revisions = new Map<string, number>();
     transaction(db, () => {
+      const current = getItem(db, item.id);
+      if (current?.kind !== "proposal") throw new HttpError(409, REVISION_CONFLICT);
+      requireRevision(current.revision, answer.expectedRevision);
       for (const reference of plan.items.flatMap(references)) {
         if (reference.kind !== "agent" || newAgents.has(reference.value)) continue;
         const shown = item.agentSnapshots?.[reference.value];
@@ -596,6 +599,7 @@ export function createSetupService(deps: SetupDeps): SetupService {
       const item = row ? getItem(db, row.item_id) : null;
       if (!row || item?.kind !== "proposal") throw new HttpError(404, "No such plan.");
       if (statusOf(row) !== "pending") throw alreadyAnswered(row.id);
+      requireRevision(item.revision, answer.expectedRevision);
       if (answer.decision === "apply") return apply(row, item, answer);
 
       if (!claim(row.id, "dismissed")) throw alreadyAnswered(row.id);

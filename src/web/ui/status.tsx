@@ -9,28 +9,9 @@ import { Truncated } from "@/ui/layout";
  * inbox, rooms, flows) renders a task's state through these.
  */
 
-const NEEDS_YOU_LABEL: Record<Attention["kind"], string> = {
-  permission: "Needs an answer",
-  question: "Needs an answer",
-  gate: "Waiting for approval",
-  failed: "Failed",
-  interrupted: "Interrupted",
-  room_paused: "Room paused",
-  budget: "Budget reached",
-};
+import { statusLabel } from "@shared/task-display";
 
-const STATUS_LABEL: Record<Exclude<TaskStatus, "needs_you">, string> = {
-  todo: "To do",
-  working: "Working",
-  review: "Review",
-  done: "Done",
-};
-
-/** The words for a status. `needs_you` is never a bare word: it says what is needed. */
-export function statusLabel(status: TaskStatus, attention?: Attention | null): string {
-  if (status === "needs_you") return NEEDS_YOU_LABEL[attention?.kind ?? "question"];
-  return STATUS_LABEL[status];
-}
+export { statusLabel } from "@shared/task-display";
 
 type StatusGlyphProps = {
   status: TaskStatus;

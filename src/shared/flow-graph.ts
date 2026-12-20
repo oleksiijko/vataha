@@ -3,9 +3,28 @@
 // The structure of a flow graph (docs/ARCHITECTURE.md, section 10): what zod cannot check
 // on its own, and the ways out of a block.
 
-import type { Block, FlowEdge, FlowGraph, Predicate } from "@shared/contracts";
+import type { Block, FlowEdge, FlowGraph, FlowRun, Predicate } from "@shared/contracts";
 import { findHiddenChar, type HiddenCharKind, hiddenCharMessage } from "@shared/hidden-chars";
 import * as L from "@shared/limits";
+import { decisionResult } from "./flow-outputs";
+
+export function graphSignature(graph: FlowGraph): string {
+  return JSON.stringify(graph);
+}
+
+/** Only the same read-only steps may be used to challenge an earlier answer. */
+export function decisionBaseline(source: FlowRun, graph: FlowGraph) {
+  const answer = decisionResult(source);
+  if (!answer || source.state.whatIf || graphSignature(source.snapshot) !== graphSignature(graph)) {
+    return null;
+  }
+  const readOnly = graph.blocks.every(
+    (block) =>
+      (block.type === "agent" && block.access === "read") ||
+      (block.type === "team" && block.members.every((member) => member.access === "read")),
+  );
+  return readOnly ? { sourceRunId: source.id, question: source.state.goal, ...answer } : null;
+}
 
 /** The labelled ways out of a control block; a port without an edge ends the path there. */
 export const PORTS = {
@@ -14,12 +33,18 @@ export const PORTS = {
   command: ["ok", "failed"],
 } as const;
 
-type ControlType = keyof typeof PORTS;
+type ControlType = keyof typeof PORTS | "switch";
 const isControl = (block: Block): block is Extract<Block, { type: ControlType }> =>
-  block.type in PORTS;
+  block.type in PORTS || block.type === "switch";
+
+export function blockPorts(block: Block): readonly string[] {
+  if (block.type === "switch")
+    return [...block.cases.map((entry) => labelKey(entry.label)), "default"];
+  return block.type in PORTS ? PORTS[block.type as keyof typeof PORTS] : [];
+}
 
 /** Blocks that hand on one result and so have at most one way on. */
-const SINGLE_EXIT = new Set<Block["type"]>(["team", "race", "debate", "gate"]);
+const SINGLE_EXIT = new Set<Block["type"]>(["team", "race", "debate", "gate", "subflow"]);
 
 export const labelKey = (label: string | undefined): string => (label ?? "").trim().toLowerCase();
 
@@ -60,6 +85,8 @@ export function blockAgentIds(b: Block): string[] {
       ];
     case "debate":
       return [b.authorAgentId, b.criticAgentId];
+    case "subflow":
+    case "switch":
     case "gate":
     case "condition":
     case "loop":
@@ -101,6 +128,8 @@ export function mapAgentIds(graph: FlowGraph, map: (agentId: string) => string):
             authorAgentId: map(block.authorAgentId),
             criticAgentId: map(block.criticAgentId),
           };
+        case "subflow":
+        case "switch":
         case "gate":
         case "condition":
         case "loop":
@@ -113,6 +142,29 @@ export function mapAgentIds(graph: FlowGraph, map: (agentId: string) => string):
       }
     }),
   };
+}
+
+/** Rework must always return to the same gate, without replaying commands or routing. */
+export function reworkTarget(run: FlowRun): Block | undefined {
+  const { waiting, inputsFrom, handoffs, steps } = run.state;
+  if (
+    run.status !== "waiting" ||
+    !waiting ||
+    (waiting.kind ?? "gate") !== "gate" ||
+    !inputsFrom ||
+    inputsFrom.step !== steps - 1
+  )
+    return;
+  const previous = blockOf(run.snapshot, inputsFrom.blockId);
+  if (
+    previous?.type !== "agent" ||
+    !handoffs.some(
+      (h) => h.step === inputsFrom.step && h.blockId === previous.id && h.source === "agent",
+    )
+  )
+    return;
+  const edges = outgoing(run.snapshot, previous.id);
+  if (edges.length === 1 && edges[0]?.to === waiting.blockId) return previous;
 }
 
 /** Every agent id a graph uses, for the check before a run. */
@@ -184,6 +236,13 @@ function blockTexts(block: Block): [string, string, HiddenCharKind][] {
         ["instructions", block.instructions, "text"],
         ...block.members.map((m): [string, string, HiddenCharKind] => ["a role", m.role, "line"]),
       ];
+    case "subflow":
+      return [["flow reference", block.flowId, "command"]];
+    case "switch":
+      return block.cases.flatMap((entry) => [
+        ["case label", entry.label, "line"] as [string, string, HiddenCharKind],
+        ...predicateTexts(entry.when),
+      ]);
     case "gate":
       return [["prompt", block.prompt, "text"]];
     case "command":
@@ -220,6 +279,12 @@ function blockProblems(block: Block, out: FlowEdge[]): string[] {
   if (instructions.length > L.INSTRUCTIONS_MAX) {
     problems.push(`The instructions of ${name} are longer than ${L.INSTRUCTIONS_MAX} characters.`);
   }
+  if (block.type === "switch") {
+    const labels = block.cases.map((entry) => labelKey(entry.label));
+    if (labels.includes("default") || new Set(labels).size !== labels.length)
+      problems.push(`Switch ${name} needs unique case labels other than "default".`);
+  }
+  if (block.type === "subflow" && !block.flowId) problems.push(`Choose a saved flow for ${name}.`);
   switch (block.type) {
     case "team": {
       const size = block.members.length;
@@ -292,7 +357,7 @@ function blockProblems(block: Block, out: FlowEdge[]): string[] {
     seen.add(label);
   }
   if (isControl(block)) {
-    const ports: readonly string[] = PORTS[block.type];
+    const ports = blockPorts(block);
     const wrong = out.find((e) => !ports.includes(labelKey(e.label)));
     if (wrong) {
       problems.push(

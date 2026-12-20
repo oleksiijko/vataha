@@ -9,8 +9,10 @@ import type {
   ProposalItem,
   Session,
   SessionKind,
-  TurnOrigin,
 } from "@shared/contracts";
+import type { PromptInput } from "@shared/session-prompt";
+
+export type { PromptInput } from "@shared/session-prompt";
 
 /**
  * An MCP server handed to the engine when its session is created. `http` servers go to
@@ -78,24 +80,6 @@ export interface PermissionPolicy {
   }): "allow" | "deny" | "ask";
 }
 
-export interface PromptInput {
-  text: string;
-  origin: TurnOrigin;
-  /** Wake depth of the turn (section 9); 0 when omitted. */
-  wakeDepth?: number;
-  /**
-   * Set for wake prompts: the chat shows one `room_digest` item instead of a
-   * `user_message`. Queued wake prompts are merged into one — texts joined, message ids
-   * combined, the highest depth kept.
-   */
-  digest?: { roomId: string; messageIds: number[] };
-  /**
-   * What the chat shows when it differs from what the engine gets: the user's message in
-   * place of `text`, or null for no message at all. Only for a prompt that starts a turn.
-   */
-  shown?: string | null;
-}
-
 /**
  * Owns engine sessions: one engine child per session, one turn at a time, a FIFO queue,
  * item persistence and the bus events `item.upsert`, `item.delta` and `turn.updated`.
@@ -117,7 +101,11 @@ export interface SessionManager {
   /** Cancels the running turn; queued prompts stay queued. */
   cancel(sessionId: string): Promise<void>;
   /** Answers a pending permission item; null rejects. Throws when the request is unknown or answered. */
-  answerPermission(requestId: string, optionId: string | null): void;
+  answerPermission(
+    requestId: string,
+    optionId: string | null,
+    consent?: { expectedRevision?: number; expectedPlanText?: string },
+  ): void;
   /**
    * Answers a pending question item. Throws when the request is unknown or answered. The
    * answer to a question the engine stopped waiting for goes to the session as a message,
@@ -172,7 +160,10 @@ export interface SessionManager {
 }
 
 /** A proposal item without the fields every item has. */
-export type ProposalFields = Omit<ProposalItem, (typeof ITEM_BASE_KEYS)[number] | "kind">;
+export type ProposalFields = Omit<
+  ProposalItem,
+  (typeof ITEM_BASE_KEYS)[number] | "kind" | "revision"
+>;
 
 /** A page of a session's items, as `rows.ts` `listItems` returns it minus the database. */
 export type ItemPager = (

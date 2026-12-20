@@ -61,6 +61,7 @@ export function FlowsPage() {
         <EmptyState
           visual={<Workflow className="size-8 text-muted-foreground" />}
           headline="No flows yet"
+          description="Connect steps to let agents plan, build and review work in sequence."
           actions={[
             <Button key="new" onClick={() => setSearch({ new: "1" })}>
               Add first block
@@ -87,13 +88,13 @@ function FlowCard({ flow }: { flow: Flow }) {
   return (
     <Link
       to={`/flows/${flow.id}`}
-      className="group flex min-w-0 flex-col gap-5 rounded-lg border border-border p-4 transition-colors hover:bg-surface-2"
+      className="group flex min-w-0 flex-col gap-5 rounded-lg border border-border p-4 transition-colors hover:border-muted-foreground/40 hover:bg-surface-2"
     >
       <div className="flex min-w-0 items-center gap-3">
         <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-surface-2">
           <Workflow className="size-4 text-muted-foreground" />
         </div>
-        <Truncated className="font-medium text-ui">{flow.name}</Truncated>
+        <Truncated className="text-title-sm">{flow.name}</Truncated>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-muted-foreground">
         <span>

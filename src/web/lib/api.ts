@@ -1,3 +1,18 @@
+import { type CloneInput, cloneJobSchema } from "@shared/clone";
+import {
+  referenceFilesSchema,
+  referenceResultSchema,
+  type SavedMessageAction,
+  savedMessagesSchema,
+  type TaskMessage,
+} from "@shared/composer";
+import {
+  commandsSchema,
+  type SavedPrompt,
+  savedPromptSchema,
+  sentHistorySchema,
+  uploadedFileSchema,
+} from "@shared/composer-tools";
 import {
   type ConfigDecision,
   configReviewSchema,
@@ -13,14 +28,21 @@ import {
 } from "@shared/config";
 import {
   type AddRoomMember,
+  type AdoptAssemblyBranch,
   type AdvisorDays,
   type AgentPatch,
+  type ApproveAssemblyPart,
   type ApproveGate,
+  type AssemblyPartPatch,
+  type AssemblyPatch,
+  adoptAssemblyBranchSchema,
   advisorViewSchema,
   agentRecordSchema,
   agentSchema,
   applyTipResultSchema,
+  assemblySchema,
   branchesSchema,
+  browserSessionSchema,
   type ConnectionPatch,
   type CustomEngineInput,
   changesSchema,
@@ -30,8 +52,10 @@ import {
   type EngineDriverInput,
   engineSchema,
   errorBodySchema,
+  type FinishAssembly,
   type FlowPatch,
   type FlowRunListQuery,
+  finishPreviewSchema,
   flowReplayPageSchema,
   flowRunListSchema,
   flowRunSchema,
@@ -43,7 +67,9 @@ import {
   healthSchema,
   itemContextSchema,
   itemsPageSchema,
+  landingsPageSchema,
   type NewAgent,
+  type NewAssembly,
   type NewConnection,
   type NewEngineAccount,
   type NewFlow,
@@ -56,6 +82,7 @@ import {
   type notePatchSchema,
   noteViewSchema,
   okSchema,
+  type PauseFlow,
   type PauseRoom,
   type PermissionAnswer,
   type PickFlow,
@@ -69,13 +96,14 @@ import {
   pullRequestDraftSchema,
   type QuestionAnswer,
   type RefreshTaskLaunch,
+  type RequestChanges,
   type RunFlow,
   roomMessageSchema,
   roomMessagesPageSchema,
   roomWithMembersSchema,
   type SendMessage,
   type SettingValue,
-  settingsSchema,
+  settingsViewSchema,
   setupViewSchema,
   stateSchema,
   type TaskPatch,
@@ -83,35 +111,45 @@ import {
   taskSchema,
   taskSearchPageSchema,
   type UnsavedWork,
+  type UpdateAssemblyBase,
   unsavedWorkSchema,
 } from "@shared/contracts";
+import { type HostingSave, hostingConnectionsSchema } from "@shared/git-hosting";
+import { autostartStatusSchema } from "@shared/install";
+import { issueImportSchema } from "@shared/issue";
 import { FLOW_REPLAY_PAGE_MAX } from "@shared/limits";
+import { databaseStatsSchema } from "@shared/maintenance";
+import { type PullReply, postedReplySchema, pullFeedbackSchema } from "@shared/pull-feedback";
+import { type WorktreeAction, worktreeSchema } from "@shared/worktrees";
 import { z } from "zod";
 
-const TOKEN_KEY = "vataha.token";
 const TOKEN_IN_HASH = /(?:^#|&)token=([0-9a-f]{64})(?:&|$)/;
 
 let token: string | null = null;
 
-/**
- * Moves `#token=…` from the address bar into session storage (docs/ARCHITECTURE.md,
- * Security). Call once, before the router reads the location.
- */
+/** Scrub old CLI links before rendering. New tabs keep credentials only in memory. */
 export function initToken(): void {
-  const fromHash = TOKEN_IN_HASH.exec(window.location.hash)?.[1] ?? null;
-  if (fromHash) {
+  token = TOKEN_IN_HASH.exec(window.location.hash)?.[1] ?? null;
+  if (token) {
     history.replaceState(history.state, "", window.location.pathname + window.location.search);
   }
   try {
-    if (fromHash) sessionStorage.setItem(TOKEN_KEY, fromHash);
-    token = sessionStorage.getItem(TOKEN_KEY);
+    sessionStorage.removeItem("vataha.token");
   } catch {
-    // Storage can be blocked; the token then lives only as long as this page.
-    token = fromHash;
+    // Browsing with storage disabled needs no migration.
   }
 }
 
 export const getToken = () => token;
+
+export async function openBrowserSession(): Promise<string> {
+  const session = await request("POST", "/api/browser-session", browserSessionSchema, {
+    body: {},
+    signal: AbortSignal.timeout(8_000),
+  });
+  token = session.token;
+  return token;
+}
 
 /** A failed request. `status` is 0 when the core could not be reached at all. */
 export class ApiError extends Error {
@@ -203,6 +241,35 @@ const taskAction = (taskId: string, action: string, body?: unknown) =>
 const roomAction = (roomId: string, action: string, body?: unknown) =>
   request("POST", `/api/rooms/${id(roomId)}/${action}`, roomWithMembersSchema, { body });
 export const api = {
+  prompts: {
+    list: (signal?: AbortSignal) =>
+      request("GET", "/api/prompts", z.array(savedPromptSchema), { signal }),
+    create: (body: { title: string; text: string }) =>
+      request("POST", "/api/prompts", savedPromptSchema, { body }),
+    update: (prompt: SavedPrompt) =>
+      request("PATCH", `/api/prompts/${id(prompt.id)}`, z.array(savedPromptSchema), {
+        body: { title: prompt.title, text: prompt.text, expectedRevision: prompt.revision },
+      }),
+    remove: (prompt: SavedPrompt) =>
+      request("DELETE", `/api/prompts/${id(prompt.id)}`, noContentSchema, {
+        body: { expectedRevision: prompt.revision },
+      }),
+  },
+  composer: {
+    commands: (taskId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/commands`, commandsSchema, { signal }),
+    history: (taskId: string, before?: number, signal?: AbortSignal) =>
+      request(
+        "GET",
+        `/api/tasks/${id(taskId)}/sent-history?limit=30${before ? `&before=${before}` : ""}`,
+        sentHistorySchema,
+        { signal },
+      ),
+    upload: (taskId: string, body: { name: string; data: string; expectedRevision: number }) =>
+      request("POST", `/api/tasks/${id(taskId)}/attachments`, uploadedFileSchema, { body }),
+    reveal: (taskId: string, path: string) =>
+      request("POST", `/api/tasks/${id(taskId)}/reveal-file`, okSchema, { body: { path } }),
+  },
   sharing: {
     export: (body: ExportSelection, signal?: AbortSignal) =>
       request("POST", "/api/export", exportDocumentSchema, { body, signal }),
@@ -212,6 +279,100 @@ export const api = {
   health: (signal?: AbortSignal) => request("GET", "/api/health", healthSchema, { signal }),
   state: (signal?: AbortSignal) => request("GET", "/api/state", stateSchema, { signal }),
 
+  assemblies: {
+    get: (assemblyId: string, signal?: AbortSignal) =>
+      request("GET", `/api/assemblies/${id(assemblyId)}`, assemblySchema, { signal }),
+    create: (body: NewAssembly) => request("POST", "/api/assemblies", assemblySchema, { body }),
+    update: (assemblyId: string, body: AssemblyPatch) =>
+      request("PATCH", `/api/assemblies/${id(assemblyId)}`, assemblySchema, { body }),
+    landings: (
+      assemblyId: string,
+      page: { before?: number; limit?: number } = {},
+      signal?: AbortSignal,
+    ) =>
+      request(
+        "GET",
+        `/api/assemblies/${id(assemblyId)}/landings${pageQuery(page)}`,
+        landingsPageSchema,
+        { signal },
+      ),
+    updateBase: (assemblyId: string, body: UpdateAssemblyBase) =>
+      request("POST", `/api/assemblies/${id(assemblyId)}/update-base`, assemblySchema, { body }),
+    previewFinish: (assemblyId: string, signal?: AbortSignal) =>
+      request("GET", `/api/assemblies/${id(assemblyId)}/finish`, finishPreviewSchema, { signal }),
+    finish: (assemblyId: string, body: FinishAssembly) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/finish`,
+        z.union([assemblySchema, taskSchema]),
+        { body },
+      ),
+    partAction: (
+      assemblyId: string,
+      partId: string,
+      action: "land" | "reland" | "start-anyway",
+      body: UpdateAssemblyBase,
+    ) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/${action}`,
+        assemblySchema,
+        { body },
+      ),
+    previewAdoptBranch: (assemblyId: string, partId: string) =>
+      request(
+        "GET",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/adopt-branch`,
+        adoptAssemblyBranchSchema,
+      ),
+    adoptBranch: (assemblyId: string, partId: string, body: AdoptAssemblyBranch) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/adopt-branch`,
+        assemblySchema,
+        { body },
+      ),
+    excludePart: (
+      assemblyId: string,
+      partId: string,
+      body: Pick<AssemblyPatch, "expectedRevision">,
+    ) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/exclude`,
+        assemblySchema,
+        { body },
+      ),
+    approvePart: (assemblyId: string, partId: string, body: ApproveAssemblyPart) =>
+      request(
+        "POST",
+        `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}/approve`,
+        assemblySchema,
+        { body },
+      ),
+    updatePart: (assemblyId: string, partId: string, body: AssemblyPartPatch) =>
+      request("PATCH", `/api/assemblies/${id(assemblyId)}/parts/${id(partId)}`, assemblySchema, {
+        body,
+      }),
+  },
+
+  clones: {
+    start: (body: CloneInput) => request("POST", "/api/clones", cloneJobSchema, { body }),
+    get: (jobId: string, signal?: AbortSignal) =>
+      request("GET", `/api/clones/${id(jobId)}`, cloneJobSchema, { signal }),
+    cancel: (jobId: string, expectedRevision: number) =>
+      request("POST", `/api/clones/${id(jobId)}/cancel`, cloneJobSchema, {
+        body: { expectedRevision },
+      }),
+  },
+  worktrees: {
+    list: (signal?: AbortSignal) =>
+      request("GET", "/api/worktrees", z.array(worktreeSchema), { signal }),
+    remove: (body: WorktreeAction) =>
+      request("POST", "/api/worktrees/remove", noContentSchema, { body }),
+    reveal: (body: WorktreeAction) =>
+      request("POST", "/api/worktrees/reveal", noContentSchema, { body }),
+  },
   projects: {
     list: (signal?: AbortSignal) =>
       request("GET", "/api/projects", z.array(projectSchema), { signal }),
@@ -276,6 +437,12 @@ export const api = {
   },
 
   engines: {
+    setEnabled: (engineId: string, enabled: boolean, expectedRevision: number) =>
+      request("PUT", `/api/engines/${id(engineId)}/enabled`, engineSchema, {
+        body: { enabled, expectedRevision },
+      }),
+    downloadAdapter: (engineId: string) =>
+      request("POST", `/api/engines/${id(engineId)}/adapter`, engineSchema),
     skills: (engineId: string, projectId?: string, signal?: AbortSignal) =>
       request(
         "GET",
@@ -325,6 +492,25 @@ export const api = {
   },
 
   tasks: {
+    cancelAutoResume: (taskId: string, expectedRevision: number) =>
+      request("POST", `/api/tasks/${id(taskId)}/auto-resume/cancel`, taskSchema, {
+        body: { expectedRevision },
+      }),
+    importIssue: (projectId: string, url: string, expectedRevision: number) =>
+      request("POST", "/api/issues/import", issueImportSchema, {
+        body: { projectId, url, expectedRevision },
+      }),
+    savedMessages: (taskId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/saved-messages`, savedMessagesSchema, { signal }),
+    writeSavedMessage: (taskId: string, body: SavedMessageAction) =>
+      request("POST", `/api/tasks/${id(taskId)}/saved-messages`, savedMessagesSchema, { body }),
+    referenceFiles: (taskId: string, signal?: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/reference-files`, referenceFilesSchema, { signal }),
+    checkReferences: (taskId: string, paths: string[], signal?: AbortSignal) =>
+      request("POST", `/api/tasks/${id(taskId)}/reference-check`, referenceResultSchema, {
+        body: { paths },
+        signal,
+      }),
     search: (taskId: string, query: string, before: number | undefined, signal?: AbortSignal) => {
       const params = new URLSearchParams({ query });
       if (before !== undefined) params.set("before", String(before));
@@ -353,8 +539,9 @@ export const api = {
       ),
     start: (taskId: string) => taskAction(taskId, "start"),
     stop: (taskId: string) => taskAction(taskId, "stop"),
-    send: (taskId: string, body: SendMessage) => taskAction(taskId, "send", body),
-    markDone: (taskId: string) => taskAction(taskId, "done"),
+    send: (taskId: string, body: TaskMessage) => taskAction(taskId, "send", body),
+    markDone: (taskId: string, expectedRevision: number) =>
+      taskAction(taskId, "done", { expectedRevision }),
     archive: (taskId: string) => taskAction(taskId, "archive"),
     restore: (taskId: string, expectedRevision: number) =>
       taskAction(taskId, "restore", { expectedRevision }),
@@ -379,6 +566,12 @@ export const api = {
     /** Asks the agent to commit, through the ordinary send path. */
     commit: (taskId: string) => taskAction(taskId, "commit"),
     push: (taskId: string) => taskAction(taskId, "push"),
+    pullFeedback: (taskId: string, signal: AbortSignal) =>
+      request("GET", `/api/tasks/${id(taskId)}/pull-request/feedback`, pullFeedbackSchema, {
+        signal,
+      }),
+    replyToReview: (taskId: string, body: PullReply) =>
+      request("POST", `/api/tasks/${id(taskId)}/pull-request/reply`, postedReplySchema, { body }),
     pullRequestDraft: (taskId: string, signal?: AbortSignal) =>
       request("GET", `/api/tasks/${id(taskId)}/pull-request/draft`, pullRequestDraftSchema, {
         signal,
@@ -388,11 +581,22 @@ export const api = {
   },
 
   /** The token is write-only: these answer where the next GitHub call takes one from. */
+  hosting: {
+    list: (signal?: AbortSignal) =>
+      request("GET", "/api/git-hosting", hostingConnectionsSchema, { signal }),
+    save: (body: HostingSave) =>
+      request("PUT", "/api/git-hosting", hostingConnectionsSchema, { body }),
+    forget: (host: string, expectedRevision: number) =>
+      request("DELETE", "/api/git-hosting", hostingConnectionsSchema, {
+        body: { host, expectedRevision },
+      }),
+  },
   github: {
     auth: (signal?: AbortSignal) => request("GET", "/api/github", githubAuthSchema, { signal }),
     saveToken: (body: GitHubTokenInput) =>
       request("PUT", "/api/github/token", githubAuthSchema, { body }),
-    forgetToken: () => request("DELETE", "/api/github/token", noContentSchema),
+    forgetToken: (expectedRevision: number) =>
+      request("DELETE", "/api/github/token", noContentSchema, { body: { expectedRevision } }),
   },
 
   requests: {
@@ -423,6 +627,10 @@ export const api = {
       ),
     post: (roomId: string, body: PostRoomMessage) =>
       request("POST", `/api/rooms/${id(roomId)}/messages`, roomMessageSchema, { body }),
+    removeMember: (roomId: string, taskId: string, expectedRevision: number) =>
+      request("DELETE", `/api/rooms/${id(roomId)}/members/${id(taskId)}`, roomWithMembersSchema, {
+        body: { expectedRevision },
+      }),
     addMember: (roomId: string, body: AddRoomMember) => roomAction(roomId, "members", body),
     pause: (roomId: string, body: PauseRoom) => roomAction(roomId, "pause", body),
     resume: (roomId: string, expectedRevision: number) =>
@@ -462,6 +670,10 @@ export const api = {
       request("POST", `/api/flow-runs/${id(runId)}/pick`, flowRunSchema, { body }),
     get: (runId: string, signal?: AbortSignal) =>
       request("GET", `/api/flow-runs/${id(runId)}`, flowRunViewSchema, { signal }),
+    pause: (runId: string, body: PauseFlow) =>
+      request("POST", `/api/flow-runs/${id(runId)}/pause`, flowRunSchema, { body }),
+    requestChanges: (runId: string, body: RequestChanges) =>
+      request("POST", `/api/flow-runs/${id(runId)}/request-changes`, flowRunSchema, { body }),
     approve: (runId: string, body: ApproveGate) =>
       request("POST", `/api/flow-runs/${id(runId)}/approve`, flowRunSchema, { body }),
     retry: (runId: string, expectedRevision: number) =>
@@ -503,10 +715,22 @@ export const api = {
       request("DELETE", `/api/connections/${id(connectionId)}`, noContentSchema),
   },
 
+  autostart: {
+    get: (signal?: AbortSignal) =>
+      request("GET", "/api/autostart", autostartStatusSchema, { signal }),
+    set: (enabled: boolean) =>
+      request("PUT", "/api/autostart", autostartStatusSchema, { body: { enabled } }),
+  },
+  database: {
+    stats: (signal?: AbortSignal) =>
+      request("GET", "/api/db/stats", databaseStatsSchema, { signal }),
+    compact: (expectedRevision: number) =>
+      request("POST", "/api/db/compact", databaseStatsSchema, { body: { expectedRevision } }),
+  },
   settings: {
-    get: (signal?: AbortSignal) => request("GET", "/api/settings", settingsSchema, { signal }),
+    get: (signal?: AbortSignal) => request("GET", "/api/settings", settingsViewSchema, { signal }),
     set: (key: string, body: SettingValue) =>
-      request("PUT", `/api/settings/${id(key)}`, settingsSchema, { body }),
+      request("PUT", `/api/settings/${id(key)}`, settingsViewSchema, { body }),
   },
 
   advisor: {
@@ -522,3 +746,27 @@ export const api = {
       request("POST", `/api/advisor/tips/${id(tipId)}/dismiss`, dismissTipResultSchema),
   },
 };
+
+/** Authenticated file reads stay here; object URLs never contain an API credential. */
+export async function readTaskFile(
+  taskId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/tasks/${id(taskId)}/file?${new URLSearchParams({ path })}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal,
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new ApiError(0, "Could not read the file. Check that the app is running and try again.");
+  }
+  if (!response.ok)
+    throw new ApiError(
+      response.status,
+      "This file is unavailable, too large, or outside the task's folders. Reveal it in its folder.",
+    );
+  return response.blob();
+}

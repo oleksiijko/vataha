@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import * as acp from "@agentclientprotocol/sdk/unstable";
+import { ATTACHMENT_FOLDER, type ComposerCommand, commandsSchema } from "@shared/composer-tools";
 import {
   type EngineChoice,
   type EngineDefinition,
@@ -10,23 +11,30 @@ import {
   toolKindSchema,
   type Usage,
 } from "@shared/contracts";
+import { providerLimit } from "@shared/provider-limit";
+import { type EngineQuota, quotaSnapshotSchema } from "@shared/quota";
 import { z } from "zod";
 import pkg from "../../../package.json" with { type: "json" };
-import { keyInHeader } from "../mcp/builtin";
+import { BUILTIN_SERVER_NAME, keyInHeader } from "../mcp/builtin";
 import {
   OWN_PROCESS_GROUP,
   resolveExecutable,
   stopOnCoreExit,
   stopProcessTree,
 } from "../platform/process";
+import { isPackaged } from "../platform/resources";
 import type { McpServerSpec } from "../sessions/types";
+import { imageMime, taskFileBytes } from "../workspaces/task-files";
+import { CLAUDE_CODE_CLIENT_APP } from "./claude-code";
 import { messageOf } from "./detect";
 import type { EngineSession } from "./engine-session";
 import { engineEnvironment } from "./environment";
+import { TurnFailedError } from "./turn-failure";
 
 /** Handshake requests (initialize, session/new, …) that take longer than this fail the turn. */
 export const HANDSHAKE_TIMEOUT_MS = 90_000;
 const STDERR_TAIL_CHARS = 4_000;
+
 const CLI_ENTRY = join(import.meta.dir, "../../cli/index.ts");
 
 /** Adapts Bun's possibly asynchronous pipe writes to the ACP transport. */
@@ -61,24 +69,43 @@ export interface ToolEvent {
 }
 
 export interface EngineChoices {
+  quota?: EngineQuota;
   models: EngineChoice[];
   modes: EngineChoice[];
 }
 
 /** What an ACP `session/update` means for the chat. */
-export type EngineEvent =
+export type EngineEvent = (
+  | { type: "quota"; quota: EngineQuota }
   | {
       type: "text";
-      kind: "agent_message" | "agent_thought";
+      kind: "agent_message" | "agent_thought" | "user_message";
       messageId: string | null;
       text: string;
     }
   | { type: "tool"; tool: ToolEvent }
   | { type: "plan"; entries: PlanEntry[] }
-  | { type: "notice"; level: NoticeLevel; text: string }
-  | { type: "choices"; choices: EngineChoices };
+  | {
+      type: "notice";
+      level: NoticeLevel;
+      text: string;
+      subagent?: ItemOfKind<"notice">["subagent"];
+    }
+  | { type: "choices"; choices: EngineChoices }
+  | { type: "commands"; commands: ComposerCommand[] }
+  | {
+      type: "compaction";
+      id: string;
+      status?: string | null;
+      summary?: string | null;
+      append?: string;
+      error?: string | null;
+    }
+  | { type: "session_message"; messageId: string; text?: string; append: boolean }
+) & { nativeSessionId?: string };
 
 export interface PermissionRequest {
+  nativeSessionId?: string;
   tool: ToolEvent;
   options: PermissionOption[];
   /**
@@ -109,7 +136,7 @@ export interface AcpSessionOptions {
   resumeId: string | null;
   model: string | null;
   mode: string | null;
-  /** Sent as `_meta` when the session is opened or continued (the engine's `toolsOff`). */
+  /** Session options sent as `_meta` on both open and resume. */
   meta?: Record<string, unknown>;
   /**
    * What goes before the script of every Bun Vataha starts in `cwd`, asked at each launch
@@ -215,13 +242,56 @@ const noticeLevel = (severity: string): NoticeLevel =>
   severity === "warning" || severity === "error" ? severity : "info";
 
 /**
- * Maps one update to chat events. User message chunks are the engine echoing (or, while
- * loading, replaying) prompts Vataha already shows. Commands, session info, context-window
- * usage, compaction, suggestions, cursors, subagents and session messages have no place in
- * the v0.1 chat and are dropped.
+ * Parent prompt echoes are already shown locally. Child prompts come only from the engine.
+ * Commands are retained separately; session info, context-window usage, suggestions and cursors
+ * remain outside the chat.
  */
-export function engineEvents(update: acp.SessionUpdate): EngineEvent[] {
+export function engineEvents(update: acp.SessionUpdate, child = false): EngineEvent[] {
   switch (update.sessionUpdate) {
+    case "user_message_chunk": {
+      const text = textOf(update.content);
+      return child && text
+        ? [{ type: "text", kind: "user_message", messageId: update.messageId ?? null, text }]
+        : [];
+    }
+    case "subagent_update":
+      return [
+        {
+          type: "notice",
+          level: "info",
+          text: update.title ?? "Native subagent",
+          subagent: {
+            id: update.sessionId,
+            ...(update.title !== undefined ? { title: update.title } : {}),
+            ...(update.state !== undefined ? { state: update.state?.state ?? null } : {}),
+          },
+        },
+      ];
+    case "session_message":
+      return [
+        {
+          type: "session_message",
+          messageId: update.messageId,
+          append: false,
+          ...(update.content !== undefined
+            ? {
+                text: (update.content ?? [])
+                  .map(textOf)
+                  .filter((text) => text !== null)
+                  .join("\n"),
+              }
+            : {}),
+        },
+      ];
+    case "session_message_chunk":
+      return [
+        {
+          type: "session_message",
+          messageId: update.messageId,
+          append: true,
+          text: textOf(update.content) ?? "",
+        },
+      ];
     case "agent_message_chunk":
     case "agent_thought_chunk": {
       const text = textOf(update.content);
@@ -254,6 +324,41 @@ export function engineEvents(update: acp.SessionUpdate): EngineEvent[] {
       const text = update.description ? `${update.title}: ${update.description}` : update.title;
       return [{ type: "notice", level: noticeLevel(update.severity), text }];
     }
+    case "available_commands_update": {
+      const commands = commandsSchema.safeParse(
+        update.availableCommands.map((command) => ({
+          name: command.name,
+          description: command.description,
+        })),
+      );
+      if (!commands.success)
+        return [
+          { type: "commands", commands: [] },
+          {
+            type: "notice",
+            level: "warning",
+            text: "The engine reported an invalid command list. Restart its session to discover commands again.",
+          },
+        ];
+      return [{ type: "commands", commands: commands.data }];
+    }
+    case "compaction_update":
+      return [
+        {
+          type: "compaction",
+          id: update.compactionId,
+          status: update.status,
+          summary:
+            update.summary === undefined
+              ? undefined
+              : (update.summary ?? []).map((content) => textOf(content) ?? "").join("\n"),
+          error: update.error,
+        },
+      ];
+    case "compaction_summary_chunk":
+      return [
+        { type: "compaction", id: update.compactionId, append: textOf(update.content) ?? "" },
+      ];
     case "config_option_update":
       return [{ type: "choices", choices: readChoices(update.configOptions, null, null) }];
     default:
@@ -285,12 +390,14 @@ export function acpMcpServers(
   specs: McpServerSpec[],
   http: boolean,
   bunArgs: string[],
+  bridgeBuiltin = false,
 ): acp.McpServer[] {
   return specs.map((spec) => {
     if (spec.transport === "stdio") {
       return { name: spec.name, command: spec.command, args: spec.args, env: pairs(spec.env) };
     }
-    if (http) return { type: "http", name: spec.name, url: spec.url, headers: pairs(spec.headers) };
+    if (http && !(bridgeBuiltin && spec.name === BUILTIN_SERVER_NAME))
+      return { type: "http", name: spec.name, url: spec.url, headers: pairs(spec.headers) };
     // The shim's arguments are visible to every user (`ps`): the key goes in a header.
     const shim = keyInHeader(spec);
     const env = shim.headers
@@ -299,7 +406,7 @@ export function acpMcpServers(
     return {
       name: spec.name,
       command: process.execPath,
-      args: [...bunArgs, CLI_ENTRY, "mcp-shim", shim.url],
+      args: [...bunArgs, ...(isPackaged() ? [] : [CLI_ENTRY]), "mcp-shim", shim.url],
       env,
     };
   });
@@ -309,6 +416,9 @@ export function acpMcpServers(
 
 /** One engine child speaking ACP over stdio, holding one engine session. */
 export class AcpSession implements EngineSession {
+  private cwd = "";
+  private acceptsImages = false;
+  private readonly childSessions = new Set<string>();
   private closing = false;
   private stopping: Promise<void> = Promise.resolve();
   private replaying = false;
@@ -353,16 +463,48 @@ export class AcpSession implements EngineSession {
 
     const app = acp
       .client({ name: "vataha" })
+      .onNotification("quota/status_update", ({ params }) => {
+        this.handlers.onEvent({
+          type: "quota",
+          quota: { ...quotaSnapshotSchema.parse(params), checkedAt: Date.now() },
+        });
+      })
       .onNotification("session/update", ({ params }) => {
-        if (this.replaying || params.sessionId !== this.engineSessionId) return;
-        for (const event of engineEvents(params.update)) this.handlers.onEvent(event);
+        const child = this.childSessions.has(params.sessionId);
+        if (this.engineSessionId !== null && params.sessionId !== this.engineSessionId && !child)
+          return;
+        if (params.update.sessionUpdate === "subagent_update")
+          this.childSessions.add(params.update.sessionId);
+        if (
+          params.update.sessionUpdate !== "available_commands_update" &&
+          (this.replaying || this.engineSessionId === null)
+        )
+          return;
+        for (const event of engineEvents(params.update, child))
+          this.handlers.onEvent({
+            ...event,
+            ...(child ? { nativeSessionId: params.sessionId } : {}),
+          });
       })
       .onRequest("session/request_permission", async ({ params, signal }) => {
+        if (
+          params.sessionId !== this.engineSessionId &&
+          !this.childSessions.has(params.sessionId)
+        ) {
+          return { outcome: { outcome: "cancelled" } };
+        }
         const options = params.options.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind }));
         const toolName = claudeToolMetaSchema.safeParse(params.toolCall._meta).data?.claudeCode
           .toolName;
         const optionId = await this.handlers.onPermission(
-          { tool: toolEvent(params.toolCall), options, ...(toolName && { toolName }) },
+          {
+            tool: toolEvent(params.toolCall),
+            options,
+            ...(toolName && { toolName }),
+            ...(params.sessionId !== this.engineSessionId
+              ? { nativeSessionId: params.sessionId }
+              : {}),
+          },
           signal,
         );
         return {
@@ -422,7 +564,12 @@ export class AcpSession implements EngineSession {
       "initialize",
       this.conn.agent.request("initialize", {
         protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+          session: { compaction: {} },
+          subagents: {},
+        },
         clientInfo: { name: "vataha", version: pkg.version },
       }),
     );
@@ -432,10 +579,15 @@ export class AcpSession implements EngineSession {
       );
     }
     const caps = init.agentCapabilities;
+    this.cwd = options.cwd;
+    this.acceptsImages = caps?.promptCapabilities?.image === true;
     const mcpServers = acpMcpServers(
       options.mcpServers,
       caps?.mcpCapabilities?.http === true,
       options.bunArgs(),
+      // Claude's HTTP client can send a newer version than the local MCP SDK accepts.
+      // The stdio bridge uses the version negotiated with our server.
+      options.launch.env?.CLAUDE_AGENT_SDK_CLIENT_APP === CLAUDE_CODE_CLIENT_APP,
     );
     const meta = options.meta ? { _meta: options.meta } : {};
     const notices: string[] = [];
@@ -478,6 +630,20 @@ export class AcpSession implements EngineSession {
     }
     this.engineSessionId = opened.sessionId;
     this.configOptions = opened.configOptions ?? [];
+    if (caps?.quota) {
+      try {
+        const snapshot = await this.call(
+          "quota/status",
+          this.conn.agent.request("quota/status", {}),
+        );
+        this.handlers.onEvent({
+          type: "quota",
+          quota: { ...quotaSnapshotSchema.parse(snapshot), checkedAt: Date.now() },
+        });
+      } catch {
+        notices.push("Account quota could not be refreshed. Check the engine again in Settings.");
+      }
+    }
     const legacy = legacyModelsSchema.safeParse(opened).data?.models ?? null;
 
     let choices = readChoices(this.configOptions, opened.modes, legacy);
@@ -565,8 +731,19 @@ export class AcpSession implements EngineSession {
   }
 
   /** Sends one prompt and resolves when the turn ends. Each text becomes one content block. */
-  async prompt(texts: string[]): Promise<{ stopReason: StopReason; usage: Usage | null }> {
+  async prompt(
+    texts: string[],
+    attachments: string[] = [],
+  ): Promise<{ stopReason: StopReason; usage: Usage | null }> {
     const prompt: acp.ContentBlock[] = texts.map((text) => ({ type: "text", text }));
+    if (this.acceptsImages) {
+      for (const path of [...new Set(attachments)]) {
+        if (!path.startsWith(`${ATTACHMENT_FOLDER}/`)) continue;
+        const { bytes } = taskFileBytes([this.cwd], path);
+        const mimeType = imageMime(bytes);
+        if (mimeType) prompt.push({ type: "image", mimeType, data: bytes.toString("base64") });
+      }
+    }
     const request = this.conn.agent.request("session/prompt", {
       sessionId: this.requireSessionId(),
       prompt,
@@ -630,6 +807,13 @@ export class AcpSession implements EngineSession {
         if (problem) throw new Error(problem);
       }
       if (error instanceof acp.RequestError) {
+        if (what === "the prompt")
+          throw new TurnFailedError(
+            this.scrub(describeRequestError(error)),
+            null,
+            true,
+            providerLimit(describeRequestError(error), error.data),
+          );
         throw new Error(this.scrub(describeRequestError(error)));
       }
       throw error;

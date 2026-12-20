@@ -125,7 +125,7 @@ export function LimitsForm({
         <Button
           type="submit"
           variant="outline"
-          className="justify-self-end"
+          className="justify-self-start"
           disabled={guard.busy || !changed}
         >
           {guard.busy ? "Saving…" : "Save limits"}

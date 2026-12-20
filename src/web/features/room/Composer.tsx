@@ -5,28 +5,29 @@ import { ArrowUp } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent,
+  type RefObject,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { useMessageDraft } from "@/features/task/message-draft";
 import { api } from "@/lib/api";
 import { reloadAfterConflict, STATE_KEY } from "@/lib/data";
 import { describeFailure } from "@/lib/failure";
-import { useGuardedAction } from "@/lib/guarded-action";
 import { rememberMessage } from "@/lib/room-messages";
 import { cn } from "@/lib/utils";
+import { Button } from "@/ui/button";
 import { Hint } from "@/ui/help";
-import { IconButton } from "@/ui/icon-button";
 import { NameList } from "@/ui/identity";
 import { floatingSurface } from "@/ui/layer";
+import { Truncated } from "@/ui/layout";
 import { StatusGlyph } from "@/ui/status";
 import { MemberAvatar } from "./avatars";
 import type { Directory, MemberInfo } from "./members";
-import { activeMention, insertMention, matchMentions } from "./mentions";
+import { activeMention, insertMention, matchMentions, mentionSegments } from "./mentions";
 
-/** Unsent text per room, kept while the app is open so switching rooms loses nothing. */
-const drafts = new Map<string, string>();
 /** The composer grows to this height, then scrolls (about eight lines). */
 const MAX_HEIGHT_PX = 184;
 
@@ -39,7 +40,9 @@ export function Composer({
   room,
   directory,
   onSent,
+  reply,
 }: {
+  reply: RefObject<((taskId: string) => void) | null>;
   room: RoomWithMembers;
   directory: Directory;
   /** Called with the posted message's id once it is on screen. */
@@ -49,24 +52,31 @@ export function Composer({
   const listId = useId();
   const errorId = useId();
   const field = useRef<HTMLTextAreaElement>(null);
-  const [text, setTextState] = useState(() => drafts.get(room.id) ?? "");
+  const buffer = useMessageDraft("room", room.id);
+  const { text, saved, failure, update: setText } = buffer;
+  const sending = buffer.pending === "send";
   const [caret, setCaret] = useState(text.length);
   const [active, setActive] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [focused, setFocused] = useState(false);
-  const guard = useGuardedAction();
-  const sending = guard.busy;
-  const [failure, setFailure] = useState<string | null>(null);
   const pendingCaret = useRef<number | null>(null);
-  // The text as typed, for a send that finishes after the user typed more.
-  const latest = useRef(text);
 
-  const setText = (value: string) => {
-    latest.current = value;
-    setTextState(value);
-    if (value) drafts.set(room.id, value);
-    else drafts.delete(room.id);
-  };
+  const recipients = new Set(
+    mentionSegments(text, directory.handles).flatMap((part) =>
+      part.mention ? [part.mention.handle] : [],
+    ),
+  );
+  useImperativeHandle(reply, () => (taskId) => {
+    const handle = directory.handles.get(taskId);
+    if (!handle) return;
+    field.current?.focus();
+    if (recipients.has(handle)) return;
+    // A reply names the speaker only. Quoting their text here could wake other members.
+    const next = sending ? `${text} @${handle} ` : `@${handle} ${text}`;
+    setText(next);
+    setCaret(next.length);
+    pendingCaret.current = next.length;
+  });
 
   const mention = focused ? activeMention(text, caret) : null;
   const options: MemberInfo[] = mention ? matchMentions(directory.members, mention.query) : [];
@@ -107,30 +117,29 @@ export function Composer({
           : undefined;
 
   const send = async () => {
-    if (blocked || guard.isRunning()) return;
+    if (blocked || !buffer.begin("send")) return;
     const sent = text;
-    setFailure(null);
-    await guard.run(
-      async () => {
-        const message = await api.rooms.post(room.id, {
-          text: sent.trim(),
-          expectedRevision: room.revision,
-        });
-        rememberMessage(queryClient, message);
-        onSent(message.id);
-        // Remove only what was sent: anything typed meanwhile stays.
-        const rest = latest.current.startsWith(sent)
-          ? latest.current.slice(sent.length).trimStart()
-          : latest.current;
+    let errorMessage: string | null = null;
+    try {
+      const message = await api.rooms.post(room.id, {
+        text: sent.trim(),
+        expectedRevision: room.revision,
+      });
+      rememberMessage(queryClient, message);
+      onSent(message.id);
+      const current = buffer.read().text;
+      if (current.startsWith(sent)) {
+        const rest = current.slice(sent.length).trimStart();
         setText(rest);
         setCaret(rest.length);
         pendingCaret.current = rest.length;
-      },
-      async (error) => {
-        setFailure(describeFailure(error).message);
-        await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
-      },
-    );
+      }
+    } catch (error) {
+      errorMessage = describeFailure(error).message;
+      await reloadAfterConflict(error, queryClient, { queryKey: STATE_KEY });
+    } finally {
+      buffer.finish(errorMessage);
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -174,7 +183,7 @@ export function Composer({
   const nearLimit = length > ROOM_MESSAGE_MAX * 0.9;
 
   return (
-    <form onSubmit={onSubmit} className="shrink-0 px-6 pt-1 pb-4">
+    <form onSubmit={onSubmit} className="shrink-0 px-4 pt-1 pb-4 md:px-6">
       <div className="relative">
         {completing && (
           <div
@@ -204,9 +213,9 @@ export function Composer({
                   >
                     <MemberAvatar member={option} size="sm" />
                     <span className="shrink-0 font-medium text-ui">@{option.handle}</span>
-                    <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">
+                    <Truncated className="min-w-0 flex-1 text-meta text-muted-foreground">
                       <NameList parts={[option.agent ? option.name : null, option.task?.title]} />
-                    </span>
+                    </Truncated>
                     {option.task && (
                       <span className="flex shrink-0 items-center gap-1 text-meta text-muted-foreground">
                         <StatusGlyph
@@ -247,31 +256,41 @@ export function Composer({
               setText(event.target.value);
               setCaret(event.target.selectionStart);
               setActive(0);
-              setFailure(null);
             }}
             onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
             onKeyDown={onKeyDown}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            className="max-h-46 min-h-7 flex-1 resize-none bg-transparent py-1 text-body outline-none placeholder:text-muted-foreground focus-visible:outline-none"
+            className="max-h-46 min-h-7 min-w-0 flex-1 resize-none bg-transparent py-1 text-body outline-none placeholder:text-muted-foreground focus-visible:outline-none"
           />
           <Hint label="About naming members" className="mb-2">
             Name a member with @ to wake its agent: it reads the room and may answer. A paused room
             wakes nobody.
           </Hint>
-          <IconButton
+          <Button
             type="submit"
-            label="Send"
-            shortcut="Enter"
-            size="icon-sm"
-            variant="default"
+            aria-label="Send"
+            aria-keyshortcuts="Enter"
             disabledReason={blocked}
-            className="rounded-full text-primary-foreground hover:text-primary-foreground"
           >
-            <ArrowUp />
-          </IconButton>
+            {sending ? "Sending…" : "Send"} <ArrowUp aria-hidden />
+          </Button>
         </div>
       </div>
+      {recipients.size > 0 && (
+        <p
+          role="status"
+          className="mt-1.5 max-h-12 overflow-y-auto text-meta text-muted-foreground [overflow-wrap:anywhere]"
+        >
+          Mentioned {Array.from(recipients, (handle) => `@${handle}`).join(", ")}
+          {room.paused ? " · Paused, nobody wakes" : ""}
+        </p>
+      )}
+      {!saved && (
+        <p role="status" className="text-meta text-warning-foreground">
+          Couldn't save this draft in the browser. Copy your text before reloading.
+        </p>
+      )}
       {(failure || nearLimit) && (
         <div className="mt-1.5 flex items-start justify-between gap-3 text-meta">
           {failure ? (

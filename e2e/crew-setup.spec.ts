@@ -189,6 +189,106 @@ test("launch follows the agent before start, freezes, refreshes explicitly and h
   await shoot(page, "crew-inspector-launch");
 });
 
+test("review alerts are opt-in and open just the task that finished", async ({ page, request }) => {
+  const api = core(request);
+  const agent = await api.agent(`Reporter ${unique()}`);
+  const earlier = await api.task(agent, "Earlier result", "reply: Already finished");
+  await api.start(earlier);
+  const task = await api.task(agent, `New result ${unique()}`, "delay: 500\nreply: Ready");
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "hasFocus", { value: () => false });
+    class BrowserAlert {
+      static permission = "granted";
+      onclick: (() => void) | null = null;
+      constructor(title: string, options: NotificationOptions) {
+        const item = document.createElement("button");
+        item.dataset.testid = "system-alert";
+        item.textContent = `${title} · ${options.body}`;
+        item.addEventListener("click", () => this.onclick?.());
+        document.body.append(item);
+      }
+      close() {
+        document.querySelector('[data-testid="system-alert"]')?.remove();
+      }
+    }
+    Object.defineProperty(window, "Notification", { value: BrowserAlert, configurable: true });
+  });
+  await openApp(page, "/settings", { sample: false, theme: "auto" });
+  const notifications = page.getByRole("switch", { name: "Notifications", exact: true });
+  const reviews = page.getByRole("switch", { name: "Ready for review" });
+  await expect(reviews).toHaveCount(0);
+  await notifications.click();
+  await expect(reviews).toBeVisible();
+  await expect(reviews).not.toBeChecked();
+  await reviews.focus();
+  await page.keyboard.press("Space");
+  await expect(reviews).toBeChecked();
+  await page.reload();
+  await expect(reviews).toBeChecked();
+  await shoot(page, "review-notifications", reviews);
+  await reviews.click();
+  await expect(reviews).not.toBeChecked();
+  await expect(notifications).toBeChecked();
+  await reviews.click();
+  await expect(reviews).toBeChecked();
+  const alerts = page.getByTestId("system-alert");
+  await expect(alerts).toHaveCount(0);
+  await api.start(task);
+  await expect(alerts).toHaveText(`${task.title} · Ready for review`);
+  await alerts.dispatchEvent("click");
+  await expect(page).toHaveURL(new RegExp(`/tasks/${task.id}$`));
+  await expect(alerts).toHaveCount(0);
+});
+
+test("handoff preview is optional, editable, and sent once after confirmation", async ({
+  page,
+  request,
+}) => {
+  const api = core(request);
+  const first = await api.agent(`Author ${unique()}`);
+  const next = await api.agent(`Reviewer ${unique()}`);
+  const task = await api.task(first, "Review handoff", "reply: Ticket 412 · omit private details");
+  await api.start(task);
+  await openApp(page, `/tasks/${task.id}`, { sample: false, theme: "auto" });
+  const chat = page.getByRole("region", { name: "Conversation" });
+  await expect(chat).toContainText("Ticket 412");
+  await page.getByRole("button", { name: "Launch settings", exact: true }).first().click();
+  const launch = page.getByRole("dialog", { name: "Launch settings", exact: true });
+  await launch.getByRole("button", { name: "Change agent for the next run…" }).click();
+  const select = async () => {
+    await page.getByLabel("Agent for the next run", { exact: true }).click();
+    await page.getByRole("button", { name: new RegExp(`^${next.name} ·`) }).click();
+  };
+  await select();
+  const confirm = page.getByRole("alertdialog");
+  const handoff = confirm.getByRole("textbox", { name: /Handoff context/ });
+  await expect(handoff).toHaveValue("");
+  await confirm.getByRole("button", { name: "Use last reply" }).click();
+  await expect(handoff).toHaveValue("Ticket 412 · omit private details");
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
+  await select();
+  await expect(handoff).toHaveValue("");
+  const apply = confirm.getByRole("button", { name: "Use current settings", exact: true });
+  await handoff.fill("x".repeat(8001));
+  await expect(apply).toBeDisabled();
+  await expect(confirm.getByRole("alert")).toContainText("8000");
+  await handoff.fill("x".repeat(8000));
+  await expect(apply).toBeEnabled();
+  await handoff.fill("Ticket 412 was reproduced on a new project. The save button stays disabled.");
+  await shoot(page, "handoff-context", apply);
+  await apply.click();
+  await expect(confirm).toHaveCount(0);
+  await launch.getByRole("button", { name: "Close", exact: true }).click();
+  const message = page.getByPlaceholder("Message the agent");
+  await message.fill("echo-prompt");
+  await message.press("Enter");
+  await expect(chat).toContainText("BEGIN handoff");
+  await expect(chat).toContainText("The save button stays disabled.");
+  await api.status(task.id, "review");
+  await expect(chat).toContainText("handoff context");
+});
+
 test("selected flow export includes its agent; import reviews clashes, text and stale fingerprints", async ({
   page,
   request,
@@ -694,4 +794,55 @@ test("negotiated launch settings reach an already open task before engine output
   } finally {
     await api.call("POST", `/api/tasks/${task.id}/stop`);
   }
+});
+
+test("portable crew import can keep agents when the flow needs manual conversion", async ({
+  page,
+}) => {
+  const name = `Portable reviewer ${unique()}`;
+  const bundle = {
+    format: "agetor-bundle",
+    version: 2,
+    agents: [
+      {
+        key: "helper",
+        name,
+        harness: { id: "fake", kind: "fake", label: "Fake engine" },
+        instructions: "Review the changes.",
+      },
+    ],
+    pipelines: [
+      {
+        name: "Fan out",
+        maxSteps: 10,
+        graph: {
+          startStepId: "start",
+          edges: [],
+          steps: [
+            {
+              id: "start",
+              name: "Parallel",
+              kind: "parallel",
+              position: { x: 0, y: 0 },
+              agent: null,
+            },
+          ],
+        },
+      },
+    ],
+  };
+  await openApp(page, "/agents", { sample: false, theme: "auto" });
+  await share(page, "Import…");
+  await page.getByLabel("Paste a bundle").fill(JSON.stringify(bundle));
+  const confirm = page.getByRole("button", { name: "Confirm import", exact: true });
+  await expect(page.getByRole("alert")).toContainText("parallel");
+  await expect(confirm).toBeDisabled();
+  await shoot(page, "portable-import");
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("checkbox", { name: "Import only agents from this file" }).check();
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+  await expect(page.getByTestId("import-bundle")).toHaveCount(0);
+  await expect(page.getByText(name, { exact: true }).first()).toBeVisible();
 });

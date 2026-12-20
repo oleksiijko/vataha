@@ -157,6 +157,60 @@ export function researchInParallel(agents: { researchers: string[]; writer: stri
   );
 }
 
+/** Share the evidence in the run's Room without waking another Task. */
+export function decisionRoom(agents: {
+  advocate: string;
+  skeptic: string;
+  moderator: string;
+}): FlowGraph {
+  const report =
+    "Use the language of the goal. Read only. No edits, network or external actions. " +
+    "If room tools are available, call room_members for the current revision before each room_read or room_post. " +
+    "Post one concise message with your role and evidence using room_post without recipients. " +
+    "If the revision changed, refresh it and retry the refused operation. Never wait for replies. Include your findings in finish even if the room is unavailable.";
+  return graph(
+    [
+      {
+        id: "perspectives",
+        name: "Two perspectives",
+        position: place(0),
+        type: "team",
+        instructions: `Inspect the relevant project files. Cite a concrete example and a file. ${report}`,
+        members: [
+          {
+            agentId: agents.advocate,
+            role: "Advocate — propose the smallest useful change and show who benefits",
+            access: "read",
+          },
+          {
+            agentId: agents.skeptic,
+            role: "Skeptic — find a counterexample or regression and give the expected behavior",
+            access: "read",
+          },
+        ],
+      },
+      {
+        id: "decision",
+        name: "Decision and test",
+        position: place(1),
+        type: "agent",
+        agentId: agents.moderator,
+        access: "read",
+        instructions:
+          "Moderate the decision. Read both handoffs and the room. Resolve the disagreement or say what is still unknown. " +
+          "Give one decision, the trade-off, and a specific acceptance test with input and expected result. " +
+          "Include the decision and test in your room post and in finish.data. " +
+          report,
+        outputSchema: [
+          { name: "decision", type: "string" },
+          { name: "acceptanceTest", type: "string" },
+        ],
+      },
+    ],
+    [edge("perspectives", "decision")],
+  );
+}
+
 /** The templates as the UI and the setup chat list them. */
 export const FLOW_TEMPLATES = [
   {
@@ -182,5 +236,12 @@ export const FLOW_TEMPLATES = [
     name: "Research in parallel",
     description: "Read-only researchers work together in a room; a writer makes the report.",
     roles: ["researchers", "writer"],
+  },
+  {
+    id: "decision-room",
+    name: "Decision room",
+    description:
+      "Two agents argue for and against a change. A moderator posts a decision and a test. Read-only.",
+    roles: ["advocate", "skeptic", "moderator"],
   },
 ] as const;

@@ -1,3 +1,5 @@
+import { formatAtToken } from "@shared/at-refs";
+import { MAX_ATTACHMENT_BYTES } from "@shared/composer-tools";
 import {
   type Agent,
   type Engine,
@@ -6,23 +8,39 @@ import {
   QUESTION_NOT_WAITING_NOTE,
   type Task,
 } from "@shared/contracts";
-import { ArrowUpIcon, ChevronRightIcon, ListChecksIcon, SquareIcon } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowUpIcon,
+  BookmarkIcon,
+  ChevronRightIcon,
+  Clock3Icon,
+  CornerDownLeftIcon,
+  ListChecksIcon,
+  PaperclipIcon,
+  SquareIcon,
+} from "lucide-react";
 import { type RefObject, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
+import { toast } from "sonner";
 import { insideLayer, isTyping } from "@/app/shortcuts";
 import { AgentPicker } from "@/features/agents/AgentPicker";
 import { api } from "@/lib/api";
-import { applyLocally, useAgents } from "@/lib/data";
+import { applyLocally, reloadAfterConflict, useAgents } from "@/lib/data";
 import { useGuardedAction } from "@/lib/guarded-action";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/button";
-import { toastFailure } from "@/ui/failure";
+import { FailureMessage, toastFailure } from "@/ui/failure";
+import { Hint } from "@/ui/help";
 import { IconButton } from "@/ui/icon-button";
 import { Kbd } from "@/ui/kbd";
 import { Truncated } from "@/ui/layout";
-import { useAutoGrow } from "@/ui/textarea";
+import { Attachments } from "./Attachments";
 import type { TaskActions } from "./actions";
 import { PlanList } from "./blocks";
-import { browserStorage, loadDraft, saveDraft } from "./draft";
+import { ComposerTools } from "./ComposerTools";
+import { useMessageDraft } from "./message-draft";
+import { ReferenceField } from "./ReferenceField";
+import { SavedMessages } from "./SavedMessages";
+import { messageSendReason, useSavedMessages } from "./saved-messages";
 import { STOP_SHORTCUT } from "./TaskHeader";
 import { TaskLaunchButton } from "./TaskLaunchDetails";
 import {
@@ -33,7 +51,7 @@ import {
   toolOf,
 } from "./transcript";
 
-export type ComposerHandle = { focus: () => void };
+export type ComposerHandle = { focus: () => void; insert: (text: string) => void };
 
 type ComposerProps = {
   handle: RefObject<ComposerHandle | null>;
@@ -51,7 +69,7 @@ type ComposerProps = {
 
 /**
  * The docked request card and plan, then the message box. The box can always be typed in;
- * its placeholder says what sending does now, and a question turns sending into answering.
+ * its placeholder says whether Enter sends or saves. Questions have their own answer field.
  */
 export function Composer({
   handle,
@@ -66,21 +84,33 @@ export function Composer({
   onSent,
 }: ComposerProps) {
   const request = requests[0] ?? null;
-  const question = request?.kind === "question" ? request : null;
   const archived = task.archivedAt !== null;
   const begun = items.some((item) => item.turnId !== null);
+  // The first message is visible before the engine finishes negotiating its launch.
+  const starting =
+    task.status === "working" &&
+    (!begun || (task.launch != null && task.launch.effectiveModel === undefined));
+
+  const sendBlocked = starting
+    ? "The task is starting."
+    : request
+      ? "Answer the request above to send messages."
+      : (messageSendReason(task) ?? (!begun ? "Waiting for the first message" : undefined));
 
   if (archived) {
     return (
-      <div className="border-t border-border px-4 py-3 text-center text-ui text-muted-foreground">
-        This task is archived. Its chat is read-only.
+      <div className="border-t border-border px-4 py-3 text-ui">
+        <p className="text-center text-muted-foreground">
+          This task is archived. Its chat is read-only.
+        </p>
+        <SavedMessages task={task} />
       </div>
     );
   }
 
   return (
-    <div className="flex shrink-0 flex-col gap-2 px-4 pt-2 pb-4 md:px-6">
-      <div className="mx-auto flex w-full max-w-[720px] flex-col gap-2">
+    <div className="flex max-h-[78%] shrink-0 flex-col gap-2 overflow-y-auto px-4 pt-2 pb-4 md:px-6">
+      <div className="mx-auto flex w-full max-w-[720px] shrink-0 flex-col gap-2">
         {plan && <PlanDock plan={plan} />}
         {request && (
           <RequestCard
@@ -95,13 +125,12 @@ export function Composer({
           task={task}
           agent={agent}
           engine={engine}
-          question={question}
           heldCount={heldCount}
-          begun={begun}
-          starting={task.status === "working" && !begun}
+          sendBlocked={sendBlocked}
           actions={actions}
           onSent={onSent}
         />
+        <SavedMessages task={task} onSent={onSent} sendBlocked={sendBlocked} />
       </div>
     </div>
   );
@@ -152,7 +181,7 @@ function PlanDock({ plan }: { plan: ItemOfKind<"plan"> }) {
  * A permission or question waiting for the user, with its options as buttons. Digits pick
  * an option when no field has focus.
  */
-function RequestCard({
+export function RequestCard({
   request,
   items,
   position,
@@ -161,10 +190,22 @@ function RequestCard({
   items: Item[];
   position: string | null;
 }) {
+  const queryClient = useQueryClient();
+  const [answerText, setAnswerText] = useState("");
   const [answering, setAnswering] = useState<string | null>(null);
   const options =
     request.kind === "permission"
-      ? request.options.map((o) => ({ id: o.id, label: o.name, allow: o.kind.startsWith("allow") }))
+      ? request.options.map((o) => ({
+          id: o.id,
+          label: request.planReview
+            ? o.kind.startsWith("allow")
+              ? o.kind === "allow_always"
+                ? `Approve plan · ${o.name}`
+                : "Approve plan"
+              : "Reject plan"
+            : o.name,
+          allow: o.kind.startsWith("allow"),
+        }))
       : request.options.map((o) => ({ id: o, label: o, allow: true }));
 
   const answer = async (id: string) => {
@@ -172,12 +213,25 @@ function RequestCard({
     setAnswering(id);
     try {
       if (request.kind === "permission") {
-        await api.requests.answerPermission(request.requestId, { optionId: id });
+        await api.requests.answerPermission(request.requestId, {
+          optionId: id,
+          ...(request.planReview
+            ? {
+                expectedRevision: request.planReview.revision,
+                expectedPlanText: request.planReview.text,
+              }
+            : {}),
+        });
       } else {
         await api.requests.answerQuestion(request.requestId, { answer: id });
       }
     } catch (error) {
       toastFailure("Could not send the answer", error);
+      try {
+        await reloadAfterConflict(error, queryClient, {});
+      } catch (reloadError) {
+        toastFailure("Could not refresh the conversation", reloadError);
+      }
       setAnswering(null);
     }
   };
@@ -201,18 +255,24 @@ function RequestCard({
   }, [optionIds]);
 
   const firstAllow = options.findIndex((o) => o.allow);
+  const deliveryReview = request.kind === "question" && request.purpose === "delivery_review";
+  const savingLabel = deliveryReview ? "Saving…" : "Sending…";
+  let label = request.kind === "permission" ? "Permission request" : "Question";
+  if (deliveryReview) label = "Delivery review";
   return (
     <section
-      aria-label={request.kind === "permission" ? "Permission request" : "Question"}
+      aria-label={label}
       data-testid="request-card"
-      className="flex flex-col gap-3 rounded-xl border border-warning/40 bg-warning-tint p-3 [overflow-wrap:anywhere]"
+      className="flex max-h-[min(35dvh,24rem)] flex-col gap-3 overflow-y-auto rounded-xl border border-warning/40 bg-warning-tint p-3 [overflow-wrap:anywhere]"
     >
       <div className="flex items-start justify-between gap-2">
         {request.kind === "permission" ? (
           <PermissionText permission={request} items={items} />
         ) : (
           <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-meta text-warning-foreground">The agent asks</span>
+            <span className="text-meta text-warning-foreground">
+              {deliveryReview ? "Review message delivery" : "The agent asks"}
+            </span>
             <p className="text-body whitespace-pre-wrap">{request.text}</p>
           </div>
         )}
@@ -229,7 +289,7 @@ function RequestCard({
               className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal"
               onClick={() => void answer(option.id)}
             >
-              {answering === option.id ? "Sending…" : option.label}
+              {answering === option.id ? savingLabel : option.label}
               {index < 9 && (
                 <Kbd className="ml-0.5 border-current/20 bg-transparent text-current opacity-70">
                   {index + 1}
@@ -239,19 +299,57 @@ function RequestCard({
           ))}
         </div>
       )}
-      {request.kind === "question" && (
+      {deliveryReview && (
         <p className="text-meta text-muted-foreground">
-          {options.length > 0
-            ? "Pick one, or type your own answer below."
-            : "Type your answer below."}
-          {!request.agentWaiting && ` ${QUESTION_NOT_WAITING_NOTE}`}
+          Resend repeats the saved message. Discard removes it from the queue.
         </p>
+      )}
+      {request.kind === "question" && !deliveryReview && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (answerText.trim()) void answer(answerText.trim());
+          }}
+          className="flex flex-col gap-2"
+        >
+          <textarea
+            aria-label="Your answer"
+            placeholder="Answer the question above"
+            value={answerText}
+            onChange={(event) => setAnswerText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                if (answerText.trim()) void answer(answerText.trim());
+              }
+            }}
+            className="min-h-16 rounded-md border border-border bg-surface p-2 text-body focus-visible:ring-2 focus-visible:ring-ring"
+          />
+          <Button type="submit" disabled={answering !== null || !answerText.trim()}>
+            Send answer
+          </Button>
+          <p className="text-meta text-muted-foreground">
+            {options.length > 0
+              ? "Pick one, or type your own answer below."
+              : "Type your answer below."}
+            {!request.agentWaiting && ` ${QUESTION_NOT_WAITING_NOTE}`}
+          </p>
+        </form>
       )}
     </section>
   );
 }
 
 function PermissionText({ permission, items }: { permission: Permission; items: Item[] }) {
+  if (permission.planReview)
+    return (
+      <div className="grid min-w-0 gap-2">
+        <span className="font-medium text-ui">Review the agent’s plan</span>
+        <div className="max-h-72 overflow-auto whitespace-pre-wrap text-body">
+          {permission.planReview.text}
+        </div>
+      </div>
+    );
   const tool = toolOf(items, permission);
   const command = toolCommand(tool);
   const where = tool?.locations.map((l) => l.path).join(", ");
@@ -273,32 +371,13 @@ function PermissionText({ permission, items }: { permission: Permission; items: 
 
 // ─── The message box ─────────────────────────────────────────────────────────────────────
 
-function placeholderFor(task: Task, question: boolean, starting: boolean): string {
-  if (question) return "Answer the question above";
-  if (task.status === "todo" || starting) return "Write a message for after the start";
-  if (task.status === "working" || task.attention?.kind === "permission") {
-    return "Queue a message for when this turn ends";
-  }
-  return "Message the agent";
-}
-
-/** Why the message cannot be sent now, or null. */
-function sendBlockedReason(task: Task, text: string): string | null {
-  if (task.status === "todo") return "Start the task first; this stays as a draft.";
-  if (task.kind === "flow") return "Messages go to the steps of a flow card, not the card.";
-  if (text.trim() === "") return "Type a message first.";
-  return null;
-}
-
 function MessageBox({
   handle,
   task,
   agent,
   engine,
-  question,
   heldCount,
-  begun,
-  starting,
+  sendBlocked,
   actions,
   onSent,
 }: {
@@ -306,153 +385,280 @@ function MessageBox({
   task: Task;
   agent: Agent | null;
   engine: Engine | null;
-  question: ItemOfKind<"question"> | null;
   heldCount: number;
-  /** A turn has begun at some point. */
-  begun: boolean;
-  /** Working, but no turn has begun: the workspace and the agent are still being prepared. */
-  starting: boolean;
+  sendBlocked?: string;
   actions: TaskActions;
   onSent: () => void;
 }) {
-  const storage = browserStorage();
-  const [text, setText] = useState(() => loadDraft(storage, task.id));
-  const [sending, setSending] = useState(false);
-  // Sent while starting: goes out once the first turn begins (the core refuses it until then).
-  const [armed, setArmed] = useState(false);
+  const client = useQueryClient();
+  const buffer = useMessageDraft("task", task.id);
+  const { text, update } = buffer;
+  const sending = buffer.pending === "send";
+  const uploading = buffer.pending === "upload";
+  const choosingAgent = useGuardedAction();
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const saved = useSavedMessages(task.id);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const latest = useRef(text);
-  latest.current = text;
 
-  useAutoGrow(textareaRef, text);
-  const hintId = useId();
+  const deliveryId = useId();
 
-  useImperativeHandle(handle, () => ({ focus: () => textareaRef.current?.focus() }), []);
+  function insert(value: string) {
+    const current = buffer.read().text;
+    update(current ? `${current}\n\n${value}` : value);
+    textareaRef.current?.focus();
+  }
+  useImperativeHandle(handle, () => ({ focus: () => textareaRef.current?.focus(), insert }));
 
   // Another task: its own draft.
   const taskId = task.id;
-  const update = (value: string) => {
-    setText(value);
-    saveDraft(storage, taskId, value);
-    if (value.trim() === "") setArmed(false);
-  };
+  const changeAgent = (agentId: string) =>
+    choosingAgent.run(
+      async () => {
+        const updated = await api.tasks.update(task.id, { agentId });
+        applyLocally({ t: "task.updated", task: updated });
+      },
+      (error) => toastFailure("Could not change the agent", error),
+    );
 
-  const blocked = question && text.trim() !== "" ? null : sendBlockedReason(task, text);
+  const attachBlocked =
+    !task.worktreePath && task.isolation !== "none"
+      ? "Start this task before attaching files."
+      : undefined;
+
+  async function attach(files: File[]) {
+    if (attachBlocked) {
+      toastFailure("Could not attach the file", new Error(attachBlocked));
+      return;
+    }
+    if (choosingAgent.isRunning() || !buffer.begin("upload")) {
+      toast.error("Wait for the current action to finish, then attach the files again.");
+      return;
+    }
+    try {
+      for (const file of files) {
+        if (file.size === 0 || file.size > MAX_ATTACHMENT_BYTES)
+          throw new Error("Choose a nonempty file smaller than 5 MB.");
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 8192)
+          binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        const result = await api.composer.upload(task.id, {
+          name: file.name,
+          data: btoa(binary),
+          expectedRevision: task.revision,
+        });
+        const current = buffer.read().text;
+        const value = `${current}${current ? "\n" : ""}${formatAtToken(result.path)}`;
+        update(value);
+      }
+    } catch (error) {
+      await reloadAfterConflict(error, client, { queryKey: ["state"] });
+      toastFailure("Could not attach the file", error);
+    } finally {
+      buffer.finish();
+      if (uploadInput.current) uploadInput.current.value = "";
+    }
+  }
+
   const working = task.status === "working";
   const showStop = working && text.trim() === "";
 
   const deliver = async (draft: string) => {
     const message = draft.trim();
-    setSending(true);
+    if (!buffer.begin("send")) return;
     // Cleared at once so a slow core never invites a second send; restored on failure.
     update("");
     try {
-      if (question) await api.requests.answerQuestion(question.requestId, { answer: message });
-      else await api.tasks.send(taskId, { text: message });
+      await api.tasks.send(taskId, { text: message, expectedRevision: task.revision });
       onSent();
     } catch (error) {
       // Put the message back above anything typed while it was in flight.
-      const typed = latest.current;
+      const typed = buffer.read().text;
       update(typed.trim() === "" ? draft : `${draft}\n${typed}`);
-      toastFailure(question ? "Could not send the answer" : "Could not send the message", error);
+      await reloadAfterConflict(error, client, { queryKey: ["state"] });
+      toastFailure("Could not send the message", error);
     } finally {
-      setSending(false);
+      buffer.finish();
     }
   };
 
+  const busyReason = choosingAgent.busy
+    ? "Changing agent…"
+    : uploading
+      ? "Attaching…"
+      : sending
+        ? "Sending…"
+        : buffer.pending === "save"
+          ? "Saving…"
+          : undefined;
+  const unavailable =
+    busyReason ?? (saved.busy ? "Saving…" : !text.trim() ? "Type a message first." : undefined);
+  const saveBlocked =
+    unavailable ??
+    (!saved.data
+      ? saved.isError
+        ? "Reload saved messages first."
+        : "Loading saved messages…"
+      : undefined);
+
+  const save = async () => {
+    if (saveBlocked || !saved.data || choosingAgent.isRunning()) return;
+    if (!buffer.begin("save")) return;
+    try {
+      if (await saved.write({ action: "add", text, expectedRevision: saved.data.revision })) {
+        if (buffer.read().text === text) update("");
+      }
+    } finally {
+      buffer.finish();
+    }
+  };
   const send = () => {
-    if (blocked || sending) return;
-    if (starting && !question) setArmed(true);
+    if (unavailable || choosingAgent.isRunning()) return;
+    if (sendBlocked) void save();
     else void deliver(text);
   };
 
-  // Once the first turn begins, the armed text goes out as it is then. A start that ends
-  // without a turn (failed, stopped) leaves the text in the box, unsent.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: fires on the start ending; the text is read as it is then
-  useEffect(() => {
-    if (!armed || starting) return;
-    setArmed(false);
-    if (begun) void deliver(latest.current);
-  }, [armed, starting, begun]);
-
-  const hint =
-    heldCount > 0
-      ? `${heldCount} held ${heldCount === 1 ? "message goes" : "messages go"} out first with your next message.`
-      : null;
+  const delivery = sendBlocked ?? (working ? "Queued messages go out after this turn" : null);
 
   return (
-    <div
-      className={cn(
-        "flex flex-col rounded-xl border border-border bg-surface shadow-popover transition-colors focus-within:border-ring",
-      )}
+    <section
+      aria-label="Message composer"
+      className="@container/composer rounded-xl border border-border bg-surface-2 transition-colors has-[textarea:focus-visible]:border-ring has-[textarea:focus-visible]:ring-1 has-[textarea:focus-visible]:ring-ring"
     >
-      {hint && (
-        <p id={hintId} className="px-3 pt-2 text-meta text-warning-foreground">
-          {hint}
-        </p>
-      )}
-      {armed && (
-        <div className="flex items-center gap-2 px-3 pt-2 text-meta text-muted-foreground">
-          <span role="status">Sends when the task starts</span>
-          <Button variant="ghost" size="sm" onClick={() => setArmed(false)}>
-            Cancel
-          </Button>
-        </div>
-      )}
-      <label htmlFor={`${hintId}-input`} className="sr-only">
-        {question ? "Your answer" : "Message"}
-      </label>
-      <textarea
-        id={`${hintId}-input`}
-        ref={textareaRef}
-        value={text}
-        rows={1}
-        placeholder={placeholderFor(task, question !== null, starting)}
-        aria-describedby={hint ? hintId : undefined}
-        onChange={(event) => update(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.currentTarget.blur();
-            return;
+      <div className="flex min-w-0 flex-col gap-1.5 px-3 py-2 @md/composer:flex-row @md/composer:items-center @md/composer:justify-between">
+        <ComposerChoices
+          task={task}
+          agent={agent}
+          changing={choosingAgent.busy}
+          onChange={(value) => void changeAgent(value)}
+        />
+        {delivery && (
+          <div className="flex items-center gap-1.5 text-meta text-muted-foreground @md/composer:shrink-0">
+            <Clock3Icon aria-hidden className="size-3.5 shrink-0" />
+            <span id={deliveryId} role="status">
+              {delivery}
+            </span>
+            <Hint label="About message delivery">
+              {sendBlocked
+                ? "Enter saves this message here. Saved messages never go out automatically."
+                : "Enter adds a message to the queue. Save for later keeps it here until you choose Send."}
+            </Hint>
+          </div>
+        )}
+      </div>
+      <div className="rounded-[inherit] rounded-t-none border-t border-border bg-surface">
+        {!buffer.saved && (
+          <p role="status" className="px-4 pt-2 text-meta text-warning-foreground">
+            Couldn't save this draft. Copy your text before reloading.
+          </p>
+        )}
+        {heldCount > 0 && (
+          <p role="status" className="px-3 pt-2 text-meta text-warning-foreground">
+            {heldCount} held {heldCount === 1 ? "message goes" : "messages go"} out first with your
+            next message.
+          </p>
+        )}
+        <ReferenceField
+          task={task}
+          inputRef={textareaRef}
+          value={text}
+          onChange={update}
+          disabled={choosingAgent.busy}
+          className="min-h-[calc(2lh+1rem)] focus-visible:ring-0"
+          describedBy={delivery ? deliveryId : undefined}
+          placeholder={
+            sendBlocked
+              ? "Write a message to save for later"
+              : working
+                ? "Queue a message for when this turn ends"
+                : "Message the agent"
           }
-          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          send();
-        }}
-        className="field-sizing-content max-h-[calc(8lh+1rem)] min-h-[calc(1lh+1rem)] w-full resize-none bg-transparent px-3 py-2 text-body outline-none placeholder:text-muted-foreground"
-      />
-      <div className="flex items-center gap-1 px-2 pb-2">
-        <ComposerChoices task={task} agent={agent} engine={engine} />
-        <div className="ml-auto flex items-center gap-1">
-          {showStop ? (
+          onSubmit={send}
+          onFiles={(files) => void attach(files)}
+        />
+        <Attachments taskId={task.id} text={text} onChange={update} />
+        {saved.failure && (
+          <div role="alert" className="px-3 py-2 text-meta text-danger-foreground">
+            <FailureMessage failure={saved.failure} />
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-1 p-2 pt-1">
+          <div className="flex flex-wrap items-center gap-0.5">
+            <input
+              ref={uploadInput}
+              type="file"
+              multiple
+              className="hidden"
+              aria-label="Attach files"
+              onChange={(event) => void attach(Array.from(event.target.files ?? []))}
+            />
             <IconButton
-              label="Stop the agent"
-              shortcut={STOP_SHORTCUT}
-              variant="outline"
-              className="rounded-full"
-              disabledReason={actions.busy === "stop" ? "Stopping…" : undefined}
-              onClick={() => void actions.stop()}
+              label={uploading ? "Attaching…" : "Attach files"}
+              disabledReason={attachBlocked ?? busyReason}
+              onClick={() => uploadInput.current?.click()}
             >
-              <SquareIcon className="fill-current" />
+              <PaperclipIcon />
             </IconButton>
-          ) : (
-            <IconButton
-              label={question ? "Send answer" : working ? "Queue message" : "Send message"}
-              shortcut="Enter"
-              variant={blocked ? "ghost" : "default"}
-              className={cn(
-                "rounded-full",
-                !blocked && "text-primary-foreground hover:text-primary-foreground",
-              )}
-              disabledReason={sending ? "Sending…" : (blocked ?? undefined)}
-              onClick={send}
-            >
-              <ArrowUpIcon />
-            </IconButton>
-          )}
+            <span aria-hidden className="mx-1 h-4 border-l border-border" />
+            <ComposerTools
+              agent={agent}
+              task={task}
+              engine={engine}
+              text={text}
+              onInsert={insert}
+            />
+          </div>
+          <div className="ml-auto flex items-center gap-1">
+            {sendBlocked ? (
+              <Button
+                variant="outline"
+                className="border-muted-foreground/30 px-2.5"
+                aria-keyshortcuts="Enter"
+                disabledReason={saveBlocked}
+                onClick={() => void save()}
+              >
+                <BookmarkIcon aria-hidden />
+                {saved.busy ? "Saving…" : "Save for later"}
+                <CornerDownLeftIcon
+                  aria-hidden
+                  className="ml-1 hidden size-3.5 text-muted-foreground @md/composer:inline"
+                />
+              </Button>
+            ) : (
+              <IconButton
+                label="Save for later"
+                disabledReason={saveBlocked}
+                onClick={() => void save()}
+              >
+                <BookmarkIcon />
+              </IconButton>
+            )}
+            {showStop ? (
+              <IconButton
+                label="Stop the agent"
+                shortcut={STOP_SHORTCUT}
+                variant="outline"
+                disabledReason={actions.busy === "stop" ? "Stopping…" : undefined}
+                onClick={() => void actions.stop()}
+              >
+                <SquareIcon className="fill-current" />
+              </IconButton>
+            ) : (
+              !sendBlocked && (
+                <Button
+                  aria-label={working ? "Queue message" : "Send message"}
+                  aria-keyshortcuts="Enter"
+                  disabledReason={unavailable}
+                  onClick={send}
+                >
+                  {sending ? "Sending…" : working ? "Queue" : "Send"} <ArrowUpIcon aria-hidden />
+                </Button>
+              )
+            )}
+          </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -463,39 +669,34 @@ function MessageBox({
 function ComposerChoices({
   task,
   agent,
+  changing,
+  onChange,
 }: {
   task: Task;
   agent: Agent | null;
-  engine: Engine | null;
+  changing: boolean;
+  onChange: (agentId: string) => void;
 }) {
   const agents = useAgents().data ?? [];
-  const guard = useGuardedAction();
   // Before the start, or when the task's agent was deleted and no turn runs.
   const editable =
     task.kind === "single" &&
     (task.status === "todo" || (task.agentId === null && task.status !== "working"));
 
-  const changeAgent = (agentId: string) =>
-    guard.run(
-      async () => {
-        const updated = await api.tasks.update(task.id, { agentId });
-        applyLocally({ t: "task.updated", task: updated });
-      },
-      (error) => toastFailure("Could not change the agent", error),
-    );
-
   return (
     <div className="flex min-w-0 items-center gap-1 text-meta text-muted-foreground">
+      <span className="mr-1 shrink-0 font-medium">Agent</span>
       {editable ? (
         <AgentPicker
           id={`composer-agent-${task.id}`}
           agents={agents}
           value={task.agentId ?? ""}
           projectId={task.projectId}
-          onChange={(value) => void changeAgent(value)}
+          disabled={changing}
+          onChange={onChange}
         />
       ) : (
-        <TaskLaunchButton task={task} agent={agent} />
+        <TaskLaunchButton task={task} agent={agent} compact />
       )}
     </div>
   );

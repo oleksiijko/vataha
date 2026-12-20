@@ -100,6 +100,16 @@ describe("Floor layout", () => {
     expect(layout.review.map((task) => task.id)).toEqual(["newer", "older"]);
   });
 
+  test("assembly parts have desks, but their integration card only appears in review", () => {
+    const card = task({ id: "assembly", kind: "assembly", agentId: null, status: "review" });
+    const part = task({ id: "part", parentTaskId: card.id });
+    const layout = liveLayout([card, part], [agentSeed], [], taskSeed.projectId);
+    expect(layout.rooms.flatMap((room) => room.desks.flatMap((desk) => desk.tasks))).toEqual([
+      part,
+    ]);
+    expect(layout.review).toEqual([card]);
+  });
+
   test("message endpoints follow this room's member tasks, not an agent in another room", () => {
     const tasks = [
       task({ id: "a", agentId: "a" }),

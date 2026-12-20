@@ -1,5 +1,6 @@
 import {
   Bot,
+  GitBranch,
   House,
   Inbox,
   Lightbulb,
@@ -23,6 +24,7 @@ export const MAIN_NAV: readonly NavEntry[] = [
   { to: "/", label: "Home", icon: House, key: "h" },
   { to: "/inbox", label: "Inbox", icon: Inbox, key: "i" },
   { to: "/board", label: "Board", icon: SquareKanban, key: "b" },
+  { to: "/worktrees", label: "Worktrees", icon: GitBranch, key: "w" },
   { to: "/rooms", label: "Rooms", icon: MessagesSquare, key: "r" },
   { to: "/flows", label: "Flows", icon: Workflow, key: "f" },
 ];
@@ -46,6 +48,9 @@ export const SHORTCUTS = {
   sidebar: `${MOD}\\`,
   help: "?",
   newTask: "N",
+  inspector: "D",
+  compose: "C",
+  stop: `${MOD}.`,
 } as const;
 
 export const navShortcut = (entry: NavEntry) => `G ${entry.key.toUpperCase()}`;

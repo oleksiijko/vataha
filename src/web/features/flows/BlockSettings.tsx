@@ -1,17 +1,20 @@
-import type { Agent, Block, FlowEdge, FlowGraph } from "@shared/contracts";
-import { PORTS } from "@shared/flow-graph";
+import type { Agent, Block, Flow, FlowEdge, FlowGraph } from "@shared/contracts";
+import { blockPorts } from "@shared/flow-graph";
 import { newId } from "@shared/ids";
 import * as L from "@shared/limits";
 import { ArrowLeft, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router";
 import { AgentPicker } from "@/features/agents/AgentPicker";
 import { Button } from "@/ui/button";
 import { CommandField, Field } from "@/ui/field";
 import { IconButton } from "@/ui/icon-button";
 import { fieldClass, Input } from "@/ui/input";
+import { Truncated } from "@/ui/layout";
 import { Textarea } from "@/ui/textarea";
 import { BLOCK_ICONS } from "./canvas/FlowCanvas";
 import { BLOCK_NAMES } from "./canvas/model";
+import { OutputFields } from "./OutputFields";
 import { PredicateBuilder } from "./PredicateBuilder";
 
 export function BlockPalette({
@@ -65,6 +68,7 @@ export function BlockSettings({
   block,
   graph,
   agents,
+  flows,
   onChange,
   onEdges,
   onStart,
@@ -74,6 +78,7 @@ export function BlockSettings({
   block: Block;
   graph: FlowGraph;
   agents: readonly Agent[];
+  flows: readonly Flow[];
   onChange: (block: Block) => void;
   onEdges: (edges: FlowEdge[]) => void;
   onStart: () => void;
@@ -107,6 +112,106 @@ export function BlockSettings({
       >
         {graph.startBlockId === block.id ? "Starts here" : "Start here"}
       </Button>
+      {block.type === "subflow" && (
+        <>
+          <Field id="subflow" label="Saved flow">
+            <select
+              id="subflow"
+              className={`${fieldClass} h-9 min-w-0 px-2`}
+              value={block.flowId}
+              onChange={(event) => onChange({ ...block, flowId: event.target.value })}
+            >
+              <option value="">Choose a flow</option>
+              {flows.map((flow) => (
+                <option key={flow.id} value={flow.id}>
+                  {flow.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {flows.some((flow) => flow.id === block.flowId) && (
+            <Button variant="outline" asChild>
+              <Link to={`/flows/${block.flowId}`}>Open flow</Link>
+            </Button>
+          )}
+          {!flows.length && (
+            <span className="text-meta text-muted-foreground">Save another flow first.</span>
+          )}
+        </>
+      )}
+      {block.type === "switch" && (
+        <section className="grid gap-4" aria-label="Switch cases">
+          {block.cases.map((entry, index) => (
+            <div
+              className="grid gap-3 border-b border-border pb-3"
+              // biome-ignore lint/suspicious/noArrayIndexKey: cases are ordered editable entries
+              key={index}
+            >
+              <Field id={`case-${index}`} label={`Case ${index + 1} label`}>
+                <Input
+                  id={`case-${index}`}
+                  value={entry.label}
+                  required
+                  maxLength={L.EDGE_LABEL_MAX}
+                  onChange={(event) =>
+                    onChange({
+                      ...block,
+                      cases: block.cases.map((item, i) =>
+                        i === index ? { ...item, label: event.target.value } : item,
+                      ),
+                    })
+                  }
+                />
+              </Field>
+              <PredicateBuilder
+                value={entry.when}
+                onChange={(when) =>
+                  onChange({
+                    ...block,
+                    cases: block.cases.map((item, i) => (i === index ? { ...item, when } : item)),
+                  })
+                }
+              />
+              <Button
+                variant="ghost"
+                disabled={block.cases.length === 1}
+                onClick={() =>
+                  onChange({ ...block, cases: block.cases.filter((_, i) => i !== index) })
+                }
+              >
+                Remove case
+              </Button>
+            </div>
+          ))}
+          <Button
+            variant="outline"
+            disabled={block.cases.length >= L.FLOW_SWITCH_MAX_CASES}
+            onClick={() =>
+              onChange({
+                ...block,
+                cases: [
+                  ...block.cases,
+                  {
+                    label: `case ${block.cases.length + 1}`,
+                    when: { field: "outcome", op: "==", value: "passed" },
+                  },
+                ],
+              })
+            }
+          >
+            Add case
+          </Button>
+          <span className="text-meta text-muted-foreground">
+            First match wins; otherwise, default.
+          </span>
+        </section>
+      )}
+      {"instructions" in block ? (
+        <OutputFields
+          value={block.outputSchema ?? []}
+          onChange={(outputSchema) => onChange({ ...block, outputSchema })}
+        />
+      ) : null}
       {block.type === "agent" && (
         <>
           <AgentPicker
@@ -396,10 +501,7 @@ function Connections({
 }) {
   const [to, setTo] = useState("");
   const [label, setLabel] = useState("");
-  const ports: readonly string[] =
-    block.type === "condition" || block.type === "loop" || block.type === "command"
-      ? PORTS[block.type]
-      : [];
+  const ports = blockPorts(block);
   const outgoing = graph.edges.filter((edge) => edge.from === block.id);
   const freePort = ports.find((port) => !outgoing.some((edge) => edge.label === port)) ?? "";
   const selectedPort = ports.includes(label) ? label : freePort;
@@ -414,9 +516,9 @@ function Connections({
       {outgoing.map((edge) => (
         <div key={edge.id} className="grid gap-2 rounded-md border border-border p-2">
           <div className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-ui">
+            <Truncated className="min-w-0 flex-1 text-ui">
               {graph.blocks.find((entry) => entry.id === edge.to)?.name}
-            </span>
+            </Truncated>
             <IconButton
               label={`Remove connection to ${graph.blocks.find((entry) => entry.id === edge.to)?.name}`}
               size="icon-sm"

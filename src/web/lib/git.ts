@@ -4,14 +4,14 @@ import { codeSpan, forcePushCommand } from "@shared/pull-request";
 // A task's git state in words, and the actions it offers: the one place the Git section and
 // the board's badge read them from (docs/ARCHITECTURE.md, section 21).
 
-type GitTask = Pick<Task, "git" | "pullRequest" | "branch" | "status" | "archivedAt">;
+type GitTask = Pick<Task, "git" | "pullRequest" | "branch" | "status" | "archivedAt" | "launch">;
 
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
 /** Where the branch goes: GitHub when origin is there, otherwise plain "origin". */
 const remoteName = (task: Pick<Task, "git">) =>
-  task.git?.remote?.provider === "github" ? "GitHub" : "origin";
+  task.git?.remote?.provider === "github" ? "GitHub" : (task.git?.remote?.host ?? "origin");
 
 /** The Git section's status line; null until git has been read. */
 export function gitStatusLine(task: Pick<Task, "git" | "pullRequest">): string | null {
@@ -29,11 +29,11 @@ export function gitStatusLine(task: Pick<Task, "git" | "pullRequest">): string |
     case "pushed":
       return "Pushed";
     case "pr_open":
-      return pr ? `PR #${pr.number} open` : "Pushed";
+      return pr ? `${pr.provider === "gitlab" ? "MR" : "PR"} #${pr.number} open` : "Pushed";
     case "pr_merged":
-      return pr ? `PR #${pr.number} merged` : "Pushed";
+      return pr ? `${pr.provider === "gitlab" ? "MR" : "PR"} #${pr.number} merged` : "Pushed";
     case "pr_closed":
-      return pr ? `PR #${pr.number} closed` : "Pushed";
+      return pr ? `${pr.provider === "gitlab" ? "MR" : "PR"} #${pr.number} closed` : "Pushed";
   }
 }
 
@@ -66,14 +66,18 @@ export function gitBadge(task: Pick<Task, "git" | "pullRequest">): GitBadge | nu
     case "pr_open":
       return pr
         ? {
-            label: `PR #${pr.number}`,
-            words: `Pull request #${pr.number} is open`,
+            label: `${pr.provider === "gitlab" ? "MR" : "PR"} #${pr.number}`,
+            words: `${pr.provider === "gitlab" ? "Merge request" : "Pull request"} #${pr.number} is open`,
             tone: "default",
           }
         : null;
     case "pr_merged":
       return pr
-        ? { label: "Merged", words: `Pull request #${pr.number} was merged`, tone: "success" }
+        ? {
+            label: "Merged",
+            words: `${pr.provider === "gitlab" ? "Merge request" : "Pull request"} #${pr.number} was merged`,
+            tone: "success",
+          }
         : null;
     case "diverged":
       return {
@@ -99,9 +103,9 @@ export function gitActions(task: GitTask): GitAction[] {
   if (!git || !task.branch || task.archivedAt !== null || git.state === "diverged") return [];
   const actions: GitAction[] = [];
   if (pr?.state === "merged" && task.status !== "done") actions.push("markDone");
-  if (git.uncommitted > 0) actions.push("commit");
+  if (git.uncommitted > 0 && task.launch?.autonomy !== "workspace") actions.push("commit");
   const remote = git.remote;
-  const onGitHub = remote?.provider === "github";
+  const onGitHub = remote?.provider != null;
   const canPush = remote !== null && git.unpushed > 0 && git.behind === 0;
   const prOffered =
     onGitHub &&
@@ -113,9 +117,12 @@ export function gitActions(task: GitTask): GitAction[] {
   return actions;
 }
 
-/** A line under the status when origin rules out the next step; null when it does not. */
-export function gitNote(task: Pick<Task, "git">): string | null {
+/** Why the agent cannot commit or the remote rules out the next step. */
+export function gitNote(task: Pick<Task, "git" | "launch">): string | null {
   const git = task.git;
+  if (git?.uncommitted && task.launch?.autonomy === "workspace") {
+    return "Review and commit changes in the task’s worktree.";
+  }
   if (!git || (git.unpushed === 0 && !git.pushed)) return null;
   if (git.remote === null) return "The repository has no origin remote to push to.";
   if (git.remote.provider === null && git.remote.host !== null) {

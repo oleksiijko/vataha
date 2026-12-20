@@ -1,9 +1,19 @@
 import type { Agent, Engine, State, Task } from "@shared/contracts";
 import { nameIdentity, unusedName } from "@shared/names";
 import { useQueryClient } from "@tanstack/react-query";
-import { Bot, Copy, MoreHorizontal, Pencil, Plus, Trash2, TriangleAlert } from "lucide-react";
+import {
+  Bot,
+  CircleCheck,
+  Copy,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
+import { autonomyLabel } from "@/features/settings/engine-status";
 import { BundleActions } from "@/features/sharing/BundleActions";
 import { ApiError, api } from "@/lib/api";
 import {
@@ -131,7 +141,7 @@ export function AgentsPage() {
         <EmptyState
           visual={<Bot aria-hidden className="size-8 stroke-[1.5] text-muted-foreground" />}
           headline="No agents yet"
-          description="An agent works on your tasks: it runs on an engine, with your instructions, and asks first or works freely."
+          description="Choose a coding tool, set permissions and give your agent instructions."
           actions={[newAgent]}
         />
       ) : (
@@ -177,7 +187,7 @@ export function AgentsPage() {
   );
 }
 
-const GRID = "grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-3 p-6";
+const GRID = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] gap-4 p-4 md:p-6";
 
 function AgentCard({
   agent,
@@ -218,11 +228,11 @@ function AgentCard({
       >
         <span className="flex min-w-0 items-center gap-2.5 pr-8">
           <AgentAvatar name={agent.name} color={agent.color} size="lg" />
-          <Truncated className="font-medium text-body">{agent.name}</Truncated>
+          <Truncated className="text-title-sm">{agent.name}</Truncated>
         </span>
         <span className="flex min-w-0 items-center gap-2 text-ui text-muted-foreground">
           <EngineGlyph engineId={engine?.account?.engineId ?? agent.engineId} size="sm" />
-          <span className="truncate">
+          <Truncated>
             <NameList
               parts={[
                 engine?.label ?? agent.engineId,
@@ -230,15 +240,19 @@ function AgentCard({
                 ...(agent.engineMode ? [agent.engineMode] : []),
               ]}
             />
-          </span>
+          </Truncated>
         </span>
-        <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-meta text-muted-foreground">
-          <span className="text-foreground">
-            {agent.autonomy === "free" ? "Works freely" : "Asks first"}
-          </span>
+        <span className="mt-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border pt-3 text-meta text-muted-foreground">
+          <span className="text-foreground">{autonomyLabel(agent.autonomy, engine?.driver)}</span>
           <span>
             {taskCount === 0 ? "No tasks yet" : `${taskCount} task${taskCount === 1 ? "" : "s"}`}
           </span>
+          {readiness.kind === "ready" && (
+            <span className="ml-auto inline-flex items-center gap-1 text-success-foreground">
+              <CircleCheck aria-hidden className="size-3.5" /> Ready
+            </span>
+          )}
+          {readiness.kind === "unchecked" && <span className="ml-auto">Not checked</span>}
           {problem && (
             <span className="inline-flex items-center gap-1 text-warning-foreground">
               <TriangleAlert aria-hidden className="size-3.5 stroke-[1.5]" />
